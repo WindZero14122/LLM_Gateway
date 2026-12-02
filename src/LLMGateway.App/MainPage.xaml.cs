@@ -67,6 +67,8 @@ public sealed partial class MainPage : Page
     private static readonly SenseNovaModelCatalogClient SenseNovaModelCatalogClient = new(SharedHttpClient);
     private static readonly CommandCodeModelCatalogClient CommandCodeModelCatalogClient = new(SharedHttpClient);
     private StoredGatewaySnapshot? _snapshot;
+    private bool _providerAddDialogOpen;
+    private bool _openingBailianWorkspace;
     private readonly List<StoredProviderCredential> _providerCredentialDraft = [];
     public ObservableCollection<ProviderCredentialRow> ProviderCredentialRows { get; } = new();
     private StoredProviderCredential[] _providerCredentialBaseline = [];
@@ -1090,7 +1092,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 static model => model.DisplayName,
                 StringComparer.OrdinalIgnoreCase);
             Providers.Clear();
-            foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))
+            foreach (var provider in snapshot.Providers.Where(static provider =>
+                !IsRetiredSenseNovaBuiltIn(provider) && !BuiltInProviderCatalog.IsBailianSystemOneWorkspace(provider)))
             {
                 var providerCredentials = snapshot.ProviderCredentials?.Where(credential =>
                     string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
@@ -1108,6 +1111,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             }
 
             ApplyProviderCardOrder(await _repository.GetAppSettingAsync(SqliteGatewayConfigurationRepository.ProviderCardOrderSettingKey));
+            if (BailianProviderPanel.Visibility == Visibility.Visible) RefreshBailianWorkspaces();
 
             // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
             if (_currentProvider is not null)
@@ -3534,28 +3538,35 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async void AddProviderButton_Click(object sender, RoutedEventArgs e)
     {
-        await ShowAddProviderDialogAsync(ProviderKind.OpenAiCompatibleApiKey);
+        await ShowAddProviderDialogAsync(bailianWorkspace: false);
     }
 
-    private async void AddBailianSystemOneProviderButton_Click(object sender, RoutedEventArgs e)
+    private async void BailianAddWorkspace_Click(object sender, RoutedEventArgs e)
     {
-        await ShowAddProviderDialogAsync(ProviderKind.OpenAiCompatibleApiKey, bailianSystemOnePreset: true);
+        if (_openingBailianWorkspace) return;
+        await ShowAddProviderDialogAsync(bailianWorkspace: true);
     }
 
-    private async Task ShowAddProviderDialogAsync(ProviderKind providerKind, bool bailianSystemOnePreset = false)
+    private async Task ShowAddProviderDialogAsync(bool bailianWorkspace)
     {
-        var nameBox = new TextBox { PlaceholderText = "例如：OpenAI Official" };
+        if (_providerAddDialogOpen) return;
+        var nameBox = new TextBox
+        {
+            Header = bailianWorkspace ? "工作空间名称" : "供应商名称",
+            Text = bailianWorkspace ? "阿里云百炼判断模型" : string.Empty,
+            PlaceholderText = bailianWorkspace ? string.Empty : "例如：OpenAI Official"
+        };
         var urlBox = new TextBox
         {
-            PlaceholderText = bailianSystemOnePreset
+            Header = bailianWorkspace ? "北京工作空间 System One URL" : "API Base URL",
+            PlaceholderText = bailianWorkspace
                 ? BailianSystemOneProtocol.Endpoint
                 : "https://api.example.com/v1"
         };
-        var keyBox = new PasswordBox { PlaceholderText = "仅加密保存到本机" };
-        if (bailianSystemOnePreset)
-        {
-            nameBox.Text = "阿里云百炼判断模型";
-        }
+        var keyBox = new PasswordBox { Header = "API Key", PlaceholderText = "仅加密保存到本机" };
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetAutomationId(status, "ProviderAddStatus");
+        AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetAutomationId(nameBox, "ProviderAddNameBox");
         AutomationProperties.SetAutomationId(urlBox, "ProviderAddUrlBox");
         AutomationProperties.SetAutomationId(keyBox, "ProviderAddApiKeyBox");
@@ -3563,7 +3574,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "添加 API 供应商",
+            Title = bailianWorkspace ? "添加百炼工作空间" : "添加 API 供应商",
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
@@ -3573,56 +3584,91 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 Content = new StackPanel
                 {
                     Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock { Text = "供应商名称" }, nameBox,
-                        new TextBlock { Text = "API Base URL" }, urlBox,
-                        new TextBlock { Text = "Provider API Key" }, keyBox
-                    }
+                    Children = { nameBox, urlBox, keyBox, status }
                 }
             }
         };
 
-        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
+        StoredProvider? saved = null;
+        var saving = false;
+        dialog.PrimaryButtonClick += async (sender, args) =>
         {
-            return;
-        }
+            if (saving || saved is not null)
+            {
+                args.Cancel = true;
+                return;
+            }
 
-        var name = nameBox.Text.Trim();
-        var baseUrl = urlBox.Text.Trim();
-        var key = keyBox.Password.Trim();
-        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(key) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
-        {
-            await ShowMessageAsync("请检查输入", "名称、有效的 Base URL 和 API Key 都是必填项。", null);
-            return;
-        }
-        if (bailianSystemOnePreset && !BailianSystemOneProtocol.IsEndpoint(baseUrl))
-        {
-            await ShowMessageAsync(
-                "百炼工作空间地址无效",
-                "请输入北京地域的真实工作空间 URL，例如将占位模板中的 {WorkspaceId} 替换为工作空间 ID。该协议不使用通用 DashScope 地址。",
-                null);
-            return;
-        }
+            var name = nameBox.Text.Trim();
+            var baseUrl = urlBox.Text.Trim();
+            var key = keyBox.Password.Trim();
+            var isSystemOne = BailianSystemOneProtocol.IsEndpoint(baseUrl);
+            if (bailianWorkspace && !isSystemOne)
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "请输入北京地域的真实工作空间 System One URL，将 {WorkspaceId} 替换为实际工作空间 ID。");
+                return;
+            }
+            if (name.Length == 0 || key.Length == 0 || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "名称、有效的 URL 和 API Key 都是必填项。");
+                return;
+            }
 
+            var deferral = args.GetDeferral();
+            saving = true;
+            dialog.IsPrimaryButtonEnabled = false;
+            ReportProviderAddStatus(status, "正在保存…");
+            try
+            {
+                var snapshot = await _repository.LoadAsync();
+                var effectiveKind = CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
+                    ? ProviderKind.CommandCodeApiKey : ProviderKind.OpenAiCompatibleApiKey;
+                var provider = new StoredProvider(
+                    "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, _secretProtector.Protect(key), true,
+                    snapshot.Providers.Count * 10, 20, 30, effectiveKind,
+                    Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null);
+                await _repository.UpsertProviderAsync(provider);
+                saved = provider;
+            }
+            catch (Exception)
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "配置未保存。请检查本机数据目录后重试。");
+            }
+            finally
+            {
+                saving = false;
+                dialog.IsPrimaryButtonEnabled = saved is null;
+                deferral.Complete();
+            }
+        };
+        dialog.Closing += (_, args) => args.Cancel = saving;
+
+        _providerAddDialogOpen = true;
         try
         {
-            var snapshot = await _repository.LoadAsync();
-            var protectedKey = _secretProtector.Protect(key);
-            var effectiveKind = providerKind == ProviderKind.OpenAiCompatibleApiKey && CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
-                ? ProviderKind.CommandCodeApiKey
-                : providerKind;
-            var provider = new StoredProvider(
-                "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, true,
-                snapshot.Providers.Count * 10, 20, 30, effectiveKind,
-                Protocol: BailianSystemOneProtocol.IsEndpoint(baseUrl) ? UpstreamProtocol.SystemOne : null);
-            await _repository.UpsertProviderAsync(provider);
+            await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+            if (saved is null) return;
             await AfterSaveAsync();
+            if (bailianWorkspace && ProvidersSection.Visibility == Visibility.Visible && BailianProviderPanel.Visibility == Visibility.Visible)
+            {
+                await ShowProviderDetailAsync(saved);
+            }
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存 API 供应商", "配置未保存。请检查 Base URL 和本机数据目录后重试。", exception);
+            App.WriteDiagnosticLog($"Provider add dialog failed ({exception.GetType().Name}).");
+            await ShowMessageAsync("无法打开供应商配置", saved is null ? "未保存配置，请重试。" : "配置已保存，请重新打开供应商详情。", null);
         }
+        finally { _providerAddDialogOpen = false; }
+    }
+
+    private static void ReportProviderAddStatus(TextBlock status, string message)
+    {
+        status.Text = message;
+        RaiseLiveRegionChanged(status);
     }
 
     private const string UnconfiguredProviderApiKeyMarker = ProviderApiKeyConstants.UnconfiguredMarker;
@@ -3708,11 +3754,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     private static bool IsBuiltInProvider(StoredProvider provider)
-        => provider.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
-            or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
-            or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.CommandCodeApiKey
-            or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
-           || string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
+        => BuiltInProviderCatalog.IsBuiltIn(provider);
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
     {
@@ -3863,6 +3905,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var provider = card.Source;
         if (!card.IsPersisted)
         {
+            if (BuiltInProviderCatalog.IsBailianEntry(provider))
+            {
+                ShowBailianProvider();
+                return;
+            }
             if (string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase))
             {
                 await ShowAcpConfigurationAsync(null, provider.Id);
@@ -4815,9 +4862,62 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private sealed record CodexBrowserLoginStatus(string Status, string? DisplayName, string? Email, string? ErrorCode);
 
+    private void RefreshBailianWorkspaces()
+    {
+        var workspaces = BuiltInProviderCatalog.GetBailianSystemOneWorkspaces(_snapshot?.Providers ?? []);
+        BailianWorkspaceList.ItemsSource = workspaces.Select(static provider => new BailianWorkspaceRow(
+            provider.Id, provider.Name, provider.BaseUrl, provider.Enabled)).ToArray();
+        BailianWorkspaceEmptyText.Visibility = workspaces.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        BailianWorkspaceList.Visibility = workspaces.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowBailianProvider()
+    {
+        RefreshBailianWorkspaces();
+        AddProviderButton.Visibility = Visibility.Collapsed;
+        ProviderDetailBackTopButton.Visibility = Visibility.Visible;
+        ProviderListPanel.Visibility = Visibility.Collapsed;
+        ProviderDetailPanel.Visibility = Visibility.Collapsed;
+        BailianProviderPanel.Visibility = Visibility.Visible;
+        BailianAddWorkspaceButton.Focus(FocusState.Programmatic);
+    }
+
+    private async void BailianWorkspaceList_ItemClick(object sender, ItemClickEventArgs e)
+    {
+        if (BailianProviderPanel.Visibility != Visibility.Visible || _openingBailianWorkspace || _providerAddDialogOpen ||
+            e.ClickedItem is not BailianWorkspaceRow row ||
+            _snapshot?.Providers.FirstOrDefault(provider => provider.Id == row.Id &&
+                BuiltInProviderCatalog.IsBailianSystemOneWorkspace(provider)) is not { } workspace)
+        {
+            return;
+        }
+
+        _openingBailianWorkspace = true;
+        try
+        {
+            await ShowProviderDetailAsync(workspace);
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog($"Unable to open Bailian workspace ({exception.GetType().Name}).");
+            await ShowMessageAsync("无法打开百炼工作空间", "请返回供应商列表，然后重试。", null);
+        }
+        finally { _openingBailianWorkspace = false; }
+    }
+
     private async void ProviderDetailBack_Click(object sender, RoutedEventArgs e)
     {
+        if (_openingBailianWorkspace || _providerAddDialogOpen) return;
+        if (BailianProviderPanel.Visibility == Visibility.Visible)
+        {
+            BailianProviderPanel.Visibility = Visibility.Collapsed;
+            AddProviderButton.Visibility = Visibility.Visible;
+            ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
+            ProviderListPanel.Visibility = Visibility.Visible;
+            return;
+        }
         if (!await ResolveProviderCredentialDraftAsync("返回供应商列表")) return;
+        var returnToBailian = _currentProvider is { } provider && BuiltInProviderCatalog.IsBailianSystemOneWorkspace(provider);
         // 离开详情前冲刷尚未落库的自动保存（有待保存才写，无则直接返回）。
         await SaveQuotaReferenceAsync();
         _quotaAutoSaveTimer.Stop();
@@ -4838,6 +4938,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 _snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase),
                 _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
         }
+        if (returnToBailian) ShowBailianProvider();
     }
 
     private async Task ShowProviderDetailAsync(StoredProvider provider)
@@ -4914,6 +5015,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         AddProviderButton.Visibility = Visibility.Collapsed;
         ProviderDetailBackTopButton.Visibility = Visibility.Visible;
         ProviderListPanel.Visibility = Visibility.Collapsed;
+        BailianProviderPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
         UpdateProviderAutoSaveFeedback();
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
@@ -6908,6 +7010,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
             await AfterSaveAsync();
+            if (BuiltInProviderCatalog.IsBailianSystemOneWorkspace(provider)) ShowBailianProvider();
         }
         catch (Exception exception)
         {
@@ -13137,6 +13240,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
 // ---------- 卡片模型 ----------
 
+public sealed record BailianWorkspaceRow(string Id, string Name, string BaseUrl, bool Enabled)
+{
+    public Visibility DisabledVisibility => Enabled ? Visibility.Collapsed : Visibility.Visible;
+}
+
 public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 {
     private StoredProvider _source;
@@ -13161,18 +13269,14 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
     public int ProviderCredentialCount { get; }
     public int EnabledProviderCredentialCount { get; }
     public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
-    public bool IsBuiltIn => _source.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
-        or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey
-        or ProviderKind.CommandCodeApiKey
-        or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
-        || string.Equals(_source.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase);
+    public bool IsBuiltIn => BuiltInProviderCatalog.IsBuiltIn(_source);
     public bool IsAcp => _source.Kind == ProviderKind.AcpAgent;
     public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
     public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
         ? Visibility.Collapsed
         : Visibility.Visible;
-    public string SetupStatus => !IsPersisted
+    public string SetupStatus => BuiltInProviderCatalog.IsBailianEntry(_source) ? "判断模型 · System One" : !IsPersisted
         ? (IsAcp ? "点击卡片配置 CLI" : IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
         : IsAcp
             ? "点击卡片配置 CLI，配置后添加模型"

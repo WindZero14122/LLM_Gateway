@@ -255,14 +255,7 @@
                         <Grid>
                             <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}">
-                                    <Button.Flyout>
-                                        <MenuFlyout>
-                                            <MenuFlyoutItem Text="通用 API 供应商" AutomationProperties.AutomationId="AddGenericApiProvider" Click="AddProviderButton_Click" />
-                                            <MenuFlyoutItem Text="阿里云百炼 SystemOne" AutomationProperties.AutomationId="AddBailianSystemOneProvider" Click="AddBailianSystemOneProviderButton_Click" />
-                                        </MenuFlyout>
-                                    </Button.Flyout>
-                                </Button>
+                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
                                 <Button x:Name="ProviderDetailBackTopButton" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
                             </StackPanel>
                         </Grid>
@@ -293,7 +286,7 @@
                                                 <StackPanel Spacing="4" MinWidth="0">
                                                     <Grid ColumnSpacing="8">
                                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+                                                        <TextBlock Text="{x:Bind Name}" AutomationProperties.AutomationId="{x:Bind Source.Id}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
                                                     </Grid>
                                                     <TextBlock Text="{x:Bind SetupStatus}" Visibility="{x:Bind SetupStatusVisibility}" Opacity="0.72" FontSize="12" TextWrapping="Wrap" />
                                                     <Grid ColumnSpacing="12" Margin="0,6,0,0">
@@ -315,6 +308,25 @@
                         </StackPanel>
 
                         <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
+                        <StackPanel x:Name="BailianProviderPanel" Spacing="12" Visibility="Collapsed">
+                            <TextBlock Text="阿里云百炼" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <TextBlock Text="判断模型（System One）" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                            <Button x:Name="BailianAddWorkspaceButton" Content="添加工作空间" AutomationProperties.AutomationId="BailianAddWorkspaceButton" Click="BailianAddWorkspace_Click" />
+                            <TextBlock x:Name="BailianWorkspaceEmptyText" Text="尚未配置工作空间" AutomationProperties.AutomationId="BailianWorkspaceEmptyText" TextWrapping="Wrap" />
+                            <ListView x:Name="BailianWorkspaceList" AutomationProperties.AutomationId="BailianWorkspaceList" AutomationProperties.Name="System One 工作空间"
+                                      IsItemClickEnabled="True" ItemClick="BailianWorkspaceList_ItemClick" SelectionMode="None" MaxHeight="420">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:BailianWorkspaceRow">
+                                        <StackPanel Spacing="4" Padding="0,8">
+                                            <TextBlock Text="{x:Bind Name}" AutomationProperties.AutomationId="{x:Bind Id}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                            <TextBlock Text="{x:Bind BaseUrl}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
+                                            <TextBlock Text="已停用" Visibility="{x:Bind DisabledVisibility}" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </StackPanel>
+
                         <StackPanel x:Name="ProviderDetailPanel" Spacing="8" Visibility="Collapsed">
                             <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
                             <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">

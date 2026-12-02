@@ -7,6 +7,45 @@ namespace LLMGateway.Tests;
 public sealed class BuiltInProviderCatalogTests
 {
     [Fact]
+    public void Bailian_is_a_single_ui_only_entry_even_with_generic_chat_providers()
+    {
+        var chat = new StoredProvider("chat", "阿里云百炼", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "protected-chat", true, 0);
+
+        foreach (StoredProvider[] providers in new[] { Array.Empty<StoredProvider>(), new[] { chat } })
+        {
+            var entry = Assert.Single(BuiltInProviderCatalog.CreateMissingPlaceholders(providers, 40, "protected-marker"),
+                BuiltInProviderCatalog.IsBailianEntry);
+            Assert.True(BuiltInProviderCatalog.IsBuiltIn(entry));
+            Assert.Equal("阿里云百炼", entry.Name);
+            Assert.Empty(entry.BaseUrl);
+            Assert.Empty(entry.ProtectedApiKey);
+            Assert.Null(entry.Protocol);
+            Assert.Empty(BuiltInProviderCatalog.GetBailianSystemOneWorkspaces(providers));
+        }
+    }
+
+    [Fact]
+    public void Bailian_groups_upgraded_workspaces_without_rewriting_or_merging_them()
+    {
+        const string suffix = ".cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone";
+        var first = new StoredProvider("old-a", "Shared name", "https://workspace-a" + suffix, "protected-a", true, 10,
+            Protocol: UpstreamProtocol.SystemOne, PrimaryCredentialId: "primary-a", CredentialRevision: 7);
+        var second = first with { Id = "old-b", ProtectedApiKey = "protected-b", Enabled = false, PrimaryCredentialId = "primary-b" };
+        var chat = first with { Id = "chat", BaseUrl = "https://workspace-a.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", Protocol = null };
+        var sameUrlWrongProtocol = first with { Id = "custom", Protocol = UpstreamProtocol.ChatCompletions };
+        var unrelatedSystemOne = first with { Id = "other", BaseUrl = "https://example.com/systemone" };
+        StoredProvider[] saved = [first, chat, second, sameUrlWrongProtocol, unrelatedSystemOne];
+
+        var entry = Assert.Single(BuiltInProviderCatalog.CreateMissingPlaceholders(saved, 40, "protected-marker"),
+            BuiltInProviderCatalog.IsBailianEntry);
+        var workspaces = BuiltInProviderCatalog.GetBailianSystemOneWorkspaces(saved);
+        Assert.Collection(workspaces, provider => Assert.Same(first, provider), provider => Assert.Same(second, provider));
+        Assert.DoesNotContain(workspaces, BuiltInProviderCatalog.IsBuiltIn);
+        Assert.DoesNotContain(workspaces, provider => provider.Id == entry.Id);
+    }
+
+    [Fact]
     public void OAuth_builtins_use_vendor_display_names()
     {
         var providers = BuiltInProviderCatalog.CreatePlaceholders(40, "dpapi:v1:placeholder");

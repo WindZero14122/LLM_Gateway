@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.90.0-green)
+![Version](https://img.shields.io/badge/Version-0.90.1-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
@@ -139,7 +139,7 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 
 ### 阿里云百炼判断模型
 
-在「供应商 → 添加供应商」选择「阿里云百炼 SystemOne」，填入北京工作空间自己的完整 System One 地址及 API Key：`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`。保存后点击「添加模型」，默认模型 ID 为 `decision-model`。使用「测试连接」发送一条合成判断；模型是否可用以实际调用为准。首版不支持 Token Plan 或其他地域端点。
+在「供应商 → 阿里云百炼 → 判断模型（System One）」中选择已有工作空间或点击「添加工作空间」。新建时填入北京工作空间的完整地址和对应 API Key：`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`。打开工作空间后点击「添加模型」，默认模型 ID 为 `decision-model`。使用「测试连接」发送一条合成判断；模型是否可用以实际调用为准。当前范围不包含 Token Plan 或其他地域端点。升级后，旧的 System One 供应商会出现在这张内置卡片下，不需要重新配置；普通 Qwen 对话连接仍单独管理。
 
 客户端调用 `POST /v1/systemone`，请求头仍使用 Gateway 的 Local API Key。`model` 填 `/v1/models` 中的公开 ID，不需要向客户端提供百炼 Key：
 

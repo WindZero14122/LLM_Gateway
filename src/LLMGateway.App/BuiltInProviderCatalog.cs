@@ -6,6 +6,24 @@ namespace LLMGateway.App;
 public static class BuiltInProviderCatalog
 {
     public const string AntigravityAcpProviderId = "provider-builtin-antigravity-acp";
+    public const string BailianProviderId = "provider-builtin-bailian";
+
+    public static bool IsBailianEntry(StoredProvider provider)
+        => string.Equals(provider.Id, BailianProviderId, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsBailianSystemOneWorkspace(StoredProvider provider)
+        => provider.Protocol == UpstreamProtocol.SystemOne && BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl);
+
+    public static IReadOnlyList<StoredProvider> GetBailianSystemOneWorkspaces(IEnumerable<StoredProvider> persistedProviders)
+        => persistedProviders.Where(IsBailianSystemOneWorkspace).ToArray();
+
+    public static bool IsBuiltIn(StoredProvider provider)
+        => provider.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
+            or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
+            or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.CommandCodeApiKey
+            or ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth
+           || string.Equals(provider.Id, AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase)
+           || IsBailianEntry(provider);
 
     public static string ResolveDisplayName(StoredProvider provider, bool isPersisted)
     {
@@ -37,7 +55,7 @@ public static class BuiltInProviderCatalog
 
         return CreatePlaceholders(sortOrder, protectedPlaceholderKey)
             .Where(provider => !persistedIds.Contains(provider.Id)
-                && (provider.Kind == ProviderKind.AcpAgent || !persistedKinds.Contains(provider.Kind)))
+                && (IsBailianEntry(provider) || provider.Kind == ProviderKind.AcpAgent || !persistedKinds.Contains(provider.Kind)))
             .ToArray();
     }
 
@@ -53,7 +71,8 @@ public static class BuiltInProviderCatalog
             new("provider-builtin-codex-oauth", "OpenAI OAuth", string.Empty, string.Empty, true, sortOrder + 4, 20, 30, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-antigravity-oauth", "Google OAuth", string.Empty, string.Empty, true, sortOrder + 5, 20, 30, ProviderKind.AntigravityOAuth),
             new("provider-builtin-workbuddy-oauth", "WorkBuddy", "https://copilot.tencent.com", string.Empty, true, sortOrder + 6, 20, 30, ProviderKind.WorkBuddyOAuth),
-            new(AntigravityAcpProviderId, "Antigravity ACP", string.Empty, string.Empty, true, sortOrder + 7, 20, 30, ProviderKind.AcpAgent)
+            new(AntigravityAcpProviderId, "Antigravity ACP", string.Empty, string.Empty, true, sortOrder + 7, 20, 30, ProviderKind.AcpAgent),
+            new(BailianProviderId, "阿里云百炼", string.Empty, string.Empty, true, sortOrder + 8, 20, 30, ProviderKind.OpenAiCompatibleApiKey)
         ];
     }
 }
