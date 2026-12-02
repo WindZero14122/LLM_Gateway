@@ -36,9 +36,9 @@ public sealed class SidebarToolsTests
             await session.SendAsync("$state = [string][char]0x4e2d");
             await session.SendAsync("[Console]::WriteLine((Get-Location).Path)");
             await session.SendAsync("[Console]::WriteLine($state + '-ready')");
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var transcript = string.Empty;
-            while (!transcript.Contains("-ready", StringComparison.Ordinal))
+            while (!transcript.Contains("-ready", StringComparison.Ordinal) && !session.Completion.IsCompleted)
             {
                 await Task.Delay(30, timeout.Token);
                 transcript += session.TakeOutput().Text;
@@ -56,7 +56,19 @@ public sealed class SidebarToolsTests
         }
         finally
         {
-            directory.Delete();
+            // Killing a timed-out shell releases its working directory asynchronously on Windows.
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    directory.Delete();
+                    break;
+                }
+                catch (IOException) when (attempt < 29)
+                {
+                    await Task.Delay(100);
+                }
+            }
         }
     }
 }

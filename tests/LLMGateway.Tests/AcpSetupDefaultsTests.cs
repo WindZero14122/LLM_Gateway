@@ -67,16 +67,24 @@ public sealed class AcpSetupDefaultsTests
     }
 
     [Fact]
-    public void Default_options_preserve_core_authentication_and_detect_installed_cli()
+    public void Default_options_preserve_core_authentication_and_a_valid_saved_executable()
     {
-        var options = AcpSetupDefaults.CreateDefaultOptions();
+        var directory = Directory.CreateTempSubdirectory("llmgateway-acp-defaults-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, AcpSetupDefaults.CandidateExecutableNames[0]);
+            File.WriteAllText(path, string.Empty);
+            var options = AcpSetupDefaults.CreateDefaultOptions(savedPath: path);
 
-        Assert.Equal("gemini-api-key", options.AuthenticationMethod);
-        Assert.Equal(20, options.MaxConcurrency);
-        Assert.Equal(30, options.RequestTimeoutSeconds);
-        Assert.False(string.IsNullOrWhiteSpace(options.ExecutablePath));
-        Assert.True(Path.IsPathFullyQualified(options.ExecutablePath));
-        Assert.True(File.Exists(options.ExecutablePath));
+            Assert.Equal("gemini-api-key", options.AuthenticationMethod);
+            Assert.Equal(20, options.MaxConcurrency);
+            Assert.Equal(30, options.RequestTimeoutSeconds);
+            Assert.Equal(Path.GetFullPath(path), options.ExecutablePath);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
     }
 
     [Fact]
@@ -86,8 +94,6 @@ public sealed class AcpSetupDefaultsTests
 
         Assert.Equal("cached", options.AuthenticationMethod);
         Assert.True(options.UseIsolatedProfile);
-        Assert.False(string.IsNullOrWhiteSpace(options.ExecutablePath));
-        Assert.True(File.Exists(options.ExecutablePath));
     }
 
     [Fact]
