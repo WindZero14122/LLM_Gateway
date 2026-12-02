@@ -22,7 +22,13 @@ public static class BailianSystemOneProtocol
     }
 
     public static bool IsRoute(Provider provider, ProviderModel model) =>
-        provider.Protocol == UpstreamProtocol.SystemOne || model.ProtocolOverride == UpstreamProtocol.SystemOne;
+        DecisionModelProtocolPolicy.IsSupported(provider.Protocol) ||
+        (model.ProtocolOverride is { } protocol && DecisionModelProtocolPolicy.IsSupported(protocol)) ||
+        DecisionModelProtocolPolicy.IsDecisionModel(model.ModelTypes, model.PrimaryModelType);
+
+    public static bool IsRoute(Provider provider, ProviderModel model, UpstreamProtocol protocol) =>
+        protocol == UpstreamProtocol.SystemOne &&
+        (provider.Protocol == UpstreamProtocol.SystemOne || model.ProtocolOverride == UpstreamProtocol.SystemOne);
 
     public static string ReadModel(string json)
     {

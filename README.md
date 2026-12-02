@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.90.2-green)
+![Version](https://img.shields.io/badge/Version-0.90.3-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
@@ -158,6 +158,10 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 ```
 
 原生支持 `choice`、`noul` 和 `score`。这个模型不接受 Chat Completions、Responses 或 Anthropic Messages。灵感设置中可以选用已配置的百炼模型判断文字灵感的优先级；附图不会被静默丢弃。
+
+### 判断 / 决策模型的上游协议
+
+在供应商详情里编辑模型，把模型类型选为“判断 / 决策”后，会出现“决策协议”下拉框。`System One` 使用百炼工作空间端点；`OpenAI Decisions` 使用该供应商 Base URL 下的 `/decisions` 端点。两种协议都通过供应商 API Key 访问，客户端仍统一调用 `POST /v1/systemone`。OpenAI Decisions 当前只接受 choice 型问题；System One 的 `noul` 和 `score` 会返回明确的不支持错误，不会自动改道聊天端点。
 
 ## 跨 Harness 协同与桌面工作台
 

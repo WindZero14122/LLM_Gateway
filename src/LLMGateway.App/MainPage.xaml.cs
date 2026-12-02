@@ -1338,7 +1338,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             VisionModelCombo.Items.Add(new VisionModelOption(string.Empty, "自动（第一个已启用的 Vision 模型）"));
             var catalog = BuildInternalModelCatalog(snapshot);
             var options = catalog.GetInternalModels()
-                .Where(model => !IsSystemOneInternalModel(model, snapshot))
+                .Where(model => !IsDecisionInternalModel(model, snapshot))
                 .Where(model => IsAvailableInternalModel(model, snapshot))
                 .Where(model => IsVisionQualifiedInternalModel(model, snapshot))
                 .Select(static model => new VisionModelOption(model.PublicModelId, model.PublicModelId))
@@ -1417,7 +1417,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
             var catalog = BuildInternalModelCatalog(snapshot);
             var options = catalog.GetInternalModels()
-                .Where(model => !IsSystemOneInternalModel(model, snapshot))
+                .Where(model => !IsDecisionInternalModel(model, snapshot))
                 .Where(model => IsAvailableInternalModel(model, snapshot))
                 .Where(model => model.DirectMapping is { } mapping &&
                     catalog.FindById(mapping.ProviderModelId) is { } providerModel &&
@@ -1703,7 +1703,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             var snapshot = _snapshot ?? await _repository.LoadAsync();
             var modelIds = BuildInternalModelCatalog(snapshot)
                 .GetInternalModels()
-                .Where(model => !IsSystemOneInternalModel(model, snapshot))
+                .Where(model => !IsDecisionInternalModel(model, snapshot))
                 .Where(model => IsAvailableInternalModel(model, snapshot))
                 .Select(static model => model.PublicModelId)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1833,7 +1833,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             var modelIds = BuildInternalModelCatalog(snapshot)
                 .GetInternalModels()
-                .Where(model => !IsSystemOneInternalModel(model, snapshot))
+                .Where(model => !IsDecisionInternalModel(model, snapshot))
                 .Where(model => IsAvailableInternalModel(model, snapshot))
                 .Select(static model => model.PublicModelId)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -1934,24 +1934,26 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         return snapshot.ProviderModels
             .Where(model => model.Enabled && providers.TryGetValue(model.ProviderId, out var provider) &&
                 provider.Enabled && provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
-                provider.Protocol == UpstreamProtocol.SystemOne &&
-                model.Protocol is null or UpstreamProtocol.SystemOne &&
+                (model.Protocol ?? provider.Protocol) == UpstreamProtocol.SystemOne &&
                 BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl))
             .OrderBy(model => providers[model.ProviderId].Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(static model => model.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
     }
 
-    private static bool IsSystemOneInternalModel(ExposedModel exposed, StoredGatewaySnapshot snapshot)
+    private static bool IsDecisionInternalModel(ExposedModel exposed, StoredGatewaySnapshot snapshot)
     {
-        bool IsSystemOne(string modelId) => snapshot.ProviderModels.FirstOrDefault(candidate => candidate.Id == modelId) is { } model &&
-            (model.Protocol == UpstreamProtocol.SystemOne ||
-             snapshot.Providers.Any(provider => provider.Id == model.ProviderId && provider.Protocol == UpstreamProtocol.SystemOne));
+        bool IsDecision(string modelId) => snapshot.ProviderModels.FirstOrDefault(candidate => candidate.Id == modelId) is { } model &&
+            (DecisionModelProtocolPolicy.IsDecisionModel(
+                 GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType) ||
+             DecisionModelProtocolPolicy.IsSupported(model.Protocol ??
+                 snapshot.Providers.FirstOrDefault(provider => provider.Id == model.ProviderId)?.Protocol ??
+                 UpstreamProtocol.ChatCompletions));
 
         if (exposed.DirectMapping is { } direct)
-            return IsSystemOne(direct.ProviderModelId);
+            return IsDecision(direct.ProviderModelId);
         var members = exposed.RaceConfig?.Members.Where(static member => member.IsEnabled).ToArray();
-        return members is { Length: > 0 } && members.All(member => IsSystemOne(member.ProviderModelId));
+        return members is { Length: > 0 } && members.All(member => IsDecision(member.ProviderModelId));
     }
 
     private async Task LoadInspirationPrioritySettingsAsync()
@@ -9099,6 +9101,17 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await TestSystemOneAsync(provider, null, providerCredentialId, showDialog);
             return;
         }
+        var decisionModels = _snapshot?.ProviderModels
+            .Where(model => model.ProviderId == provider.Id && model.Enabled &&
+                DecisionModelProtocolPolicy.IsDecisionModel(
+                    GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType))
+            .ToArray() ?? [];
+        if (decisionModels.Length > 0 && decisionModels.All(model =>
+                (model.Protocol ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions))
+        {
+            await TestDecisionModelAsync(provider, decisionModels[0], providerCredentialId, showDialog);
+            return;
+        }
         if (provider.Kind == ProviderKind.AcpAgent)
         {
             try { await ShowMessageAsync("ACP 连接测试", await ProbeAcpAsync(new AcpAgentConfigurationStore(_dataDirectories).Load(provider.Id)), null); }
@@ -9276,9 +9289,16 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             !await ResolveProviderCredentialDraftAsync("批量测试模型")) return;
         provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
 
-        if (provider.Protocol == UpstreamProtocol.SystemOne)
+        var providerDecisionModels = _snapshot?.ProviderModels
+            .Where(model => model.ProviderId == provider.Id && model.Enabled &&
+                DecisionModelProtocolPolicy.IsDecisionModel(
+                    GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType))
+            .ToArray() ?? [];
+        if (provider.Protocol == UpstreamProtocol.SystemOne ||
+            providerDecisionModels.Length > 0 && providerDecisionModels.All(model =>
+                (model.Protocol ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions))
         {
-            await ShowMessageAsync("请单独测试判断模型", "百炼模型只使用原生判断测试。", null);
+            await ShowMessageAsync("请单独测试判断模型", "判断模型使用原生判断测试，请使用模型卡片上的“测试”。", null);
             return;
         }
 
@@ -9462,32 +9482,55 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     /// <summary>同步模型：调用供应商 GET /models 拉取列表，勾选后导入；也可在此手动输入。</summary>
     private Task AddProviderModelsFromProviderAsync(StoredProvider provider)
-        => provider.Protocol == UpstreamProtocol.SystemOne
+        => provider.Protocol == UpstreamProtocol.SystemOne || ProviderHasOpenAiDecisionModel(provider)
             ? AddSystemOneModelAsync(provider)
             : RunProviderModelImportAsync(provider, ModelImportSession.Empty);
 
+    private bool ProviderHasOpenAiDecisionModel(StoredProvider provider)
+        => _snapshot?.ProviderModels.Any(model => model.ProviderId == provider.Id &&
+            (model.Protocol ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions) == true;
+
     private async Task AddSystemOneModelAsync(StoredProvider provider)
     {
+        var hasDecisionModel = ProviderHasOpenAiDecisionModel(provider);
+        var addProtocolCombo = new ComboBox
+        {
+            Header = "模型协议",
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        foreach (var (optionProtocol, label) in DecisionModelProtocolPolicy.Labels)
+            addProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = optionProtocol });
+        addProtocolCombo.SelectedItem = addProtocolCombo.Items.OfType<ComboBoxItem>()
+            .First(item => item.Tag is UpstreamProtocol protocol && protocol == UpstreamProtocol.SystemOne);
+        AutomationProperties.SetAutomationId(addProtocolCombo, "DecisionAddProtocolSelector");
         var input = new TextBox { Header = "上游模型 ID", Text = BailianSystemOneProtocol.DefaultModel, MaxLength = 256 };
         AutomationProperties.SetAutomationId(input, "SystemOneModelId");
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(addProtocolCombo);
+        content.Children.Add(input);
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot, Title = "添加百炼判断模型", PrimaryButtonText = "添加", CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary, Content = input
+            XamlRoot = XamlRoot, Title = hasDecisionModel ? "添加决策模型" : "添加系统判断模型",
+            PrimaryButtonText = "添加", CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary, Content = content
         };
         if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
 
         var id = input.Text.Trim();
+        var protocol = addProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol selectedProtocol } &&
+                       DecisionModelProtocolPolicy.IsSupported(selectedProtocol)
+            ? selectedProtocol
+            : UpstreamProtocol.SystemOne;
         if (string.IsNullOrWhiteSpace(id) || id.Any(char.IsWhiteSpace))
         {
-            await ShowMessageAsync("模型 ID 无效", "请填写百炼控制台中的精确模型 ID。", null);
+            await ShowMessageAsync("模型 ID 无效", "请填写上游控制台中的精确模型 ID。", null);
             return;
         }
         try
         {
             var snapshot = await _repository.LoadAsync();
-            if (!snapshot.Providers.Any(candidate => candidate.Id == provider.Id && candidate.Protocol == UpstreamProtocol.SystemOne))
-                throw new InvalidOperationException("百炼供应商已变更，请重新打开供应商详情。");
+            if (!snapshot.Providers.Any(candidate => candidate.Id == provider.Id))
+                throw new InvalidOperationException("供应商已变更，请重新打开供应商详情。");
             if (snapshot.ProviderModels.Any(model => model.ProviderId == provider.Id && model.UpstreamModelId == id))
             {
                 await ShowMessageAsync("模型已存在", "请在供应商模型列表中选择它。", null);
@@ -9495,13 +9538,14 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             }
             await _repository.UpsertProviderModelAsync(new StoredProviderModel(
                 "model-" + Guid.NewGuid().ToString("N"), provider.Id, id, id, "{}", true,
-                snapshot.ProviderModels.Count * 10, ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
+                snapshot.ProviderModels.Count * 10, Protocol: protocol,
+                ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
                 PrimaryModelType: ModelType.Decision));
             await AfterSaveAsync();
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能添加百炼模型", "请检查供应商配置后重试。", exception);
+            await ShowMessageAsync("未能添加判断模型", "请检查供应商配置后重试。", exception);
         }
     }
 
@@ -9538,6 +9582,32 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             if (showDialog) await ShowMessageAsync("百炼判断测试失败", "请检查工作空间、模型及凭据配置后重试。", null);
             else SetProviderCredentialFeedback("百炼判断测试失败，请检查配置后重试。");
+        }
+    }
+
+    private async Task TestDecisionModelAsync(StoredProvider provider, StoredProviderModel model, string? credentialId, bool showDialog)
+    {
+        try
+        {
+            var service = ((App)Application.Current).GetEmbeddedGatewayServices()?.GetService<SystemOneDecisionService>();
+            if (service is null)
+            {
+                if (showDialog) await ShowMessageAsync("网关未运行", "请先启动 Gateway，再测试决策模型。", null);
+                else SetProviderCredentialFeedback("请先启动 Gateway，再检查该 Key。");
+                return;
+            }
+            var result = await service.ProbeAsync(provider.Id, model.UpstreamModelId, credentialId, CancellationToken.None);
+            if (credentialId is not null)
+                await PersistProviderCredentialTestResultAsync(provider.Id, credentialId, result.IsSuccess, result.ErrorCode ?? "connection_test_passed");
+            if (showDialog)
+                await ShowMessageAsync(result.IsSuccess ? "决策模型测试通过" : "决策模型测试失败",
+                    result.IsSuccess ? $"{model.DisplayName} 已返回有效的原生判断结果。"
+                        : $"HTTP {result.StatusCode} · {result.ErrorCode}", null);
+        }
+        catch (Exception)
+        {
+            if (showDialog) await ShowMessageAsync("决策模型测试失败", "请检查 Base URL、模型及凭据配置后重试。", null);
+            else SetProviderCredentialFeedback("决策模型测试失败，请检查配置后重试。");
         }
     }
 
@@ -9955,7 +10025,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
 
         var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（最近 7 天）", modelPerformance, performanceUnavailable);
-        var isSystemOne = provider?.Protocol == UpstreamProtocol.SystemOne;
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
         var protocolCombo = new ComboBox { Header = "该模型的请求协议", HorizontalAlignment = HorizontalAlignment.Stretch };
         protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
@@ -9969,27 +10038,52 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             UpstreamProtocol.AnthropicMessages => 3,
             _ => 0
         };
-        if (isSystemOne || provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey)
+        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey;
+        if (protocolControlsFixed)
         {
             // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
             protocolCombo.Visibility = Visibility.Collapsed;
         }
+        var inheritedProtocol = provider?.Protocol ?? UpstreamProtocol.ChatCompletions;
+        var decisionProtocolCombo = new ComboBox
+        {
+            Header = "决策协议",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 36
+        };
+        foreach (var (protocol, label) in DecisionModelProtocolPolicy.Labels)
+        {
+            decisionProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = protocol });
+        }
+        var initialDecisionProtocol = DecisionModelProtocolPolicy.ResolveInitialProtocol(model.Protocol, inheritedProtocol);
+        decisionProtocolCombo.SelectedItem = decisionProtocolCombo.Items.OfType<ComboBoxItem>()
+            .First(item => item.Tag is UpstreamProtocol protocol && protocol == initialDecisionProtocol);
+        AutomationProperties.SetAutomationId(decisionProtocolCombo, "DecisionProtocolSelector");
+        AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + DecisionModelProtocolPolicy.LabelFor(initialDecisionProtocol));
+        decisionProtocolCombo.Visibility = Visibility.Collapsed;
         var modelTypeEditor = BuildModelTypeEditor(model);
-        if (isSystemOne) modelTypeEditor.Root.Visibility = Visibility.Collapsed;
         var capabilityEditor = BuildCapabilityEditor(
             model,
             provider?.Kind ?? ProviderKind.OpenAiCompatibleApiKey);
         var capabilitySection = new StackPanel { Spacing = 4 };
         capabilitySection.Children.Add(new TextBlock { Text = "文本生成配置", Opacity = 0.78, TextWrapping = TextWrapping.Wrap });
         capabilitySection.Children.Add(capabilityEditor.Root);
-        void UpdateCapabilitySectionVisibility()
+        void UpdateModelEditorVisibility()
         {
-            capabilitySection.Visibility = !isSystemOne && ReadModelType(modelTypeEditor) == ModelType.TextGeneration
+            var isDecision = ReadModelType(modelTypeEditor) == ModelType.Decision;
+            capabilitySection.Visibility = !isDecision && ReadModelType(modelTypeEditor) == ModelType.TextGeneration
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            decisionProtocolCombo.Visibility = isDecision && !protocolControlsFixed
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            protocolCombo.Visibility = !isDecision && !protocolControlsFixed
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            modelTypeEditor.Selector.IsEnabled = !protocolControlsFixed;
         }
-        modelTypeEditor.Selector.SelectionChanged += (_, _) => UpdateCapabilitySectionVisibility();
-        UpdateCapabilitySectionVisibility();
+        modelTypeEditor.Selector.SelectionChanged += (_, _) => UpdateModelEditorVisibility();
+        UpdateModelEditorVisibility();
         var pricingPanel = BuildPricingEditor(model);
         var reasoningPolicyCombo = new ComboBox { Header = "Reasoning 参数处理", HorizontalAlignment = HorizontalAlignment.Stretch };
         reasoningPolicyCombo.Items.Add("透传（客户端发什么就发什么）");
@@ -10006,7 +10100,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 Spacing = 8,
                 Children =
                 {
-                    displayNameBox, protocolCombo,
+                    displayNameBox, protocolCombo, decisionProtocolCombo,
                     modelTypeEditor.Root,
                     capabilitySection,
                     new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
@@ -10040,7 +10134,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         try
         {
-            var primaryModelType = isSystemOne ? ModelType.Decision : ReadModelType(modelTypeEditor);
+            var primaryModelType = ReadModelType(modelTypeEditor);
             var modelTypes = new[] { primaryModelType };
             var efforts = ReadReasoningEfforts(capabilityEditor);
             var policy = reasoningPolicyCombo.SelectedIndex switch
@@ -10061,7 +10155,12 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 ContextWindowTokens = ReadContextWindow(capabilityEditor),
                 ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(modelTypes),
                 PrimaryModelType = primaryModelType,
-                Protocol = isSystemOne ? null : provider?.Kind switch
+                Protocol = primaryModelType == ModelType.Decision
+                    ? decisionProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol decisionProtocol } &&
+                      DecisionModelProtocolPolicy.IsSupported(decisionProtocol)
+                        ? decisionProtocol
+                        : DecisionModelProtocolPolicy.ResolveInitialProtocol(model.Protocol, inheritedProtocol)
+                    : provider?.Kind switch
                 {
                     ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
                     ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
@@ -10241,17 +10340,31 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再运行模型测试。", null);
             return;
         }
+        if (provider is null)
+        {
+            await ShowMessageAsync("供应商不可用", "该模型所属的供应商已删除或停用。", null);
+            return;
+        }
 
         var button = (Button)sender;
         button.IsEnabled = false;
         button.Content = "测试中…";
         try
         {
-            var credentialId = provider is null ? null : await ChooseProviderCredentialForTestAsync(provider);
-            if (provider is not null && provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null)
+            var credentialId = await ChooseProviderCredentialForTestAsync(provider);
+            if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null)
                 return;
-            if (provider?.Protocol == UpstreamProtocol.SystemOne)
+            var modelProtocol = provider.Protocol == UpstreamProtocol.SystemOne
+                ? UpstreamProtocol.SystemOne
+                : (model.Protocol ?? provider.Protocol) ?? UpstreamProtocol.ChatCompletions;
+            var isDecisionModel = DecisionModelProtocolPolicy.IsDecisionModel(
+                GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType) ||
+                DecisionModelProtocolPolicy.IsSupported(modelProtocol);
+            if (provider.Protocol == UpstreamProtocol.SystemOne || isDecisionModel &&
+                modelProtocol == UpstreamProtocol.SystemOne)
                 await TestSystemOneAsync(provider, model, credentialId, showDialog: true);
+            else if (isDecisionModel && modelProtocol == UpstreamProtocol.OpenAiDecisions)
+                await TestDecisionModelAsync(provider, model, credentialId, showDialog: true);
             else
                 await ShowModelTestCenterAsync(model, credentialId);
         }
@@ -13306,6 +13419,16 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public string DisplayName => _source.DisplayName;
     public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
     public string DetailText => _providerName + " · " + _source.UpstreamModelId + " · [" + (_source.PrimaryModelType?.ToString() ?? "TextGeneration") + "]";
+    public string ProtocolText => DecisionModelProtocolPolicy.IsDecisionModel(
+        GatewayConfigurationJson.DeserializeModelTypes(_source.ModelTypesJson), _source.PrimaryModelType)
+        ? "决策协议：" + (_source.Protocol is { } protocol && DecisionModelProtocolPolicy.IsSupported(protocol)
+            ? DecisionModelProtocolPolicy.LabelFor(protocol)
+            : "未明确（按 System One 兼容读取）")
+        : string.Empty;
+    public Microsoft.UI.Xaml.Visibility ProtocolVisibility => DecisionModelProtocolPolicy.IsDecisionModel(
+        GatewayConfigurationJson.DeserializeModelTypes(_source.ModelTypesJson), _source.PrimaryModelType)
+        ? Microsoft.UI.Xaml.Visibility.Visible
+        : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string ContextText => $"上下文：{_contextWindowTokens / 1000}k";
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"

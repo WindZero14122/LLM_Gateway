@@ -121,6 +121,36 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Decision_protocol_selector_is_model_type_scoped_and_persisted_as_protocol_override()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private async void ProviderModelEdit_Click(", 0);
+
+        Assert.Contains("Header = \"决策协议\"", editor, StringComparison.Ordinal);
+        Assert.Contains("DecisionModelProtocolPolicy.Labels", editor, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetAutomationId(decisionProtocolCombo, \"DecisionProtocolSelector\")", editor, StringComparison.Ordinal);
+        Assert.Contains("decisionProtocolCombo.Visibility = isDecision && !protocolControlsFixed", editor, StringComparison.Ordinal);
+        Assert.Contains("protocolCombo.Visibility = !isDecision && !protocolControlsFixed", editor, StringComparison.Ordinal);
+        Assert.Contains("Protocol = primaryModelType == ModelType.Decision", editor, StringComparison.Ordinal);
+        Assert.True(editor.IndexOf("decisionProtocolCombo.Visibility = isDecision", StringComparison.Ordinal) <
+            editor.IndexOf("var dialog = new ContentDialog", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Decision_model_add_dialog_offers_both_protocols_and_persists_the_selection()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var add = ExtractMethod(source, "private async Task AddSystemOneModelAsync(", "private async Task TestSystemOneAsync(", 0);
+
+        Assert.Contains("Header = \"模型协议\"", add, StringComparison.Ordinal);
+        Assert.Contains("DecisionModelProtocolPolicy.Labels", add, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetAutomationId(addProtocolCombo, \"DecisionAddProtocolSelector\")", add, StringComparison.Ordinal);
+        Assert.Contains("Protocol: protocol", add, StringComparison.Ordinal);
+        Assert.Contains("DecisionModelProtocolPolicy.Labels", add, StringComparison.Ordinal);
+        Assert.Contains("PrimaryModelType: ModelType.Decision", add, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Model_selector_pages_refresh_their_own_model_combos()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));

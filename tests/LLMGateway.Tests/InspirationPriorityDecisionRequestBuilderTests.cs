@@ -95,6 +95,24 @@ public sealed class InspirationPriorityDecisionRequestBuilderTests
     }
 
     [Fact]
+    public void BuildOpenAiDecisionsJson_preserves_named_choice_questions_and_rejects_score()
+    {
+        const string systemOneRequest = """{"model":"upstream","state":{"value":"blue"},"questions":{"color":{"type":"choice","instructions":"Pick one.","criteria":{"blue":"Blue","red":"Red"}}}}""";
+
+        var json = InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(systemOneRequest, "gpt-decision");
+
+        using var document = JsonDocument.Parse(json);
+        var question = document.RootElement.GetProperty("questions")[0];
+        Assert.Equal("gpt-decision", document.RootElement.GetProperty("model").GetString());
+        Assert.Equal("color", question.GetProperty("name").GetString());
+        Assert.Equal("blue", question.GetProperty("choices")[0].GetProperty("value").GetString());
+
+        const string scoreRequest = """{"model":"upstream","state":{"value":"blue"},"questions":{"score":{"type":"score","criteria":["low","high"]}}}""";
+        Assert.Throws<NotSupportedException>(() =>
+            InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(scoreRequest, "gpt-decision"));
+    }
+
+    [Fact]
     public void ParseTypeSafeResponse_reads_choice_confidence_probabilities_and_resolved_model()
     {
         const string response = """

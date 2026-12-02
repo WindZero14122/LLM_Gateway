@@ -139,7 +139,8 @@ public static class CodexModelCatalogEndpoint
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
             providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Unsupported ||
             catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider ||
-            provider.Kind == ProviderKind.AcpAgent || BailianSystemOneProtocol.IsRoute(provider, providerModel))
+            provider.Kind == ProviderKind.AcpAgent || BailianSystemOneProtocol.IsRoute(provider, providerModel) ||
+            (providerModel.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions)
         {
             return null;
         }

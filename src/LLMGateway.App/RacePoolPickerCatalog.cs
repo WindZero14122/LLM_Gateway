@@ -29,7 +29,7 @@ public static class RacePoolPickerCatalog
         return snapshot.ProviderModels
             .Where(model => providers.TryGetValue(model.ProviderId, out var provider) &&
                             provider.Enabled &&
-                            !IsRetiredSenseNovaBuiltIn(provider.Id) && !IsSystemOne(provider, model))
+                            !IsRetiredSenseNovaBuiltIn(provider.Id) && !IsDecisionModel(provider, model))
             .Select(model =>
             {
                 var provider = providers[model.ProviderId];
@@ -55,8 +55,13 @@ public static class RacePoolPickerCatalog
             .ToArray();
     }
 
-    public static bool IsSystemOne(StoredProvider provider, StoredProviderModel model) =>
-        provider.Protocol == UpstreamProtocol.SystemOne || model.Protocol == UpstreamProtocol.SystemOne;
+    public static bool IsDecisionModel(StoredProvider provider, StoredProviderModel model)
+    {
+        var modelTypes = GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson);
+        var protocol = model.Protocol ?? provider.Protocol;
+        return DecisionModelProtocolPolicy.IsDecisionModel(modelTypes, model.PrimaryModelType) ||
+            DecisionModelProtocolPolicy.IsSupported(protocol ?? UpstreamProtocol.ChatCompletions);
+    }
 
     /// <summary>Shared search predicate so filtering stays consistent across picker redraws.</summary>
     public static bool MatchesQuery(RacePoolPickerCandidate candidate, string query)

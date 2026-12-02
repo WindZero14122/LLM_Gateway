@@ -22,6 +22,23 @@ public static class SyncDocumentValidator
             if (string.IsNullOrWhiteSpace(m.Id)) throw new ArgumentException("ProviderModel ID cannot be empty.");
             if (!modelIds.Add(m.Id)) throw new ArgumentException($"Duplicate provider model ID: {m.Id}");
             if (!providerIds.Contains(m.ProviderId)) throw new ArgumentException($"ProviderModel {m.Id} references unknown provider {m.ProviderId}");
+            if (m.Protocol is { } protocol && !Enum.IsDefined(protocol))
+                throw new ArgumentException($"ProviderModel {m.Id} has an unknown upstream protocol.");
+            if (m.PrimaryModelType is { } primary && !Enum.IsDefined(primary))
+                throw new ArgumentException($"ProviderModel {m.Id} has an unknown primary model type.");
+            if (!string.IsNullOrWhiteSpace(m.ModelTypesJson))
+            {
+                try
+                {
+                    var types = JsonSerializer.Deserialize<string[]>(m.ModelTypesJson);
+                    if (types is null || types.Any(name => !Enum.TryParse<ModelType>(name, ignoreCase: true, out _)))
+                        throw new ArgumentException($"ProviderModel {m.Id} has invalid model types.");
+                }
+                catch (JsonException exception)
+                {
+                    throw new ArgumentException($"ProviderModel {m.Id} has invalid model types.", exception);
+                }
+            }
         }
 
         foreach (var pool in graph.RacePools)

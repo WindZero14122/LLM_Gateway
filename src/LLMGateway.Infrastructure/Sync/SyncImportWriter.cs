@@ -180,6 +180,8 @@ public static class SyncImportWriter
                         Protocol = m.Protocol,
                         UseFastMode = m.UseFastMode,
                         ContextWindowTokens = m.ContextWindowTokens,
+                        ModelTypesJson = m.ModelTypesJson,
+                        PrimaryModelType = m.PrimaryModelType,
                         CreatedAtUtc = DateTime.UtcNow,
                         UpdatedAtUtc = DateTime.UtcNow
                     };
@@ -198,6 +200,8 @@ public static class SyncImportWriter
                     row.Protocol = m.Protocol;
                     row.UseFastMode = m.UseFastMode;
                     row.ContextWindowTokens = m.ContextWindowTokens;
+                    row.ModelTypesJson = m.ModelTypesJson;
+                    row.PrimaryModelType = m.PrimaryModelType;
                     row.UpdatedAtUtc = DateTime.UtcNow;
                 }
             }

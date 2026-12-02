@@ -9,5 +9,6 @@ public enum UpstreamProtocol
     ChatCompletions = 0,
     Responses = 1,
     AnthropicMessages = 2,
-    SystemOne = 3
+    SystemOne = 3,
+    OpenAiDecisions = 4
 }

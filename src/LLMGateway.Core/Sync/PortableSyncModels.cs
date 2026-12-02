@@ -28,7 +28,9 @@ public sealed record PortableProviderModel(
     string? ReasoningHandlingJson,
     UpstreamProtocol? Protocol,
     bool UseFastMode,
-    int? ContextWindowTokens);
+    int? ContextWindowTokens,
+    string? ModelTypesJson = null,
+    ModelType? PrimaryModelType = null);
 
 public sealed record PortableExposedModel(
     string Id,

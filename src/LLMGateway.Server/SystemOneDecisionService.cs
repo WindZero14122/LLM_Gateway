@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Server.Testing;
@@ -55,6 +56,27 @@ public sealed class SystemOneDecisionService(
         var model = catalog.GetAll().FirstOrDefault(model => model.ProviderId == providerId && model.ModelId == upstreamModelId);
         if (model is null)
             return Task.FromResult(new SystemOneDecisionResult(404, "systemone_probe_model_not_configured"));
+        var protocol = model.ProtocolOverride ?? provider.Protocol;
+        if (protocol == UpstreamProtocol.OpenAiDecisions)
+        {
+            var decisionJson = JsonSerializer.Serialize(new
+            {
+                model = upstreamModelId,
+                state = new { value = "blue" },
+                questions = new
+                {
+                    color = new
+                    {
+                        type = "choice",
+                        instructions = "Choose the color in value.",
+                        criteria = new { blue = "Blue", red = "Red" }
+                    }
+                }
+            });
+            return SendAsync(provider, model, upstreamModelId, model.Id, decisionJson,
+                "systemone-probe-" + Guid.NewGuid().ToString("N"), credentialId, cancellationToken);
+        }
+
         var json = JsonSerializer.Serialize(new
         {
             model = upstreamModelId,
@@ -84,11 +106,44 @@ public sealed class SystemOneDecisionService(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
         try
         {
-            if (provider.Kind != ProviderKind.OpenAiCompatibleApiKey || provider.Protocol != UpstreamProtocol.SystemOne ||
-                model.ProtocolOverride is not (null or UpstreamProtocol.SystemOne) || !BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl))
+            if (provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
                 return result = new(422, "systemone_route_unsupported");
 
-            var payload = BailianSystemOneProtocol.BuildRequest(json, upstreamModelId);
+            var protocol = model.ProtocolOverride ?? provider.Protocol;
+            if (!DecisionModelProtocolPolicy.IsSupported(protocol))
+                return result = new(422, "decision_protocol_unsupported");
+            if (protocol == UpstreamProtocol.SystemOne && !BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl))
+                return result = new(422, "systemone_route_unsupported");
+            if (protocol == UpstreamProtocol.OpenAiDecisions &&
+                (provider.Protocol == UpstreamProtocol.SystemOne || BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl) ||
+                 provider.EndpointUri.Scheme != Uri.UriSchemeHttps || provider.EndpointUri.UserInfo.Length != 0 ||
+                 provider.EndpointUri.Query.Length != 0 || provider.EndpointUri.Fragment.Length != 0))
+                return result = new(422, "decision_endpoint_mismatch");
+
+            string payload;
+            if (protocol == UpstreamProtocol.SystemOne)
+            {
+                try
+                {
+                    payload = BailianSystemOneProtocol.BuildRequest(json, upstreamModelId);
+                }
+                catch (ArgumentException exception) when (exception.ParamName == "questions")
+                {
+                    return result = new(422, "decision_question_type_unsupported");
+                }
+            }
+            else
+            {
+                try
+                {
+                    var systemOneRequest = BailianSystemOneProtocol.BuildRequest(json, upstreamModelId);
+                    payload = InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(systemOneRequest, upstreamModelId);
+                }
+                catch (Exception exception) when (exception is NotSupportedException or ArgumentException)
+                {
+                    return result = new(422, "decision_question_type_unsupported");
+                }
+            }
             if (Encoding.UTF8.GetByteCount(payload) > MaximumRequestBytes)
                 return result = new(413, "request_body_too_large");
 
@@ -99,18 +154,21 @@ public sealed class SystemOneDecisionService(
             if (!ProviderCredentialEndpoint.Matches(provider.BaseUrl, credential.EndpointBinding))
                 return result = new(503, "provider_credential_binding_mismatch");
             var client = clients.GetClient(provider.NetworkOptions, ProviderHttpPurpose.Inference);
-            var first = await SendOnceAsync(client, credential.ApiKey, credential.CredentialId).ConfigureAwait(false);
+            var endpoint = protocol == UpstreamProtocol.OpenAiDecisions
+                ? ProviderUpstreamRequestFactory.DecisionsEndpoint(provider)
+                : provider.EndpointUri;
+            var first = await SendOnceAsync(client, endpoint, credential.ApiKey, credential.CredentialId).ConfigureAwait(false);
             if (first.StatusCode == 401 && credential.AllowsAuthenticationFailover && !linked.IsCancellationRequested &&
                 credentials.SelectAlternative(provider, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     { credential.CredentialId! }, credential.CredentialId) is { } alternative)
-                result = await SendOnceAsync(client, alternative.ApiKey, alternative.CredentialId).ConfigureAwait(false);
+                result = await SendOnceAsync(client, endpoint, alternative.ApiKey, alternative.CredentialId).ConfigureAwait(false);
             else
                 result = first;
             return result;
 
-            async Task<SystemOneDecisionResult> SendOnceAsync(HttpClient http, string key, string? credentialId)
+            async Task<SystemOneDecisionResult> SendOnceAsync(HttpClient http, Uri endpoint, string key, string? credentialId)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, provider.EndpointUri)
+                using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
                 {
                     Content = new StringContent(payload, Encoding.UTF8, "application/json")
                 };
@@ -130,8 +188,13 @@ public sealed class SystemOneDecisionService(
                         return send = new((int)response.StatusCode, code);
                     }
                     var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, linked.Token).ConfigureAwait(false);
-                    tokens = BailianSystemOneProtocol.ReadUsage(body);
-                    return send = BailianSystemOneProtocol.IsValidResponse(payload, body)
+                    tokens = protocol == UpstreamProtocol.OpenAiDecisions
+                        ? ParseOpenAiDecisionUsage(body)
+                        : BailianSystemOneProtocol.ReadUsage(body);
+                    var valid = protocol == UpstreamProtocol.OpenAiDecisions
+                        ? InspirationPriorityDecisionRequestBuilder.IsValidOpenAiDecisionsResponse(payload, body)
+                        : BailianSystemOneProtocol.IsValidResponse(payload, body);
+                    return send = valid
                         ? new((int)response.StatusCode, Body: body) : new(502, "systemone_invalid_response");
                 }
                 catch (OperationCanceledException) when (linked.IsCancellationRequested)
@@ -176,4 +239,11 @@ public sealed class SystemOneDecisionService(
 
     private static SystemOneDecisionResult CancellationResult(CancellationToken caller) => caller.IsCancellationRequested
         ? new(499, "request_cancelled") : new(504, "systemone_timeout");
+
+    private static UsageTokens ParseOpenAiDecisionUsage(string body)
+    {
+        var (input, output) = InspirationPriorityDecisionRequestBuilder.ParseReportedUsage(body);
+        return new UsageTokens(input, null, null, output, null,
+            input is { } i && output is { } o ? i + o : null);
+    }
 }

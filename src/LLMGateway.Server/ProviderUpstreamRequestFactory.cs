@@ -47,6 +47,17 @@ internal static class ProviderUpstreamRequestFactory
         return builder.Uri;
     }
 
+    public static Uri DecisionsEndpoint(Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        var builder = new UriBuilder(provider.EndpointUri);
+        var path = builder.Path.TrimEnd('/');
+        builder.Path = path.EndsWith("/decisions", StringComparison.OrdinalIgnoreCase)
+            ? path
+            : path + "/decisions";
+        return builder.Uri;
+    }
+
     public static Uri EmbeddingsEndpoint(Provider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);

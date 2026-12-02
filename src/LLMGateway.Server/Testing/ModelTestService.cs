@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
+using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
@@ -55,6 +56,10 @@ public sealed class ModelTestService(
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(model);
+        if (BailianSystemOneProtocol.IsRoute(provider, model))
+            return testKeys.Distinct(StringComparer.Ordinal).ToDictionary(static key => key,
+                static key => ModelTestResult.Inconclusive(key, "请使用模型卡片上的原生判断测试。", TestSource.AutoTest),
+                StringComparer.Ordinal);
 
         // Per-run state keeps concurrent tests isolated and prevents stale usage after a failure.
         var runState = new ModelTestRunState();
@@ -184,6 +189,15 @@ public sealed class ModelTestService(
                 return ModelTestResult.Failed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
                     providerFailure ?? $"请求失败：HTTP {statusCode}。",
                     TestSource.AutoTest, stopwatch.ElapsedMilliseconds);
+            }
+
+            if ((model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions)
+            {
+                using var decisionDocument = JsonDocument.Parse(body);
+                _ = decisionDocument.RootElement.GetProperty("answers")[0];
+                return ModelTestResult.Passed(stream ? TestCapabilityKeys.Streaming : TestCapabilityKeys.Text,
+                    "决策模型返回了 choice 类型的原生答案。", TestSource.AutoTest,
+                    stopwatch.ElapsedMilliseconds, rawResponse: body);
             }
 
             if (stream)
@@ -560,6 +574,10 @@ public sealed class ModelTestService(
         {
             throw new InvalidOperationException("已保存的 OpenCode API Key 不是单个密钥。请在供应商详情页粘贴对应服务控制台的 API Key 并保存。");
         }
+        if ((model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions)
+        {
+            return await SendDecisionProbeAsync(provider, model, apiKey, cancellationToken).ConfigureAwait(false);
+        }
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
@@ -645,6 +663,38 @@ public sealed class ModelTestService(
         }
 
         throw new InvalidOperationException("无法构造上游请求地址。");
+    }
+
+    private async Task<(int StatusCode, string Body)> SendDecisionProbeAsync(
+        Provider provider,
+        ProviderModel model,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var systemOneRequest = JsonSerializer.Serialize(new
+        {
+            model = model.UpstreamModelId,
+            state = new { value = "blue" },
+            questions = new
+            {
+                color = new
+                {
+                    type = "choice",
+                    instructions = "Choose the color in value.",
+                    criteria = new { blue = "Blue", red = "Red" }
+                }
+            }
+        });
+        var payload = InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(systemOneRequest, model.UpstreamModelId);
+        using var request = new HttpRequestMessage(HttpMethod.Post, ProviderUpstreamRequestFactory.DecisionsEndpoint(provider));
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        ApplyProviderHeaders(request, provider, payload);
+        request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+        using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
+        using var response = await _httpClientResolver.GetClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest)
+            .SendAsync(request, providerTimeout?.Token ?? cancellationToken).ConfigureAwait(false);
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        return ((int)response.StatusCode, body);
     }
 
     private static void ApplyProviderHeaders(HttpRequestMessage request, Provider provider, string requestJson)

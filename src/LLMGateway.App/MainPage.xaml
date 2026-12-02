@@ -677,6 +677,7 @@
                                                             <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind ContextText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <Grid ColumnSpacing="8" Margin="0,4,0,0">
                                                                 <Grid.ColumnDefinitions>
                                                                     <ColumnDefinition Width="Auto" />

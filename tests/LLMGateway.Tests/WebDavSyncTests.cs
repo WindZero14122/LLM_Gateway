@@ -302,6 +302,57 @@ public sealed class WebDavSyncTests
     }
 
     [Fact]
+    public async Task Sync_snapshot_roundtrip_preserves_decision_model_type_and_protocol()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        await connection.OpenAsync();
+        var options = CreateInMemoryOptions(connection);
+        await using (var db = new GatewayDbContext(options))
+        {
+            await db.Database.EnsureCreatedAsync();
+            db.Providers.Add(new ProviderRow
+            {
+                Id = "decision-provider",
+                Name = "Decisions",
+                BaseUrl = "https://decisions.example.test/v1",
+                ProtectedApiKey = "ENC:local",
+                Kind = ProviderKind.OpenAiCompatibleApiKey,
+                Enabled = true,
+                SortOrder = 0,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+            db.ProviderModels.Add(new ProviderModelRow
+            {
+                Id = "decision-model",
+                ProviderId = "decision-provider",
+                UpstreamModelId = "gpt-decision",
+                DisplayName = "Decision",
+                CapabilitiesJson = "{}",
+                Enabled = true,
+                SortOrder = 0,
+                Protocol = UpstreamProtocol.OpenAiDecisions,
+                ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
+                PrimaryModelType = ModelType.Decision,
+                CreatedAtUtc = DateTime.UtcNow,
+                UpdatedAtUtc = DateTime.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var scope = new SyncScopeOptions(SyncConfiguration: true, SyncSettings: false, SyncProjects: false,
+            SyncInspirations: false, SyncApiKeys: false);
+        await using (var db = new GatewayDbContext(options))
+        {
+            var snapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, new FakeSecretProtector());
+            var model = Assert.Single(snapshot.ConfigurationGraph!.ProviderModels);
+            Assert.Equal(UpstreamProtocol.OpenAiDecisions, model.Protocol);
+            Assert.Equal(ModelType.Decision, model.PrimaryModelType);
+            Assert.Contains("Decision", model.ModelTypesJson, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task SyncImportWriter_PreservesLocalPriorityDecisionKeysUnlessOptedIn()
     {
         using var connection = new SqliteConnection("DataSource=:memory:");

@@ -201,6 +201,29 @@ public sealed class RacePoolUiRuleAndCoordinatorTests
     }
 
     [Fact]
+    public void Picker_excludes_both_decision_protocols_from_chat_race_pools()
+    {
+        var provider = new StoredProvider("provider", "Provider", "https://example.test/v1", "", true, 0);
+        var snapshot = Snapshot(
+            providers: [provider],
+            models: [
+                new StoredProviderModel("system-one", provider.Id, "system-one", "System One", "{}", true, 0,
+                    Protocol: UpstreamProtocol.SystemOne,
+                    ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
+                    PrimaryModelType: ModelType.Decision),
+                new StoredProviderModel("openai-decisions", provider.Id, "decisions", "OpenAI Decisions", "{}", true, 1,
+                    Protocol: UpstreamProtocol.OpenAiDecisions,
+                    ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
+                    PrimaryModelType: ModelType.Decision),
+                new StoredProviderModel("chat", provider.Id, "chat", "Chat", "{}", true, 2)]);
+
+        var candidates = RacePoolPickerCatalog.Build(snapshot, "pool");
+
+        var chat = Assert.Single(candidates);
+        Assert.Equal("chat", chat.Model.Id);
+    }
+
+    [Fact]
     public async Task Add_members_accepts_enabled_codex_oauth_model()
     {
         var repository = CreateMemberRepository();

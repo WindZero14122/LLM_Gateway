@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.90.3（2026-12-02）
+
+- 判断 / 决策模型新增模型级“决策协议”下拉框，可选 `System One` 或 `OpenAI Decisions`；协议选择随模型持久化并真正进入上游执行路由。
+- `OpenAI Decisions` 复用同一供应商的 Base URL、API Key、并发和凭据分区，通过 `/decisions` 发送 choice 问题；System One 的 `noul` / `score` 在 OpenAI Decisions 路径明确拒绝，不静默降级。
+- WebDAV 配置同步补齐模型的类型与主类型字段，避免决策模型在其他设备恢复为文本生成。
+
 ## 0.90.2（2026-12-02）
 
 - 收起「阿里云百炼」卡片内多余的「工作空间」第二层设置。点击内置卡片直接进入供应商详情，供应商名称、System One URL 和 API Key 仍在同一处配置。

@@ -96,6 +96,74 @@ public sealed class SystemOneDecisionServiceTests
     }
 
     [Fact]
+    public async Task OpenAI_Decisions_model_routes_to_provider_decisions_endpoint_and_returns_answers()
+    {
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-decisions-" + Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        const string baseUrl = "https://decisions.example.test/v1";
+        const string decisionResponse = """
+            {"model":"gpt-decision","answers":[{"name":"q","type":"choice","choice":"a","confidence":0.9,
+              "probabilities":[{"value":"a","probability":0.9},{"value":"b","probability":0.1}]}],
+             "usage":{"input_tokens":17,"output_tokens":3}}
+            """;
+        var provider = new StoredProvider("decisions", "Decisions", baseUrl, string.Empty, true, 0);
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(provider with { ProtectedApiKey = protector.Protect("decision-key") });
+        await repository.UpsertProviderModelAsync(new("model", provider.Id, "gpt-decision", "Decision", "{}", true, 0,
+            Protocol: UpstreamProtocol.OpenAiDecisions, ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
+            PrimaryModelType: ModelType.Decision));
+        await repository.UpsertExposedModelAsync(new("exposed", "decision-public", "Decision", "Direct", "model", null, true, 0));
+        await app.Services.GetRequiredService<GatewayRuntimeConfiguration>().InitializeAsync();
+        var ledger = new InMemoryUsageLedger();
+        using var client = new HttpClient(new OpenAiDecisionHandler(baseUrl + "/decisions"));
+        var service = new SystemOneDecisionService(app.Services.GetRequiredService<GatewayCatalog>(),
+            app.Services.GetRequiredService<ProviderCredentialSelector>(), new Resolver(client), new TestConcurrencyGate(), ledger,
+            NullLogger<SystemOneDecisionService>.Instance);
+
+        var outcome = await service.ExecutePublicAsync(Request.Replace("bailian-judge", "decision-public", StringComparison.Ordinal),
+            "request-decisions", CancellationToken.None);
+
+        Assert.Equal(200, outcome.StatusCode);
+        using var expected = JsonDocument.Parse(decisionResponse);
+        using var actual = JsonDocument.Parse(outcome.Body!);
+        Assert.True(JsonElement.DeepEquals(expected.RootElement, actual.RootElement));
+        var usage = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(17, usage.Attempts[0].Tokens.InputTokens);
+        Assert.Equal(3, usage.Attempts[0].Tokens.OutputTokens);
+    }
+
+    [Fact]
+    public async Task OpenAI_Decisions_rejects_score_questions_without_silent_protocol_fallback()
+    {
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-decisions-score-" + Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        const string baseUrl = "https://decisions.example.test/v1";
+        var provider = new StoredProvider("decisions", "Decisions", baseUrl, string.Empty, true, 0);
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(provider with { ProtectedApiKey = protector.Protect("decision-key") });
+        await repository.UpsertProviderModelAsync(new("model", provider.Id, "gpt-decision", "Decision", "{}", true, 0,
+            Protocol: UpstreamProtocol.OpenAiDecisions, ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
+            PrimaryModelType: ModelType.Decision));
+        await repository.UpsertExposedModelAsync(new("exposed", "decision-public", "Decision", "Direct", "model", null, true, 0));
+        await app.Services.GetRequiredService<GatewayRuntimeConfiguration>().InitializeAsync();
+        var ledger = new InMemoryUsageLedger();
+        using var client = new HttpClient(new OpenAiDecisionHandler(baseUrl + "/decisions", shouldReceiveRequest: false));
+        var service = new SystemOneDecisionService(app.Services.GetRequiredService<GatewayCatalog>(),
+            app.Services.GetRequiredService<ProviderCredentialSelector>(), new Resolver(client), new TestConcurrencyGate(), ledger,
+            NullLogger<SystemOneDecisionService>.Instance);
+        const string scoreRequest = """{"model":"decision-public","state":{"value":"x"},"questions":{"score":{"type":"score","criteria":["low","high"]}}}""";
+
+        var outcome = await service.ExecutePublicAsync(scoreRequest, "request-score", CancellationToken.None);
+
+        Assert.Equal(422, outcome.StatusCode);
+        Assert.Equal("decision_question_type_unsupported", outcome.ErrorCode);
+    }
+
+    [Fact]
     public void Missing_bailian_confidence_cannot_auto_apply()
     {
         var result = InspirationPriorityDecisionRequestBuilder.ParseBailianResponse(
@@ -129,5 +197,24 @@ public sealed class SystemOneDecisionServiceTests
     private sealed class Resolver(HttpClient client) : IProviderHttpClientResolver
     {
         public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose) => client;
+    }
+
+    private sealed class OpenAiDecisionHandler(string expectedEndpoint, bool shouldReceiveRequest = true) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Assert.True(shouldReceiveRequest, "The request must be rejected before reaching the upstream.");
+            Assert.Equal(expectedEndpoint, request.RequestUri!.AbsoluteUri);
+            Assert.Equal("decision-key", request.Headers.Authorization?.Parameter);
+            using var document = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Assert.Equal("gpt-decision", document.RootElement.GetProperty("model").GetString());
+            Assert.Equal("q", document.RootElement.GetProperty("questions")[0].GetProperty("name").GetString());
+            Assert.Equal("a", document.RootElement.GetProperty("questions")[0].GetProperty("choices")[0].GetProperty("value").GetString());
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"model":"gpt-decision","answers":[{"name":"q","type":"choice","choice":"a","confidence":0.9,"probabilities":[{"value":"a","probability":0.9},{"value":"b","probability":0.1}]}],"usage":{"input_tokens":17,"output_tokens":3}}""",
+                    Encoding.UTF8, "application/json")
+            };
+        }
     }
 }

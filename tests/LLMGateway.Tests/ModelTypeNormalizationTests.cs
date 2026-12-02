@@ -7,6 +7,20 @@ namespace LLMGateway.Tests;
 public sealed class ModelTypeNormalizationTests
 {
     [Fact]
+    public void Decision_model_protocols_are_limited_to_system_one_and_openai_decisions()
+    {
+        Assert.Equal(new[] { UpstreamProtocol.SystemOne, UpstreamProtocol.OpenAiDecisions },
+            DecisionModelProtocolPolicy.Labels.Select(item => item.Protocol).ToArray());
+        Assert.Equal(UpstreamProtocol.SystemOne,
+            DecisionModelProtocolPolicy.ResolveInitialProtocol(null, UpstreamProtocol.ChatCompletions));
+        Assert.Equal(UpstreamProtocol.OpenAiDecisions,
+            DecisionModelProtocolPolicy.ResolveInitialProtocol(null, UpstreamProtocol.OpenAiDecisions));
+        Assert.Equal(UpstreamProtocol.OpenAiDecisions,
+            DecisionModelProtocolPolicy.ResolveInitialProtocol(UpstreamProtocol.OpenAiDecisions, UpstreamProtocol.ChatCompletions));
+        Assert.Equal("OpenAI Decisions", DecisionModelProtocolPolicy.LabelFor(UpstreamProtocol.OpenAiDecisions));
+    }
+
+    [Fact]
     public void ProviderModel_defaults_to_TextGeneration_when_types_unspecified()
     {
         var model = new ProviderModel(
