@@ -89,7 +89,7 @@ public sealed partial class MainPage : Page
     private string? _providerCredentialLegacyMigrationId;
     private string? _providerCredentialFeedback;
     private bool _restoringProviderNavigationSelection;
-    private bool _providerNavigationResolutionInProgress;
+    private bool _navigationResolutionInProgress;
     private bool _loadingProviderDetails;
     private ModelTestService? _testService;
     private bool _isLoaded;
@@ -730,6 +730,13 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (_restoringProviderNavigationSelection) return;
         var selectedItem = args.SelectedItem as NavigationViewItem;
         var selectedTag = selectedItem?.Tag?.ToString();
+        if (_navigationResolutionInProgress)
+        {
+            _restoringProviderNavigationSelection = true;
+            try { RootNavView.SelectedItem = _lastNavigationItem; }
+            finally { _restoringProviderNavigationSelection = false; }
+            return;
+        }
         if (selectedTag == "inspiration")
         {
             (Application.Current as App)?.ShowInspirationWindow();
@@ -737,10 +744,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 RootNavView.SelectedItem = _lastNavigationItem;
             return;
         }
-        if (_providerNavigationResolutionInProgress) return;
         if (selectedTag != "providers" && IsProviderDetailVisible())
         {
-            _providerNavigationResolutionInProgress = true;
+            _navigationResolutionInProgress = true;
             try
             {
                 if (!await ResolveProviderCredentialDraftAsync("离开供应商详情"))
@@ -750,10 +756,31 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                     finally { _restoringProviderNavigationSelection = false; }
                     return;
                 }
+                await SaveQuotaReferenceAsync();
+                _quotaAutoSaveTimer.Stop();
             }
             finally
             {
-                _providerNavigationResolutionInProgress = false;
+                _navigationResolutionInProgress = false;
+            }
+        }
+        if (_lastNavigationItem?.Tag?.ToString() == "skills" && selectedTag != "skills" &&
+            SkillsFrame.Content is SkillsPage skillsPage)
+        {
+            _navigationResolutionInProgress = true;
+            try
+            {
+                if (!await skillsPage.ConfirmLeaveEditorAsync())
+                {
+                    _restoringProviderNavigationSelection = true;
+                    try { RootNavView.SelectedItem = _lastNavigationItem; }
+                    finally { _restoringProviderNavigationSelection = false; }
+                    return;
+                }
+            }
+            finally
+            {
+                _navigationResolutionInProgress = false;
             }
         }
         if (selectedItem is not null)
@@ -5568,31 +5595,65 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private async void ProviderAutoSaveTimer_Tick(object? sender, object e)
     {
         _providerAutoSaveTimer.Stop();
-        if (_currentProvider is not { } provider || !IsProviderDetailVisible() ||
-            !HasPendingProviderDetails() || _providerAutoSaveBlocked) return;
-        if (_loadingProviderNetworkSettings)
+        switch (GetProviderAutoSaveAction())
         {
-            _providerAutoSaveTimer.Start();
-            return;
+            case ProviderAutoSaveAction.Retry:
+                _providerAutoSaveTimer.Start();
+                return;
+            case ProviderAutoSaveAction.Save:
+                await SaveCurrentProviderDetailsAsync();
+                return;
+            default:
+                return;
         }
-        if ((DetailNameBox.FocusState != FocusState.Unfocused && DetailNameBox.Text.Trim() != provider.Name) ||
-            (DetailUrlBox.FocusState != FocusState.Unfocused && !ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl)) ||
-            (DetailKeyBox.FocusState != FocusState.Unfocused && HasEditedLegacyProviderKey(provider)) ||
-            (ProviderNetworkProxyBox.FocusState != FocusState.Unfocused && HasUnsavedProviderNetworkChanges())) return;
-        if (_providerSort is not null || _providerCredentialTestsInProgress.Count != 0 ||
-            (XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count != 0))
-        {
-            _providerAutoSaveTimer.Start();
-            return;
-        }
-        await SaveCurrentProviderDetailsAsync();
     }
 
     private void ProviderDetailBasicChanged(object sender, RoutedEventArgs e) => QueueProviderAutoSave();
 
-    private void ProviderDetailEditCommitted(object sender, RoutedEventArgs e)
+    private async void ProviderDetailEditCommitted(object sender, RoutedEventArgs e)
     {
-        if (!_providerAutoSaveBlocked) QueueProviderAutoSave();
+        if (_providerAutoSaveBlocked) return;
+        QueueProviderAutoSave();
+        await FlushProviderAutoSaveAsync();
+    }
+
+    private async void ProviderDetailInput_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key != Windows.System.VirtualKey.Enter) return;
+        e.Handled = true;
+        if (_providerAutoSaveBlocked) return;
+        await FlushProviderAutoSaveAsync();
+    }
+
+    private ProviderAutoSaveAction GetProviderAutoSaveAction()
+    {
+        var hasOpenPopup = XamlRoot is { } root && VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count != 0;
+        var hasTransientBlocker = _loadingProviderDetails || _loadingProviderCredentialEditor ||
+            _loadingProviderNetworkSettings || _providerDetailsSavePending || _providerCredentialSaveInProgress ||
+            (_providerAutoSaveTask is { IsCompleted: false }) || _providerSort is not null ||
+            _providerCredentialTestsInProgress.Count != 0 || hasOpenPopup;
+        return ProviderAutoSaveStateMachine.OnDebounceElapsed(new(
+            IsVisible: IsProviderDetailVisible(),
+            HasPendingChanges: HasPendingProviderDetails(),
+            IsBlocked: _providerAutoSaveBlocked,
+            HasTransientBlocker: hasTransientBlocker));
+    }
+
+    private async Task FlushProviderAutoSaveAsync()
+    {
+        _providerAutoSaveTimer.Stop();
+        if (_providerAutoSaveTask is { IsCompleted: false } saving)
+            await saving;
+
+        switch (GetProviderAutoSaveAction())
+        {
+            case ProviderAutoSaveAction.Retry:
+                _providerAutoSaveTimer.Start();
+                break;
+            case ProviderAutoSaveAction.Save:
+                await SaveCurrentProviderDetailsAsync();
+                break;
+        }
     }
 
     private void ProviderDetailConcurrencyChanged(NumberBox sender, NumberBoxValueChangedEventArgs e) => QueueProviderAutoSave();

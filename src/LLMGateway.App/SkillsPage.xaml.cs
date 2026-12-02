@@ -1240,7 +1240,7 @@ public sealed partial class SkillsPage : Page
         _editorBaselineText = EditorTextBox.Text;
     }
 
-    private async Task<bool> ConfirmLeaveEditorAsync()
+    internal async Task<bool> ConfirmLeaveEditorAsync()
     {
         if (!_editing || string.Equals(EditorTextBox.Text, _editorBaselineText, StringComparison.Ordinal)) return true;
         if (_dialogOpen) return false;
@@ -1265,7 +1265,12 @@ public sealed partial class SkillsPage : Page
             _dialogOpen = false;
         }
         if (result == ContentDialogResult.Primary) return await SaveCurrentManifestAsync();
-        return result == ContentDialogResult.Secondary;
+        if (result != ContentDialogResult.Secondary) return false;
+
+        SetEditing(false);
+        EditorTextBox.Text = _originalManifest;
+        _editorBaselineText = EditorTextBox.Text;
+        return true;
     }
 
     private void SetEditing(bool editing)

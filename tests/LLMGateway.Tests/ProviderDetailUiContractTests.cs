@@ -82,6 +82,59 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Provider_inputs_flush_on_blur_or_enter_and_debounce_is_not_blocked_by_focus()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var doc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        foreach (var name in new[] { "DetailNameBox", "DetailUrlBox", "DetailKeyBox", "ProviderNetworkProxyBox" })
+        {
+            var input = Assert.Single(doc.Descendants(), element =>
+                (string?)element.Attribute(XamlNamespace + "Name") == name);
+            Assert.Equal("ProviderDetailEditCommitted", (string?)input.Attribute("LostFocus"));
+            Assert.Equal("ProviderDetailInput_KeyDown", (string?)input.Attribute("KeyDown"));
+        }
+
+        var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var tick = ExtractMethod(source, "private async void ProviderAutoSaveTimer_Tick(", "private void ProviderDetailBasicChanged(");
+        var blur = ExtractMethod(source, "private async void ProviderDetailEditCommitted(", "private void ProviderDetailConcurrencyChanged(");
+        var enter = ExtractMethod(source, "private async void ProviderDetailInput_KeyDown(", "private ProviderAutoSaveAction GetProviderAutoSaveAction(");
+
+        Assert.DoesNotContain("FocusState", tick, StringComparison.Ordinal);
+        Assert.Contains("ProviderAutoSaveStateMachine.OnDebounceElapsed", source, StringComparison.Ordinal);
+        Assert.Contains("await FlushProviderAutoSaveAsync();", blur, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.Enter", enter, StringComparison.Ordinal);
+        Assert.Contains("await FlushProviderAutoSaveAsync();", enter, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Navigation_flushes_provider_quota_and_guards_skills_editor_before_switching_pages()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var navigation = ExtractMethod(source, "private async void NavigationView_SelectionChanged(", "private void ApplySectionVisibility(");
+        var providerDraftResolution = navigation.IndexOf("ResolveProviderCredentialDraftAsync(\"离开供应商详情\")", StringComparison.Ordinal);
+        var quotaSave = navigation.IndexOf("await SaveQuotaReferenceAsync();", StringComparison.Ordinal);
+        var quotaTimerStop = navigation.IndexOf("_quotaAutoSaveTimer.Stop();", StringComparison.Ordinal);
+        var skillsGuard = navigation.IndexOf("_lastNavigationItem?.Tag?.ToString() == \"skills\"", StringComparison.Ordinal);
+        var skillsConfirmation = navigation.IndexOf("skillsPage.ConfirmLeaveEditorAsync()", StringComparison.Ordinal);
+        var visibilityChange = navigation.IndexOf("ApplySectionVisibility(selectedTag);", StringComparison.Ordinal);
+
+        Assert.True(providerDraftResolution >= 0 && providerDraftResolution < quotaSave);
+        Assert.True(quotaSave < quotaTimerStop && quotaTimerStop < skillsConfirmation);
+        Assert.True(quotaTimerStop < skillsGuard && skillsGuard < skillsConfirmation && skillsConfirmation < visibilityChange);
+        Assert.Contains("_navigationResolutionInProgress = true;", navigation[skillsGuard..visibilityChange], StringComparison.Ordinal);
+        Assert.Contains("_navigationResolutionInProgress = false;", navigation[skillsGuard..visibilityChange], StringComparison.Ordinal);
+        Assert.Contains("RootNavView.SelectedItem = _lastNavigationItem;", navigation, StringComparison.Ordinal);
+
+        var skillsSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SkillsPage.xaml.cs"));
+        var confirm = ExtractMethod(skillsSource, "internal async Task<bool> ConfirmLeaveEditorAsync()", "private void SetEditing(");
+        Assert.Contains("if (result == ContentDialogResult.Primary) return await SaveCurrentManifestAsync();", confirm, StringComparison.Ordinal);
+        Assert.Contains("if (result != ContentDialogResult.Secondary) return false;", confirm, StringComparison.Ordinal);
+        Assert.Contains("SetEditing(false);", confirm, StringComparison.Ordinal);
+        Assert.Contains("EditorTextBox.Text = _originalManifest;", confirm, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Network_settings_reset_for_non_commandcode_and_discard_stale_loads()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));

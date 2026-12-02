@@ -324,8 +324,8 @@
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
-                                        <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
-                                        <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
+                                        <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
+                                        <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
@@ -333,7 +333,7 @@
                                             <ComboBoxItem Content="System One" Tag="SystemOne" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
-                                            <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" />
+                                            <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
                                             <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
                                         </StackPanel>
                                         <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
@@ -431,7 +431,7 @@
                                                 <RadioButton Content="系统代理" Tag="System" />
                                                 <RadioButton Content="指定代理" Tag="Explicit" />
                                             </RadioButtons>
-                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" LostFocus="ProviderDetailEditCommitted" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
+                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <Button x:Name="ProviderNetworkCheckButton" AutomationProperties.AutomationId="ProviderNetworkCheckButton" Content="检查连接" Click="ProviderNetworkCheckButton_Click" />
                                                 <TextBlock x:Name="ProviderNetworkCheckText" Text="只检查能否连上供应商，不检查 API Key 是否正确。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
