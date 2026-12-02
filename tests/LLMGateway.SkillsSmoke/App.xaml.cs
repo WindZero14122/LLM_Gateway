@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Infrastructure;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
@@ -269,9 +270,54 @@ public partial class App : Application
 
                 frame.Content = new TextBlock { Text = "离开技能页" };
             }
+            await VerifyCustomLibraryAsync(frame);
             Finish(null);
         }
         catch (Exception exception) { Finish(exception); }
+    }
+
+    private async Task VerifyCustomLibraryAsync(Frame frame)
+    {
+        var profile = Path.Combine(_root, "custom-profile");
+        var library = Path.Combine(_root, "custom-library");
+        var codexHome = Path.Combine(_root, "custom-codex");
+        var dshHome = Path.Combine(_root, "custom-dsh");
+        Environment.SetEnvironmentVariable("USERPROFILE", profile);
+        Environment.SetEnvironmentVariable("CODEX_HOME", codexHome);
+        Environment.SetEnvironmentVariable("DSH_HOME", dshHome);
+        var legacy = new LocalSkillStore();
+        var source = Path.Combine(legacy.SkillRootPath, "portable");
+        Directory.CreateDirectory(source);
+        Directory.CreateDirectory(library);
+        File.WriteAllText(Path.Combine(source, "SKILL.md"), "---\nname: portable\ndescription: Portable fixture.\n---\n");
+        File.WriteAllText(Path.Combine(source, "reference.txt"), "Shared fixture resource");
+        var coordinator = new SkillMappingCoordinator(new SkillLibrarySettingsStore(GatewayDataDirectories.Default), legacy,
+            new CodexSkillConfigFileStore(), new AntigravitySkillConfigFileStore(), new DshSkillConfigFileStore());
+        var plan = await coordinator.PreviewAsync(library);
+        Check(plan.Moves.Length == 1 && plan.Mappings.Length == 2 && Directory.Exists(source), "自定义库预览不移动原文件");
+        await coordinator.ApplyAsync(plan);
+        frame.Navigate(typeof(SkillsPage));
+        var page = (SkillsPage)frame.Content;
+        var grid = Control<GridView>(page, "SkillsGrid");
+        await UntilAsync(() => grid.Items.Count == 1 && Control<TextBlock>(page, "LibraryStateText").Text.Contains("自定义库"), "自定义库重载及模式提示");
+        var card = (SkillCardViewModel)grid.Items[0];
+        Check(card.Codex.IsEnabled && !card.Antigravity.IsEnabled && card.Dsh.IsEnabled, "迁移保持各端原有状态");
+        Check(File.ReadAllText(Path.Combine(codexHome, "skills", "portable", "reference.txt")) == "Shared fixture resource" &&
+              File.ReadAllText(Path.Combine(dshHome, "skills", "portable", "reference.txt")) == "Shared fixture resource", "两端联接读取同一份附属文件");
+        await page.OpenSkillDetailAsync(card.Item);
+        var codex = Control<ToggleSwitch>(page, "CodexEnablementSwitch");
+        var antigravity = Control<ToggleSwitch>(page, "AntigravityEnablementSwitch");
+        codex.IsOn = false;
+        await UntilAsync(() => !Directory.Exists(Path.Combine(codexHome, "skills", "portable")) && codex.IsEnabled, "详情关闭 Codex 只移除 Codex 入口");
+        Check(Directory.Exists(Path.Combine(dshHome, "skills", "portable")), "Codex 开关与 DSH 隔离");
+        antigravity.IsOn = true;
+        await UntilAsync(() => coordinator.Read().State.Mappings.Any(entry => entry.Harness == SkillHarnessKind.Antigravity) && antigravity.IsEnabled, "详情启用 Antigravity 只登记本体路径");
+        await page.NavigateBackToCatalogAsync();
+        await coordinator.RollbackAsync(coordinator.Read().Revision);
+        await page.RefreshAsync();
+        Check(File.ReadAllText(Path.Combine(source, "reference.txt")) == "Shared fixture resource" &&
+              !Directory.Exists(Path.Combine(dshHome, "skills", "portable")) &&
+              Control<TextBlock>(page, "LibraryStateText").Text == "旧共享目录模式", "回退恢复旧共享原件及模式");
     }
 
     private void CreateFixture()
@@ -307,9 +353,11 @@ public partial class App : Application
         File.WriteAllText(Path.Combine(dshHome, "skills", "shadowed", "SKILL.md"), "---\nname: shadowed\ndescription: User DSH override.\n---\n# Custom DSH skill\n");
 
         ResetFixturesForRound();
+        Environment.SetEnvironmentVariable("LLMGATEWAY_DATA_DIRECTORY", Path.Combine(_root, "gateway-data"));
         Environment.SetEnvironmentVariable("USERPROFILE", profile);
         Environment.SetEnvironmentVariable("CODEX_HOME", codexHome);
         Environment.SetEnvironmentVariable("DSH_HOME", dshHome);
+        Environment.SetEnvironmentVariable("DSH_AGENTS_HOME", null);
     }
 
     private void ResetFixturesForRound()

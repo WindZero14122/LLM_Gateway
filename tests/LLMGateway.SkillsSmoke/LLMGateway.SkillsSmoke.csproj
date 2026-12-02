@@ -22,6 +22,11 @@
     <Compile Include="../../src/LLMGateway.App/SkillPagePresentation.cs" Link="SkillPagePresentation.cs" />
     <Compile Include="../../src/LLMGateway.App/SkillPageModels.cs" Link="SkillPageModels.cs" />
     <Compile Include="../../src/LLMGateway.App/LocalSkillStore.cs" Link="LocalSkillStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/SkillMappingCoordinator.cs" Link="SkillMappingCoordinator.cs" />
+    <Compile Include="../../src/LLMGateway.App/SkillHarnessMappingAdapters.cs" Link="SkillHarnessMappingAdapters.cs" />
+    <Compile Include="../../src/LLMGateway.App/SkillLibraryMigration.cs" Link="SkillLibraryMigration.cs" />
+    <Compile Include="../../src/LLMGateway.App/SkillsPage.Library.xaml.cs" Link="SkillsPage.Library.xaml.cs" />
+    <ProjectReference Include="../../src/LLMGateway.Infrastructure/LLMGateway.Infrastructure.csproj" />
     <Compile Include="../../src/LLMGateway.App/CodexSkillConfigFileStore.cs" Link="CodexSkillConfigFileStore.cs" />
     <Compile Include="../../src/LLMGateway.App/AntigravitySkillConfigFileStore.cs" Link="AntigravitySkillConfigFileStore.cs" />
     <Compile Include="../../src/LLMGateway.App/DshSkillConfigFileStore.cs" Link="DshSkillConfigFileStore.cs" />

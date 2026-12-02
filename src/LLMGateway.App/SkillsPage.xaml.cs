@@ -21,7 +21,8 @@ public sealed partial class SkillsPage : Page
     private const double CompactDetailThreshold = 660;
     private const double CompactDetailSummaryThreshold = 780;
 
-    private readonly LocalSkillStore _skillStore = new();
+    private readonly LocalSkillStore _legacySkillStore = new();
+    private LocalSkillStore _skillStore = new();
     private readonly CodexSkillConfigFileStore _codexStore = new();
     private readonly AntigravitySkillConfigFileStore _antigravityStore = new();
     private readonly DshSkillConfigFileStore _dshStore = new();
@@ -121,19 +122,29 @@ public sealed partial class SkillsPage : Page
 
     public async Task RefreshAsync()
     {
+        if (_refreshing) return;
+        _refreshing = true;
+        try { await RefreshCoreAsync(); }
+        finally { _refreshing = false; }
+    }
+
+    private async Task RefreshCoreAsync()
+    {
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
         SetEditing(false);
         var priorPath = _selectedSkill?.DirectoryPath;
+        var errors = new List<string>();
+        await ReadLibraryStateAsync(errors);
         var rootPath = _skillStore.SkillRootPath;
         SkillRootText.Text = rootPath;
-        var errors = new List<string>();
 
-        _codexSnapshot = await TryReadHarnessAsync("Codex", () => _codexStore.ReadAsync(), errors);
-        _antigravitySnapshot = await TryReadHarnessAsync("Antigravity", () => _antigravityStore.ReadAsync(rootPath), errors);
-        _dshSnapshot = await TryReadHarnessAsync("DSH", () => _dshStore.ReadAsync(rootPath), errors);
-        if (_dshSnapshot is { IsAvailable: false, Error: { } dshError })
+        if (!InCustomMode && !LibraryRecoveryRequired && _libraryStateError is null)
         {
-            errors.Add($"DSH：{dshError}");
+            _codexSnapshot = await TryReadHarnessAsync("Codex", () => _codexStore.ReadAsync(), errors);
+            _antigravitySnapshot = await TryReadHarnessAsync("Antigravity", () => _antigravityStore.ReadAsync(rootPath), errors);
+            _dshSnapshot = await TryReadHarnessAsync("DSH", () => _dshStore.ReadAsync(rootPath), errors);
+            if (_dshSnapshot is { IsAvailable: false, Error: { } dshError })
+                errors.Add($"DSH：{dshError}");
         }
 
         try
@@ -144,6 +155,7 @@ public sealed partial class SkillsPage : Page
         {
             _allSkills = Array.Empty<SkillListItem>();
             errors.Add($"读取技能目录失败：{exception.Message}");
+            if (InCustomMode) LibraryStateText.Text = exception.Message;
         }
 
         if (errors.Count > 0)
@@ -184,6 +196,9 @@ public sealed partial class SkillsPage : Page
 
     private async Task<IReadOnlyList<SkillListItem>> ReloadSkillsFromSnapshotsAsync()
     {
+        if (_libraryStateError is not null || LibraryRecoveryRequired) return [];
+        if (_librarySnapshot is { State.Root: not null } snapshot)
+            return await LibraryCoordinator.ReadCatalogAsync(snapshot, _skillStore);
         var items = await _skillStore.ListAsync(_codexSnapshot?.Text, _antigravitySnapshot, _dshSnapshot);
         return items.Select(item =>
         {
@@ -234,9 +249,9 @@ public sealed partial class SkillsPage : Page
             var visuals = ResolveBadgeVisuals(kind);
             _catalogCards.Add(new SkillCardViewModel(
                 item,
-                _codexSnapshot is not null,
-                _antigravitySnapshot is not null,
-                _dshSnapshot is { IsAvailable: true },
+                IsHarnessSnapshotReady(SkillHarnessKind.Codex),
+                IsHarnessSnapshotReady(SkillHarnessKind.Antigravity),
+                IsHarnessSnapshotReady(SkillHarnessKind.Dsh),
                 "暂无技能说明。",
                 visuals,
                 pillTheme,
@@ -749,17 +764,11 @@ public sealed partial class SkillsPage : Page
         }
 
         var issues = new List<string>();
-        if (_codexSnapshot is null || skill.CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration)
+        foreach (var (harness, status) in new[] { (SkillHarnessKind.Codex, skill.Codex), (SkillHarnessKind.Antigravity, skill.Antigravity), (SkillHarnessKind.Dsh, skill.Dsh) })
         {
-            issues.Add($"Codex：{skill.ResolveHarnessStatusText(SkillHarnessKind.Codex, _codexSnapshot is not null)}");
-        }
-        if (_antigravitySnapshot is null || skill.Antigravity.Status is HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration)
-        {
-            issues.Add($"Antigravity：{skill.ResolveHarnessStatusText(SkillHarnessKind.Antigravity, _antigravitySnapshot is not null)}");
-        }
-        if (_dshSnapshot is not { IsAvailable: true } || skill.Dsh.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration)
-        {
-            issues.Add($"DSH：{skill.ResolveHarnessStatusText(SkillHarnessKind.Dsh, _dshSnapshot is { IsAvailable: true })}");
+            var ready = IsHarnessSnapshotReady(harness);
+            if (!ready || status.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration)
+                issues.Add($"{harness}：{skill.ResolveHarnessStatusText(harness, ready)}");
         }
 
         if (issues.Count > 0)
@@ -780,16 +789,16 @@ public sealed partial class SkillsPage : Page
         try
         {
             CodexEnablementSwitch.IsOn = skill.CodexEnabled == true;
-            CodexEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && _codexSnapshot is not null && skill.Codex.CanToggle;
-            CodexStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Codex, _codexSnapshot is not null);
+            CodexEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && IsHarnessSnapshotReady(SkillHarnessKind.Codex) && skill.Codex.CanToggle;
+            CodexStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Codex, IsHarnessSnapshotReady(SkillHarnessKind.Codex));
 
             AntigravityEnablementSwitch.IsOn = skill.Antigravity.Enabled == true;
-            AntigravityEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && _antigravitySnapshot is not null && skill.Antigravity.CanToggle;
-            AntigravityStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Antigravity, _antigravitySnapshot is not null);
+            AntigravityEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && IsHarnessSnapshotReady(SkillHarnessKind.Antigravity) && skill.Antigravity.CanToggle;
+            AntigravityStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Antigravity, IsHarnessSnapshotReady(SkillHarnessKind.Antigravity));
 
             DshEnablementSwitch.IsOn = skill.Dsh.Enabled == true;
-            DshEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && _dshSnapshot is { IsAvailable: true } && skill.Dsh.CanToggle;
-            DshStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Dsh, _dshSnapshot is { IsAvailable: true });
+            DshEnablementSwitch.IsEnabled = !_editing && !_harnessToggleInFlight && skill.IsValid && IsHarnessSnapshotReady(SkillHarnessKind.Dsh) && skill.Dsh.CanToggle;
+            DshStatusText.Text = skill.ResolveHarnessStatusText(SkillHarnessKind.Dsh, IsHarnessSnapshotReady(SkillHarnessKind.Dsh));
         }
         finally
         {
@@ -1039,7 +1048,11 @@ public sealed partial class SkillsPage : Page
         bool enabled,
         SkillCardViewModel? cardViewModel)
     {
-        if (!skill.IsValid) return;
+        if (!skill.IsValid || LibraryWritesBlocked)
+        {
+            if (_selectedSkill is not null) UpdateDetailHarnessControls(_selectedSkill);
+            return;
+        }
         if (_harnessToggleInFlight)
         {
             if (cardViewModel is not null)
@@ -1063,6 +1076,13 @@ public sealed partial class SkillsPage : Page
 
         try
         {
+            if (InCustomMode)
+            {
+                await LibraryCoordinator.SetEnabledAsync(skill.LibraryRevision!, skill, harness, enabled);
+                await RefreshAsync();
+                return;
+            }
+            if (skill.LibraryRevision is not null) throw new IOException("技能库模式已改变，请刷新后再试。");
             switch (harness)
             {
                 case SkillHarnessKind.Codex:
@@ -1133,13 +1153,13 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    private bool IsHarnessSnapshotReady(SkillHarnessKind harness) => harness switch
+    private bool IsHarnessSnapshotReady(SkillHarnessKind harness) => InCustomMode || (harness switch
     {
         SkillHarnessKind.Codex => _codexSnapshot is not null,
         SkillHarnessKind.Antigravity => _antigravitySnapshot is not null,
         SkillHarnessKind.Dsh => _dshSnapshot is { IsAvailable: true },
         _ => false,
-    };
+    });
 
     // ==================== Editing SKILL.md ====================
 
@@ -1166,6 +1186,7 @@ public sealed partial class SkillsPage : Page
 
     private async void SaveButton_Click(object sender, RoutedEventArgs e)
     {
+        if (LibraryWritesBlocked) return;
         if (!_editing || _dialogOpen) return;
         SaveButton.IsEnabled = false;
         await SaveCurrentManifestAsync();
@@ -1179,7 +1200,7 @@ public sealed partial class SkillsPage : Page
         try
         {
             var normalizedContent = NormalizeEditorLineEndings(EditorTextBox.Text, _originalManifest);
-            var updated = await _skillStore.SaveManifestAsync(skill, normalizedContent, skill.ManifestHash);
+            var updated = await EditLibraryFilesAsync(store => store.SaveManifestAsync(skill, normalizedContent, skill.ManifestHash));
             _originalManifest = await _skillStore.ReadManifestAsync(updated);
             _allSkills = await ReloadSkillsFromSnapshotsAsync();
             var selected = _allSkills.FirstOrDefault(item => string.Equals(item.DirectoryPath, updated.DirectoryPath, StringComparison.OrdinalIgnoreCase))
@@ -1368,6 +1389,7 @@ public sealed partial class SkillsPage : Page
 
     private async void NewButton_Click(object sender, RoutedEventArgs e)
     {
+        if (LibraryWritesBlocked) return;
         if (_dialogOpen) return;
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
 
@@ -1457,7 +1479,7 @@ public sealed partial class SkillsPage : Page
 
         try
         {
-            var created = await _skillStore.CreateAsync(name.Text, description.Text);
+            var created = await EditLibraryFilesAsync(store => store.CreateAsync(name.Text, description.Text));
             await RefreshAsync();
             await OpenSkillDetailAsync(created);
             ShowStatus("已创建技能及 SKILL.md。", InfoBarSeverity.Success);
@@ -1470,6 +1492,7 @@ public sealed partial class SkillsPage : Page
 
     private async void ImportButton_Click(object sender, RoutedEventArgs e)
     {
+        if (LibraryWritesBlocked) return;
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
         try
         {
@@ -1478,7 +1501,7 @@ public sealed partial class SkillsPage : Page
             WinRT.Interop.InitializeWithWindow.Initialize(picker, ((App)Application.Current).MainWindowHandle);
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return;
-            var imported = await _skillStore.ImportAsync(folder.Path);
+            var imported = await EditLibraryFilesAsync(store => store.ImportAsync(folder.Path));
             await RefreshAsync();
             await OpenSkillDetailAsync(imported);
             ShowStatus($"已导入技能 {imported.Title}。", InfoBarSeverity.Success);
@@ -1548,7 +1571,15 @@ public sealed partial class SkillsPage : Page
         try
         {
             var deletedTitle = skill.Title;
-            await _skillStore.DeleteAsync(skill);
+            if (LibraryWritesBlocked) return;
+            if (InCustomMode)
+                await LibraryCoordinator.DeleteAsync(skill.LibraryRevision!, _skillStore, skill);
+            else
+                await EditLibraryFilesAsync(async store =>
+                {
+                    await store.DeleteAsync(skill);
+                    return true;
+                });
             if (string.Equals(_selectedSkill?.DirectoryPath, skill.DirectoryPath, StringComparison.OrdinalIgnoreCase))
             {
                 _selectedSkill = null;
@@ -1560,12 +1591,14 @@ public sealed partial class SkillsPage : Page
         }
         catch (Exception exception)
         {
-            ShowStatus("移至回收站失败（原文件夹未改动）：" + exception.Message, InfoBarSeverity.Error);
+            await RefreshAsync();
+            ShowStatus("移至回收站失败，请检查当前入口状态：" + exception.Message, InfoBarSeverity.Error);
         }
     }
 
     private async void OpenRootButton_Click(object sender, RoutedEventArgs e)
     {
+        if (LibraryWritesBlocked) return;
         try
         {
             var root = _skillStore.PrepareRootForUserAction();

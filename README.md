@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.90.4-green)
+![Version](https://img.shields.io/badge/Version-0.92.0-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
@@ -168,7 +168,7 @@ System One 原生支持 `choice`、`noul` 和 `score`。决策模型不接受 Ch
 除了基础 API 转发，LLM Gateway 还围绕个人与多 Agent 协同研发提供了完整的本地工作台：
 
 - **跨 Harness 项目记忆（Project Context）**：在 SQLite 中统一管理工程、工作区、工作流焦点、规范文档索引、不可变检查点与长期向量记忆；支持发放 `sk-project-` 隔离凭据，让 Codex、Claude Code、OpenCode、Cursor 等客户端在切换时通过 `project_context_open` 一键加载开发规范与当前上下文。另提供独立命令行工具 [`tools/LLMGateway.ProjectContext.Cli`](tools/LLMGateway.ProjectContext.Cli/)。详见 [Project Context 规范](docs/project-context-spec.md)。
-- **用户级技能管理（Skills）**：读取 `%USERPROFILE%\.agents\skills`，支持在图形界面中浏览、预览、编辑 `SKILL.md`（含实时 front matter 校验），并独立控制 **Codex**、**Antigravity** 与 **DSH** 三端的启用状态。
+- **用户级技能管理（Skills）**：默认继续使用 `%USERPROFILE%\.agents\skills`。在技能页路径旁打开「管理技能库」，可改用自定义本机目录，在确认迁移前查看将移动的技能、原有开关和备份位置。自定义库保留一份 `SKILL.md` 及附属文件，可独立添加或移除 Codex、Antigravity 和 DSH 各自的入口。客户端从项目目录、用户规则等其他来源发现的同名技能仍可能显示；请查看技能详情中的来源提示。迁移中断可以继续或回退，离线磁盘不会触发路径重置或入口清理。
 - **外置灵感侧边栏**：独立可置顶/锁定布局的侧边窗口，集成本地灵感库（支持 P0–P3 优先级、剪贴板图片、Markdown AI 评审与可选 Microsoft To Do 单向导出）、项目虚拟化文件树、内置 WebView2 浏览器与 PowerShell 终端。
 - **Codex 与 DSH 集成**：支持 Codex 目录同步、模型顺序拖拽、子代理配置同步，以及 DSH `cordis.patch.yml` 思考强度同步。
 

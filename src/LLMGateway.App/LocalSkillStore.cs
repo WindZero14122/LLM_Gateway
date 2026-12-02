@@ -19,14 +19,17 @@ public sealed record SkillListItem(
     bool? CodexEnabled,
     HarnessSkillEnablement Antigravity,
     HarnessSkillEnablement Dsh,
-    string? Version = null)
+    string? Version = null,
+    HarnessSkillEnablement? MappedCodex = null,
+    string? LibraryRevision = null,
+    string? DirectoryIdentity = null)
 {
     public string Title => DisplayName ?? Name ?? DirectoryName;
     public bool IsValid => Name is not null && Error is null;
     public bool CanEditManifest => !string.IsNullOrEmpty(ManifestHash);
 
     public HarnessSkillEnablement Codex =>
-        HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0));
+        MappedCodex ?? HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0));
 
     public int EnabledHarnessCount =>
         (CodexEnabled == true ? 1 : 0) +
@@ -34,8 +37,8 @@ public sealed record SkillListItem(
         (Dsh.Enabled == true ? 1 : 0);
 
     public bool HasAnyHarnessIssue =>
-        CodexStatus is CodexSkillEnablementStatus.Conflict or CodexSkillEnablementStatus.InvalidConfiguration ||
-        Antigravity.Status is HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration ||
+        Codex.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration ||
+        Antigravity.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration ||
         Dsh.Status is HarnessSkillEnablementStatus.Shadowed or HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration;
 
     public string StatusSummary => Error ?? (!DirectoryNameMatches
@@ -67,7 +70,7 @@ public sealed record SkillListItem(
                 };
 
     public string ResolveCodexStatusText(bool hasConfigSnapshot) =>
-        HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0), hasConfigSnapshot).Message ?? string.Empty;
+        (MappedCodex ?? HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0), hasConfigSnapshot)).Message ?? string.Empty;
 
     public string ResolveHarnessStatusText(SkillHarnessKind harness, bool hasConfigSnapshot) => harness switch
     {
@@ -94,16 +97,20 @@ public sealed class LocalSkillStore
     private const string StagingPrefix = ".llmgateway-import-";
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private readonly Func<string?> _userProfileProvider;
+    private readonly string? _customRoot;
 
     public LocalSkillStore() : this(() => Environment.GetEnvironmentVariable("USERPROFILE")) { }
 
     internal LocalSkillStore(Func<string?> userProfileProvider) =>
         _userProfileProvider = userProfileProvider ?? throw new ArgumentNullException(nameof(userProfileProvider));
 
+    internal LocalSkillStore(string customRoot) : this() => _customRoot = SkillLibraryPath.Normalize(customRoot);
+
     public string SkillRootPath
     {
         get
         {
+            if (_customRoot is not null) return _customRoot;
             var profile = _userProfileProvider();
             if (string.IsNullOrWhiteSpace(profile))
                 throw new InvalidOperationException("无法获取当前 Windows 用户目录，找不到 .agents\\skills。");
@@ -157,7 +164,11 @@ public sealed class LocalSkillStore
         CancellationToken cancellationToken)
     {
         var root = SkillRootPath;
-        if (!Directory.Exists(root)) return Array.Empty<SkillListItem>();
+        if (!Directory.Exists(root))
+        {
+            if (_customRoot is not null) throw new DirectoryNotFoundException($"自定义技能库不可用：{root}");
+            return Array.Empty<SkillListItem>();
+        }
         EnsureUserRootChainSafe(root);
         EnsureNotReparsePoint(root);
         var entries = new List<SkillListItem>();
@@ -437,6 +448,12 @@ public sealed class LocalSkillStore
     private string EnsureWritableRoot()
     {
         var root = SkillRootPath;
+        if (_customRoot is not null)
+        {
+            SkillLibraryPath.CheckPhysicalChain(root);
+            if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"自定义技能库不可用：{root}");
+            return root;
+        }
         var profile = Path.GetDirectoryName(Path.GetDirectoryName(root)!)!;
         if (!Directory.Exists(profile)) throw new DirectoryNotFoundException("找不到 Windows 用户目录。");
         var agents = Path.Combine(profile, ".agents");
@@ -461,6 +478,11 @@ public sealed class LocalSkillStore
 
     private void EnsureUserRootChainSafe(string root)
     {
+        if (_customRoot is not null)
+        {
+            SkillLibraryPath.CheckPhysicalChain(root);
+            return;
+        }
         var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
         var agents = Path.GetDirectoryName(fullRoot) ?? throw new InvalidOperationException("技能根目录无效。");
         var profile = Path.GetDirectoryName(agents) ?? throw new InvalidOperationException("用户目录无效。");

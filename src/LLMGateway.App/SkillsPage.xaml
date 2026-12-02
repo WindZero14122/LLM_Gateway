@@ -55,7 +55,7 @@
                                        AutomationProperties.Name="技能总数" />
                         </Border>
                     </StackPanel>
-                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6" MaxWidth="460" HorizontalAlignment="Left">
+                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6" MaxWidth="460" HorizontalAlignment="Left">
                         <Border Padding="8,4" CornerRadius="6"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -87,7 +87,19 @@
                                 AutomationProperties.Name="打开技能目录">
                             <FontIcon Glyph="&#xE838;" FontSize="14" />
                         </Button>
+                        <Button x:Name="LibrarySettingsButton"
+                                Grid.Column="3"
+                                Style="{StaticResource SkillIconButtonStyle}"
+                                Click="LibrarySettingsButton_Click"
+                                ToolTipService.ToolTip="管理技能库路径、迁移与回退"
+                                AutomationProperties.Name="管理技能库"
+                                AutomationProperties.AutomationId="LibrarySettingsButton">
+                            <FontIcon Glyph="&#xE713;" FontSize="14" />
+                        </Button>
                     </Grid>
+                    <TextBlock x:Name="LibraryStateText" TextWrapping="Wrap" MaxWidth="460"
+                               HorizontalAlignment="Left" AutomationProperties.LiveSetting="Polite"
+                               Style="{ThemeResource CaptionTextBlockStyle}" />
                 </StackPanel>
 
                 <StackPanel x:Name="CatalogHeaderActions"
