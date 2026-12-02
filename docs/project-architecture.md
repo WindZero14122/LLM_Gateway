@@ -62,6 +62,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 ## 数据、凭据与隐私
 
+- 技能库的绝对路径、入口所有权和迁移恢复记录属于该设备，存于 `IDataDirectoryProvider` 根下的版本化 `skills-mappings.json`，不进入 SQLite、同步、HTTP 或 IPC。自定义库的技能文件是普通目录；Codex 与 DSH 使用逐技能目录联接，Antigravity 使用个人 `skills.json` 的逐技能路径。回退只处理有所有权证据的入口和仍匹配文件清单的迁移副本。
 - SQLite 数据库位于用户本地数据目录。数据库结构只通过 EF Migrations 演进，禁止在生产代码回退到 `EnsureCreated`。SQLite 不支持直接 DROP COLUMN，删列必须按现有迁移先例重建表并保留迁移验证。
 - Provider API Key、OAuth refresh token、`client_secret` 和需要恢复的敏感设置使用现有 `WindowsDpapiSecretProtector` / DPAPI CurrentUser 保护与 `dpapi:v1:` 密文前缀，禁止明文落库。密钥解密后只在提供服务所需的进程内存和调用期间存在。
 - 通用 OpenAI 兼容供应商可管理多把 API Key，凭据拥有稳定 ID，并绑定供应商端点与协议。默认主备、轮询显式启用；仅明确上游 401 可在同供应商内切换一次，403、429、超时和断连不触发凭据切换。新导入凭据默认停用。

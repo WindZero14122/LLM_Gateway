@@ -39,6 +39,9 @@
     <Compile Include="..\..\src\LLMGateway.App\DshSkillConfigFileStore.cs" Link="Skills\DshSkillConfigFileStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\Utf8ConfigFileIo.cs" Link="Skills\Utf8ConfigFileIo.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalSkillStore.cs" Link="Skills\LocalSkillStore.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SkillMappingCoordinator.cs" Link="Skills\SkillMappingCoordinator.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SkillHarnessMappingAdapters.cs" Link="Skills\SkillHarnessMappingAdapters.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SkillLibraryMigration.cs" Link="Skills\SkillLibraryMigration.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SkillPagePresentation.cs" Link="Skills\SkillPagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserAddress.cs" Link="Sidebar\SidebarBrowserAddress.cs" />
