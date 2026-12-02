@@ -23,7 +23,7 @@ public static class WorkBuddyOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -64,7 +64,7 @@ public static class WorkBuddyOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -148,7 +148,7 @@ public static class WorkBuddyOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -197,7 +197,7 @@ public static class WorkBuddyOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }

@@ -12,12 +12,14 @@
 
 ## 构建与测试
 
-常用完整验证：
+GitHub Actions 的 Windows 检查在 PR 和开发分支推送时运行 Release 构建、测试和版本门禁，不运行安装器、不发布资产。是否将其设置为合并必需检查由仓库管理员在分支规则中配置。
+
+常用完整验证（Windows x64；双架构安装器使用下文的专用构建脚本）：
 
 ```powershell
 $env:MSBUILDDISABLENODEREUSE = '1'
 $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
-dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
+dotnet restore LLMGateway.slnx -r win-x64 -p:Configuration=Release -p:EnableMsixTooling=false
 dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
 dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 pwsh -File eng/Validate-Project.ps1
@@ -68,7 +70,7 @@ pwsh -File eng/Validate-Project.ps1
 
 ## GitHub Release
 
-- 产品发布必须在 GitHub 仓库 `WindZero14122/llm-gateway` 创建或更新对应版本的公开 Release。
+- 产品发布必须在 GitHub 仓库 `WindZero14122/LLM_Gateway` 创建或更新对应版本的公开 Release；旧地址 `WindZero14122/llm-gateway` 会重定向到同一仓库。
 - 上传 x64 与 arm64 全部安装器和更新说明，并核对 tag target、资产文件名、大小、SHA-256 和页面可访问性。
 - Release 说明包含主要变更、兼容性、验证层级和已知限制。
 - 不再上传安装器到 OpenList。GitHub Release 失败时保留本地产物，报告草稿/标签/已上传资产的实际状态和阻塞原因，不把“已创建标签”或“曾上传部分资产”当作发布完成。

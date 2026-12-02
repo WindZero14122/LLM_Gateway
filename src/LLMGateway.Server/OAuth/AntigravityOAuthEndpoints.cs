@@ -27,7 +27,7 @@ public static class AntigravityOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -93,7 +93,7 @@ public static class AntigravityOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -167,7 +167,7 @@ public static class AntigravityOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -226,7 +226,7 @@ public static class AntigravityOAuthEndpoints
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -304,7 +304,7 @@ public static class AntigravityOAuthEndpoints
         CodexOAuthBrowserLoginSessionStore sessions)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -327,7 +327,7 @@ public static class AntigravityOAuthEndpoints
         CodexOAuthBrowserLoginSessionStore sessions)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
-            await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }
@@ -395,7 +395,7 @@ public static class AntigravityOAuthEndpoints
 
     private static async Task<bool> RejectNonLoopbackAsync(HttpContext context)
     {
-        if (context.Connection.RemoteIpAddress is { } remote && !System.Net.IPAddress.IsLoopback(remote))
+        if (context.Connection.RemoteIpAddress is not { } remote || !System.Net.IPAddress.IsLoopback(remote))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return true;

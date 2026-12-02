@@ -1,7 +1,17 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
+using LLMGateway.Infrastructure.Persistence;
 
 namespace LLMGateway.Infrastructure.Sync;
+
+internal enum WebDavObjectKind
+{
+    Vault,
+    Head,
+    Commit,
+    Attachment
+}
 
 public sealed record WebDavFileResponse(
     bool Success,
@@ -12,6 +22,13 @@ public sealed record WebDavFileResponse(
 
 public sealed class WebDavSyncTransport : IDisposable
 {
+    internal const int MaximumVaultBytes = 16 * 1024;
+    internal const int MaximumHeadBytes = 1024;
+    internal const int MaximumCommitObjectBytes = 64 * 1024 * 1024;
+    internal const int MaximumCommitPlaintextBytes = MaximumCommitObjectBytes - SyncVaultCrypto.EncryptedPayloadOverheadBytes;
+    private const int MaximumInitialBufferBytes = 64 * 1024;
+    private const int ReadBufferBytes = 16 * 1024;
+
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
     public string ServerIdentity { get; }
@@ -21,7 +38,12 @@ public sealed class WebDavSyncTransport : IDisposable
     {
     }
 
-    internal WebDavSyncTransport(string baseUrl, string username, string password, HttpMessageHandler? messageHandler)
+    internal WebDavSyncTransport(
+        string baseUrl,
+        string username,
+        string password,
+        HttpMessageHandler? messageHandler,
+        TimeSpan? requestTimeout = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
@@ -38,9 +60,13 @@ public sealed class WebDavSyncTransport : IDisposable
             Credentials = new NetworkCredential(username, password)
         };
 
+        var timeout = requestTimeout ?? TimeSpan.FromSeconds(30);
+        if (timeout <= TimeSpan.Zero || timeout == Timeout.InfiniteTimeSpan)
+            throw new ArgumentOutOfRangeException(nameof(requestTimeout));
+
         _httpClient = new HttpClient(handler)
         {
-            Timeout = TimeSpan.FromSeconds(30)
+            Timeout = timeout
         };
     }
 
@@ -74,20 +100,44 @@ public sealed class WebDavSyncTransport : IDisposable
         }
     }
 
-    public async Task<WebDavFileResponse> GetFileAsync(string relativePath, CancellationToken cancellationToken = default)
+    public Task<WebDavFileResponse> GetFileAsync(string relativePath, CancellationToken cancellationToken = default)
+        => GetFileAsync(relativePath, WebDavObjectKind.Commit, cancellationToken);
+
+    internal async Task<WebDavFileResponse> GetFileAsync(
+        string relativePath,
+        WebDavObjectKind objectKind,
+        CancellationToken cancellationToken = default)
     {
+        var maximumBytes = GetMaximumBytes(objectKind);
         var url = $"{_baseUrl}/{relativePath.TrimStart('/')}";
+        using var requestTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        requestTimeout.CancelAfter(_httpClient.Timeout);
         try
         {
-            using var response = await _httpClient.GetAsync(url, cancellationToken).ConfigureAwait(false);
+            using var response = await _httpClient.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, requestTimeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
             {
                 return new WebDavFileResponse(false, response.StatusCode, null, null, response.ReasonPhrase);
             }
 
-            var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
             var etag = response.Headers.ETag?.ToString();
+            if (response.Content.Headers.ContentLength is { } contentLength && contentLength > maximumBytes)
+            {
+                return TooLarge(maximumBytes, etag);
+            }
+
+            var bytes = await ReadContentWithinLimitAsync(response.Content, maximumBytes, requestTimeout.Token).ConfigureAwait(false);
+            if (bytes is null)
+            {
+                return TooLarge(maximumBytes, etag);
+            }
+
             return new WebDavFileResponse(true, response.StatusCode, bytes, etag, null);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new WebDavFileResponse(false, HttpStatusCode.RequestTimeout, null, null,
+                $"WebDAV GET 超过 {_httpClient.Timeout.TotalSeconds:0.###} 秒限制。");
         }
         catch (Exception ex)
         {
@@ -124,7 +174,7 @@ public sealed class WebDavSyncTransport : IDisposable
                 request.Headers.TryAddWithoutValidation("If-Match", ifMatchETag);
             }
 
-            using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             var etag = response.Headers.ETag?.ToString();
 
             return new WebDavFileResponse(response.IsSuccessStatusCode, response.StatusCode, null, etag, response.ReasonPhrase);
@@ -141,7 +191,7 @@ public sealed class WebDavSyncTransport : IDisposable
         try
         {
             using var request = new HttpRequestMessage(new HttpMethod("MKCOL"), url);
-            using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
             return response.IsSuccessStatusCode || response.StatusCode == HttpStatusCode.MethodNotAllowed; // 405 means collection exists
         }
         catch
@@ -153,5 +203,48 @@ public sealed class WebDavSyncTransport : IDisposable
     public void Dispose()
     {
         _httpClient.Dispose();
+    }
+
+    internal static int GetMaximumBytes(WebDavObjectKind objectKind)
+        => objectKind switch
+        {
+            WebDavObjectKind.Vault => MaximumVaultBytes,
+            WebDavObjectKind.Head => MaximumHeadBytes,
+            WebDavObjectKind.Commit => MaximumCommitObjectBytes,
+            WebDavObjectKind.Attachment => checked((int)SqliteInspirationRepository.MaximumAttachmentBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes),
+            _ => throw new ArgumentOutOfRangeException(nameof(objectKind))
+        };
+
+    private static WebDavFileResponse TooLarge(int maximumBytes, string? etag)
+        => new(false, HttpStatusCode.RequestEntityTooLarge, null, etag,
+            $"WebDAV 响应超过对象类型允许的 {maximumBytes} 字节上限。");
+
+    private static async Task<byte[]?> ReadContentWithinLimitAsync(
+        HttpContent content,
+        int maximumBytes,
+        CancellationToken cancellationToken)
+    {
+        var initialCapacity = content.Headers.ContentLength is { } contentLength
+            ? (int)Math.Min(contentLength, MaximumInitialBufferBytes)
+            : 0;
+        using var output = new MemoryStream(initialCapacity);
+        var buffer = ArrayPool<byte>.Shared.Rent(ReadBufferBytes);
+        try
+        {
+            await using var source = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            while (true)
+            {
+                var remainingBytes = maximumBytes - (int)output.Length;
+                var bytesToRead = Math.Min(buffer.Length, remainingBytes + 1);
+                var bytesRead = await source.ReadAsync(buffer.AsMemory(0, bytesToRead), cancellationToken).ConfigureAwait(false);
+                if (bytesRead == 0) return output.ToArray();
+                if (bytesRead > remainingBytes) return null;
+                output.Write(buffer, 0, bytesRead);
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 }

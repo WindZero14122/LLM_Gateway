@@ -16,6 +16,7 @@ public sealed class SyncVaultCrypto
     private const int KeySize = 32; // 256 bits
     private const int NonceSize = 12; // 96 bits
     private const int TagSize = 16; // 128 bits
+    internal const int EncryptedPayloadOverheadBytes = NonceSize + TagSize;
     private const int SaltSize = 32;
     private const int Iterations = 600_000;
     private const int MinimumKdfIterations = 100_000;

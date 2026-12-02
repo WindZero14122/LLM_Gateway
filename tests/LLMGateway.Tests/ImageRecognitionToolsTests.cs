@@ -104,6 +104,25 @@ public sealed class ImageRecognitionToolsTests
     }
 
     [Fact]
+    public async Task DescribeImage_RecordsAnOversizedResponseAsAFailureWithoutTokenUsage()
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true);
+        using var content = new ByteArrayContent([0]);
+        content.Headers.ContentLength = UpstreamResponseReader.MaxResponseBodyBytes + 1;
+        fixture.UpstreamClient.ResponseContent = content;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Tools.DescribeImageAsync(TinyPngDataUrl));
+
+        Assert.Equal("upstream_response_too_large", error.Message);
+        var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(502, record.FinalStatusCode);
+        var attempt = Assert.Single(record.Attempts);
+        Assert.False(attempt.IsWinner);
+        Assert.Equal(UsageTokens.Unknown, attempt.Tokens);
+        Assert.Equal("upstream_response_too_large", attempt.FailureReason);
+    }
+
+    [Fact]
     public async Task DescribeImage_RecordsUsageWithMcpRequestId()
     {
         await using var fixture = await TestFixture.CreateAsync(includeVision: true);
@@ -217,6 +236,7 @@ public sealed class ImageRecognitionToolsTests
     private sealed class StubUpstreamClient : IUpstreamClient
     {
         public string ResponseBody { get; set; } = "{}";
+        public HttpContent? ResponseContent { get; set; }
         public UpstreamRequest? LastRequest { get; private set; }
 
         public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
@@ -224,7 +244,7 @@ public sealed class ImageRecognitionToolsTests
             LastRequest = request;
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(ResponseBody, Encoding.UTF8, "application/json")
+                Content = ResponseContent ?? new StringContent(ResponseBody, Encoding.UTF8, "application/json")
             };
             return Task.FromResult(new UpstreamResponse(response));
         }

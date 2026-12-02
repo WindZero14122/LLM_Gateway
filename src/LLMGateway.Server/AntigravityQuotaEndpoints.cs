@@ -45,7 +45,7 @@ public static class AntigravityQuotaEndpoints
         {
             return Error(StatusCodes.Status403Forbidden, "antigravity_quota_loopback_only", "Antigravity quota management is limited to loopback clients.");
         }
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }

@@ -150,7 +150,7 @@ Commands:
         foreach (var c in candidates)
         {
             var fullPath = Path.Combine(rootPath, c.RelPath.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(fullPath))
+            if (File.Exists(fullPath) && !ProjectDocumentPolicy.IsSensitiveRepositoryPath(c.RelPath))
             {
                 await repo.UpsertDocumentAsync(
                     project.Id,
@@ -237,7 +237,9 @@ Commands:
 
         var workspaces = await repo.ListWorkspacesAsync(projectId).ConfigureAwait(false);
         var workstreams = await repo.ListWorkstreamsAsync(projectId, activeOnly: false).ConfigureAwait(false);
-        var docs = await repo.ListDocumentsAsync(projectId, activeOnly: true).ConfigureAwait(false);
+        var docs = (await repo.ListDocumentsAsync(projectId, activeOnly: true).ConfigureAwait(false))
+            .Where(ProjectDocumentPolicy.IsAllowedForExposure)
+            .ToArray();
         var checkpoint = await repo.GetLatestCheckpointAsync(projectId, null).ConfigureAwait(false);
 
         Console.WriteLine($"Project: {project.Name} ({project.Id}) [Rev {project.Revision}]");
@@ -249,7 +251,7 @@ Commands:
         foreach (var ws in workstreams)
             Console.WriteLine($"  - [{ws.Status}] {ws.Title} (ID: {ws.Id}, Phase: {ws.Phase}) Rev: {ws.Revision}");
 
-        Console.WriteLine($"Registered Documents ({docs.Count}):");
+        Console.WriteLine($"Registered Documents ({docs.Length}):");
         foreach (var d in docs)
             Console.WriteLine($"  - [{d.ReadMode}] {d.Title} -> {d.RelativePath ?? "(Inline Text)"} [Rev {d.Revision}]");
 
@@ -298,6 +300,12 @@ Commands:
         var projectId = args[1];
         var title = args[2];
         var relPath = args[3];
+        if (ProjectDocumentPolicy.IsSensitiveRepositoryPath(relPath))
+        {
+            Console.Error.WriteLine("Sensitive repository paths cannot be registered as project documents.");
+            return 1;
+        }
+
         var mode = DocumentReadMode.Always;
 
         if (args.Contains("--reference", StringComparer.OrdinalIgnoreCase))

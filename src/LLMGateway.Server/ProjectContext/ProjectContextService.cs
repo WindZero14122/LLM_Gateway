@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.ProjectContext;
@@ -142,35 +140,31 @@ public sealed class ProjectContextService(
 
         foreach (var doc in allDocs)
         {
+            if (!ProjectDocumentPolicy.IsAllowedForExposure(doc))
+                continue;
+
             if (ProjectContextPolicies.MatchesDocument(doc, phase, request.ModuleTags, request.TargetPaths, out var matchReason))
             {
                 var sha256 = string.Empty;
                 if (doc.SourceKind == DocumentSourceKind.RepositoryFile && !string.IsNullOrWhiteSpace(doc.RelativePath))
                 {
-                    var fileAccess = ProjectPathPolicy.ResolveForRead(workspace.RootPath, doc.RelativePath);
-                    if (fileAccess.Allowed && File.Exists(fileAccess.FullPath))
-                    {
-                        try
-                        {
-                            var bytes = await File.ReadAllBytesAsync(fileAccess.FullPath, cancellationToken).ConfigureAwait(false);
-                            sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                        }
-                        catch
-                        {
-                            warnings.Add($"Could not calculate hash for document file: {doc.RelativePath}");
-                        }
-                    }
+                    var hash = await ProjectDocumentReader.HashRepositoryDocumentAsync(
+                        workspace.RootPath, doc.RelativePath, cancellationToken).ConfigureAwait(false);
+                    if (hash.Success)
+                        sha256 = hash.ContentSha256;
                     else
-                    {
-                        warnings.Add($"Required document file missing at: {doc.RelativePath}");
-                    }
+                        warnings.Add($"Could not calculate hash for document file: {doc.RelativePath} ({hash.ErrorCode})");
                 }
                 else if (doc.SourceKind == DocumentSourceKind.GatewayText && !string.IsNullOrWhiteSpace(doc.TextRevisionId))
                 {
                     var content = await _repository.GetGatewayTextRevisionAsync(doc.TextRevisionId, cancellationToken).ConfigureAwait(false);
                     if (content is not null)
                     {
-                        sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+                        var hash = ProjectDocumentReader.HashGatewayTextDocument(content);
+                        if (hash.Success)
+                            sha256 = hash.ContentSha256;
+                        else
+                            warnings.Add($"Could not calculate hash for gateway text document {doc.Id} ({hash.ErrorCode})");
                     }
                 }
 
@@ -281,6 +275,8 @@ public sealed class ProjectContextService(
         var doc = await _repository.GetDocumentAsync(request.DocumentId, cancellationToken).ConfigureAwait(false);
         if (doc is null || doc.IsArchived || doc.ProjectId != credential.ProjectId)
             return (null, new ProjectContextError(ProjectContextErrorCodes.DocumentUnavailable, "Document not found in project or is archived."));
+        if (!ProjectDocumentPolicy.IsAllowedForExposure(doc))
+            return (null, new ProjectContextError(ProjectContextErrorCodes.AccessDenied, "Document path is excluded by project document policy."));
 
         await _repository.TouchSessionAsync(session.Id, cancellationToken).ConfigureAwait(false);
 
@@ -379,32 +375,38 @@ public sealed class ProjectContextService(
         var nextCursor = resultEvents.Count > 0 ? resultEvents[^1].Cursor : request.AfterCursor;
 
         var changedDocs = new List<DocumentChangedItem>();
-        var docEvents = resultEvents.Where(e => e.EventType is "DocumentCreated" or "DocumentUpdated" or "DocumentArchived");
-        foreach (var evt in docEvents)
+        var visibleEvents = new List<ContextEvent>(resultEvents.Count);
+        foreach (var evt in resultEvents)
         {
+            if (evt.EventType is not ("DocumentCreated" or "DocumentUpdated" or "DocumentArchived"))
+            {
+                visibleEvents.Add(evt);
+                continue;
+            }
+
             var doc = await _repository.GetDocumentAsync(evt.EntityId, cancellationToken).ConfigureAwait(false);
-            if (doc is not null && !doc.IsArchived)
+            if (doc is null || !ProjectDocumentPolicy.IsAllowedForExposure(doc) || !IsDocumentEventPayloadAllowed(evt.PayloadJson))
+                continue;
+
+            visibleEvents.Add(evt);
+            if (!doc.IsArchived)
             {
                 var sha256 = string.Empty;
                 if (doc.SourceKind == DocumentSourceKind.RepositoryFile && !string.IsNullOrWhiteSpace(doc.RelativePath))
                 {
-                    var fileAccess = ProjectPathPolicy.ResolveForRead(workspace.RootPath, doc.RelativePath);
-                    if (fileAccess.Allowed && File.Exists(fileAccess.FullPath))
-                    {
-                        try
-                        {
-                            var bytes = await File.ReadAllBytesAsync(fileAccess.FullPath, cancellationToken).ConfigureAwait(false);
-                            sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-                        }
-                        catch { }
-                    }
+                    var hash = await ProjectDocumentReader.HashRepositoryDocumentAsync(
+                        workspace.RootPath, doc.RelativePath, cancellationToken).ConfigureAwait(false);
+                    if (hash.Success)
+                        sha256 = hash.ContentSha256;
                 }
                 else if (doc.SourceKind == DocumentSourceKind.GatewayText && !string.IsNullOrWhiteSpace(doc.TextRevisionId))
                 {
                     var content = await _repository.GetGatewayTextRevisionAsync(doc.TextRevisionId, cancellationToken).ConfigureAwait(false);
                     if (content is not null)
                     {
-                        sha256 = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))).ToLowerInvariant();
+                        var hash = ProjectDocumentReader.HashGatewayTextDocument(content);
+                        if (hash.Success)
+                            sha256 = hash.ContentSha256;
                     }
                 }
 
@@ -421,12 +423,69 @@ public sealed class ProjectContextService(
             ProjectContextConstants.CurrentSchemaVersion,
             nextCursor,
             hasMore,
-            resultEvents,
+            visibleEvents,
             changedDocs,
             project.Revision,
             workstream?.Revision);
 
         return (response, null);
+    }
+
+    private static bool IsDocumentEventPayloadAllowed(string payloadJson)
+    {
+        try
+        {
+            using var payload = JsonDocument.Parse(payloadJson);
+            var root = payload.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !TryGetPropertyIgnoreCase(root, "SourceKind", out var sourceKind) ||
+                !TryGetPropertyIgnoreCase(root, "RelativePath", out var relativePath))
+            {
+                return false;
+            }
+
+            DocumentSourceKind parsedSourceKind;
+            if (sourceKind.ValueKind == JsonValueKind.Number && sourceKind.TryGetInt32(out var numericSourceKind))
+            {
+                parsedSourceKind = (DocumentSourceKind)numericSourceKind;
+            }
+            else if (sourceKind.ValueKind == JsonValueKind.String &&
+                     Enum.TryParse(sourceKind.GetString(), true, out parsedSourceKind))
+            {
+            }
+            else
+            {
+                return false;
+            }
+
+            if (parsedSourceKind is not (DocumentSourceKind.RepositoryFile or DocumentSourceKind.GatewayText))
+                return false;
+
+            if (relativePath.ValueKind == JsonValueKind.Null && parsedSourceKind == DocumentSourceKind.GatewayText)
+                return true;
+
+            return relativePath.ValueKind == JsonValueKind.String &&
+                   !ProjectDocumentPolicy.IsSensitiveRepositoryPath(relativePath.GetString());
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
     }
 
     public async Task<(ProjectCheckpointAppendResponse? Response, ProjectContextError? Error)> AppendCheckpointAsync(

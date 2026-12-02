@@ -67,11 +67,13 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - Local API Key 使用 `sk-local-` 前缀和 SHA-256 哈希鉴权；固定时间比较保持。为展示/复制而保存的原始 Key 只能使用当前 Windows 用户 DPAPI 密文，明文只在 App 明确操作期间进入内存。
 - Codex Client Token 仅在 `Codex.AcceptClientToken` 启用时接受，并只处理回环请求。Bearer token 必须未过期、通过 `chatgpt-account-id` 与 token claim 一致性预检，再与本机 Codex `auth.json` 中的当前 access token/account ID 精确匹配（默认 `%USERPROFILE%\.codex\auth.json`，遵循 `CODEX_HOME`），或与网关已登记且可用、未过期的 Codex OAuth access token 精确匹配。JWT claims、账号昵称或任意表头不能单独授权；`auth.json` 必须只读，不得自动刷新、导出或迁移系统凭据库。
 - 凭据只能发往对应供应商、账号、端点和来源分区。竞争池、子代理、跨路由回放、余额接口和模型目录必须保留 OAuth/API Key 分区；不得因为候选切换把一个账号的凭据或 opaque state 交给另一账号。
+- 活跃的 OAuth 管理和供应商余额接口只接受回环 Local API Key，不接受 Codex 推理凭据。DeepSeek 工具续聊的推理缓存同时按下游鉴权身份、供应商和上游凭据分区；没有可信调用方分区的内部请求不读写此缓存。
 - `.env`、Token、Cookie、证书、私钥、数据库、用户数据、原始请求/响应正文和日志凭据不得提交。模板使用 `.example` 后缀；已跟踪敏感文件需先解除跟踪并保留本地文件。
 - 诊断只保存有界元数据和安全错误码，不保存 Prompt、回答、工具参数/结果、媒体、opaque/encrypted state、Authorization、Cookie、API Key、OAuth token 或完整配置数据库。上游错误正文可能回显敏感信息，持久化错误摘要必须使用固定说明或脱敏字段。
 - 诊断模式、`DetailedRequestLogging` 和 usage ledger 职责独立。不得以开启诊断自动打开正文日志，也不得把诊断或详细日志复制进长期 usage 数据；日志均应有容量、保留期限和清理策略。
 - WebDAV 同步使用端到端加密的 vault、不可变 commit/object 和条件写入。`head` 发布必须使用强 ETag 的 `If-Match`，首次创建可使用 `If-None-Match: *`；拒绝弱 ETag、无条件 PUT，并在提交前探测本地 revision 变化。遇到数据冲突时不得自行选择一端覆盖，必须停止本轮应用/发布并持久化可重放的三方冲突记录及用户决定。
 - WebDAV 同步快照只包含 `SyncScopeOptions` 允许的数据。远端对象按 SHA-256 内容寻址并校验长度、哈希、图像签名和目标路径；同步附件单文件不超过 8 MiB、单条目总计不超过 20 MiB。远端项目不得携带本机物理路径、OAuth 账号、设备 DPAPI 密钥或本机 usage 账本；`SyncApiKeys` 关闭时不得发布、覆盖或清除任一设备的本地密钥。
+- WebDAV 下载按对象类型在读取期间限制大小。当本地、远端、同步范围和冲突决定均无待处理变更时，不发布新的不可变版本；不自动删除历史版本。
 
 ## 用量、成本与诊断语义
 

@@ -503,6 +503,7 @@ public sealed class ChatCompletionProxy(
             }
 
             var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            var caller = GatewayAuthenticationPartitionAccessor.Get(context);
             var thinkingReplay = DeepSeekThinkingReplay.IsDeepSeekHost(provider.BaseUrl, _runtimeConfiguration.ThinkingReplayHosts);
             if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplay(upstreamJson))
             {
@@ -513,7 +514,7 @@ public sealed class ChatCompletionProxy(
                     upstreamJson,
                     toolCallId =>
                     {
-                        var reasoning = _deepSeekReasoningCache.TryGetReasoning(providerIdForReplay, toolCallId, credentialIdForReplay);
+                        var reasoning = _deepSeekReasoningCache.TryGetReasoning(caller, providerIdForReplay, toolCallId, credentialIdForReplay);
                         usedCredentialReasoning |= reasoning is not null;
                         return reasoning;
                     });
@@ -543,9 +544,10 @@ public sealed class ChatCompletionProxy(
                 _meaningfulOutputDetector,
                 stopwatch,
                 upstreamCancellationToken,
-                thinkingReplay && candidateModel is null ? provider.Id : null,
+                thinkingReplay && candidateModel is null && caller is not null ? provider.Id : null,
                 _deepSeekReasoningCache,
-                providerCredentialId).ConfigureAwait(false);
+                providerCredentialId,
+                caller).ConfigureAwait(false);
             captured = capture;
             var usage = capture.Tokens;
             var cost = CostCalculator.Calculate(usage, providerModel.Pricing);
@@ -893,7 +895,8 @@ public sealed class ChatCompletionProxy(
         CancellationToken cancellationToken,
         string? reasoningProviderId = null,
         DeepSeekReasoningCache? reasoningCache = null,
-        string? reasoningProviderCredentialId = null)
+        string? reasoningProviderCredentialId = null,
+        GatewayAuthenticationPartition? reasoningCaller = null)
     {
         context.Response.StatusCode = upstreamResponse.StatusCode;
         context.Response.ContentType = upstreamResponse.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
@@ -910,7 +913,7 @@ public sealed class ChatCompletionProxy(
                 var reasoning = new StringBuilder();
                 var toolCallIds = new List<string>();
                 DeepSeekReasoningReader.ReadMessage(body, reasoning, toolCallIds);
-                reasoningCache.Remember(reasoningProviderId, toolCallIds, reasoning.ToString(), reasoningProviderCredentialId);
+                reasoningCache.Remember(reasoningCaller, reasoningProviderId, toolCallIds, reasoning.ToString(), reasoningProviderCredentialId);
             }
 
             await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
@@ -985,7 +988,7 @@ public sealed class ChatCompletionProxy(
 
         if (reasoningProviderId is not null && reasoningCache is not null && reasoningText is not null && reasoningToolCallIds is not null)
         {
-            reasoningCache.Remember(reasoningProviderId, reasoningToolCallIds, reasoningText.ToString(), reasoningProviderCredentialId);
+            reasoningCache.Remember(reasoningCaller, reasoningProviderId, reasoningToolCallIds, reasoningText.ToString(), reasoningProviderCredentialId);
         }
 
         return (new ResponseUsageCapture(tokens, timeToFirstMeaningfulOutput), bodyLog.ToString());

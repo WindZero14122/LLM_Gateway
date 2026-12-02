@@ -40,6 +40,11 @@ public static class GatewayAuthenticationPartitionAccessor
 {
     public static GatewayAuthenticationPartition? Get(HttpContext context)
         => context.Items.TryGetValue(typeof(GatewayAuthenticationPartition), out var value) ? value as GatewayAuthenticationPartition : null;
+
+    internal static void Set(HttpContext context, GatewayAuthenticationPartition? partition)
+    {
+        if (partition is not null) context.Items[typeof(GatewayAuthenticationPartition)] = partition;
+    }
 }
 
 /// <summary>

@@ -39,22 +39,24 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     public string Alias
     {
         get => _alias;
-        set => SetField(ref _alias, value, nameof(Alias));
+        set => SetField(ref _alias, value, nameof(Alias), nameof(StatusAutomationName), nameof(EnabledAutomationName),
+            nameof(PrimaryAutomationName), nameof(DragAutomationName), nameof(TestAutomationName),
+            nameof(MoreAutomationName), nameof(RenameAutomationName), nameof(ReplaceAutomationName), nameof(DeleteAutomationName));
     }
     public string StatusText
     {
         get => _statusText;
-        set => SetField(ref _statusText, value, nameof(StatusText));
+        set => SetField(ref _statusText, value, nameof(StatusText), nameof(StatusAutomationName));
     }
     public bool IsEnabled
     {
         get => _isEnabled;
-        set => SetField(ref _isEnabled, value, nameof(IsEnabled), nameof(ToggleText));
+        set => SetField(ref _isEnabled, value, nameof(IsEnabled), nameof(ToggleText), nameof(EnabledAutomationName));
     }
     public bool IsPrimary
     {
         get => _isPrimary;
-        set => SetField(ref _isPrimary, value, nameof(IsPrimary), nameof(PrimaryButtonText), nameof(CanSetPrimary));
+        set => SetField(ref _isPrimary, value, nameof(IsPrimary), nameof(PrimaryButtonText), nameof(CanSetPrimary), nameof(PrimaryAutomationName));
     }
     public bool CanReorder => ProviderCredentialOrderRules.CanReorder(_hasMultipleRows, _isMigrationLocked, _isTesting);
     public Visibility DragHandleVisibility => CanReorder ? Visibility.Visible : Visibility.Collapsed;
@@ -65,12 +67,14 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     public string? CheckBlockedReason
     {
         get => _checkBlockedReason;
-        set => SetField(ref _checkBlockedReason, value, nameof(CheckBlockedReason), nameof(CanTest), nameof(TestButtonText), nameof(TestHelpText));
+        set => SetField(ref _checkBlockedReason, value, nameof(CheckBlockedReason), nameof(CanTest), nameof(TestButtonText),
+            nameof(TestHelpText), nameof(TestAutomationName));
     }
     public bool IsTesting
     {
         get => _isTesting;
-        set => SetField(ref _isTesting, value, nameof(IsTesting), nameof(TestButtonText), nameof(DragHandleVisibility), nameof(CanSetPrimary), nameof(CanReplace), nameof(CanDelete), nameof(CanTest));
+        set => SetField(ref _isTesting, value, nameof(IsTesting), nameof(TestButtonText), nameof(DragHandleVisibility),
+            nameof(CanSetPrimary), nameof(CanReplace), nameof(CanDelete), nameof(CanTest), nameof(TestAutomationName));
     }
     public bool IsMigrationLocked
     {
@@ -81,6 +85,15 @@ public sealed class ProviderCredentialRow : INotifyPropertyChanged
     public string PrimaryButtonText => IsPrimary ? "主 Key" : "设为主";
     public string TestButtonText => IsTesting ? "检查中…" : CanTest ? "检查" : "待保存";
     public string TestHelpText => CheckBlockedReason ?? "检查模型列表";
+    public string StatusAutomationName => $"{Alias} 检查状态：{StatusText}";
+    public string EnabledAutomationName => $"{Alias} 启用状态";
+    public string PrimaryAutomationName => IsPrimary ? $"{Alias} 是主 Key" : $"将 {Alias} 设为主 Key";
+    public string DragAutomationName => $"拖动 {Alias} 调整顺序";
+    public string TestAutomationName => IsTesting ? $"正在检查 {Alias} 的模型列表" : $"检查 {Alias} 能否读取模型列表";
+    public string MoreAutomationName => $"更多 {Alias} 操作";
+    public string RenameAutomationName => $"重命名 {Alias}";
+    public string ReplaceAutomationName => $"替换 {Alias}";
+    public string DeleteAutomationName => $"删除 {Alias}";
     public string MoreAutomationId => "ProviderCredentialMore_" + CredentialId;
     public string AliasAutomationId => "ProviderCredentialAlias_" + CredentialId;
     public string EnabledAutomationId => "ProviderCredentialEnabled_" + CredentialId;

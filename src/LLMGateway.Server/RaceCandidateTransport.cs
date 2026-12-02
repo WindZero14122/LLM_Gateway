@@ -28,7 +28,8 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
         IHeaderDictionary headers,
         string requestId,
         CancellationToken cancellationToken,
-        string? upstreamModelId = null)
+        string? upstreamModelId = null,
+        GatewayAuthenticationPartition? caller = null)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentException.ThrowIfNullOrWhiteSpace(publicModelId);
@@ -55,6 +56,7 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
             TraceIdentifier = requestId
         };
         context.RequestAborted = lifetime.Token;
+        GatewayAuthenticationPartitionAccessor.Set(context, caller);
         var turnBoundary = new RaceResponsesTurnBoundary();
         context.Features.Set(turnBoundary);
         context.Request.Method = HttpMethods.Post;

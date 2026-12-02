@@ -32,7 +32,7 @@ public static class ProviderBalanceEndpoints
                 statusCode: StatusCodes.Status403Forbidden);
         }
 
-        if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
+        if (await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
         {
             return Results.Empty;
         }

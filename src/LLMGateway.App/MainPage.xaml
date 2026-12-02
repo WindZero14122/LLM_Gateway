@@ -363,7 +363,7 @@
                                                                     Visibility="{x:Bind DragHandleVisibility, Mode=OneWay}"
                                                                     Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded"
                                                                     ToolTipService.ToolTip="拖动 API Key 调整顺序"
-                                                                    AutomationProperties.Name="拖动 API Key 调整顺序"
+                                                                    AutomationProperties.Name="{x:Bind DragAutomationName, Mode=OneWay}"
                                                                     AutomationProperties.HelpText="聚焦此行，按 Ctrl+Shift+上或下方向键也可调整顺序。"
                                                                     AutomationProperties.AutomationId="{x:Bind DragAutomationId}">
                                                                 <FontIcon Glyph="&#xE700;" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center"
@@ -377,9 +377,9 @@
                                                                     </Grid.ColumnDefinitions>
                                                                     <StackPanel Spacing="2" MinWidth="0">
                                                                         <TextBlock Text="{x:Bind Alias, Mode=OneWay}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Alias, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind AliasAutomationId}" />
-                                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind StatusAutomationName, Mode=OneWay}" />
                                                                     </StackPanel>
-                                                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind IsEnabled, Mode=TwoWay}" OnContent="启用" OffContent="停用" MinWidth="0" VerticalAlignment="Center" AutomationProperties.AutomationId="{x:Bind EnabledAutomationId}" Tag="{x:Bind CredentialId}" />
+                                                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind IsEnabled, Mode=TwoWay}" OnContent="启用" OffContent="停用" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind EnabledAutomationId}" Tag="{x:Bind CredentialId}" />
                                                                 </Grid>
                                                                 <ItemsControl HorizontalAlignment="Stretch">
                                                                     <ItemsControl.ItemsPanel>
@@ -387,15 +387,15 @@
                                                                             <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="4" />
                                                                         </ItemsPanelTemplate>
                                                                     </ItemsControl.ItemsPanel>
-                                                                    <Button Content="{x:Bind PrimaryButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanSetPrimary, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialPrimary_Click" AutomationProperties.Name="{x:Bind PrimaryButtonText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind PrimaryAutomationId}" Padding="8,4" Margin="0,0,6,6" />
-                                                                    <Button Content="{x:Bind TestButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanTest, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialTest_Click" AutomationProperties.Name="检查此 API Key 能否读取模型列表" ToolTipService.ToolTip="{x:Bind TestHelpText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind TestAutomationId}" Padding="8,4" Margin="0,0,6,6" />
-                                                                    <Button AutomationProperties.Name="更多 API Key 操作" AutomationProperties.AutomationId="{x:Bind MoreAutomationId}" Padding="8,4" Margin="0,0,6,6">
+                                                                    <Button Content="{x:Bind PrimaryButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanSetPrimary, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialPrimary_Click" AutomationProperties.Name="{x:Bind PrimaryAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind PrimaryAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button Content="{x:Bind TestButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanTest, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialTest_Click" AutomationProperties.Name="{x:Bind TestAutomationName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestHelpText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind TestAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button AutomationProperties.Name="{x:Bind MoreAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind MoreAutomationId}" Padding="8,4" Margin="0,0,6,6">
                                                                         <FontIcon Glyph="&#xE712;" FontSize="14" />
                                                                         <Button.Flyout>
                                                                             <MenuFlyout>
-                                                                                <MenuFlyoutItem Text="重命名" Tag="{x:Bind CredentialId}" Click="ProviderCredentialRename_Click" />
-                                                                                <MenuFlyoutItem Text="替换" IsEnabled="{x:Bind CanReplace, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialReplace_Click" AutomationProperties.AutomationId="{x:Bind ReplaceAutomationId}" />
-                                                                                <MenuFlyoutItem Text="删除" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialDelete_Click" AutomationProperties.AutomationId="{x:Bind DeleteAutomationId}" />
+                                                                                <MenuFlyoutItem Text="重命名" Tag="{x:Bind CredentialId}" Click="ProviderCredentialRename_Click" AutomationProperties.Name="{x:Bind RenameAutomationName, Mode=OneWay}" />
+                                                                                <MenuFlyoutItem Text="替换" IsEnabled="{x:Bind CanReplace, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialReplace_Click" AutomationProperties.Name="{x:Bind ReplaceAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind ReplaceAutomationId}" />
+                                                                                <MenuFlyoutItem Text="删除" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialDelete_Click" AutomationProperties.Name="{x:Bind DeleteAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind DeleteAutomationId}" />
                                                                             </MenuFlyout>
                                                                         </Button.Flyout>
                                                                     </Button>

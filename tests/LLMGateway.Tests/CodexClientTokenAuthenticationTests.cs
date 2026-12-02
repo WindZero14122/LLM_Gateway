@@ -95,10 +95,15 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Contains("model_not_found", body, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task A_valid_codex_client_token_is_rejected_by_codex_admin_oauth_endpoints()
+    [Theory]
+    [InlineData("/admin/oauth/codex/configuration")]
+    [InlineData("/admin/oauth/workbuddy/status")]
+    [InlineData("/admin/oauth/antigravity/status")]
+    [InlineData("/admin/oauth/antigravity/usage")]
+    [InlineData("/admin/providers/auth-provider/balance")]
+    public async Task Inference_credentials_are_not_accepted_for_admin_reads(string path)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/oauth/codex/configuration");
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _trustedToken);
         request.Headers.Add("chatgpt-account-id", CodexClientTokenFactory.AccountId);
 

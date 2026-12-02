@@ -413,6 +413,30 @@ public sealed class CommandCodeRequestPolicyTests
         }
     }
 
+    [Fact]
+    public async Task UpstreamClient_Leaves_the_remainder_of_an_unknown_length_error_for_the_consumer()
+    {
+        var limit = CommandCodeRequestPolicy.MaxErrorInspectBytes;
+        var bytes = Encoding.UTF8.GetBytes(new string('a', limit) + "-remaining-body");
+        using var source = new NonSeekingMemoryStream(bytes);
+        using var httpClient = new HttpClient(new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadRequest)
+        {
+            Content = new StreamContent(source)
+        })));
+        var collector = new UpstreamAttemptCollector();
+
+        using var response = await new OpenAiCompatibleUpstreamClient(httpClient).SendAsync(CreateRequest(collector));
+
+        Assert.Equal(limit + 1, source.Position);
+        Assert.Single(collector.Attempts);
+        Assert.Equal(bytes, await response.Content.ReadAsByteArrayAsync());
+    }
+
+    private sealed class NonSeekingMemoryStream(byte[] bytes) : MemoryStream(bytes)
+    {
+        public override bool CanSeek => false;
+    }
+
     private static UpstreamRequest CreateRequest(UpstreamAttemptCollector collector, string upstreamModelId = "deepseek/deepseek-v4.1-flash")
         => new(
             new Uri("https://api.commandcode.ai/provider/v1/responses"),

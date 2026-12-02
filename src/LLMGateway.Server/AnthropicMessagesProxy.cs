@@ -503,6 +503,7 @@ public sealed class AnthropicMessagesProxy(
         context.Request.Method = HttpMethods.Post;
         context.Request.ContentType = "application/json";
         context.Request.Headers.Authorization = source.Request.Headers.Authorization;
+        GatewayAuthenticationPartitionAccessor.Set(context, GatewayAuthenticationPartitionAccessor.Get(source));
         context.Request.Headers["x-api-key"] = source.Request.Headers["x-api-key"];
         context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(chatJson), writable: false);
         context.Request.ContentLength = Encoding.UTF8.GetByteCount(chatJson);

@@ -105,6 +105,83 @@ public sealed class ProjectContextMemoryServiceTests
     }
 
     [Fact]
+    public async Task Existing_sensitive_document_registration_is_not_exposed_or_readable()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        await File.WriteAllTextAsync(Path.Combine(fixture.WorkspaceRoot, ".env"), "SYNTHETIC_SETTING=value");
+        var repositoryDocument = await fixture.Repository.UpsertDocumentAsync(
+            fixture.ProjectId, "Environment file", DocumentSourceKind.RepositoryFile, ".env", null,
+            DocumentReadMode.Always, [], [], []);
+        var textRevisionId = await fixture.Repository.SaveGatewayTextRevisionAsync(fixture.ProjectId, "SYNTHETIC_TEXT=value");
+        var legacyTextDocument = await fixture.Repository.UpsertDocumentAsync(
+            fixture.ProjectId, "Legacy environment text", DocumentSourceKind.GatewayText, ".env", textRevisionId,
+            DocumentReadMode.Always, [], [], []);
+        var service = new ProjectContextService(fixture.Repository);
+
+        var (opened, openError) = await service.OpenAsync(fixture.Credential, new ProjectContextOpenRequest(
+            fixture.WorkspaceId, null, null, null, null, null, null, null));
+
+        Assert.Null(openError);
+        Assert.NotNull(opened);
+        Assert.DoesNotContain(opened.RequiredDocuments, item => item.DocumentId == repositoryDocument.Id);
+        Assert.DoesNotContain(opened.RequiredDocuments, item => item.DocumentId == legacyTextDocument.Id);
+
+        var (read, readError) = await service.ReadDocumentAsync(
+            fixture.Credential, new ProjectDocumentReadRequest(opened.SessionId, repositoryDocument.Id, null));
+        Assert.Null(read);
+        Assert.Equal(ProjectContextErrorCodes.AccessDenied, readError?.Code);
+
+        var (legacyTextRead, legacyTextReadError) = await service.ReadDocumentAsync(
+            fixture.Credential, new ProjectDocumentReadRequest(opened.SessionId, legacyTextDocument.Id, null));
+        Assert.Null(legacyTextRead);
+        Assert.Equal(ProjectContextErrorCodes.AccessDenied, legacyTextReadError?.Code);
+
+        var (changes, changesError) = await service.GetChangesAsync(
+            fixture.Credential, new ProjectContextChangesRequest(opened.SessionId, 0));
+        Assert.Null(changesError);
+        Assert.NotNull(changes);
+        Assert.DoesNotContain(changes.ChangedDocuments, item => item.DocumentId == repositoryDocument.Id);
+        Assert.DoesNotContain(changes.ChangedDocuments, item => item.DocumentId == legacyTextDocument.Id);
+        Assert.DoesNotContain(changes.Events, item => item.EntityId == repositoryDocument.Id);
+        Assert.DoesNotContain(changes.Events, item => item.EntityId == legacyTextDocument.Id);
+    }
+
+    [Fact]
+    public async Task Open_read_and_change_metadata_enforce_repository_document_size_limit()
+    {
+        await using var fixture = await MemoryFixture.CreateAsync();
+        var relativePath = "ordinary-large-document.txt";
+        await File.WriteAllBytesAsync(
+            Path.Combine(fixture.WorkspaceRoot, relativePath),
+            new byte[ProjectContextConstants.MaxDocumentTotalBytes + 1]);
+        var document = await fixture.Repository.UpsertDocumentAsync(
+            fixture.ProjectId, "Large document", DocumentSourceKind.RepositoryFile, relativePath, null,
+            DocumentReadMode.Always, [], [], []);
+        var service = new ProjectContextService(fixture.Repository);
+
+        var (opened, openError) = await service.OpenAsync(fixture.Credential, new ProjectContextOpenRequest(
+            fixture.WorkspaceId, null, null, null, null, null, null, null));
+
+        Assert.Null(openError);
+        Assert.NotNull(opened);
+        var requiredDocument = Assert.Single(opened.RequiredDocuments, item => item.DocumentId == document.Id);
+        Assert.Empty(requiredDocument.ContentSha256);
+        Assert.Contains(opened.Warnings, warning => warning.Contains(ProjectContextErrorCodes.DocumentTooLarge, StringComparison.Ordinal));
+
+        var (read, readError) = await service.ReadDocumentAsync(
+            fixture.Credential, new ProjectDocumentReadRequest(opened.SessionId, document.Id, null));
+        Assert.Null(read);
+        Assert.Equal(ProjectContextErrorCodes.DocumentTooLarge, readError?.Code);
+
+        var (changes, changesError) = await service.GetChangesAsync(
+            fixture.Credential, new ProjectContextChangesRequest(opened.SessionId, 0));
+        Assert.Null(changesError);
+        Assert.NotNull(changes);
+        var changedDocument = Assert.Single(changes.ChangedDocuments, item => item.DocumentId == document.Id);
+        Assert.Empty(changedDocument.NewContentSha256);
+    }
+
+    [Fact]
     public async Task Invalid_scope_does_not_generate_embedding_and_read_only_scope_cannot_store()
     {
         await using var fixture = await MemoryFixture.CreateAsync();
@@ -165,6 +242,7 @@ public sealed class ProjectContextMemoryServiceTests
         public ContextCredential Credential { get; }
         public string ProjectId { get; }
         public string WorkspaceId { get; }
+        public string WorkspaceRoot { get; }
 
         private MemoryFixture(
             SqliteConnection connection,
@@ -179,6 +257,7 @@ public sealed class ProjectContextMemoryServiceTests
             Credential = credential;
             ProjectId = projectId;
             WorkspaceId = workspaceId;
+            WorkspaceRoot = workspaceRoot;
             _workspaceRoot = workspaceRoot;
         }
 

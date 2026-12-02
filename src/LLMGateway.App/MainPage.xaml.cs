@@ -80,6 +80,7 @@ public sealed partial class MainPage : Page
     private string? _providerAutoSaveError;
     private bool _providerAutoSaveBlocked;
     private ProviderNetworkOptions? _providerSavedNetworkOptions;
+    private int _providerNetworkSettingsLoadVersion;
     private bool _providerCredentialSaveInProgress;
     private readonly HashSet<string> _providerCredentialTestsInProgress = new(StringComparer.OrdinalIgnoreCase);
     private bool _synchronizingProviderCredentialRows;
@@ -757,6 +758,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (selectedItem is not null)
             _lastNavigationItem = selectedItem;
         ApplySectionVisibility(selectedTag);
+        if (selectedTag != "providers") InvalidateProviderNetworkSettingsLoad();
         // 进入页面自动刷新（v0.8.5：已移除手动刷新按钮）。
         var tag = selectedTag;
         if (tag == "home")
@@ -2070,7 +2072,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
             if (_currentProvider is { } current && string.Equals(current.Id, providerId, StringComparison.OrdinalIgnoreCase))
             {
-                SetProviderCredentialFeedback(null);
+                var alias = _providerCredentialDraft.FirstOrDefault(credential =>
+                    string.Equals(credential.Id, credentialId, StringComparison.OrdinalIgnoreCase))?.Alias ?? "API Key";
+                SetProviderCredentialFeedback(
+                    $"{alias}：{(succeeded ? "模型列表可读取" : "模型列表读取失败")}。",
+                    announce: true);
                 RefreshProviderCredentialRows(_providerCredentialPrimaryId);
                 UpdateProviderCredentialDraftStatus();
             }
@@ -4696,6 +4702,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         _quotaLoadVersion++; // 使在途的限额用量加载结果失效。
         _oauthQuotaLoadVersion++;
         _providerBalanceLoadVersion++;
+        InvalidateProviderNetworkSettingsLoad();
         _currentProvider = null;
         _currentProviderId = string.Empty;
         AddProviderButton.Visibility = Visibility.Visible;
@@ -4712,6 +4719,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async Task ShowProviderDetailAsync(StoredProvider provider)
     {
+        InvalidateProviderNetworkSettingsLoad();
         _providerAutoSaveTimer.Stop();
         _providerAutoSaveError = null;
         _providerAutoSaveBlocked = false;
@@ -4908,51 +4916,82 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private async void DetailUrlBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        if (_loadingProviderNetworkSettings || _currentProvider is null)
-        {
-            return;
-        }
+        if (_currentProvider is not { } provider) return;
 
-        if (!_loadingProviderDetails && _currentProvider.Kind == ProviderKind.OpenAiCompatibleApiKey)
+        if (!_loadingProviderDetails && provider.Kind == ProviderKind.OpenAiCompatibleApiKey)
             UpdateProviderCredentialDraftStatus();
         else QueueProviderAutoSave();
 
-        var isCommandCode = CommandCodeProviderIdentity.IsCommandCode(_currentProvider.Kind, DetailUrlBox.Text.Trim());
+        var wasCommandCodePanelVisible = ProviderNetworkSettingsPanel.Visibility == Visibility.Visible;
+        var hadCommandCodeSettings = _providerSavedNetworkOptions is not null ||
+            ProviderNetworkSettingsPanel.Visibility == Visibility.Visible ||
+            ProviderNetworkModeRadio.SelectedIndex != 0 ||
+            !string.IsNullOrWhiteSpace(ProviderNetworkProxyBox.Text);
+        var isCommandCode = CommandCodeProviderIdentity.IsCommandCode(provider.Kind, DetailUrlBox.Text.Trim());
+        var loadTargetChanged = _loadingProviderNetworkSettings && wasCommandCodePanelVisible != isCommandCode;
         ProviderNetworkSettingsPanel.Visibility = isCommandCode ? Visibility.Visible : Visibility.Collapsed;
+        ProviderNetworkCheckButton.IsEnabled = isCommandCode;
         ProviderNetworkCheckBar.IsOpen = false;
+        if (!_loadingProviderDetails)
+        {
+            if ((isCommandCode && _providerSavedNetworkOptions is null && !_loadingProviderNetworkSettings) || loadTargetChanged)
+                await LoadProviderNetworkSettingsAsync(provider, isCommandCodeOverride: isCommandCode);
+            else if (!isCommandCode && hadCommandCodeSettings && !_loadingProviderNetworkSettings)
+                await LoadProviderNetworkSettingsAsync(provider, isCommandCodeOverride: false);
+        }
         await CancelProviderNetworkCheckAsync();
+        UpdateProviderCredentialDraftStatus(scheduleSave: false);
     }
 
-    private async Task LoadProviderNetworkSettingsAsync(StoredProvider provider)
+    private async Task LoadProviderNetworkSettingsAsync(StoredProvider provider, bool? isCommandCodeOverride = null)
     {
+        var loadVersion = ++_providerNetworkSettingsLoadVersion;
         _providerSavedNetworkOptions = null;
         _loadingProviderNetworkSettings = true;
         try
         {
-            var isCommandCode = provider.Kind == ProviderKind.CommandCodeApiKey ||
-                CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl);
+            var isCommandCode = isCommandCodeOverride ?? (provider.Kind == ProviderKind.CommandCodeApiKey ||
+                CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl));
             ProviderNetworkSettingsPanel.Visibility = isCommandCode ? Visibility.Visible : Visibility.Collapsed;
             ProviderNetworkCheckBar.IsOpen = false;
             ProviderNetworkCheckButton.IsEnabled = isCommandCode;
             if (!isCommandCode)
             {
+                if (!IsCurrentProviderNetworkSettingsLoad(loadVersion, provider, isCommandCode: false)) return;
+                ApplyNetworkOptions(ProviderNetworkOptions.Direct);
                 return;
             }
 
+            ApplyNetworkOptions(ProviderNetworkOptions.Direct);
             var stored = await _repository.GetAppSettingAsync(ProviderNetworkSettings.Key(provider.Id));
+            if (!IsCurrentProviderNetworkSettingsLoad(loadVersion, provider, isCommandCode: true)) return;
             var options = ProviderNetworkSettings.Deserialize(stored);
             _providerSavedNetworkOptions = options;
             ApplyNetworkOptions(options);
         }
         catch (Exception exception)
         {
+            if (!IsCurrentProviderNetworkSettingsLoad(loadVersion, provider, isCommandCode: false)) return;
             ApplyNetworkOptions(ProviderNetworkOptions.Direct);
             ShowProviderNetworkStatus(InfoBarSeverity.Error, "无法读取网络设置，当前显示为直连。请重新打开页面后再保存。", exception);
         }
         finally
         {
-            _loadingProviderNetworkSettings = false;
+            if (loadVersion == _providerNetworkSettingsLoadVersion)
+                _loadingProviderNetworkSettings = false;
         }
+    }
+
+    private bool IsCurrentProviderNetworkSettingsLoad(int loadVersion, StoredProvider provider, bool isCommandCode)
+        => loadVersion == _providerNetworkSettingsLoadVersion &&
+           _currentProvider?.Id == provider.Id &&
+           ProvidersSection.Visibility == Visibility.Visible &&
+           (!isCommandCode || CommandCodeProviderIdentity.IsCommandCode(provider.Kind, DetailUrlBox.Text.Trim()));
+
+    private void InvalidateProviderNetworkSettingsLoad()
+    {
+        _providerNetworkSettingsLoadVersion++;
+        _loadingProviderNetworkSettings = false;
     }
 
     private async Task<ProviderNetworkOptions> ReadProviderNetworkOptionsAsync(StoredProvider provider)
@@ -5286,13 +5325,21 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private void UpdateProviderCredentialDraftStatus(bool scheduleSave = true)
     {
-        var dirty = IsProviderCredentialDraftDirty();
         var enabledCount = _providerCredentialDraft.Count(static credential => credential.Enabled);
         var strategy = GetProviderCredentialDraftStrategy();
+        var saveStatus = _providerAutoSaveError is { } saveError
+            ? saveError.StartsWith("设置已保存，", StringComparison.Ordinal)
+                ? "设置已保存，界面同步未完成"
+                : "保存未完成"
+            : _providerDetailsSavePending
+                ? "正在保存"
+                : HasPendingProviderDetails()
+                    ? "有未保存改动"
+                    : "配置已保存";
         var parts = new List<string>
         {
             $"已启用 {enabledCount} / 共 {_providerCredentialDraft.Count} 把 Key",
-            dirty ? "有未保存改动" : "配置已保存"
+            saveStatus
         };
 
         ProviderCredentialMigrationButton.IsEnabled = !_providerDetailsSavePending;
@@ -5320,8 +5367,17 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private void UpdateProviderAutoSaveFeedback()
     {
-        ProviderAutoSaveFeedback.Text = _providerAutoSaveError ?? string.Empty;
-        ProviderAutoSaveFeedback.Visibility = _providerAutoSaveError is null ? Visibility.Collapsed : Visibility.Visible;
+        var message = _providerAutoSaveError ??
+            (_providerDetailsSavePending
+                ? "正在保存…"
+                : HasPendingProviderDetails()
+                    ? "有未保存改动"
+                    : "配置已保存");
+        var changed = !string.Equals(ProviderAutoSaveFeedback.Text, message, StringComparison.Ordinal);
+        ProviderAutoSaveFeedback.Text = message;
+        ProviderAutoSaveFeedback.Visibility = IsProviderDetailVisible() ? Visibility.Visible : Visibility.Collapsed;
+        if (changed && ProviderAutoSaveFeedback.Visibility == Visibility.Visible)
+            RaiseLiveRegionChanged(ProviderAutoSaveFeedback);
     }
 
     private bool HasPendingProviderDetails()
@@ -5345,8 +5401,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         _providerAutoSaveTimer.Stop();
         _providerAutoSaveError = null;
         _providerAutoSaveBlocked = false;
-        UpdateProviderAutoSaveFeedback();
         if (HasPendingProviderDetails()) _providerAutoSaveTimer.Start();
+        UpdateProviderCredentialDraftStatus(scheduleSave: false);
     }
 
     private async void ProviderAutoSaveTimer_Tick(object? sender, object e)
@@ -5354,6 +5410,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         _providerAutoSaveTimer.Stop();
         if (_currentProvider is not { } provider || !IsProviderDetailVisible() ||
             !HasPendingProviderDetails() || _providerAutoSaveBlocked) return;
+        if (_loadingProviderNetworkSettings)
+        {
+            _providerAutoSaveTimer.Start();
+            return;
+        }
         if ((DetailNameBox.FocusState != FocusState.Unfocused && DetailNameBox.Text.Trim() != provider.Name) ||
             (DetailUrlBox.FocusState != FocusState.Unfocused && !ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl)) ||
             (DetailKeyBox.FocusState != FocusState.Unfocused && HasEditedLegacyProviderKey(provider)) ||
@@ -5376,10 +5437,20 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     private void ProviderDetailConcurrencyChanged(NumberBox sender, NumberBoxValueChangedEventArgs e) => QueueProviderAutoSave();
 
-    private void SetProviderCredentialFeedback(string? message)
+    private void SetProviderCredentialFeedback(string? message, bool announce = false)
     {
+        var changed = !string.Equals(_providerCredentialFeedback, message, StringComparison.Ordinal);
         _providerCredentialFeedback = message;
         UpdateProviderCredentialFeedback();
+        if ((changed || announce) && !string.IsNullOrWhiteSpace(message))
+            RaiseLiveRegionChanged(ProviderCredentialFeedbackText);
+    }
+
+    private static void RaiseLiveRegionChanged(UIElement element)
+    {
+        var peer = FrameworkElementAutomationPeer.FromElement(element)
+                   ?? FrameworkElementAutomationPeer.CreatePeerForElement(element);
+        peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 
     private void UpdateProviderCredentialFeedback()
@@ -6290,7 +6361,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             DetailConcurrencyBox, DetailTimeoutBox, ProviderNetworkModeRadio };
         var previousEnabled = inputs.Select(static input => input.IsEnabled).ToArray();
         foreach (var input in inputs) input.IsEnabled = false;
-        UpdateProviderAutoSaveFeedback();
+        UpdateProviderCredentialDraftStatus(scheduleSave: false);
         ApplyProviderCredentialMode();
         try
         {
@@ -6508,8 +6579,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                             CommandCodeProviderIdentity.IsCommandCode(updated.Kind, updated.BaseUrl);
         if (isCommandCode)
         {
-            if (ProviderNetworkSettingsPanel.Visibility == Visibility.Visible && _providerSavedNetworkOptions is null &&
-                CommandCodeProviderIdentity.IsCommandCode(existing.Kind, existing.BaseUrl))
+            if (_loadingProviderNetworkSettings || _providerSavedNetworkOptions is null)
             {
                 _providerAutoSaveError = "未保存：无法读取已保存的网络设置，请重新打开供应商详情。";
                 return false;
@@ -6694,6 +6764,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             _quotaRefreshTimer.Stop();
             _quotaLoadVersion++;
             _oauthQuotaLoadVersion++;
+            InvalidateProviderNetworkSettingsLoad();
             _currentProvider = null;
             _currentProviderId = string.Empty;
             AddProviderButton.Visibility = Visibility.Visible;

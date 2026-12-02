@@ -137,6 +137,7 @@ public sealed class ImageRecognitionTools(
 
         string body;
         int statusCode;
+        string? responseFailure = null;
         using (var timeout = UpstreamRequestTimeoutPolicy.ResolveSeconds(directProvider) is int seconds
                    ? new CancellationTokenSource(TimeSpan.FromSeconds(seconds))
                    : null)
@@ -157,11 +158,17 @@ public sealed class ImageRecognitionTools(
             {
                 await using var upstreamResponse = await upstreamClient.SendAsync(upstreamRequest, linked?.Token ?? cancellationToken).ConfigureAwait(false);
                 statusCode = upstreamResponse.StatusCode;
-                body = await upstreamResponse.Content.ReadAsStringAsync(linked?.Token ?? cancellationToken).ConfigureAwait(false);
+                body = await UpstreamResponseReader.ReadUtf8StringAsync(upstreamResponse.Content, linked?.Token ?? cancellationToken).ConfigureAwait(false);
                 if (upstreamResponse.IsSuccessStatusCode)
                 {
                     body = ProviderUpstreamRequestFactory.AdaptChatResponse(directProvider, body);
                 }
+            }
+            catch (UpstreamResponseTooLargeException)
+            {
+                body = string.Empty;
+                statusCode = StatusCodes.Status502BadGateway;
+                responseFailure = "upstream_response_too_large";
             }
             catch (OperationCanceledException) when (timeout is not null && !cancellationToken.IsCancellationRequested)
             {
@@ -171,7 +178,7 @@ public sealed class ImageRecognitionTools(
         }
 
         var durationMs = stopwatch.ElapsedMilliseconds;
-        var tokens = OpenAiUsageParser.Parse(body);
+        var tokens = responseFailure is null ? OpenAiUsageParser.Parse(body) : UsageTokens.Unknown;
         await usageLedger.RecordAsync(new UsageRecord(
             "mcp-" + Guid.NewGuid().ToString("N"),
             DateTimeOffset.UtcNow,
@@ -182,14 +189,14 @@ public sealed class ImageRecognitionTools(
             CodexUsageAttemptMapper.Map(
                 directProvider.Id, directModel.Id, directUpstreamModelId, statusCode, false, tokens, null,
                 durationMs, directModel.Pricing, attemptCollector.Attempts,
-                statusCode is >= 200 and < 300 ? null : "provider_upstream_http_error", null),
+                responseFailure ?? (statusCode is >= 200 and < 300 ? null : "provider_upstream_http_error"), null),
             statusCode is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed),
             cancellationToken).ConfigureAwait(false);
 
         if (statusCode is < 200 or >= 300)
         {
             WriteMcpDebug($"describe_image upstream http {statusCode} after {stopwatch.ElapsedMilliseconds}ms");
-            throw new InvalidOperationException("upstream_http_" + statusCode);
+            throw new InvalidOperationException(responseFailure ?? "upstream_http_" + statusCode);
         }
 
         WriteMcpDebug($"describe_image upstream ok {durationMs}ms tokens={tokens.TotalTokens}");
@@ -262,6 +269,7 @@ public sealed class ImageRecognitionTools(
             "vision_model_unavailable" or
             "vision_provider_unavailable" or
             "upstream_missing_choices" or
+            "upstream_response_too_large" or
             "upstream_empty_output"
             ? message
             : fallback;

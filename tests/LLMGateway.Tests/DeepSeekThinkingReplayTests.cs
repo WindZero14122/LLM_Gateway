@@ -180,34 +180,53 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
     public void ReasoningCache_round_trips_and_scopes_per_provider()
     {
         var cache = new DeepSeekReasoningCache();
-        cache.Remember("p1", ["c1", "c2"], "THINK");
-        Assert.Equal("THINK", cache.TryGetReasoning("p1", "c1"));
-        Assert.Equal("THINK", cache.TryGetReasoning("p1", "c2"));
-        Assert.Null(cache.TryGetReasoning("p2", "c1"));
-        Assert.Null(cache.TryGetReasoning("p1", "unknown"));
+        var caller = GatewayAuthenticationPartition.ForLocalApiKey("client");
+        cache.Remember(caller, "p1", ["c1", "c2"], "THINK");
+        Assert.Equal("THINK", cache.TryGetReasoning(caller, "p1", "c1"));
+        Assert.Equal("THINK", cache.TryGetReasoning(caller, "p1", "c2"));
+        Assert.Null(cache.TryGetReasoning(caller, "p2", "c1"));
+        Assert.Null(cache.TryGetReasoning(caller, "p1", "unknown"));
     }
 
     [Fact]
     public void ReasoningCache_scopes_per_provider_credential()
     {
         var cache = new DeepSeekReasoningCache();
-        cache.Remember("provider", ["call"], "first-key reasoning", "credential-1");
-        cache.Remember("provider", ["call"], "second-key reasoning", "credential-2");
+        var caller = GatewayAuthenticationPartition.ForLocalApiKey("client");
+        cache.Remember(caller, "provider", ["call"], "first-key reasoning", "credential-1");
+        cache.Remember(caller, "provider", ["call"], "second-key reasoning", "credential-2");
 
-        Assert.Equal("first-key reasoning", cache.TryGetReasoning("provider", "call", "credential-1"));
-        Assert.Equal("second-key reasoning", cache.TryGetReasoning("provider", "call", "credential-2"));
-        Assert.Null(cache.TryGetReasoning("provider", "call"));
+        Assert.Equal("first-key reasoning", cache.TryGetReasoning(caller, "provider", "call", "credential-1"));
+        Assert.Equal("second-key reasoning", cache.TryGetReasoning(caller, "provider", "call", "credential-2"));
+        Assert.Null(cache.TryGetReasoning(caller, "provider", "call"));
+    }
+
+    [Fact]
+    public void Cache_requires_the_authenticated_caller_partition()
+    {
+        var cache = new DeepSeekReasoningCache();
+        var first = GatewayAuthenticationPartition.ForLocalApiKey("first");
+        var second = GatewayAuthenticationPartition.ForLocalApiKey("second");
+
+        cache.Remember(first, "provider", ["call"], "first", "credential");
+        cache.Remember(second, "provider", ["call"], "second", "credential");
+        cache.Remember(null, "provider", ["call"], "internal", "credential");
+
+        Assert.Equal("first", cache.TryGetReasoning(first, "provider", "call", "credential"));
+        Assert.Equal("second", cache.TryGetReasoning(second, "provider", "call", "credential"));
+        Assert.Null(cache.TryGetReasoning(null, "provider", "call", "credential"));
     }
 
     [Fact]
     public void ReasoningCache_does_not_collide_when_parts_contain_separator_like_text()
     {
         var cache = new DeepSeekReasoningCache();
-        cache.Remember("a|b", ["c"], "first");
-        cache.Remember("a", ["b|c"], "second");
+        var caller = GatewayAuthenticationPartition.ForLocalApiKey("client");
+        cache.Remember(caller, "a|b", ["c"], "first");
+        cache.Remember(caller, "a", ["b|c"], "second");
 
-        Assert.Equal("first", cache.TryGetReasoning("a|b", "c"));
-        Assert.Equal("second", cache.TryGetReasoning("a", "b|c"));
+        Assert.Equal("first", cache.TryGetReasoning(caller, "a|b", "c"));
+        Assert.Equal("second", cache.TryGetReasoning(caller, "a", "b|c"));
     }
 
     [Fact]
@@ -215,28 +234,31 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
     {
         var now = DateTimeOffset.UtcNow;
         var cache = new DeepSeekReasoningCache(10, 4096, () => now);
-        cache.Remember("provider", ["call"], "reasoning");
+        var caller = GatewayAuthenticationPartition.ForLocalApiKey("client");
+        cache.Remember(caller, "provider", ["call"], "reasoning");
 
         now = now.AddHours(2);
 
         Assert.Equal(1, cache.CleanupExpiredEntries());
-        Assert.Null(cache.TryGetReasoning("provider", "call"));
+        Assert.Null(cache.TryGetReasoning(caller, "provider", "call"));
         Assert.Equal(0, cache.CurrentBytes);
     }
 
     [Fact]
     public void ReasoningCache_evicts_oldest_entries_to_stay_within_total_byte_budget()
     {
-        var cache = new DeepSeekReasoningCache(10, 100, () => DateTimeOffset.UtcNow);
-        cache.Remember("p", ["c1"], "reasoning");
+        const int budget = 150;
+        var cache = new DeepSeekReasoningCache(10, budget, () => DateTimeOffset.UtcNow);
+        var caller = GatewayAuthenticationPartition.ForLocalApiKey("client");
+        cache.Remember(caller, "p", ["c1"], "reasoning");
 
-        Assert.Equal("reasoning", cache.TryGetReasoning("p", "c1"));
+        Assert.Equal("reasoning", cache.TryGetReasoning(caller, "p", "c1"));
 
-        cache.Remember("p", ["c2"], "reasoning");
+        cache.Remember(caller, "p", ["c2"], "reasoning");
 
-        Assert.Null(cache.TryGetReasoning("p", "c1"));
-        Assert.Equal("reasoning", cache.TryGetReasoning("p", "c2"));
-        Assert.InRange(cache.CurrentBytes, 1, 100);
+        Assert.Null(cache.TryGetReasoning(caller, "p", "c1"));
+        Assert.Equal("reasoning", cache.TryGetReasoning(caller, "p", "c2"));
+        Assert.InRange(cache.CurrentBytes, 1, budget);
     }
 
     [Fact]

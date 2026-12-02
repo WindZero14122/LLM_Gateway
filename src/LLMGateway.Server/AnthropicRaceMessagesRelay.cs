@@ -75,6 +75,7 @@ public sealed class AnthropicRaceMessagesRelay(RaceExecutionService raceService)
             RequestAborted = source.RequestAborted,
             TraceIdentifier = source.TraceIdentifier
         };
+        GatewayAuthenticationPartitionAccessor.Set(synthetic, GatewayAuthenticationPartitionAccessor.Get(source));
         synthetic.Request.Method = HttpMethods.Post;
         synthetic.Request.ContentType = "application/json";
         synthetic.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(rawChatJson), writable: false);

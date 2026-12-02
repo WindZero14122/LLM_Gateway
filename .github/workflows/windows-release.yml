@@ -28,7 +28,7 @@ jobs:
           global-json-file: global.json
 
       - name: Restore
-        run: dotnet restore LLMGateway.slnx -p:EnableMsixTooling=false
+        run: dotnet restore LLMGateway.slnx -r win-x64 -p:Configuration=Release -p:EnableMsixTooling=false
 
       - name: Release build
         run: dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false

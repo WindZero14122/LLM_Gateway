@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text;
+using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Sync;
 using LLMGateway.Infrastructure;
@@ -24,6 +26,16 @@ public sealed class WebDavInitializationTests
         public HttpStatusCode? DirectoryFailure { get; init; }
         public bool VaultConflict { get; init; }
         public int VaultWrites { get; private set; }
+        public int CommitWrites { get; private set; }
+        public int HeadWrites { get; private set; }
+        private int _headVersion;
+
+        public void AdvanceHead(string commitId, byte[] encryptedCommit, byte[] dataKey)
+        {
+            Files[$"/dav/LLMGateway/llm_gateway/commits/{commitId}.bin"] = encryptedCommit;
+            Files["/dav/LLMGateway/llm_gateway/head.bin"] = SyncVaultCrypto.EncryptBytes(Encoding.UTF8.GetBytes(commitId), dataKey);
+            _headVersion++;
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
@@ -41,7 +53,9 @@ public sealed class WebDavInitializationTests
                 if (VaultConflict && path.EndsWith("/vault.json")) return new(HttpStatusCode.Conflict);
                 if (!Files.TryGetValue(path, out var bytes)) return new(HttpStatusCode.NotFound);
                 var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
-                response.Headers.ETag = new("\"version-1\"");
+                response.Headers.ETag = new(path.EndsWith("/head.bin")
+                    ? $"\"head-version-{_headVersion}\""
+                    : "\"version-1\"");
                 return response;
             }
             Assert.Equal(HttpMethod.Put, request.Method);
@@ -52,10 +66,16 @@ public sealed class WebDavInitializationTests
             }
             else
             {
-                Assert.Equal("\"version-1\"", Assert.Single(request.Headers.IfMatch).Tag);
+                var expectedETag = path.EndsWith("/head.bin")
+                    ? $"\"head-version-{_headVersion}\""
+                    : "\"version-1\"";
+                Assert.Equal(expectedETag, Assert.Single(request.Headers.IfMatch).Tag);
             }
             Files[path] = await request.Content!.ReadAsByteArrayAsync(token);
             if (path.EndsWith("/vault.json")) VaultWrites++;
+            if (path.Contains("/commits/", StringComparison.Ordinal)) CommitWrites++;
+            if (path.EndsWith("/head.bin")) _headVersion++;
+            if (path.EndsWith("/head.bin")) HeadWrites++;
             return new(HttpStatusCode.Created);
         }
     }
@@ -69,7 +89,8 @@ public sealed class WebDavInitializationTests
         {
             var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
             await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
-            var coordinator = new WebDavSyncCoordinator(new SqliteSyncRepository(directories), directories, new Protector());
+            var syncRepository = new SqliteSyncRepository(directories);
+            var coordinator = new WebDavSyncCoordinator(syncRepository, directories, new Protector());
             var server = new DavServer();
             using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "test", "test", server);
             var result = await coordinator.ExecuteSyncAsync(transport, "llm_gateway", "test-passphrase", new SyncScopeOptions());
@@ -80,10 +101,47 @@ public sealed class WebDavInitializationTests
                 "GET /dav/LLMGateway/llm_gateway/vault.json"
             }, server.Requests.Take(5));
             var vault = server.Files["/dav/LLMGateway/llm_gateway/vault.json"].ToArray();
+            var localSpaceKey = SqliteSyncRepository.GetLocalSpaceKey(transport.ServerIdentity, "llm_gateway");
+            var publishedCommitId = result.CommitId!;
+            var vaultHeader = JsonSerializer.Deserialize<VaultHeader>(Encoding.UTF8.GetString(vault))!;
+            var dataKey = SyncVaultCrypto.UnlockDataKey(vaultHeader, "test-passphrase");
+            var publishedCommit = server.Files[$"/dav/LLMGateway/llm_gateway/commits/{publishedCommitId}.bin"];
+            var snapshotBytes = SyncVaultCrypto.DecryptBytes(publishedCommit, dataKey, Encoding.UTF8.GetBytes(publishedCommitId));
+            var remoteSnapshot = JsonSerializer.Deserialize<LocalSyncSnapshot>(Encoding.UTF8.GetString(snapshotBytes))!;
+            var advancedCommitId = Guid.NewGuid().ToString("N");
+            var advancedSnapshot = remoteSnapshot with { DataRevision = remoteSnapshot.DataRevision + 10 };
+            var advancedCommit = SyncVaultCrypto.EncryptBytes(
+                Encoding.UTF8.GetBytes(JsonSerializer.Serialize(advancedSnapshot)), dataKey, Encoding.UTF8.GetBytes(advancedCommitId));
+            server.AdvanceHead(advancedCommitId, advancedCommit, dataKey);
+            var revisionBeforeNoOp = await syncRepository.GetDataRevisionAsync();
+            var baselineBeforeNoOp = await syncRepository.GetSyncSpaceAsync(localSpaceKey);
             result = await coordinator.ExecuteSyncAsync(transport, "llm_gateway", "test-passphrase", new SyncScopeOptions());
             Assert.True(result.Succeeded, result.ErrorMessage);
+            Assert.Equal(advancedCommitId, result.CommitId);
             Assert.Equal(1, server.VaultWrites);
             Assert.Equal(vault, server.Files["/dav/LLMGateway/llm_gateway/vault.json"]);
+            Assert.Equal(1, server.CommitWrites);
+            Assert.Equal(1, server.HeadWrites);
+            var baselineAfterNoOp = await syncRepository.GetSyncSpaceAsync(localSpaceKey);
+            Assert.Equal(advancedCommitId, baselineAfterNoOp!.LastAppliedCommitId);
+            Assert.NotEqual(baselineBeforeNoOp!.LastAppliedCommitId, baselineAfterNoOp.LastAppliedCommitId);
+            Assert.Equal(revisionBeforeNoOp, await syncRepository.GetDataRevisionAsync());
+
+            var baselineBeforeRepeatedNoOp = baselineAfterNoOp;
+            result = await coordinator.ExecuteSyncAsync(transport, "llm_gateway", "test-passphrase", new SyncScopeOptions());
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            Assert.Equal(1, server.CommitWrites);
+            Assert.Equal(1, server.HeadWrites);
+            var baselineAfterRepeatedNoOp = await syncRepository.GetSyncSpaceAsync(localSpaceKey);
+            Assert.Equal(baselineBeforeRepeatedNoOp.UpdatedAtUtc, baselineAfterRepeatedNoOp!.UpdatedAtUtc);
+            Assert.Equal(revisionBeforeNoOp, await syncRepository.GetDataRevisionAsync());
+
+            var changedScope = new SyncScopeOptions(SyncConfiguration: true, SyncSettings: false,
+                SyncProjects: true, SyncInspirations: true, SyncApiKeys: false);
+            result = await coordinator.ExecuteSyncAsync(transport, "llm_gateway", "test-passphrase", changedScope);
+            Assert.True(result.Succeeded, result.ErrorMessage);
+            Assert.Equal(2, server.CommitWrites);
+            Assert.Equal(2, server.HeadWrites);
         }
         finally
         {

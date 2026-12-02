@@ -59,12 +59,13 @@ public sealed class DeepSeekReasoningCache
 
     /// <summary>记住一次上游回答里「tool_call id → reasoning_content」的对应关系。</summary>
     public void Remember(
+        GatewayAuthenticationPartition? caller,
         string? providerId,
         IEnumerable<string>? toolCallIds,
         string? reasoning,
         string? providerCredentialId = null)
     {
-        if (string.IsNullOrWhiteSpace(providerId) || toolCallIds is null)
+        if (caller is null || string.IsNullOrWhiteSpace(providerId) || toolCallIds is null)
         {
             return;
         }
@@ -80,7 +81,7 @@ public sealed class DeepSeekReasoningCache
                     continue;
                 }
 
-                var key = Key(providerId, providerCredentialId, toolCallId);
+                var key = Key(caller, providerId, providerCredentialId, toolCallId);
                 if (_entries.Remove(key, out var previous))
                 {
                     _currentBytes -= previous.Bytes;
@@ -101,14 +102,14 @@ public sealed class DeepSeekReasoningCache
     }
 
     /// <summary>取回该 tool_call 对应的推理文本；未缓存或已过期返回 null。</summary>
-    public string? TryGetReasoning(string? providerId, string? toolCallId, string? providerCredentialId = null)
+    public string? TryGetReasoning(GatewayAuthenticationPartition? caller, string? providerId, string? toolCallId, string? providerCredentialId = null)
     {
-        if (string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(toolCallId))
+        if (caller is null || string.IsNullOrWhiteSpace(providerId) || string.IsNullOrWhiteSpace(toolCallId))
         {
             return null;
         }
 
-        var key = Key(providerId, providerCredentialId, toolCallId);
+        var key = Key(caller, providerId, providerCredentialId, toolCallId);
         lock (_gate)
         {
             if (!_entries.TryGetValue(key, out var entry))
@@ -169,10 +170,8 @@ public sealed class DeepSeekReasoningCache
     private static long EstimateEntryBytes(string key, string reasoning)
         => checked(((long)key.Length + reasoning.Length) * sizeof(char) + EstimatedEntryOverheadBytes);
 
-    private static string Key(string providerId, string? providerCredentialId, string toolCallId)
-        => providerCredentialId is null
-            ? Encode(providerId) + Encode(toolCallId)
-            : "credential:" + Encode(providerId) + Encode(providerCredentialId) + Encode(toolCallId);
+    private static string Key(GatewayAuthenticationPartition caller, string providerId, string? providerCredentialId, string toolCallId)
+        => Encode(caller.Key) + Encode(providerId) + Encode(providerCredentialId) + Encode(toolCallId);
 
     private static string Encode(string? value)
         => value is null

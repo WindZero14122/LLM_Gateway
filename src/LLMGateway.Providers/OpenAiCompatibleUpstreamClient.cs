@@ -210,7 +210,8 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 continue;
             }
 
-            if (!transient400RetryEnabled)
+            if (!transient400RetryEnabled || response.StatusCode != HttpStatusCode.BadRequest ||
+                response.Content.Headers.ContentLength > CommandCodeRequestPolicy.MaxErrorInspectBytes)
             {
                 stopwatch.Stop();
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
@@ -219,16 +220,31 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 return new UpstreamResponse(response);
             }
 
-            var bodyBytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            var inspectedLength = Math.Min(bodyBytes.Length, CommandCodeRequestPolicy.MaxErrorInspectBytes);
-            var inspectedBody = Encoding.UTF8.GetString(bodyBytes, 0, inspectedLength);
+            var originalContent = response.Content;
+            var buffer = new byte[CommandCodeRequestPolicy.MaxErrorInspectBytes + 1];
+            int bytesRead;
+            try
+            {
+                var stream = await originalContent.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+                bytesRead = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false, cancellationToken).ConfigureAwait(false);
+                var complete = bytesRead < buffer.Length;
+                HttpContent restored = complete
+                    ? new ByteArrayContent(buffer, 0, bytesRead)
+                    : new StreamContent(new InspectedBodyStream(buffer, stream, originalContent));
+                foreach (var header in originalContent.Headers)
+                    restored.Headers.TryAddWithoutValidation(header.Key, header.Value);
+                response.Content = restored;
+                if (complete) originalContent.Dispose();
+            }
+            catch
+            {
+                response.Dispose();
+                throw;
+            }
+
             string? traceId = null;
-            var retryable = bodyBytes.Length <= CommandCodeRequestPolicy.MaxErrorInspectBytes &&
-                            CommandCodeRequestPolicy.IsRetryableError(
-                (int)response.StatusCode,
-                inspectedBody,
-                execution!.UpstreamModelId,
-                out traceId);
+            var retryable = bytesRead < buffer.Length && CommandCodeRequestPolicy.IsRetryableError(
+                (int)response.StatusCode, Encoding.UTF8.GetString(buffer, 0, bytesRead), execution!.UpstreamModelId, out traceId);
             stopwatch.Stop();
             observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, retryable ? "transient_error" : null, traceId ?? ReadTrace(response));
             var shouldRetry = retryable && attemptIndex <= CommandCodeRequestPolicy.MaxRetries;
@@ -240,7 +256,6 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 retryable ? traceId : null,
                 ProviderCredentialId: credentialId));
 
-            response.Content = RestoreContent(response.Content, bodyBytes);
             if (!shouldRetry)
             {
                 return new UpstreamResponse(response);
@@ -341,15 +356,49 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         return message;
     }
 
-    private static HttpContent RestoreContent(HttpContent original, byte[] bodyBytes)
+    // Replays a bounded inspection prefix without buffering the rest of the upstream response.
+    private sealed class InspectedBodyStream(byte[] prefix, Stream remainder, HttpContent owner) : Stream
     {
-        var restored = new ByteArrayContent(bodyBytes);
-        foreach (var header in original.Headers)
+        private int _offset;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+            => _offset < prefix.Length ? ReadPrefix(buffer) : remainder.Read(buffer);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            restored.Headers.TryAddWithoutValidation(header.Key, header.Value);
+            cancellationToken.ThrowIfCancellationRequested();
+            return _offset < prefix.Length ? ValueTask.FromResult(ReadPrefix(buffer.Span)) : remainder.ReadAsync(buffer, cancellationToken);
         }
 
-        return restored;
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        private int ReadPrefix(Span<byte> buffer)
+        {
+            var length = Math.Min(buffer.Length, prefix.Length - _offset);
+            prefix.AsSpan(_offset, length).CopyTo(buffer);
+            _offset += length;
+            return length;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) owner.Dispose();
+            base.Dispose(disposing);
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static bool IsCommandCodeBaseUrl(string baseUrl)

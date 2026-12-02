@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Inspirations;
@@ -13,6 +14,73 @@ namespace LLMGateway.Tests;
 
 public sealed class WebDavSyncTests
 {
+    private sealed class ResponseHandler(Func<HttpRequestMessage, HttpResponseMessage> responseFactory) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(responseFactory(request));
+    }
+
+    private sealed class DeclaredLengthContent(long contentLength) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => throw new InvalidOperationException("The oversized response body must not be read.");
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = contentLength;
+            return true;
+        }
+    }
+
+    private sealed class NonSeekableMemoryStream(byte[] content) : Stream
+    {
+        private int _position;
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var bytesRead = Math.Min(count, content.Length - _position);
+            Array.Copy(content, _position, buffer, offset, bytesRead);
+            _position += bytesRead;
+            return bytesRead;
+        }
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var bytesRead = Math.Min(buffer.Length, content.Length - _position);
+            content.AsMemory(_position, bytesRead).CopyTo(buffer);
+            _position += bytesRead;
+            return ValueTask.FromResult(bytesRead);
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class SlowReadStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private sealed class FakeSecretProtector : IReversibleSecretProtector
     {
         public string Protect(string plaintext) => "ENC:" + plaintext;
@@ -571,6 +639,83 @@ public sealed class WebDavSyncTests
         Assert.False(result.Success);
         Assert.Equal(System.Net.HttpStatusCode.PreconditionFailed, result.StatusCode);
         Assert.Contains("conditional PUT", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void WebDavTransport_HasFiniteObjectSpecificDownloadCeilings()
+    {
+        Assert.Equal(16 * 1024, WebDavSyncTransport.GetMaximumBytes(WebDavObjectKind.Vault));
+        Assert.Equal(1024, WebDavSyncTransport.GetMaximumBytes(WebDavObjectKind.Head));
+        Assert.Equal(64 * 1024 * 1024, WebDavSyncTransport.GetMaximumBytes(WebDavObjectKind.Commit));
+        Assert.Equal(checked((int)SqliteInspirationRepository.MaximumAttachmentBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes),
+            WebDavSyncTransport.GetMaximumBytes(WebDavObjectKind.Attachment));
+        Assert.Equal(WebDavSyncTransport.MaximumCommitObjectBytes,
+            WebDavSyncTransport.MaximumCommitPlaintextBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes);
+    }
+
+    [Fact]
+    public void WebDavSync_BoundsSerializedCommitBeforeWritingPastConfiguredLimit()
+    {
+        using var stream = new WebDavSyncCoordinator.BoundedCommitStream(32);
+
+        Assert.Throws<WebDavSyncCoordinator.CommitPayloadTooLargeException>(() =>
+            JsonSerializer.Serialize(stream, new string('x', 128)));
+        Assert.InRange(stream.Length, 0, 32);
+    }
+
+    [Fact]
+    public async Task WebDavTransport_RejectsOversizedUnknownLengthBodyWhileStreaming()
+    {
+        var maximum = WebDavSyncTransport.GetMaximumBytes(WebDavObjectKind.Head);
+        var responseContent = new StreamContent(new NonSeekableMemoryStream(new byte[maximum + 1]));
+        Assert.Null(responseContent.Headers.ContentLength);
+        var handler = new ResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = responseContent });
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password", handler);
+
+        var result = await transport.GetFileAsync("LLMGateway/test/head.bin", WebDavObjectKind.Head);
+
+        Assert.False(result.Success);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, result.StatusCode);
+        Assert.Null(result.Content);
+    }
+
+    [Theory]
+    [InlineData((int)WebDavObjectKind.Vault)]
+    [InlineData((int)WebDavObjectKind.Head)]
+    [InlineData((int)WebDavObjectKind.Commit)]
+    [InlineData((int)WebDavObjectKind.Attachment)]
+    public async Task WebDavTransport_RejectsDeclaredLengthOverEachObjectCeiling(int kind)
+    {
+        var objectKind = (WebDavObjectKind)kind;
+        var maximum = WebDavSyncTransport.GetMaximumBytes(objectKind);
+        var handler = new ResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new DeclaredLengthContent((long)maximum + 1)
+        });
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password", handler);
+
+        var result = await transport.GetFileAsync("LLMGateway/test/object.bin", objectKind);
+
+        Assert.False(result.Success);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, result.StatusCode);
+        Assert.Null(result.Content);
+    }
+
+    [Fact]
+    public async Task WebDavTransport_GetDeadlineCoversResponseBodyAfterHeaders()
+    {
+        var handler = new ResponseHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StreamContent(new SlowReadStream())
+        });
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password", handler,
+            requestTimeout: TimeSpan.FromMilliseconds(50));
+
+        var result = await transport.GetFileAsync("LLMGateway/test/object.bin", WebDavObjectKind.Head);
+
+        Assert.False(result.Success);
+        Assert.Equal(HttpStatusCode.RequestTimeout, result.StatusCode);
+        Assert.Null(result.Content);
     }
 
     [Fact]

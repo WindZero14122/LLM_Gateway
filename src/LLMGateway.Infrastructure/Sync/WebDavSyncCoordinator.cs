@@ -69,7 +69,7 @@ public sealed class WebDavSyncCoordinator
             }
 
             var vaultPath = $"LLMGateway/{spaceId}/vault.json";
-            var vaultResp = await transport.GetFileAsync(vaultPath, cancellationToken).ConfigureAwait(false);
+            var vaultResp = await transport.GetFileAsync(vaultPath, WebDavObjectKind.Vault, cancellationToken).ConfigureAwait(false);
             VaultHeader vault;
             if (!vaultResp.Success && vaultResp.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -124,9 +124,10 @@ public sealed class WebDavSyncCoordinator
             }
 
             var headPath = $"LLMGateway/{spaceId}/head.bin";
-            var headResp = await transport.GetFileAsync(headPath, cancellationToken).ConfigureAwait(false);
+            var headResp = await transport.GetFileAsync(headPath, WebDavObjectKind.Head, cancellationToken).ConfigureAwait(false);
 
             LocalSyncSnapshot? remoteSnapshot = null;
+            string? remoteHeadCommitId = null;
             if (!headResp.Success && headResp.StatusCode != System.Net.HttpStatusCode.NotFound)
             {
                 return new SyncCycleResult(false, null, 0, "读取云端同步入口失败：" + headResp.ErrorMessage);
@@ -146,13 +147,13 @@ public sealed class WebDavSyncCoordinator
                 try
                 {
                     var headBytes = SyncVaultCrypto.DecryptBytes(headResp.Content, dataKey);
-                    var headCommitId = System.Text.Encoding.UTF8.GetString(headBytes).Trim();
-                    if (headCommitId.Length != 32 || !headCommitId.All(Uri.IsHexDigit))
+                    remoteHeadCommitId = System.Text.Encoding.UTF8.GetString(headBytes).Trim();
+                    if (remoteHeadCommitId.Length != 32 || !remoteHeadCommitId.All(Uri.IsHexDigit))
                     {
                         return new SyncCycleResult(false, null, 0, "云端同步入口中的版本标识格式无效。");
                     }
 
-                    remoteSnapshot = await ReadCommitAsync(transport, spaceId, headCommitId, dataKey, loadAttachments: true, cancellationToken).ConfigureAwait(false);
+                    remoteSnapshot = await ReadCommitAsync(transport, spaceId, remoteHeadCommitId, dataKey, loadAttachments: true, cancellationToken).ConfigureAwait(false);
                     if (remoteSnapshot is null)
                     {
                         return new SyncCycleResult(false, null, 0, "读取云端当前版本失败，已停止同步以避免覆盖数据。");
@@ -188,32 +189,38 @@ public sealed class WebDavSyncCoordinator
                     conflicts.AsReadOnly());
             }
 
-            foreach (var (hash, bytes) in merged.AttachmentObjects)
+            var canSkipPublish = CanSkipPublish(spaceRow, baseSnapshot, remoteHeadCommitId, remoteSnapshot, merged, scope,
+                pendingDecisions.Count, appliedDecisionIds.Count);
+
+            if (!canSkipPublish)
             {
-                var objectPath = $"LLMGateway/{spaceId}/objects/{hash}.bin";
-                var existingObject = await transport.GetFileAsync(objectPath, cancellationToken).ConfigureAwait(false);
-                if (existingObject.Success && existingObject.Content is not null)
+                foreach (var (hash, bytes) in merged.AttachmentObjects)
                 {
-                    var existingBytes = SyncVaultCrypto.DecryptBytes(existingObject.Content, dataKey, System.Text.Encoding.UTF8.GetBytes(hash));
-                    if (!string.Equals(SyncMergeEngine.ComputeSha256(existingBytes), hash, StringComparison.OrdinalIgnoreCase))
+                    var objectPath = $"LLMGateway/{spaceId}/objects/{hash}.bin";
+                    var existingObject = await transport.GetFileAsync(objectPath, WebDavObjectKind.Attachment, cancellationToken).ConfigureAwait(false);
+                    if (existingObject.Success && existingObject.Content is not null)
                     {
-                        return new SyncCycleResult(false, null, conflictsCount, "云端灵感附件对象校验失败：" + hash);
+                        var existingBytes = SyncVaultCrypto.DecryptBytes(existingObject.Content, dataKey, System.Text.Encoding.UTF8.GetBytes(hash));
+                        if (!string.Equals(SyncMergeEngine.ComputeSha256(existingBytes), hash, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return new SyncCycleResult(false, null, conflictsCount, "云端灵感附件对象校验失败：" + hash);
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if (existingObject.StatusCode != System.Net.HttpStatusCode.NotFound)
-                {
-                    return new SyncCycleResult(false, null, conflictsCount, "检查云端灵感附件对象失败：" + existingObject.ErrorMessage);
-                }
-                var encryptedObject = SyncVaultCrypto.EncryptBytes(bytes, dataKey, System.Text.Encoding.UTF8.GetBytes(hash));
-                var uploadedObject = await transport.PutFileAsync(objectPath, encryptedObject, ifNoneMatch: true, cancellationToken: cancellationToken).ConfigureAwait(false);
-                if (!uploadedObject.Success && uploadedObject.StatusCode != System.Net.HttpStatusCode.PreconditionFailed)
-                {
-                    return new SyncCycleResult(false, null, conflictsCount, "上传灵感附件对象失败：" + uploadedObject.ErrorMessage);
+                    if (existingObject.StatusCode != System.Net.HttpStatusCode.NotFound)
+                    {
+                        return new SyncCycleResult(false, null, conflictsCount, "检查云端灵感附件对象失败：" + existingObject.ErrorMessage);
+                    }
+                    var encryptedObject = SyncVaultCrypto.EncryptBytes(bytes, dataKey, System.Text.Encoding.UTF8.GetBytes(hash));
+                    var uploadedObject = await transport.PutFileAsync(objectPath, encryptedObject, ifNoneMatch: true, cancellationToken: cancellationToken).ConfigureAwait(false);
+                    if (!uploadedObject.Success && uploadedObject.StatusCode != System.Net.HttpStatusCode.PreconditionFailed)
+                    {
+                        return new SyncCycleResult(false, null, conflictsCount, "上传灵感附件对象失败：" + uploadedObject.ErrorMessage);
+                    }
                 }
             }
 
-            if (remoteSnapshot is not null)
+            if (remoteSnapshot is not null && !SnapshotsHaveSamePublishedContent(merged, localSnapshot))
             {
                 var applied = await SyncImportWriter.TryApplySnapshotAsync(db, merged, _secretProtector, localSnapshot.DataRevision, cancellationToken, _dataDirectories).ConfigureAwait(false);
                 if (!applied)
@@ -223,9 +230,58 @@ public sealed class WebDavSyncCoordinator
                 revisionToPublish = await _syncRepository.GetDataRevisionAsync(cancellationToken).ConfigureAwait(false);
             }
 
+            if (canSkipPublish)
+            {
+                var currentRevisionBeforeSkip = await _syncRepository.GetDataRevisionAsync(cancellationToken).ConfigureAwait(false);
+                if (currentRevisionBeforeSkip != revisionToPublish)
+                {
+                    return new SyncCycleResult(false, null, 0, "同步期间本地数据发生了变化，已取消基线更新；请重试。");
+                }
+
+                var confirmedHead = await transport.GetFileAsync(headPath, WebDavObjectKind.Head, cancellationToken).ConfigureAwait(false);
+                if (!confirmedHead.Success || confirmedHead.Content is null || !IsStrongETag(confirmedHead.ETag) ||
+                    !string.Equals(confirmedHead.ETag, headResp.ETag, StringComparison.Ordinal) ||
+                    !string.Equals(DecodeHeadCommitId(confirmedHead.Content, dataKey), remoteHeadCommitId, StringComparison.Ordinal))
+                {
+                    return new SyncCycleResult(false, null, 0, "同步期间云端入口已变化，未更新本地同步基线；请重试。");
+                }
+
+                if (await _syncRepository.GetDataRevisionAsync(cancellationToken).ConfigureAwait(false) != revisionToPublish)
+                {
+                    return new SyncCycleResult(false, null, 0, "同步期间本地数据发生了变化，已取消基线更新；请重试。");
+                }
+
+                var noOpSpaceRow = spaceRow!;
+                var scopeJson = System.Text.Json.JsonSerializer.Serialize(scope);
+                if (!string.Equals(noOpSpaceRow.LastAppliedCommitId, remoteHeadCommitId, StringComparison.Ordinal) ||
+                    !string.Equals(noOpSpaceRow.ScopeOptionsJson, scopeJson, StringComparison.Ordinal) || !noOpSpaceRow.IsInitialized)
+                {
+                    noOpSpaceRow.LastAppliedCommitId = remoteHeadCommitId;
+                    noOpSpaceRow.IsInitialized = true;
+                    noOpSpaceRow.ScopeOptionsJson = scopeJson;
+                    await _syncRepository.SaveSyncSpaceAsync(noOpSpaceRow, cancellationToken).ConfigureAwait(false);
+                }
+                if (appliedDecisionIds.Count > 0)
+                    await _syncRepository.MarkConflictResolutionsAppliedAsync(appliedDecisionIds, cancellationToken).ConfigureAwait(false);
+                await _syncRepository.MarkScopedConflictsHandledAsync(scope, cancellationToken).ConfigureAwait(false);
+
+                return new SyncCycleResult(true, remoteHeadCommitId, conflictsCount, null);
+            }
+
             var newCommitId = Guid.NewGuid().ToString("N");
-            var serializedMerged = System.Text.Json.JsonSerializer.Serialize(merged);
-            var encryptedCommit = SyncVaultCrypto.EncryptBytes(System.Text.Encoding.UTF8.GetBytes(serializedMerged), dataKey, System.Text.Encoding.UTF8.GetBytes(newCommitId));
+            byte[] serializedMerged;
+            try
+            {
+                using var commitStream = new BoundedCommitStream(WebDavSyncTransport.MaximumCommitPlaintextBytes);
+                System.Text.Json.JsonSerializer.Serialize(commitStream, merged);
+                serializedMerged = commitStream.ToArray();
+            }
+            catch (CommitPayloadTooLargeException)
+            {
+                return new SyncCycleResult(false, null, conflictsCount,
+                    $"同步快照超过 {WebDavSyncTransport.MaximumCommitObjectBytes} 字节的加密版本清单上限。");
+            }
+            var encryptedCommit = SyncVaultCrypto.EncryptBytes(serializedMerged, dataKey, System.Text.Encoding.UTF8.GetBytes(newCommitId));
 
             var commitPutPath = $"LLMGateway/{spaceId}/commits/{newCommitId}.bin";
             var putCommit = await transport.PutFileAsync(commitPutPath, encryptedCommit, ifNoneMatch: true, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -248,11 +304,11 @@ public sealed class WebDavSyncCoordinator
                 return new SyncCycleResult(false, null, conflictsCount, "条件发布云端入口失败（可能存在并发更新）：" + putHead.ErrorMessage);
             }
 
-            var updatedSpaceRow = spaceRow ?? new SyncSpaceRow { SpaceId = localSpaceKey, DeviceId = Environment.MachineName };
-            updatedSpaceRow.LastAppliedCommitId = newCommitId;
-            updatedSpaceRow.IsInitialized = true;
-            updatedSpaceRow.ScopeOptionsJson = System.Text.Json.JsonSerializer.Serialize(scope);
-            await _syncRepository.SaveSyncSpaceAsync(updatedSpaceRow, cancellationToken).ConfigureAwait(false);
+            var publishedSpaceRow = spaceRow ?? new SyncSpaceRow { SpaceId = localSpaceKey, DeviceId = Environment.MachineName };
+            publishedSpaceRow.LastAppliedCommitId = newCommitId;
+            publishedSpaceRow.IsInitialized = true;
+            publishedSpaceRow.ScopeOptionsJson = System.Text.Json.JsonSerializer.Serialize(scope);
+            await _syncRepository.SaveSyncSpaceAsync(publishedSpaceRow, cancellationToken).ConfigureAwait(false);
             await _syncRepository.MarkConflictResolutionsAppliedAsync(appliedDecisionIds, cancellationToken).ConfigureAwait(false);
             await _syncRepository.MarkScopedConflictsHandledAsync(scope, cancellationToken).ConfigureAwait(false);
 
@@ -277,8 +333,13 @@ public sealed class WebDavSyncCoordinator
         CancellationToken cancellationToken)
     {
         var commitPath = $"LLMGateway/{spaceId}/commits/{commitId}.bin";
-        var commitResp = await transport.GetFileAsync(commitPath, cancellationToken).ConfigureAwait(false);
-        if (!commitResp.Success || commitResp.Content is null) return null;
+        var commitResp = await transport.GetFileAsync(commitPath, WebDavObjectKind.Commit, cancellationToken).ConfigureAwait(false);
+        if (!commitResp.Success || commitResp.Content is null)
+        {
+            if (commitResp.StatusCode == System.Net.HttpStatusCode.RequestEntityTooLarge)
+                throw new InvalidDataException(commitResp.ErrorMessage);
+            return null;
+        }
         var commitBytes = SyncVaultCrypto.DecryptBytes(commitResp.Content, dataKey, System.Text.Encoding.UTF8.GetBytes(commitId));
         var snapshot = System.Text.Json.JsonSerializer.Deserialize<LocalSyncSnapshot>(System.Text.Encoding.UTF8.GetString(commitBytes));
         if (snapshot is null) return null;
@@ -292,8 +353,13 @@ public sealed class WebDavSyncCoordinator
             foreach (var hash in hashes)
             {
                 var objectPath = $"LLMGateway/{spaceId}/objects/{hash}.bin";
-                var response = await transport.GetFileAsync(objectPath, cancellationToken).ConfigureAwait(false);
-                if (!response.Success || response.Content is null) return null;
+                var response = await transport.GetFileAsync(objectPath, WebDavObjectKind.Attachment, cancellationToken).ConfigureAwait(false);
+                if (!response.Success || response.Content is null)
+                {
+                    if (response.StatusCode == System.Net.HttpStatusCode.RequestEntityTooLarge)
+                        throw new InvalidDataException(response.ErrorMessage);
+                    return null;
+                }
                 var bytes = SyncVaultCrypto.DecryptBytes(response.Content, dataKey, System.Text.Encoding.UTF8.GetBytes(hash));
                 if (!string.Equals(SyncMergeEngine.ComputeSha256(bytes), hash, StringComparison.OrdinalIgnoreCase)) return null;
                 objects.Add(hash, bytes);
@@ -303,6 +369,84 @@ public sealed class WebDavSyncCoordinator
         return snapshot;
     }
 
+    private static bool CanSkipPublish(
+        SyncSpaceRow? spaceRow,
+        LocalSyncSnapshot? baseSnapshot,
+        string? remoteHeadCommitId,
+        LocalSyncSnapshot? remoteSnapshot,
+        LocalSyncSnapshot merged,
+        SyncScopeOptions scope,
+        int pendingDecisionCount,
+        int appliedDecisionCount)
+        => spaceRow is { IsInitialized: true, LastAppliedCommitId: not null } &&
+           !string.IsNullOrWhiteSpace(spaceRow.LastAppliedCommitId) &&
+           !string.IsNullOrWhiteSpace(remoteHeadCommitId) &&
+           baseSnapshot?.Scope == scope &&
+           remoteSnapshot?.Scope == scope &&
+           HasSameStoredScope(spaceRow.ScopeOptionsJson, scope) &&
+           pendingDecisionCount == appliedDecisionCount &&
+           SnapshotsHaveSamePublishedContent(merged, remoteSnapshot);
+
+    private static string DecodeHeadCommitId(byte[] encryptedHead, byte[] dataKey)
+        => System.Text.Encoding.UTF8.GetString(SyncVaultCrypto.DecryptBytes(encryptedHead, dataKey)).Trim();
+
+    private static bool HasSameStoredScope(string? serializedScope, SyncScopeOptions scope)
+    {
+        if (string.IsNullOrWhiteSpace(serializedScope)) return false;
+        try
+        {
+            return System.Text.Json.JsonSerializer.Deserialize<SyncScopeOptions>(serializedScope) == scope;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool SnapshotsHaveSamePublishedContent(LocalSyncSnapshot left, LocalSyncSnapshot right)
+    {
+        var normalizedLeft = left with { DataRevision = 0 };
+        var normalizedRight = right with { DataRevision = 0 };
+        return string.Equals(
+            System.Text.Json.JsonSerializer.Serialize(normalizedLeft),
+            System.Text.Json.JsonSerializer.Serialize(normalizedRight),
+            StringComparison.Ordinal);
+    }
+
     private static bool IsStrongETag(string? etag)
         => !string.IsNullOrWhiteSpace(etag) && !etag.StartsWith("W/", StringComparison.OrdinalIgnoreCase);
+
+    internal sealed class CommitPayloadTooLargeException : IOException { }
+
+    internal sealed class BoundedCommitStream(int maximumLength) : MemoryStream(Math.Min(maximumLength, 64 * 1024))
+    {
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            EnsureWithinLimit(count);
+            base.Write(buffer, offset, count);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            EnsureWithinLimit(buffer.Length);
+            base.Write(buffer);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            EnsureWithinLimit(1);
+            base.WriteByte(value);
+        }
+
+        public override void SetLength(long value)
+        {
+            if (value > maximumLength) throw new CommitPayloadTooLargeException();
+            base.SetLength(value);
+        }
+
+        private void EnsureWithinLimit(int count)
+        {
+            if (count < 0 || count > maximumLength - Length) throw new CommitPayloadTooLargeException();
+        }
+    }
 }

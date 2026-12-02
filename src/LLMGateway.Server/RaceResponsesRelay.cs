@@ -581,6 +581,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             RequestAborted = source.RequestAborted,
             TraceIdentifier = source.TraceIdentifier
         };
+        GatewayAuthenticationPartitionAccessor.Set(synthetic, GatewayAuthenticationPartitionAccessor.Get(source));
         synthetic.Request.Method = HttpMethods.Post;
         synthetic.Request.ContentType = "application/json";
         foreach (var header in ForwardedHeaders)

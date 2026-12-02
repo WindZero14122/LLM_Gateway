@@ -85,7 +85,8 @@ public sealed class RaceExecutionService(
             Diagnostics.DiagnosticSession.Current?.Set("race.member." + candidate.ProviderModelId, candidate.Member.Stage);
         foreach (var rejected in selection.Rejected.Take(128))
             Diagnostics.DiagnosticSession.Current?.Set("race.rejected." + rejected.Member.ProviderModelId, rejected.Reason);
-        var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId);
+        var caller = GatewayAuthenticationPartitionAccessor.Get(context);
+        var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId, caller);
         if (prepared.Count == 0)
         {
             await RecordRejectedAsync(raceModel, isStreaming, startedAt, stopwatch, requestId, StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
@@ -316,7 +317,7 @@ public sealed class RaceExecutionService(
                     {
                         var credentialId = session.TransportResponse?.Usage?.Attempts.LastOrDefault(a => a.IsWinner)?.ProviderCredentialId
                             ?? session.Candidate.ProviderCredentialId;
-                        _deepSeekReasoningCache.Remember(session.Candidate.Provider.Id, winner.ReasoningToolCallIds,
+                        _deepSeekReasoningCache.Remember(caller, session.Candidate.Provider.Id, winner.ReasoningToolCallIds,
                             winner.ReasoningText.ToString(), credentialId);
                     }
                     session.ProviderTimeout?.Dispose();
@@ -376,7 +377,7 @@ public sealed class RaceExecutionService(
             sessions.AddRange(stageSessions);
             foreach (var session in stageSessions) session.Cancellation.CancelAfter(TimeSpan.FromSeconds(firstOutputTimeoutSeconds));
             var tasks = stageSessions.Select(session => RunToFirstMeaningfulOutputAsync(session, isStreaming || _candidateTransport is not null, winnerSource,
-                raceModel.PublicModelId, rawJson, context.Request.Headers, requestId)).ToArray();
+                raceModel.PublicModelId, rawJson, context.Request.Headers, requestId, caller)).ToArray();
             candidateTasks.AddRange(tasks);
             var all = Task.WhenAll(tasks);
             await Task.WhenAny(winnerSource.Task, all).ConfigureAwait(false);
@@ -546,7 +547,8 @@ public sealed class RaceExecutionService(
         IEnumerable<RaceCandidate> candidates,
         string rawJson,
         IHeaderDictionary incomingHeaders,
-        string requestId)
+        string requestId,
+        GatewayAuthenticationPartition? caller)
     {
         var prepared = new List<PreparedCandidate>();
         foreach (var candidate in candidates)
@@ -577,7 +579,7 @@ public sealed class RaceExecutionService(
                     var providerCredentialId = credentialSelection?.CredentialId;
                     requestJson = DeepSeekThinkingReplay.Apply(
                         requestJson,
-                        toolCallId => _deepSeekReasoningCache.TryGetReasoning(providerId, toolCallId, providerCredentialId));
+                        toolCallId => _deepSeekReasoningCache.TryGetReasoning(caller, providerId, toolCallId, providerCredentialId));
                 }
 
                 requestJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, requestJson);
@@ -599,7 +601,8 @@ public sealed class RaceExecutionService(
         CandidateSession session,
         bool isStreaming,
         TaskCompletionSource<RaceWinner> winnerSource,
-        string publicModelId, string rawJson, IHeaderDictionary incomingHeaders, string requestId)
+        string publicModelId, string rawJson, IHeaderDictionary incomingHeaders, string requestId,
+        GatewayAuthenticationPartition? caller)
     {
         UpstreamResponse? response = null;
         IAsyncEnumerator<ServerSentEvent>? enumerator = null;
@@ -628,7 +631,7 @@ public sealed class RaceExecutionService(
                 if (isStreaming) request["stream_options"] = new JsonObject { ["include_usage"] = true };
                 session.TransportResponse = await _candidateTransport.OpenAsync(session.Candidate.RaceCandidate.ProviderModel,
                     publicModelId, request.ToJsonString(), incomingHeaders, requestId, requestCancellationToken,
-                    session.Candidate.RaceCandidate.UpstreamModelId).ConfigureAwait(false);
+                    session.Candidate.RaceCandidate.UpstreamModelId, caller).ConfigureAwait(false);
                 response = session.TransportResponse.Response;
             }
             else response = await _upstreamClient.SendAsync(
