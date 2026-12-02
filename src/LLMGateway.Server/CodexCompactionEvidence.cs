@@ -79,7 +79,8 @@ internal static class CodexCompactionEvidence
             .Concat(prior?.Context ?? []).Distinct(StringComparer.Ordinal).Take(48).ToArray();
         if (nextStep.Length == 0 && (goal.Length > 0 || context.Length > 0 || gates.Count > 0))
             nextStep = "Continue the active task. Check only the results or artifacts needed for the next unfinished step.";
-        return new ResumeCheckpoint(goal, phase, nextStep, constraints, decisions, gates.Values.Reverse().ToArray(), context);
+        return new ResumeCheckpoint(goal, phase, nextStep, constraints, decisions, gates.Values.Reverse().ToArray(), context,
+            model?.HandoffSummary ?? prior?.HandoffSummary);
 
         void Set(ResumeGate gate)
         {
