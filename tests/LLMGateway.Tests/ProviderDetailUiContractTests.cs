@@ -95,23 +95,26 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
-    public void Bailian_builtin_opens_the_provider_editor_without_a_workspace_layer()
+    public void System_one_uses_generic_add_and_saved_provider_list_entries()
     {
         var repoRoot = FindRepositoryRoot();
         var xaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
         var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
 
-        Assert.DoesNotContain("BailianProviderPanel", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("BailianWorkspaceList", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("添加工作空间", xaml, StringComparison.Ordinal);
-        Assert.DoesNotContain("尚未配置工作空间", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("阿里云百炼 SystemOne", xaml, StringComparison.Ordinal);
+        Assert.Contains("<ComboBoxItem Content=\"System One\" Tag=\"SystemOne\" />", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("OpenBailianProviderAsync", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("CreateBailianProvider", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("BailianProfilePrefix", source, StringComparison.Ordinal);
 
-        var activation = ExtractMethod(source, "private async Task ActivateProviderCardAsync(", "private async Task RefreshProviderOAuthActionButtonsAsync(");
-        Assert.Contains("await OpenBailianProviderAsync();", activation, StringComparison.Ordinal);
+        var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
+        Assert.Contains("BailianSystemOneProtocol.IsEndpoint(baseUrl)", add, StringComparison.Ordinal);
+        Assert.Contains("Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null", add, StringComparison.Ordinal);
 
-        var open = ExtractMethod(source, "private async Task OpenBailianProviderAsync()", "private async void ProviderDetailBack_Click(");
-        Assert.Contains("CreateBailianProvider(", open, StringComparison.Ordinal);
-        Assert.Contains("await ShowProviderDetailAsync(provider);", open, StringComparison.Ordinal);
+        var reload = ExtractMethod(source, "private async Task ReloadAsync()", "private async Task LoadUsageAsync(");
+        Assert.Contains("foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))", reload, StringComparison.Ordinal);
+        Assert.Contains("CreateBuiltInProviderPlaceholders(snapshot.Providers", reload, StringComparison.Ordinal);
+        Assert.DoesNotContain("BuiltInProviderCatalog.IsBailianEntry", reload, StringComparison.Ordinal);
 
         var detailStart = source.IndexOf("private async Task ShowProviderDetailAsync(", StringComparison.Ordinal);
         Assert.True(detailStart >= 0);

@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.90.3-green)
+![Version](https://img.shields.io/badge/Version-0.90.4-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
@@ -123,7 +123,7 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 | `POST /v1/chat/completions` | OpenAI Chat Completions（支持 Direct 与显式 Race） | Local API Key |
 | `POST /v1/responses` | OpenAI Responses（支持 Direct 与 Chat 上游双向转换） | Local API Key |
 | `POST /v1/messages` | Anthropic Messages（原生透传或双向转换） | Local API Key |
-| `POST /v1/systemone` | 阿里云百炼判断模型（原生 JSON，Direct，非流式） | Local API Key |
+| `POST /v1/systemone` | System One 判断模型（原生 JSON，Direct，非流式） | Local API Key |
 | `POST /v1/search` · `GET /v1/search` | 统一网页搜索中转（支持多搜索源与配额调度） | Local API Key |
 | `POST /v1/search/messages` | Anthropic `web_search` 工具兼容搜索入口 | Local API Key |
 | `POST /mcp` | 完整 Streamable HTTP MCP 服务 | Local API Key / Project Key |
@@ -137,15 +137,15 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 
 ---
 
-### 阿里云百炼判断模型
+### System One 判断模型
 
-在「供应商 → 阿里云百炼」直接配置一条 System One 供应商，填入北京工作空间的完整地址和对应 API Key：`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`。保存后点击「添加模型」，默认模型 ID 为 `decision-model`。使用「测试连接」发送一条合成判断；模型是否可用以实际调用为准。每条 System One 供应商对应一个工作空间，多个工作空间就是多条供应商。当前范围不包含 Token Plan 或其他地域端点。升级后，旧的 System One 供应商仍作为独立供应商保留，不需要重新配置；普通 Qwen 对话连接不受影响。
+通过「供应商 → 添加供应商」填写名称、完整 System One 地址和 API Key：`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`。地址匹配后会自动选择 System One 协议。每条供应商记录对应一个工作空间；模型类型选为“判断 / 决策”后可选择 `System One` 或 `OpenAI Decisions`。System One 使用北京工作空间地址，默认上游模型 ID 为 `decision-model`。当前不包含 Token Plan 或其他地域端点。升级前已保存的供应商、Key、模型和公开模型 ID 会保留在供应商列表中。
 
-客户端调用 `POST /v1/systemone`，请求头仍使用 Gateway 的 Local API Key。`model` 填 `/v1/models` 中的公开 ID，不需要向客户端提供百炼 Key：
+客户端调用 `POST /v1/systemone`，请求头使用 Gateway 的 Local API Key。`model` 填 `/v1/models` 中显示的公开 ID；上游 API Key 保存在对应供应商：
 
 ```json
 {
-  "model": "阿里云百炼判断模型/decision-model",
+  "model": "供应商名称/decision-model",
   "state": { "event": "The package was delivered." },
   "questions": {
     "status": {
@@ -157,11 +157,11 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 }
 ```
 
-原生支持 `choice`、`noul` 和 `score`。这个模型不接受 Chat Completions、Responses 或 Anthropic Messages。灵感设置中可以选用已配置的百炼模型判断文字灵感的优先级；附图不会被静默丢弃。
+System One 原生支持 `choice`、`noul` 和 `score`。决策模型不接受 Chat Completions、Responses 或 Anthropic Messages。灵感设置可选择已配置的 System One 模型执行文字判断；不支持的题型和输入会明确报错。
 
 ### 判断 / 决策模型的上游协议
 
-在供应商详情里编辑模型，把模型类型选为“判断 / 决策”后，会出现“决策协议”下拉框。`System One` 使用百炼工作空间端点；`OpenAI Decisions` 使用该供应商 Base URL 下的 `/decisions` 端点。两种协议都通过供应商 API Key 访问，客户端仍统一调用 `POST /v1/systemone`。OpenAI Decisions 当前只接受 choice 型问题；System One 的 `noul` 和 `score` 会返回明确的不支持错误，不会自动改道聊天端点。
+在供应商详情里编辑模型，把模型类型选为“判断 / 决策”后，会出现“决策协议”下拉框。`System One` 使用符合要求的 System One 地址；`OpenAI Decisions` 使用该供应商 Base URL 下的 `/decisions` 端点。两种协议均使用供应商 API Key，客户端统一调用 `POST /v1/systemone`。网关当前仅把 `choice` 问题转换到 OpenAI Decisions；System One 的 `noul` 和 `score` 会返回明确的不支持错误，不会改道聊天端点。
 
 ## 跨 Harness 协同与桌面工作台
 

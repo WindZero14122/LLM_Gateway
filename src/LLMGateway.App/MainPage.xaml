@@ -330,7 +330,7 @@
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
-                                            <ComboBoxItem Content="阿里云百炼 SystemOne" Tag="SystemOne" />
+                                            <ComboBoxItem Content="System One" Tag="SystemOne" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" />
@@ -863,10 +863,10 @@
                                         <StackPanel x:Name="InspirationPriorityBailianPanel" Spacing="8" Visibility="Collapsed">
                                             <ComboBox x:Name="InspirationPriorityBailianModelCombo"
                                                       AutomationProperties.AutomationId="InspirationPriorityBailianModelCombo"
-                                                      Header="百炼判断模型"
+                                                      Header="System One 判断模型"
                                                       PlaceholderText="选择已配置的 SystemOne 模型"
                                                       HorizontalAlignment="Stretch" />
-                                            <TextBlock Text="选择已配置的模型。附图暂不参与百炼优先级判断。"
+                                            <TextBlock Text="选择已配置的模型。附图暂不参与 System One 优先级判断。"
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                         </StackPanel>
 

@@ -29,7 +29,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 ## 下游协议与竞争池
 
-- 判断 / 决策模型使用独立的 `POST /v1/systemone` 下游入口，模型级 `ProtocolOverride` 决定上游协议：`SystemOne` 仅用于北京百炼工作空间并保持原生请求；`OpenAiDecisions` 使用同一供应商的 Base URL 派生 `/decisions`，把结构化 `state/questions` 转成 OpenAI Decisions choice 问题。两者都只支持非流式 Direct，使用供应商凭据分区，不能作为对话或竞争池候选。灵感优先级用稳定 ProviderModel ID 调用同一执行服务；OpenAI Decisions 不支持的 System One `noul` / `score` 题型必须明确拒绝，不静默降级。
+- 判断 / 决策模型使用独立的 `POST /v1/systemone` 下游入口，模型级 `ProtocolOverride` 决定上游协议：`SystemOne` 使用通过契约校验的端点并保持原生请求；`OpenAiDecisions` 使用同一供应商的 Base URL 派生 `/decisions`，把结构化 `state/questions` 转成 OpenAI Decisions choice 问题。两者都只支持非流式 Direct，使用供应商凭据分区，不能作为对话或竞争池候选。灵感优先级用稳定 ProviderModel ID 调用同一执行服务；OpenAI Decisions 不支持的 System One `noul` / `score` 题型必须明确拒绝，不静默降级。
 
 - 下游协议包括 `/v1/chat/completions`、`/v1/responses`、`/v1/models`、`/v1/models/codex`、Anthropic `/v1/messages` 和 Streamable HTTP `/mcp`。协议转换必须区分原生透传、等义兼容转换与明确拒绝，不得静默丢弃结构化输出、thinking 签名、工具历史、缓存控制或其他不可等义表达的语义。
 - Chat、Responses 和 Anthropic 之间有明确的无损边界。无法等义映射的参数返回带具体 parameter 的结构化错误；未知能力默认允许进入上游，只拒绝显式 `Unsupported`，错误必须点名能力。

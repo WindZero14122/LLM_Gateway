@@ -1774,7 +1774,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "网关内部模型", Tag = "InternalModel" });
         InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "OpenAI Decisions", Tag = "OpenAiDecisions" });
         InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "TypeSafe System One / Jev", Tag = "TypeSafeSystemOne" });
-        InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "阿里云百炼 SystemOne", Tag = "BailianSystemOne" });
+        InspirationPriorityEngineCombo.Items.Add(new ComboBoxItem { Content = "System One 供应商模型", Tag = "BailianSystemOne" });
 
         var matched = InspirationPriorityEngineCombo.Items.OfType<ComboBoxItem>()
             .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), selectedEngine.ToString(), StringComparison.Ordinal));
@@ -1901,8 +1901,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             InspirationPriorityBailianModelCombo.Items.Add(new ComboBoxItem
             {
                 Content = stale is null
-                    ? "之前选择的百炼模型（当前不可用）"
-                    : $"{staleProvider?.Name ?? "百炼供应商"} · {stale.DisplayName}（当前不可用）",
+                ? "之前选择的 System One 模型（当前不可用）"
+                    : $"{staleProvider?.Name ?? "System One 供应商"} · {stale.DisplayName}（当前不可用）",
                 Tag = selectedModelId,
                 IsEnabled = false
             });
@@ -1912,7 +1912,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         {
             InspirationPriorityBailianModelCombo.Items.Add(new ComboBoxItem
             {
-                Content = "没有可用模型，请先在供应商中添加模型",
+                Content = "没有可用模型，请先在供应商中添加 System One 模型",
                 IsEnabled = false
             });
         }
@@ -2083,7 +2083,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 !GetConfiguredBailianModels(_snapshot ?? await _repository.LoadAsync())
                     .Any(model => string.Equals(model.Id, bailianModelId, StringComparison.OrdinalIgnoreCase)))
             {
-                InspirationPrioritySettingsHint.Text = "请选择一个已启用的百炼 SystemOne 模型，或先在供应商中添加模型。";
+                InspirationPrioritySettingsHint.Text = "请选择一个已启用的 System One 模型，或先在供应商中添加模型。";
                 return;
             }
 
@@ -2118,7 +2118,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                     ? "已保存。将由上方的评审模型判断优先级。"
                     : $"已保存。将由模型「{internalModelId}」判断优先级。")
                 : engine == InspirationPriorityDecisionEngine.BailianSystemOne
-                    ? "已保存。百炼判断使用所选模型。未开启“自动应用”时，仅保存优先级建议。"
+                    ? "已保存。System One 判断使用所选模型。未开启“自动应用”时，仅保存优先级建议。"
                     : "已保存。密钥已加密保存在本机。未开启“自动应用”时，仅保存优先级建议。";
         }
         catch (Exception exception)
@@ -3893,11 +3893,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var provider = card.Source;
         if (!card.IsPersisted)
         {
-            if (BuiltInProviderCatalog.IsBailianEntry(provider))
-            {
-                await OpenBailianProviderAsync();
-                return;
-            }
             if (string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase))
             {
                 await ShowAcpConfigurationAsync(null, provider.Id);
@@ -4849,50 +4844,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private sealed record CodexBrowserLoginStart(string TransactionId, Uri AuthorizationUri, DateTimeOffset ExpiresAtUtc);
 
     private sealed record CodexBrowserLoginStatus(string Status, string? DisplayName, string? Email, string? ErrorCode);
-
-    private static StoredProvider CreateBailianProvider(int sortOrder)
-        => new(
-            BuiltInProviderCatalog.BailianProfilePrefix + Guid.NewGuid().ToString("N"),
-            "阿里云百炼",
-            string.Empty,
-            string.Empty,
-            false,
-            sortOrder,
-            20,
-            30,
-            Kind: ProviderKind.OpenAiCompatibleApiKey,
-            Protocol: UpstreamProtocol.SystemOne);
-
-    private async Task OpenBailianProviderAsync()
-    {
-        if (_providerAddDialogOpen) return;
-        var snapshot = await _repository.LoadAsync();
-        var provider = CreateBailianProvider(snapshot.Providers.Count * 10);
-        if (snapshot.Providers.All(candidate => candidate.Id != provider.Id))
-        {
-            try
-            {
-                await _repository.UpsertProviderAsync(provider);
-                _ = AfterSaveAsync();
-            }
-            catch (Exception exception)
-            {
-                App.WriteDiagnosticLog($"Unable to create Bailian draft ({exception.GetType().Name}).");
-                await ShowMessageAsync("无法打开阿里云百炼", "供应商配置未能创建，请重试。", null);
-                return;
-            }
-        }
-
-        try
-        {
-            await ShowProviderDetailAsync(provider);
-        }
-        catch (Exception exception)
-        {
-            App.WriteDiagnosticLog($"Unable to open Bailian provider ({exception.GetType().Name}).");
-            await ShowMessageAsync("无法打开阿里云百炼", "请返回供应商列表，然后重试。", null);
-        }
-    }
 
     private async void ProviderDetailBack_Click(object sender, RoutedEventArgs e)
     {
@@ -6630,7 +6581,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         var systemOneProtocol = GetProviderCredentialEditorProtocol() == UpstreamProtocol.SystemOne;
         if (systemOneEndpoint != systemOneProtocol || systemOneProtocol && existing.Kind != ProviderKind.OpenAiCompatibleApiKey)
         {
-            _providerAutoSaveError = "未保存：百炼 System One 协议必须匹配北京工作空间的完整端点。";
+            _providerAutoSaveError = "未保存：System One 协议必须匹配支持的端点 URL。";
             return false;
         }
 
@@ -9510,7 +9461,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         content.Children.Add(input);
         var dialog = new ContentDialog
         {
-            XamlRoot = XamlRoot, Title = hasDecisionModel ? "添加决策模型" : "添加系统判断模型",
+            XamlRoot = XamlRoot, Title = hasDecisionModel ? "添加决策模型" : "添加判断模型",
             PrimaryButtonText = "添加", CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary, Content = content
         };
@@ -9557,7 +9508,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (candidate is null)
         {
             const string detail = "请先在该供应商下添加并启用一个判断模型。";
-            if (showDialog) await ShowMessageAsync("未配置百炼模型", detail, null);
+            if (showDialog) await ShowMessageAsync("未配置 System One 模型", detail, null);
             else SetProviderCredentialFeedback(detail);
             return;
         }
@@ -9566,7 +9517,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             var service = ((App)Application.Current).GetEmbeddedGatewayServices()?.GetService<SystemOneDecisionService>();
             if (service is null)
             {
-                if (showDialog) await ShowMessageAsync("网关未运行", "请先启动 Gateway，再测试百炼模型。", null);
+                if (showDialog) await ShowMessageAsync("网关未运行", "请先启动 Gateway，再测试 System One 模型。", null);
                 else SetProviderCredentialFeedback("请先启动 Gateway，再检查该 Key。");
                 return;
             }
@@ -9574,14 +9525,14 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             if (credentialId is not null)
                 await PersistProviderCredentialTestResultAsync(provider.Id, credentialId, result.IsSuccess, result.ErrorCode ?? "connection_test_passed");
             if (showDialog)
-                await ShowMessageAsync(result.IsSuccess ? "百炼判断测试通过" : "百炼判断测试失败",
+                await ShowMessageAsync(result.IsSuccess ? "System One 判断测试通过" : "System One 判断测试失败",
                     result.IsSuccess ? $"{candidate.DisplayName} 已返回有效的原生判断结果。"
                         : $"HTTP {result.StatusCode} · {result.ErrorCode}", null);
         }
         catch (Exception)
         {
-            if (showDialog) await ShowMessageAsync("百炼判断测试失败", "请检查工作空间、模型及凭据配置后重试。", null);
-            else SetProviderCredentialFeedback("百炼判断测试失败，请检查配置后重试。");
+            if (showDialog) await ShowMessageAsync("System One 判断测试失败", "请检查端点、模型及凭据配置后重试。", null);
+            else SetProviderCredentialFeedback("System One 判断测试失败，请检查配置后重试。");
         }
     }
 
@@ -13366,9 +13317,7 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
         : IsAcp
             ? "点击卡片配置 CLI，配置后添加模型"
             : _source.Protocol == UpstreamProtocol.SystemOne
-                ? (BuiltInProviderCatalog.IsBailianSystemOneWorkspace(_source)
-                    ? string.Empty
-                    : HasConfiguredApiKey ? "缺少有效的 System One 地址 · 点击卡片设置" : "缺少 API Key · 点击卡片设置")
+                ? HasConfiguredApiKey ? "缺少有效的 System One 地址 · 点击卡片设置" : "缺少 API Key · 点击卡片设置"
                 : !IsOAuth && !HasConfiguredApiKey
                     ? "缺少 API Key · 点击卡片设置"
                 : _source.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && ProviderCredentialCount > 0 && EnabledProviderCredentialCount == 0
