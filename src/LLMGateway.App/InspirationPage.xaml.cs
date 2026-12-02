@@ -1711,7 +1711,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             }
 
             if (application.ReviewState == InspirationReviewState.PriorityNeedsConfirmation)
-                ShowStatus($"评审已完成。建议优先级为 {decision.Priority}，但把握较低，请人工确认。", InfoBarSeverity.Warning);
+                ShowStatus(decision.Confidence is null
+                    ? $"评审已完成。建议优先级为 {decision.Priority}，模型未提供置信度，请人工确认。"
+                    : $"评审已完成。建议优先级为 {decision.Priority}，但置信度低于阈值，请人工确认。", InfoBarSeverity.Warning);
             else if (application.ReviewState == InspirationReviewState.PrioritySuggestionReady)
                 ShowStatus($"评审已完成，建议优先级为 {decision.Priority}（未自动修改）。", InfoBarSeverity.Informational);
 

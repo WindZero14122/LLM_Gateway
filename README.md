@@ -4,7 +4,7 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20(x64%20%7C%20ARM64)-0078D4)
 ![Stack](https://img.shields.io/badge/.NET-10.0%20%7C%20WinUI%203-512BD4)
-![Version](https://img.shields.io/badge/Version-0.89.0-green)
+![Version](https://img.shields.io/badge/Version-0.90.0-green)
 ![License](https://img.shields.io/badge/License-Apache--2.0-blue)
 
 **LLM Gateway** 将管理界面与本地 HTTP/MCP 网关打包在同一个 All-in-One 桌面程序中，默认监听 `http://127.0.0.1:8317`。下游应用、CLI 与编程 Agent（如 Codex、Claude Code、OpenCode、Cursor、DSH 等）只需接入一个本地端点与 Local API Key，即可统一调用多家上游供应商、OAuth 账号与本地辅助工具。
@@ -123,6 +123,7 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 | `POST /v1/chat/completions` | OpenAI Chat Completions（支持 Direct 与显式 Race） | Local API Key |
 | `POST /v1/responses` | OpenAI Responses（支持 Direct 与 Chat 上游双向转换） | Local API Key |
 | `POST /v1/messages` | Anthropic Messages（原生透传或双向转换） | Local API Key |
+| `POST /v1/systemone` | 阿里云百炼判断模型（原生 JSON，Direct，非流式） | Local API Key |
 | `POST /v1/search` · `GET /v1/search` | 统一网页搜索中转（支持多搜索源与配额调度） | Local API Key |
 | `POST /v1/search/messages` | Anthropic `web_search` 工具兼容搜索入口 | Local API Key |
 | `POST /mcp` | 完整 Streamable HTTP MCP 服务 | Local API Key / Project Key |
@@ -135,6 +136,28 @@ export ANTHROPIC_API_KEY="sk-local-your-key"
 > 注：`POST /v1/messages/count_tokens` 当前在鉴权后返回 `501 unverified_count_unsupported`，不伪造精确 token 计数；`POST /v1/responses` 下的 Race 池当前返回 `501`。
 
 ---
+
+### 阿里云百炼判断模型
+
+在「供应商 → 添加供应商」选择「阿里云百炼 SystemOne」，填入北京工作空间自己的完整 System One 地址及 API Key：`https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone`。保存后点击「添加模型」，默认模型 ID 为 `decision-model`。使用「测试连接」发送一条合成判断；模型是否可用以实际调用为准。首版不支持 Token Plan 或其他地域端点。
+
+客户端调用 `POST /v1/systemone`，请求头仍使用 Gateway 的 Local API Key。`model` 填 `/v1/models` 中的公开 ID，不需要向客户端提供百炼 Key：
+
+```json
+{
+  "model": "阿里云百炼判断模型/decision-model",
+  "state": { "event": "The package was delivered." },
+  "questions": {
+    "status": {
+      "type": "choice",
+      "instructions": "Classify the delivery status.",
+      "criteria": { "delivered": "Delivered", "pending": "Not delivered" }
+    }
+  }
+}
+```
+
+原生支持 `choice`、`noul` 和 `score`。这个模型不接受 Chat Completions、Responses 或 Anthropic Messages。灵感设置中可以选用已配置的百炼模型判断文字灵感的优先级；附图不会被静默丢弃。
 
 ## 跨 Harness 协同与桌面工作台
 

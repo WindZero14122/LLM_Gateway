@@ -134,7 +134,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             var selection = new RaceCandidateSelector().Select(pool.RaceConfig, requirements, _catalog);
             var eligibleModels = selection.Candidates
                 .Select(static candidate => candidate.ProviderModel)
-                .Where(model => _catalog.FindProviderById(model.ProviderId) is { IsEnabled: true })
+                .Where(model => _catalog.FindProviderById(model.ProviderId) is { IsEnabled: true } provider &&
+                    !BailianSystemOneProtocol.IsRoute(provider, model))
                 .ToArray();
             var eligibleWindows = eligibleModels
                 .Select(static model => model.ContextWindowTokens)

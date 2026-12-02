@@ -67,6 +67,12 @@ public sealed class AnthropicMessagesProxy(
             return;
         }
 
+        if (BailianSystemOneProtocol.IsRoute(provider, providerModel))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "invalid_request_error").ConfigureAwait(false);
+            return;
+        }
+
         var upstreamModel = route.Target.Mapping.ResolveModelId(providerModel);
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModel);
         var protocol = providerModel.ProtocolOverride ?? provider.Protocol;

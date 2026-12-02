@@ -110,7 +110,8 @@ public static class CodexModelCatalogEndpoint
             var members = pool.Members.Where(static member => member.IsEnabled)
                 .Select(member => catalog.FindById(member.ProviderModelId))
                 .Where(model => model is { IsEnabled: true } &&
-                    catalog.FindProviderById(model.ProviderId) is { IsEnabled: true, Kind: not ProviderKind.AcpAgent })
+                    catalog.FindProviderById(model.ProviderId) is { IsEnabled: true, Kind: not ProviderKind.AcpAgent } source &&
+                    !BailianSystemOneProtocol.IsRoute(source, model))
                 .Cast<ProviderModel>().ToArray();
             if (members.Length == 0) return null;
             var efforts = members.Select(model => ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
@@ -138,7 +139,7 @@ public static class CodexModelCatalogEndpoint
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||
             providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Unsupported ||
             catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider ||
-            provider.Kind == ProviderKind.AcpAgent)
+            provider.Kind == ProviderKind.AcpAgent || BailianSystemOneProtocol.IsRoute(provider, providerModel))
         {
             return null;
         }

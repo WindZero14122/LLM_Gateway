@@ -255,7 +255,14 @@
                         <Grid>
                             <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
+                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}">
+                                    <Button.Flyout>
+                                        <MenuFlyout>
+                                            <MenuFlyoutItem Text="通用 API 供应商" AutomationProperties.AutomationId="AddGenericApiProvider" Click="AddProviderButton_Click" />
+                                            <MenuFlyoutItem Text="阿里云百炼 SystemOne" AutomationProperties.AutomationId="AddBailianSystemOneProvider" Click="AddBailianSystemOneProviderButton_Click" />
+                                        </MenuFlyout>
+                                    </Button.Flyout>
+                                </Button>
                                 <Button x:Name="ProviderDetailBackTopButton" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
                             </StackPanel>
                         </Grid>
@@ -329,6 +336,7 @@
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
+                                            <ComboBoxItem Content="阿里云百炼 SystemOne" Tag="SystemOne" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" />
@@ -640,6 +648,7 @@
                                 </Border>
                                 <Border x:Name="ProviderDetailModelsPanel" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                   <StackPanel Spacing="8">
+                                    <TextBlock x:Name="SystemOneModelCatalogHint" Text="SystemOne 不提供模型目录。默认建议 decision-model；请在添加模型中手动填写模型 ID。" TextWrapping="Wrap" Opacity="0.72" Visibility="Collapsed" />
                                     <Grid x:Name="ProviderModelsHeader" ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -652,7 +661,7 @@
                                         <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                         <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                                             <Button Content="添加模型" Click="AddProviderModelButton_Click" />
-                                            <Button Content="测试所有模型" Click="ProviderTestAllModels_Click" />
+                                            <Button x:Name="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>
                                     </Grid>
                                     <ListView x:Name="ProviderModelList"
@@ -856,7 +865,17 @@
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                         </StackPanel>
 
-                                        <!-- 分区 4：原生 API 自动应用策略（仅对带统计置信度的外部原生决策引擎生效） -->
+                                        <StackPanel x:Name="InspirationPriorityBailianPanel" Spacing="8" Visibility="Collapsed">
+                                            <ComboBox x:Name="InspirationPriorityBailianModelCombo"
+                                                      AutomationProperties.AutomationId="InspirationPriorityBailianModelCombo"
+                                                      Header="百炼判断模型"
+                                                      PlaceholderText="选择已配置的 SystemOne 模型"
+                                                      HorizontalAlignment="Stretch" />
+                                            <TextBlock Text="选择已配置的模型。附图暂不参与百炼优先级判断。"
+                                                       Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                        </StackPanel>
+
+                                        <!-- 分区 5：原生 API 自动应用策略 -->
                                         <StackPanel x:Name="InspirationPriorityNativePolicyPanel" Spacing="8" Visibility="Collapsed">
                                             <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
                                             <ToggleSwitch x:Name="InspirationPriorityAutoApplySwitch"

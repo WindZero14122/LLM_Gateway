@@ -554,7 +554,7 @@ public sealed class RaceExecutionService(
         foreach (var candidate in candidates)
         {
             var provider = _catalog.FindProviderById(candidate.ProviderModel.ProviderId);
-            if (provider is null || !provider.IsEnabled)
+            if (provider is null || !provider.IsEnabled || BailianSystemOneProtocol.IsRoute(provider, candidate.ProviderModel))
             {
                 continue;
             }

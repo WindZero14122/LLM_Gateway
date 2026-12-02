@@ -29,6 +29,8 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 ## 下游协议与竞争池
 
+- 阿里云百炼 System One 使用独立的 `POST /v1/systemone` 与 `UpstreamProtocol.SystemOne`，只支持非流式 Direct。官方工作空间端点与 Provider 凭据绑定；仅重写 `model`，不构造聊天响应。判断模型不能作为对话或竞争池候选。灵感优先级用稳定 ProviderModel ID 调用同一执行服务，不另存百炼 Key。
+
 - 下游协议包括 `/v1/chat/completions`、`/v1/responses`、`/v1/models`、`/v1/models/codex`、Anthropic `/v1/messages` 和 Streamable HTTP `/mcp`。协议转换必须区分原生透传、等义兼容转换与明确拒绝，不得静默丢弃结构化输出、thinking 签名、工具历史、缓存控制或其他不可等义表达的语义。
 - Chat、Responses 和 Anthropic 之间有明确的无损边界。无法等义映射的参数返回带具体 parameter 的结构化错误；未知能力默认允许进入上游，只拒绝显式 `Unsupported`，错误必须点名能力。
 - 竞争池是稳定逻辑 route。执行按显式竞争组和保底组进行，首个有意义输出决定 winner；已经向下游交付的流式输出不得被另一个候选替换。落选候选的内容、usage、reasoning、工具状态和 opaque state 不得污染会话或账本。

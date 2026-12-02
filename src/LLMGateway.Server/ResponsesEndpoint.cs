@@ -313,6 +313,12 @@ public static class ResponsesEndpoint
             return;
         }
 
+        if (BailianSystemOneProtocol.IsRoute(provider, providerModel))
+        {
+            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "systemone_wrong_endpoint", "model").ConfigureAwait(false);
+            return;
+        }
+
         var routedBodyLimit = ResponsesRequestBodyBudget.GetRoutedLimit(codexClientRequest, provider.Kind);
         if (rawBodyBytes > routedBodyLimit)
         {

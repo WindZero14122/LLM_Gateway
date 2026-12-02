@@ -31,19 +31,25 @@ public sealed class InspirationPriorityDecisionService : IInspirationPriorityDec
     private readonly IReversibleSecretProtector _secretProtector;
     private readonly IUsageLedger _usageLedger;
     private readonly TimeSpan _requestTimeout;
+    private readonly SystemOneDecisionService? _systemOne;
+    private readonly GatewayCatalog? _catalog;
 
     public InspirationPriorityDecisionService(
         HttpClient httpClient,
         IStoredGatewayConfigurationRepository configurationRepository,
         IReversibleSecretProtector secretProtector,
         IUsageLedger usageLedger,
-        TimeSpan? requestTimeout = null)
+        TimeSpan? requestTimeout = null,
+        SystemOneDecisionService? systemOne = null,
+        GatewayCatalog? catalog = null)
     {
         _httpClient = httpClient;
         _configurationRepository = configurationRepository;
         _secretProtector = secretProtector;
         _usageLedger = usageLedger;
         _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(30);
+        _systemOne = systemOne;
+        _catalog = catalog;
         if (_requestTimeout <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(requestTimeout));
     }
@@ -79,6 +85,17 @@ public sealed class InspirationPriorityDecisionService : IInspirationPriorityDec
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
         settings = settings.Normalize();
+        if (settings.Engine == InspirationPriorityDecisionEngine.BailianSystemOne)
+        {
+            if (settings.BailianModelId is not { } id || _catalog?.FindById(id) is not { IsEnabled: true } selected || _systemOne is null)
+                throw new InvalidOperationException("百炼判断模型未配置或已停用，请在设置页重新选择。");
+            var payload = InspirationPriorityDecisionRequestBuilder.BuildBailianJson(selected.ModelId, input);
+            var outcome = await _systemOne.ExecuteInternalAsync(id, payload, requestId, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!outcome.IsSuccess)
+                throw new HttpRequestException($"百炼优先级判断失败（HTTP {outcome.StatusCode}，{outcome.ErrorCode}）。");
+            return InspirationPriorityDecisionRequestBuilder.ParseBailianResponse(outcome.Body!, selected.ModelId);
+        }
         var (endpoint, model, protectedKey, engine, requestJson) = settings.Engine switch
         {
             InspirationPriorityDecisionEngine.OpenAiDecisions =>

@@ -4,6 +4,7 @@ public static class ProjectContextPolicies
 {
     public static bool CanGenerateEmbeddings(ExposedModel exposed, ProviderModel model, Provider provider)
     {
+        if (BailianSystemOneProtocol.IsRoute(provider, model)) return false;
         ArgumentNullException.ThrowIfNull(exposed);
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(provider);

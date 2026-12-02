@@ -243,7 +243,9 @@ public static class GatewayHost
                 services.GetRequiredService<IStoredGatewayConfigurationRepository>(),
                 services.GetRequiredService<IReversibleSecretProtector>(),
                 services.GetRequiredService<IUsageLedger>(),
-                TimeSpan.FromSeconds(30)));
+                TimeSpan.FromSeconds(30),
+                services.GetRequiredService<SystemOneDecisionService>(),
+                services.GetRequiredService<GatewayCatalog>()));
         builder.Services.AddSingleton<SearchQuotaManager>();
         builder.Services.AddSingleton<SearchExecutionService>(services => new SearchExecutionService(
             services.GetRequiredService<SearchQuotaManager>(),
@@ -257,6 +259,7 @@ public static class GatewayHost
         builder.Services.AddTransient<Diagnostics.DiagnosticDecompressionHandler>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
         builder.Services.AddSingleton<ProviderCredentialSelector>();
+        builder.Services.AddSingleton<SystemOneDecisionService>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
         builder.Services.AddSingleton<AcpAgentConfigurationStore>();
         builder.Services.AddSingleton<LLMGateway.Server.Acp.AcpPendingStore>();
@@ -359,6 +362,7 @@ public static class GatewayHost
         });
         app.MapGatewayMetadataEndpoints();
         app.MapOpenAiGatewayEndpoints();
+        app.MapSystemOneEndpoints();
         app.MapCodexModelCatalogEndpoint();
         app.MapResponsesEndpoint();
         app.MapAnthropicMessagesEndpoints();

@@ -381,6 +381,9 @@ public sealed class ImageRecognitionTools(
             throw new InvalidOperationException("vision_provider_unavailable");
         }
 
+        if (BailianSystemOneProtocol.IsRoute(provider, model))
+            throw new InvalidOperationException("provider_model_capability_mismatch");
+
         return (exposed, model, provider, exposed.PublicModelId, exposed.DirectMapping.ResolveModelId(model));
     }
 
@@ -393,7 +396,8 @@ public sealed class ImageRecognitionTools(
                    raceConfig,
                    new CapabilityRequirements(Capability.Vision),
                    catalog.GetAll()).Candidates.Any(candidate =>
-                       catalog.FindProviderById(candidate.ProviderModel.ProviderId) is { IsEnabled: true });
+                       catalog.FindProviderById(candidate.ProviderModel.ProviderId) is { IsEnabled: true } provider &&
+                       !BailianSystemOneProtocol.IsRoute(provider, candidate.ProviderModel));
     }
 
     /// <summary>提取并校验模型输出中的 JSON：剥离 ```json 围栏 → 必须是合法 JSON 对象。</summary>

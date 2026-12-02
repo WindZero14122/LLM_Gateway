@@ -8,5 +8,6 @@ public enum UpstreamProtocol
 {
     ChatCompletions = 0,
     Responses = 1,
-    AnthropicMessages = 2
+    AnthropicMessages = 2,
+    SystemOne = 3
 }

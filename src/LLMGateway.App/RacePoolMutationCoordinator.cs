@@ -101,6 +101,8 @@ public sealed class RacePoolMutationCoordinator
                     throw new InvalidOperationException($"Provider model '{id}' was not found.");
                 if (!providersById.TryGetValue(model.ProviderId, out var provider))
                     throw new InvalidOperationException($"Provider '{model.ProviderId}' for model '{id}' no longer exists.");
+                if (RacePoolPickerCatalog.IsSystemOne(provider, model))
+                    throw new InvalidOperationException("百炼判断模型不能加入对话竞争池。");
                 if (!RacePoolUiRules.IsSelectableForRacePool(
                         modelEnabled: model.Enabled,
                         modelId: model.Id,

@@ -212,6 +212,13 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
+            if (BailianSystemOneProtocol.IsRoute(provider, providerModel))
+            {
+                await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "systemone_wrong_endpoint", "model").ConfigureAwait(false);
+                return;
+            }
+
             providerId = provider.Id;
             providerModelId = providerModel.Id;
             routedProviderModel = providerModel;

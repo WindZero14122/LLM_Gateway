@@ -8,7 +8,8 @@ public enum InspirationPriorityDecisionEngine
 {
     InternalModel = 0,
     OpenAiDecisions = 1,
-    TypeSafeSystemOne = 2
+    TypeSafeSystemOne = 2,
+    BailianSystemOne = 3
 }
 
 public sealed record InspirationPriorityDecisionSettings(
@@ -19,7 +20,8 @@ public sealed record InspirationPriorityDecisionSettings(
     string TypeSafeModel,
     bool AutoApply,
     double MinimumConfidence,
-    string? InternalModelId = null)
+    string? InternalModelId = null,
+    string? BailianModelId = null)
 {
     public const string SettingKey = "Inspiration.PriorityDecision";
     public const string DefaultOpenAiModel = "gpt-6-luna";
@@ -43,7 +45,8 @@ public sealed record InspirationPriorityDecisionSettings(
             MinimumConfidence = double.IsFinite(MinimumConfidence)
                 ? Math.Clamp(MinimumConfidence, 0, 1)
                 : Default.MinimumConfidence,
-            InternalModelId = string.IsNullOrWhiteSpace(InternalModelId) ? null : InternalModelId.Trim()
+            InternalModelId = string.IsNullOrWhiteSpace(InternalModelId) ? null : InternalModelId.Trim(),
+            BailianModelId = string.IsNullOrWhiteSpace(BailianModelId) ? null : BailianModelId.Trim()
         };
 }
 
@@ -97,8 +100,10 @@ public static class InspirationPriorityDecisionPolicy
     {
         ArgumentNullException.ThrowIfNull(decision);
         ArgumentNullException.ThrowIfNull(settings);
-        var needsConfirmation = decision.Confidence is { } confidence &&
-                               confidence < settings.MinimumConfidence;
+        var bailian = string.Equals(decision.Engine, "bailian_system_one", StringComparison.Ordinal);
+        var needsConfirmation = decision.Confidence is { } confidence
+            ? confidence < settings.MinimumConfidence || bailian && (!double.IsFinite(confidence) || confidence is < 0 or > 1)
+            : bailian;
         var applyPriority = string.Equals(decision.Engine, "internal_model", StringComparison.Ordinal) ||
                             settings.AutoApply && !needsConfirmation;
         var state = needsConfirmation
@@ -246,6 +251,45 @@ public static class InspirationPriorityDecisionRequestBuilder
         var (inputTokens, outputTokens) = ReadUsage(root);
         return new InspirationPriorityDecisionResult(
             priority, "openai_decisions", model, confidence, probabilities, inputTokens, outputTokens);
+    }
+
+    public static string BuildBailianJson(string model, InspirationPriorityDecisionInput input)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        ArgumentNullException.ThrowIfNull(input);
+        if (input.Images.Count > 0)
+            throw new NotSupportedException("百炼优先级判断暂不支持附图。请改用支持图片的优先级引擎。");
+        var json = JsonSerializer.Serialize(new
+        {
+            model,
+            state = new { title = input.Title ?? string.Empty, body = input.Body, project_context = input.ProjectContext ?? string.Empty },
+            questions = new
+            {
+                priority = new
+                {
+                    type = "choice",
+                    instructions = BuildTrustedInstructions() + "\n\n" + InspirationReviewPromptBuilder.BuildPriorityQuestion(),
+                    criteria = InspirationReviewPromptBuilder.PriorityChoices
+                }
+            }
+        });
+        ValidateRequestLength(json);
+        return json;
+    }
+
+    public static InspirationPriorityDecisionResult ParseBailianResponse(string json, string requestedModel)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        var answer = root.GetProperty("answers").GetProperty("priority");
+        var priority = ParsePriority(answer.GetProperty("choice").GetString());
+        var confidence = ReadProbability(answer, "confidence", required: false);
+        var probabilities = answer.TryGetProperty("probabilities", out _) ? ReadTypeSafeProbabilities(answer) : null;
+        var model = root.TryGetProperty("model", out var reportedModel) && reportedModel.ValueKind == JsonValueKind.String
+            ? reportedModel.GetString()! : requestedModel;
+        var usage = BailianSystemOneProtocol.ReadUsage(json);
+        return new InspirationPriorityDecisionResult(priority, "bailian_system_one", model,
+            double.IsFinite(confidence) ? confidence : null, probabilities, usage.InputTokens, usage.OutputTokens);
     }
 
     public static InspirationPriorityDecisionResult ParseTypeSafeResponse(string json, string requestedModel)
