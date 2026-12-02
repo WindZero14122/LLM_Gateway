@@ -94,9 +94,55 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("if (_loadingProviderNetworkSettings || _providerSavedNetworkOptions is null)", source, StringComparison.Ordinal);
     }
 
-    private static string ExtractMethod(string source, string startMarker, string endMarker)
+    [Fact]
+    public void Bailian_builtin_opens_the_provider_editor_without_a_workspace_layer()
     {
-        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        var repoRoot = FindRepositoryRoot();
+        var xaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
+
+        Assert.DoesNotContain("BailianProviderPanel", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("BailianWorkspaceList", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("添加工作空间", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("尚未配置工作空间", xaml, StringComparison.Ordinal);
+
+        var activation = ExtractMethod(source, "private async Task ActivateProviderCardAsync(", "private async Task RefreshProviderOAuthActionButtonsAsync(");
+        Assert.Contains("await OpenBailianProviderAsync();", activation, StringComparison.Ordinal);
+
+        var open = ExtractMethod(source, "private async Task OpenBailianProviderAsync()", "private async void ProviderDetailBack_Click(");
+        Assert.Contains("CreateBailianProvider(", open, StringComparison.Ordinal);
+        Assert.Contains("await ShowProviderDetailAsync(provider);", open, StringComparison.Ordinal);
+
+        var detailStart = source.IndexOf("private async Task ShowProviderDetailAsync(", StringComparison.Ordinal);
+        Assert.True(detailStart >= 0);
+        var detail = ExtractMethod(source, "private async Task ShowProviderDetailAsync(", "private async Task RefreshVisibleProviderQuotaAsync(", detailStart);
+        Assert.Contains("\"System One URL\"", detail, StringComparison.Ordinal);
+        Assert.Contains("ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys && provider.Protocol != UpstreamProtocol.SystemOne", detail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Model_selector_pages_refresh_their_own_model_combos()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var racePoolsStart = source.IndexOf("else if (tag == \"racepools\")", StringComparison.Ordinal);
+        Assert.True(racePoolsStart >= 0);
+        var racePoolsEnd = source.IndexOf("\n        else", racePoolsStart + 1, StringComparison.Ordinal);
+        Assert.True(racePoolsEnd > racePoolsStart);
+        var racePools = source[racePoolsStart..racePoolsEnd];
+        Assert.Contains("RefreshVisionModelComboAsync()", racePools, StringComparison.Ordinal);
+        Assert.Contains("RefreshInspirationReviewModelComboAsync()", racePools, StringComparison.Ordinal);
+        Assert.Contains("LoadInspirationPrioritySettingsAsync()", racePools, StringComparison.Ordinal);
+
+        var settingsStart = source.IndexOf("else if (tag == \"settings\")", StringComparison.Ordinal);
+        Assert.True(settingsStart >= 0);
+        var settings = ExtractMethod(source, "else if (tag == \"settings\")", "else if (tag == \"skills\")", settingsStart);
+        Assert.Contains("LoadSidebarQuotaVisibilityAsync()", settings, StringComparison.Ordinal);
+        Assert.Contains("RefreshProjectMemoryEmbeddingModelComboAsync()", settings, StringComparison.Ordinal);
+    }
+
+    private static string ExtractMethod(string source, string startMarker, string endMarker, int searchStart = 0)
+    {
+        var start = source.IndexOf(startMarker, searchStart, StringComparison.Ordinal);
         Assert.True(start >= 0, $"Method not found: {startMarker}");
         var end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
         Assert.True(end > start, $"Method boundary not found after: {startMarker}");

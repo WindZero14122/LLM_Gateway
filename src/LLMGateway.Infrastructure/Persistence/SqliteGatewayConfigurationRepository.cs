@@ -458,7 +458,11 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             string.IsNullOrEmpty(provider.ProtectedApiKey);
         var oauthWithoutApiKey = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
             && string.IsNullOrEmpty(provider.ProtectedApiKey);
-        if (!oauthWithoutApiKey && !managedCredentials && !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
+        var systemOneWithoutKey = provider.Protocol == UpstreamProtocol.SystemOne &&
+            provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+            string.IsNullOrEmpty(provider.ProtectedApiKey);
+        if (!oauthWithoutApiKey && !managedCredentials && !systemOneWithoutKey &&
+            !WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey))
         {
             throw new ArgumentException("API-key provider credentials must be a valid DPAPI envelope; OAuth providers may omit the API key.", nameof(provider));
         }
@@ -466,7 +470,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
         await RebindProviderCredentialsAsync(db, row, provider, cancellationToken).ConfigureAwait(false);
         row.Name = Required(provider.Name);
-        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent
+        row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent || systemOneWithoutKey
             ? provider.BaseUrl.Trim()
             : Required(provider.BaseUrl);
         row.ProtectedApiKey = provider.ProtectedApiKey;

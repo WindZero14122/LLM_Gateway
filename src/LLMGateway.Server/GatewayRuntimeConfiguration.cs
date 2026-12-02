@@ -94,10 +94,15 @@ public sealed class GatewayRuntimeConfiguration(
                 await _repository.GetAppSettingAsync(ProviderNetworkSettings.Key(stored.Id), cancellationToken)
                     .ConfigureAwait(false));
         }
-        var providers = snapshot.Providers
+        var runtimeProviders = snapshot.Providers
             // Retire the two former built-in cards from routing as well as the UI.
             // Keep their stored records, credentials and usage history recoverable.
-            .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id))
+            .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id) &&
+                !(provider.Protocol == UpstreamProtocol.SystemOne &&
+                  provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
+                  string.IsNullOrWhiteSpace(provider.BaseUrl)))
+            .ToArray();
+        var providers = runtimeProviders
             .Select(provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol)
             {
                 NetworkOptions = networkOptions.GetValueOrDefault(provider.Id, ProviderNetworkOptions.Direct)
@@ -327,7 +332,7 @@ public sealed class GatewayRuntimeConfiguration(
         lock (_sync)
         {
             _catalog.ReplaceAll(providers, providerModels, exposedModels);
-            _storedProviders = snapshot.Providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+            _storedProviders = runtimeProviders.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
             _providerCredentials = (snapshot.ProviderCredentials ?? Array.Empty<StoredProviderCredential>())
                 .GroupBy(static credential => credential.ProviderId, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(static group => group.Key, static group => group.OrderBy(static credential => credential.SortOrder).ToArray(), StringComparer.OrdinalIgnoreCase);

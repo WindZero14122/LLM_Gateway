@@ -84,4 +84,48 @@ public sealed class ProviderCredentialRuntimeTests
             Directory.Delete(temporaryRoot, recursive: true);
         }
     }
+
+    [Fact]
+    public async Task Unconfigured_system_one_draft_is_kept_in_storage_but_not_loaded_into_runtime()
+    {
+        var temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temporaryRoot);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", temporaryRoot);
+            await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+            await app.StartAsync();
+            var repository = app.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+            var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+            var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+            var catalog = app.Services.GetRequiredService<GatewayCatalog>();
+            var draft = new StoredProvider(
+                "profile-builtin-bailian:draft",
+                "阿里云百炼",
+                string.Empty,
+                string.Empty,
+                false,
+                0,
+                Kind: ProviderKind.OpenAiCompatibleApiKey,
+                Protocol: UpstreamProtocol.SystemOne);
+
+            await repository.UpsertProviderAsync(draft);
+            await runtime.ReloadAsync();
+
+            Assert.Null(catalog.FindProviderById(draft.Id));
+            var unavailable = Assert.Throws<ProviderCredentialUnavailableException>(
+                () => runtime.SelectProviderCredential(draft.Id));
+            Assert.Equal("provider_credential_unavailable", unavailable.Code);
+            var stored = Assert.Single((await repository.LoadAsync()).Providers);
+            Assert.Equal(draft.Id, stored.Id);
+            Assert.Equal(string.Empty, stored.BaseUrl);
+            Assert.Equal(string.Empty, stored.ProtectedApiKey);
+            Assert.Equal(UpstreamProtocol.SystemOne, stored.Protocol);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(temporaryRoot, recursive: true);
+        }
+    }
 }

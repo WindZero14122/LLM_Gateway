@@ -7,12 +7,15 @@ public static class BuiltInProviderCatalog
 {
     public const string AntigravityAcpProviderId = "provider-builtin-antigravity-acp";
     public const string BailianProviderId = "provider-builtin-bailian";
+    public const string BailianProfilePrefix = "profile-builtin-bailian:";
 
     public static bool IsBailianEntry(StoredProvider provider)
         => string.Equals(provider.Id, BailianProviderId, StringComparison.OrdinalIgnoreCase);
 
     public static bool IsBailianSystemOneWorkspace(StoredProvider provider)
-        => provider.Protocol == UpstreamProtocol.SystemOne && BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl);
+        => provider.Protocol == UpstreamProtocol.SystemOne &&
+           (provider.Id.StartsWith(BailianProfilePrefix, StringComparison.OrdinalIgnoreCase) ||
+            BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl));
 
     public static IReadOnlyList<StoredProvider> GetBailianSystemOneWorkspaces(IEnumerable<StoredProvider> persistedProviders)
         => persistedProviders.Where(IsBailianSystemOneWorkspace).ToArray();

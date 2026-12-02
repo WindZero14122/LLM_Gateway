@@ -11,6 +11,31 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task Unconfigured_system_one_supplier_can_be_saved_before_its_key()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        var provider = new StoredProvider(
+            "profile-builtin-bailian:draft",
+            "阿里云百炼",
+            string.Empty,
+            string.Empty,
+            false,
+            0,
+            Kind: ProviderKind.OpenAiCompatibleApiKey,
+            Protocol: UpstreamProtocol.SystemOne);
+
+        await repository.UpsertProviderAsync(provider);
+
+        var saved = Assert.Single((await repository.LoadAsync()).Providers);
+        Assert.Equal(UpstreamProtocol.SystemOne, saved.Protocol);
+        Assert.Equal(string.Empty, saved.ProtectedApiKey);
+        Assert.False(saved.Enabled);
+        await Assert.ThrowsAsync<ArgumentException>(() => repository.UpsertProviderAsync(
+            provider with { Protocol = UpstreamProtocol.ChatCompletions }));
+    }
+
+    [Fact]
     public async Task Enabling_multi_key_mode_atomically_migrates_primary_key_and_checks_revision()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));

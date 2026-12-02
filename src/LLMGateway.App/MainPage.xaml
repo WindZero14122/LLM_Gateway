@@ -270,9 +270,10 @@
                                       ContainerContentChanging="ProviderSort_ContainerContentChanging"
                                       IsItemClickEnabled="True"
                                       ItemClick="ProviderList_ItemClick"
+                                      KeyDown="ProviderList_KeyDown"
                                       CanDragItems="False"
                                       CanReorderItems="False"
-                                      SelectionMode="None"
+                                      SelectionMode="Single"
                                       MinHeight="120">
                                 <ListView.Resources>
                                     <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
@@ -308,25 +309,6 @@
                         </StackPanel>
 
                         <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
-                        <StackPanel x:Name="BailianProviderPanel" Spacing="12" Visibility="Collapsed">
-                            <TextBlock Text="阿里云百炼" Style="{ThemeResource TitleTextBlockStyle}" />
-                            <TextBlock Text="判断模型（System One）" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
-                            <Button x:Name="BailianAddWorkspaceButton" Content="添加工作空间" AutomationProperties.AutomationId="BailianAddWorkspaceButton" Click="BailianAddWorkspace_Click" />
-                            <TextBlock x:Name="BailianWorkspaceEmptyText" Text="尚未配置工作空间" AutomationProperties.AutomationId="BailianWorkspaceEmptyText" TextWrapping="Wrap" />
-                            <ListView x:Name="BailianWorkspaceList" AutomationProperties.AutomationId="BailianWorkspaceList" AutomationProperties.Name="System One 工作空间"
-                                      IsItemClickEnabled="True" ItemClick="BailianWorkspaceList_ItemClick" SelectionMode="None" MaxHeight="420">
-                                <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="local:BailianWorkspaceRow">
-                                        <StackPanel Spacing="4" Padding="0,8">
-                                            <TextBlock Text="{x:Bind Name}" AutomationProperties.AutomationId="{x:Bind Id}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                                            <TextBlock Text="{x:Bind BaseUrl}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
-                                            <TextBlock Text="已停用" Visibility="{x:Bind DisabledVisibility}" Style="{ThemeResource CaptionTextBlockStyle}" />
-                                        </StackPanel>
-                                    </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                        </StackPanel>
-
                         <StackPanel x:Name="ProviderDetailPanel" Spacing="8" Visibility="Collapsed">
                             <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
                             <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
@@ -342,8 +324,8 @@
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
-                                        <TextBox x:Name="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
-                                        <TextBox x:Name="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
+                                        <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
+                                        <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />

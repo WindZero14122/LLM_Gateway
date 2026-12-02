@@ -26,7 +26,7 @@ public sealed class BuiltInProviderCatalogTests
     }
 
     [Fact]
-    public void Bailian_groups_upgraded_workspaces_without_rewriting_or_merging_them()
+    public void Bailian_routes_to_one_unconfigured_system_one_provider()
     {
         const string suffix = ".cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone";
         var first = new StoredProvider("old-a", "Shared name", "https://workspace-a" + suffix, "protected-a", true, 10,
@@ -35,14 +35,44 @@ public sealed class BuiltInProviderCatalogTests
         var chat = first with { Id = "chat", BaseUrl = "https://workspace-a.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", Protocol = null };
         var sameUrlWrongProtocol = first with { Id = "custom", Protocol = UpstreamProtocol.ChatCompletions };
         var unrelatedSystemOne = first with { Id = "other", BaseUrl = "https://example.com/systemone" };
-        StoredProvider[] saved = [first, chat, second, sameUrlWrongProtocol, unrelatedSystemOne];
+        var unconfigured = first with
+        {
+            Id = BuiltInProviderCatalog.BailianProfilePrefix + "draft",
+            BaseUrl = string.Empty,
+            ProtectedApiKey = "protected-marker"
+        };
+        StoredProvider[] saved = [first, chat, second, sameUrlWrongProtocol, unrelatedSystemOne, unconfigured];
 
         var entry = Assert.Single(BuiltInProviderCatalog.CreateMissingPlaceholders(saved, 40, "protected-marker"),
             BuiltInProviderCatalog.IsBailianEntry);
         var workspaces = BuiltInProviderCatalog.GetBailianSystemOneWorkspaces(saved);
-        Assert.Collection(workspaces, provider => Assert.Same(first, provider), provider => Assert.Same(second, provider));
-        Assert.DoesNotContain(workspaces, BuiltInProviderCatalog.IsBuiltIn);
+        Assert.Collection(workspaces,
+            provider => Assert.Same(first, provider),
+            provider => Assert.Same(second, provider),
+            provider => Assert.Same(unconfigured, provider));
+        Assert.All(workspaces, provider => Assert.True(BuiltInProviderCatalog.IsBailianSystemOneWorkspace(provider)));
         Assert.DoesNotContain(workspaces, provider => provider.Id == entry.Id);
+    }
+
+    [Fact]
+    public void Bailian_entry_stays_visible_but_never_hides_saved_system_one_providers()
+    {
+        const string suffix = ".cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone";
+        var first = new StoredProvider(
+            BuiltInProviderCatalog.BailianProfilePrefix + "one",
+            "First",
+            "https://first" + suffix,
+            "dpapi:v1:b25l",
+            true,
+            0,
+            Protocol: UpstreamProtocol.SystemOne);
+        var second = first with { Id = "legacy-two", Name = "Second" };
+
+        var cards = BuiltInProviderCatalog.CreateMissingPlaceholders(
+            [first, second], 20, "dpapi:v1:bWFya2Vy");
+
+        Assert.Contains(cards, BuiltInProviderCatalog.IsBailianEntry);
+        Assert.DoesNotContain(cards, entry => entry.Id == first.Id || entry.Id == second.Id);
     }
 
     [Fact]
