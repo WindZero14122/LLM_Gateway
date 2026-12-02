@@ -32,7 +32,11 @@ internal static class CodexCompactionRelay
             if (bytes > CodexCompactionText.MaxCheckpointJsonBytes) fallbackReason = "summary_too_large";
             else if (!CodexResumeCheckpoint.TryParseModelClaims(summary, out claims))
             {
-                if (summary.Length > 0 && !LooksLikeStructuredJson(summary) && !summary.StartsWith('['))
+                if (CodexResumeCheckpoint.TryParseHandoffSummary(summary, out var handoff))
+                    claims = new ResumeCheckpoint("", "", "", [], [], [], [], handoff);
+                else if (CodexResumeCheckpoint.ContainsHandoffSectionHeading(summary))
+                    fallbackReason = "summary_invalid";
+                else if (summary.Length > 0 && !LooksLikeStructuredJson(summary) && !summary.StartsWith('['))
                     claims = new ResumeCheckpoint("", "", "", [], [], [], [summary]);
                 else fallbackReason = "summary_invalid";
             }

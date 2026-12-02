@@ -92,9 +92,11 @@ public sealed class CodexCompactionTests
         Assert.Equal(2, input.Count);
         Assert.Equal("message", input[0]!["type"]!.GetValue<string>());
         Assert.Contains(
-            "CONTEXT CHECKPOINT COMPACTION",
+            "You are performing a CONTEXT CHECKPOINT COMPACTION. The current conversation history is about to be truncated.",
             input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(),
             StringComparison.Ordinal);
+        Assert.Contains("1. **Core Objective & Constraints**:", input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("4. **Remaining Tasks & Next Steps**:", input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -116,7 +118,7 @@ public sealed class CodexCompactionTests
 
         Assert.Equal(2, input.Count);
         Assert.Equal("summarize this conversation", input[0]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>());
-        Assert.Contains("CONTEXT CHECKPOINT COMPACTION", input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("You are performing a CONTEXT CHECKPOINT COMPACTION", input[1]!["content"]!.AsArray()[0]!["text"]!.GetValue<string>(), StringComparison.Ordinal);
     }
 
     [Fact]

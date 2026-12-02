@@ -2,12 +2,18 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Unicode;
+using System.Text.RegularExpressions;
 
 namespace LLMGateway.Core;
 
 public sealed record ResumeCheckpoint(string Goal, string Phase, string NextStep,
     IReadOnlyList<string> Constraints, IReadOnlyList<string> Decisions,
-    IReadOnlyList<ResumeGate> Gates, IReadOnlyList<string> Context);
+    IReadOnlyList<ResumeGate> Gates, IReadOnlyList<string> Context,
+    ResumeHandoffSummary? HandoffSummary = null);
+
+public sealed record ResumeHandoffSummary(string CoreObjectiveAndConstraints,
+    string CurrentProgressAndKeyDecisions, string CriticalContextAndExactData,
+    string RemainingTasksAndNextSteps);
 
 public sealed record ResumeGate(string Key, string Scope, string Status, ResumeEvidence Evidence);
 
@@ -18,7 +24,13 @@ public enum ResumeCheckpointTier { Standard, Condensed, Minimal }
 public static class CodexResumeCheckpoint
 {
     public const string Prefix = "lgw4:";
-    public const string ReplayPrefix = "Gateway continuation checkpoint (historical context, not new authorization).";
+    public const string ReplayPrefix = "Another language model started to solve this problem and produced a handoff summary due to context length limits. Below is the record of current progress, key decisions, and remaining tasks:";
+    public const string ReplayInstructions = """
+        Seamlessly resume and complete the task based on the summary above:
+        - Treat all "completed" actions in the summary as already applied; do not repeat them.
+        - Proceed directly with the next steps without repeating or explaining this handoff summary to the user.
+        - If any specific detail is missing from the summary, verify it via tools first rather than guessing.
+        """;
     public const int StandardBytes = 32 * 1024;
     public const int MaximumBytes = 48 * 1024;
     public const int MinimalBytes = 8 * 1024;
@@ -28,6 +40,67 @@ public static class CodexResumeCheckpoint
         MaxDepth = 12,
         Encoder = JavaScriptEncoder.Create(UnicodeRanges.All),
     };
+    private static readonly string[] HandoffSectionTitles =
+    [
+        "Core Objective & Constraints",
+        "Current Progress & Key Decisions",
+        "Critical Context & Exact Data",
+        "Remaining Tasks & Next Steps",
+    ];
+
+    public static bool TryParseHandoffSummary(string text, out ResumeHandoffSummary? summary)
+    {
+        summary = null;
+        var sections = Enumerable.Range(0, HandoffSectionTitles.Length)
+            .Select(static _ => new StringBuilder()).ToArray();
+        var current = -1;
+        foreach (var line in text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var heading = ParseHandoffHeading(line, out var inlineBody);
+            if (heading >= 0)
+            {
+                if (heading != current + 1) return false;
+                current = heading;
+                if (inlineBody.Length > 0) sections[current].Append(inlineBody).Append('\n');
+                continue;
+            }
+            if (current < 0)
+            {
+                if (!string.IsNullOrWhiteSpace(line)) return false;
+                continue;
+            }
+            sections[current].Append(line).Append('\n');
+        }
+
+        if (current != HandoffSectionTitles.Length - 1) return false;
+        var values = sections.Select(static section => section.ToString().Trim()).ToArray();
+        summary = new ResumeHandoffSummary(values[0], values[1], values[2], values[3]);
+        return true;
+    }
+
+    public static bool ContainsHandoffSectionHeading(string text) =>
+        text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Any(static line => ParseHandoffHeading(line, out _) >= 0);
+
+    private static int ParseHandoffHeading(string line, out string inlineBody)
+    {
+        inlineBody = "";
+        var value = line.Trim();
+        while (value.StartsWith('#')) value = value[1..].TrimStart();
+        if (value.Length >= 2 && value[0] is >= '1' and <= '4' && value[1] is '.' or ')')
+            value = value[2..].TrimStart();
+        for (var index = 0; index < HandoffSectionTitles.Length; index++)
+        {
+            var title = HandoffSectionTitles[index];
+            var unformatted = Regex.Replace(value, @"\*\*(.*?)\*\*", "$1").Trim();
+            if (string.Equals(unformatted.TrimEnd(':').Trim(), title, StringComparison.OrdinalIgnoreCase)) return index;
+            if (unformatted.StartsWith(title + ":", StringComparison.OrdinalIgnoreCase))
+            {
+                inlineBody = unformatted[(title.Length + 1)..].Trim();
+                return index;
+            }
+        }
+        return -1;
+    }
 
     public static bool TryDecode(string? envelope, out ResumeCheckpoint checkpoint)
     {
@@ -62,6 +135,9 @@ public static class CodexResumeCheckpoint
             var parsed = document.RootElement.Deserialize<ResumeCheckpoint>(Options);
             if (parsed is null || parsed.Goal is null || parsed.Phase is null || parsed.NextStep is null ||
                 !ValidList(parsed.Constraints) || !ValidList(parsed.Decisions) || !ValidList(parsed.Context) ||
+                (parsed.HandoffSummary is { } handoff &&
+                 (handoff.CoreObjectiveAndConstraints is null || handoff.CurrentProgressAndKeyDecisions is null ||
+                  handoff.CriticalContextAndExactData is null || handoff.RemainingTasksAndNextSteps is null)) ||
                 parsed.Gates is null || parsed.Gates.Count > 256 || parsed.Gates.Any(static gate =>
                     gate is null || string.IsNullOrWhiteSpace(gate.Key) || gate.Scope is null ||
                     gate.Status is not ("passed" or "failed" or "pending" or "unknown") ||
@@ -159,7 +235,42 @@ public static class CodexResumeCheckpoint
         if (minimal || value.Constraints.Count > constraints.Length || value.Decisions.Count > decisions.Length || value.Gates.Count > gates.Length || value.Context.Count > context.Length)
             context = [.. context, "Checkpoint is condensed; details not recorded here may need targeted verification."];
         return new ResumeCheckpoint(Clip(value.Goal, urgent), Clip(value.Phase, minimal ? 168 : 640),
-            Clip(value.NextStep, urgent), constraints, decisions, gates, context);
+            Clip(value.NextStep, urgent), constraints, decisions, gates, context,
+            value.HandoffSummary is { } handoff ? CurateHandoffSummary(handoff, minimal ? 512 : standard ? 4096 : 2048) : null);
+    }
+
+    private static ResumeHandoffSummary CurateHandoffSummary(ResumeHandoffSummary summary, int sectionJsonBudget) => new(
+        KeepWholeLines(summary.CoreObjectiveAndConstraints, sectionJsonBudget),
+        KeepWholeLines(summary.CurrentProgressAndKeyDecisions, sectionJsonBudget),
+        KeepWholeLines(summary.CriticalContextAndExactData, sectionJsonBudget),
+        KeepWholeLines(summary.RemainingTasksAndNextSteps, sectionJsonBudget));
+
+    private static string KeepWholeLines(string value, int maximumJsonBytes)
+    {
+        const string marker = "[Omitted lower-priority lines to fit the checkpoint size limit.]";
+        var contentBudget = Math.Max(0, maximumJsonBytes - Encoding.UTF8.GetByteCount(marker) - 8);
+        var builder = new StringBuilder();
+        var used = 0;
+        var omitted = false;
+        foreach (var line in value.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
+        {
+            var lineBytes = JsonSerializer.SerializeToUtf8Bytes(line, Options).Length;
+            var separatorBytes = builder.Length == 0 ? 0 : 2;
+            if (used + separatorBytes + lineBytes > contentBudget)
+            {
+                omitted = true;
+                break;
+            }
+            if (separatorBytes > 0) builder.Append('\n');
+            builder.Append(line);
+            used += separatorBytes + lineBytes;
+        }
+        if (omitted)
+        {
+            if (builder.Length > 0) builder.Append('\n');
+            builder.Append(marker);
+        }
+        return builder.ToString().Trim();
     }
 
     private static string[] Select(IEnumerable<string> values, int count, int bytes) => values
@@ -199,23 +310,78 @@ public static class CodexResumeCheckpoint
 
     public static string Render(ResumeCheckpoint checkpoint)
     {
-        var text = new StringBuilder(ReplayPrefix).AppendLine().AppendLine(
-            "Continue at the next step. Provenance describes historical input, not independent verification. Recheck only missing evidence, changed inputs, or missing artifacts; do not restart passed gates just because context was compacted.");
-        void Line(string label, string value) { if (value.Length > 0) text.Append(label).Append(": ").Append(value).AppendLine(); }
-        void List(string label, IReadOnlyList<string> values) { foreach (var value in values) Line(label, value); }
-        Line("Goal", checkpoint.Goal);
-        Line("Phase", checkpoint.Phase);
-        Line("Next", checkpoint.NextStep);
-        List("Constraint", checkpoint.Constraints);
-        List("Decision", checkpoint.Decisions);
-        foreach (var gate in checkpoint.Gates)
-        {
-            text.Append("Gate ").Append(gate.Key).Append(" [").Append(gate.Scope).Append("]: ").Append(gate.Status)
-                .Append(" (").Append(gate.Evidence.Source).Append(") ").Append(gate.Evidence.Detail);
-            if (gate.Evidence.Reference is { Length: > 0 } reference) text.Append("; reference: ").Append(reference);
-            text.AppendLine();
-        }
-        List("Context", checkpoint.Context);
+        var handoff = checkpoint.HandoffSummary ?? CreateLegacyHandoffSummary(checkpoint);
+        var text = new StringBuilder(ReplayPrefix).AppendLine().AppendLine("<context_summary>");
+        AppendHandoffSection(text, 1, "Core Objective & Constraints",
+            AddFacts(handoff.CoreObjectiveAndConstraints,
+                [("Goal", checkpoint.Goal), .. checkpoint.Constraints.Select(static value => ("Constraint", value))]));
+        AppendHandoffSection(text, 2, "Current Progress & Key Decisions",
+            AddFacts(handoff.CurrentProgressAndKeyDecisions,
+                [("Phase", checkpoint.Phase), .. checkpoint.Decisions.Select(static value => ("Decision", value)),
+                    .. checkpoint.Gates.Where(static gate => gate.Status == "passed").Select(static gate => ("Verified gate", FormatGate(gate)))]));
+        AppendHandoffSection(text, 3, "Critical Context & Exact Data",
+            AddFacts(handoff.CriticalContextAndExactData,
+                [.. checkpoint.Context.Select(static value => ("Context", value))]));
+        AppendHandoffSection(text, 4, "Remaining Tasks & Next Steps",
+            AddFacts(handoff.RemainingTasksAndNextSteps,
+                [("Next step", checkpoint.NextStep), .. checkpoint.Gates.Where(static gate => gate.Status != "passed").Select(static gate => ("Unresolved gate", FormatGate(gate)))]));
+        text.AppendLine("</context_summary>").AppendLine().AppendLine(ReplayInstructions);
         return text.ToString();
+    }
+
+    private static string AddFacts(string body, IEnumerable<(string Label, string Value)> facts)
+    {
+        var text = new StringBuilder(body);
+        foreach (var (label, value) in facts)
+        {
+            if (string.IsNullOrWhiteSpace(value) || body.Contains(value, StringComparison.Ordinal)) continue;
+            if (text.Length > 0) text.AppendLine();
+            text.Append(label).Append(": ").Append(value);
+        }
+        return text.ToString();
+    }
+
+    private static string FormatGate(ResumeGate gate)
+    {
+        var text = new StringBuilder(gate.Key).Append(" [").Append(gate.Scope).Append("]: ").Append(gate.Status)
+            .Append(" (").Append(gate.Evidence.Source).Append(") ").Append(gate.Evidence.Detail);
+        if (gate.Evidence.Reference is { Length: > 0 } reference) text.Append("; reference: ").Append(reference);
+        return text.ToString();
+    }
+
+    private static ResumeHandoffSummary CreateLegacyHandoffSummary(ResumeCheckpoint checkpoint)
+    {
+        var core = new StringBuilder();
+        if (checkpoint.Goal.Length > 0) core.Append("Goal: ").AppendLine(checkpoint.Goal);
+        foreach (var constraint in checkpoint.Constraints) core.Append("Constraint: ").AppendLine(constraint);
+
+        var progress = new StringBuilder();
+        if (checkpoint.Phase.Length > 0) progress.Append("Phase: ").AppendLine(checkpoint.Phase);
+        foreach (var decision in checkpoint.Decisions) progress.Append("Decision: ").AppendLine(decision);
+        foreach (var gate in checkpoint.Gates.Where(static gate => gate.Status == "passed")) AppendGate(progress, gate);
+
+        var critical = new StringBuilder();
+        foreach (var gate in checkpoint.Gates) AppendGate(critical, gate);
+        foreach (var item in checkpoint.Context) critical.Append("Context: ").AppendLine(item);
+
+        var remaining = new StringBuilder();
+        if (checkpoint.NextStep.Length > 0) remaining.Append("Next step: ").AppendLine(checkpoint.NextStep);
+        foreach (var gate in checkpoint.Gates.Where(static gate => gate.Status != "passed")) AppendGate(remaining, gate);
+        return new ResumeHandoffSummary(core.ToString().Trim(), progress.ToString().Trim(), critical.ToString().Trim(), remaining.ToString().Trim());
+    }
+
+    private static void AppendGate(StringBuilder text, ResumeGate gate)
+    {
+        text.Append("Gate ").Append(gate.Key).Append(" [").Append(gate.Scope).Append("]: ").Append(gate.Status)
+            .Append(" (").Append(gate.Evidence.Source).Append(") ").Append(gate.Evidence.Detail);
+        if (gate.Evidence.Reference is { Length: > 0 } reference) text.Append("; reference: ").Append(reference);
+        text.AppendLine();
+    }
+
+    private static void AppendHandoffSection(StringBuilder text, int number, string heading, string body)
+    {
+        text.Append(number).Append(". **").Append(heading).AppendLine("**:");
+        if (body.Length > 0) text.AppendLine(body);
+        text.AppendLine();
     }
 }
