@@ -250,464 +250,6 @@
                         </Border>
                     </StackPanel>
 
-                    <!-- ============ 供应商 ============ -->
-                    <StackPanel x:Name="ProvidersSection" Spacing="12" Visibility="Collapsed">
-                        <Grid>
-                            <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
-                                <Button x:Name="ProviderDetailBackTopButton" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
-                            </StackPanel>
-                        </Grid>
-
-                        <!-- 列表视图 -->
-                        <StackPanel x:Name="ProviderListPanel" Spacing="8">
-                            <Button Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
-                            <ListView x:Name="ProviderList"
-                                      AutomationProperties.AutomationId="ProviderList"
-                                      HorizontalAlignment="Stretch"
-                                      ItemsSource="{x:Bind Providers}"
-                                      ContainerContentChanging="ProviderSort_ContainerContentChanging"
-                                      IsItemClickEnabled="True"
-                                      ItemClick="ProviderList_ItemClick"
-                                      KeyDown="ProviderList_KeyDown"
-                                      CanDragItems="False"
-                                      CanReorderItems="False"
-                                      SelectionMode="Single"
-                                      MinHeight="120">
-                                <ListView.Resources>
-                                    <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
-                                    <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="Transparent" />
-                                    <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="Transparent" />
-                                    <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="Transparent" />
-                                    </ListView.Resources>
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate x:DataType="local:ProviderCard">
-                                            <Border Padding="14" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
-                                                <StackPanel Spacing="4" MinWidth="0">
-                                                    <Grid ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{x:Bind Name}" AutomationProperties.AutomationId="{x:Bind Source.Id}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
-                                                    </Grid>
-                                                    <TextBlock Text="{x:Bind SetupStatus}" Visibility="{x:Bind SetupStatusVisibility}" Opacity="0.72" FontSize="12" TextWrapping="Wrap" />
-                                                    <Grid ColumnSpacing="12" Margin="0,6,0,0">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" MinWidth="0" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
-                                                            <Button Content="测试连接" Tag="{x:Bind Source}" Click="ProviderTest_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind ApiProviderVisibility}" />
-                                                            <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderDelete_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind DeleteProviderVisibility}" />
-                                                        </StackPanel>
-                                                        <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderToggleSwitch_Toggled" MinWidth="0" Visibility="{x:Bind ToggleProviderVisibility}" />
-                                                    </Grid>
-                                                </StackPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                </ListView.ItemTemplate>
-                            </ListView>
-                        </StackPanel>
-
-                        <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
-                        <StackPanel x:Name="ProviderDetailPanel" Spacing="8" Visibility="Collapsed">
-                            <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
-                            <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />
-                                    <ColumnDefinition x:Name="ProviderDetailModelsColumn" Width="*" />
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" VerticalAlignment="Top" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                    <StackPanel Spacing="8">
-                                        <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                        <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
-                                        <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
-                                        <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
-                                        <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
-                                            <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
-                                            <ComboBoxItem Content="Responses" Tag="Responses" />
-                                            <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
-                                            <ComboBoxItem Content="System One" Tag="SystemOne" />
-                                        </ComboBox>
-                                        <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
-                                            <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" />
-                                            <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
-                                        </StackPanel>
-                                        <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
-                                            <TextBlock Text="供应商 API Key" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                            <StackPanel x:Name="ProviderCredentialMigrationPanel" Visibility="Collapsed" Spacing="4">
-                                                <TextBlock x:Name="ProviderSingleKeyStatus" AutomationProperties.AutomationId="ProviderSingleKeyStatus" TextWrapping="Wrap" />
-                                                <Button x:Name="ProviderCredentialMigrationButton" Content="启用多 Key 管理" Click="ProviderCredentialMigration_Click" AutomationProperties.AutomationId="ProviderCredentialMigrationButton" />
-                                            </StackPanel>
-                                            <StackPanel x:Name="ProviderManagedCredentialPanel" Spacing="8" Visibility="Collapsed">
-                                            <ComboBox x:Name="ProviderCredentialStrategyBox" AutomationProperties.AutomationId="ProviderCredentialStrategyBox" Header="调度方式" SelectionChanged="ProviderCredentialStrategy_SelectionChanged">
-                                                <ComboBoxItem Content="单 Key" Tag="LegacySingle" />
-                                                <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
-                                                <ComboBoxItem Content="轮询" Tag="RoundRobin" />
-                                            </ComboBox>
-                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" ItemsSource="{x:Bind ProviderCredentialRows}" MaxHeight="420" SelectionMode="None" HorizontalContentAlignment="Stretch"
-                                                      ContainerContentChanging="ProviderSort_ContainerContentChanging">
-                                                <ListView.ItemContainerStyle>
-                                                    <Style TargetType="ListViewItem">
-                                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                                        <Setter Property="Padding" Value="0" />
-                                                        <Setter Property="Margin" Value="0,0,0,4" />
-                                                    </Style>
-                                                </ListView.ItemContainerStyle>
-                                                <ListView.ItemTemplate>
-                                                    <DataTemplate x:DataType="local:ProviderCredentialRow">
-                                                        <Border Padding="10,8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                          <Grid ColumnDefinitions="Auto,*">
-                                                            <Border Width="32" Margin="0,0,4,0" Background="Transparent" ManipulationMode="None"
-                                                                    Visibility="{x:Bind DragHandleVisibility, Mode=OneWay}"
-                                                                    Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded"
-                                                                    ToolTipService.ToolTip="拖动 API Key 调整顺序"
-                                                                    AutomationProperties.Name="{x:Bind DragAutomationName, Mode=OneWay}"
-                                                                    AutomationProperties.HelpText="聚焦此行，按 Ctrl+Shift+上或下方向键也可调整顺序。"
-                                                                    AutomationProperties.AutomationId="{x:Bind DragAutomationId}">
-                                                                <FontIcon Glyph="&#xE700;" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center"
-                                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw" />
-                                                            </Border>
-                                                            <StackPanel Grid.Column="1" Spacing="8">
-                                                                <Grid ColumnSpacing="8">
-                                                                    <Grid.ColumnDefinitions>
-                                                                        <ColumnDefinition Width="*" MinWidth="0" />
-                                                                        <ColumnDefinition Width="Auto" />
-                                                                    </Grid.ColumnDefinitions>
-                                                                    <StackPanel Spacing="2" MinWidth="0">
-                                                                        <TextBlock Text="{x:Bind Alias, Mode=OneWay}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Alias, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind AliasAutomationId}" />
-                                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind StatusAutomationName, Mode=OneWay}" />
-                                                                    </StackPanel>
-                                                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind IsEnabled, Mode=TwoWay}" OnContent="启用" OffContent="停用" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind EnabledAutomationId}" Tag="{x:Bind CredentialId}" />
-                                                                </Grid>
-                                                                <ItemsControl HorizontalAlignment="Stretch">
-                                                                    <ItemsControl.ItemsPanel>
-                                                                        <ItemsPanelTemplate>
-                                                                            <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="4" />
-                                                                        </ItemsPanelTemplate>
-                                                                    </ItemsControl.ItemsPanel>
-                                                                    <Button Content="{x:Bind PrimaryButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanSetPrimary, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialPrimary_Click" AutomationProperties.Name="{x:Bind PrimaryAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind PrimaryAutomationId}" Padding="8,4" Margin="0,0,6,6" />
-                                                                    <Button Content="{x:Bind TestButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanTest, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialTest_Click" AutomationProperties.Name="{x:Bind TestAutomationName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestHelpText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind TestAutomationId}" Padding="8,4" Margin="0,0,6,6" />
-                                                                    <Button AutomationProperties.Name="{x:Bind MoreAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind MoreAutomationId}" Padding="8,4" Margin="0,0,6,6">
-                                                                        <FontIcon Glyph="&#xE712;" FontSize="14" />
-                                                                        <Button.Flyout>
-                                                                            <MenuFlyout>
-                                                                                <MenuFlyoutItem Text="重命名" Tag="{x:Bind CredentialId}" Click="ProviderCredentialRename_Click" AutomationProperties.Name="{x:Bind RenameAutomationName, Mode=OneWay}" />
-                                                                                <MenuFlyoutItem Text="替换" IsEnabled="{x:Bind CanReplace, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialReplace_Click" AutomationProperties.Name="{x:Bind ReplaceAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind ReplaceAutomationId}" />
-                                                                                <MenuFlyoutItem Text="删除" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialDelete_Click" AutomationProperties.Name="{x:Bind DeleteAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind DeleteAutomationId}" />
-                                                                            </MenuFlyout>
-                                                                        </Button.Flyout>
-                                                                    </Button>
-                                                                </ItemsControl>
-                                                            </StackPanel>
-                                                          </Grid>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ListView.ItemTemplate>
-                                            </ListView>
-                                            <TextBlock x:Name="ProviderCredentialEmptyState" AutomationProperties.AutomationId="ProviderCredentialEmptyState" Text="暂未保存 API Key。添加或导入后，至少启用一把 Key 才能处理新请求。" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <TextBlock Text="添加 Key 后可设置别名、启停、排序和主 Key。Key 只在本机内存中临时处理，预览仅显示尾部掩码。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            <StackPanel x:Name="ProviderCredentialActions" Spacing="8">
-                                              <StackPanel x:Name="ProviderCredentialImportActions" Orientation="Horizontal" Spacing="8">
-                                                <Button x:Name="ProviderCredentialAddSingleButton" AutomationProperties.AutomationId="ProviderCredentialAddSingleButton" AutomationProperties.Name="添加单个 API Key" Content="添加单个 Key" MinWidth="0" Click="ProviderCredentialAddSingle_Click" />
-                                                <Button x:Name="ProviderCredentialPasteButton" AutomationProperties.AutomationId="ProviderCredentialPasteButton" AutomationProperties.Name="粘贴 API Key 并预览导入" Content="粘贴并预览" MinWidth="0" Click="ProviderCredentialPaste_Click" />
-                                              </StackPanel>
-                                              <StackPanel x:Name="ProviderCredentialBulkActions" Orientation="Horizontal" Spacing="8">
-                                                <Button x:Name="ProviderCredentialEnableAllButton" AutomationProperties.AutomationId="ProviderCredentialEnableAllButton" AutomationProperties.Name="全部启用 API Key" Content="全部启用" MinWidth="0" Click="ProviderCredentialEnableAll_Click" />
-                                                <Button x:Name="ProviderCredentialDisableAllButton" AutomationProperties.AutomationId="ProviderCredentialDisableAllButton" AutomationProperties.Name="全部停用 API Key" Content="全部停用" MinWidth="0" Click="ProviderCredentialDisableAll_Click" />
-                                              </StackPanel>
-                                            </StackPanel>
-                                            <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
-                                            <TextBlock x:Name="ProviderCredentialFeedbackText" AutomationProperties.AutomationId="ProviderCredentialFeedbackText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        </StackPanel>
-                                        <StackPanel x:Name="ProviderNetworkSettingsPanel" Spacing="8" Visibility="Collapsed">
-                                            <TextBlock Text="网络连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                            <RadioButtons x:Name="ProviderNetworkModeRadio" AutomationProperties.AutomationId="ProviderNetworkModeRadio" Header="连接方式" MaxColumns="1" SelectionChanged="ProviderNetworkModeRadio_SelectionChanged">
-                                                <RadioButton Content="直连（不使用系统代理）" Tag="Direct" />
-                                                <RadioButton Content="系统代理" Tag="System" />
-                                                <RadioButton Content="指定代理" Tag="Explicit" />
-                                            </RadioButtons>
-                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" LostFocus="ProviderDetailEditCommitted" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <Button x:Name="ProviderNetworkCheckButton" AutomationProperties.AutomationId="ProviderNetworkCheckButton" Content="检查连接" Click="ProviderNetworkCheckButton_Click" />
-                                                <TextBlock x:Name="ProviderNetworkCheckText" Text="只检查能否连上供应商，不检查 API Key 是否正确。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                            </StackPanel>
-                                            <InfoBar x:Name="ProviderNetworkCheckBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite" />
-                                        </StackPanel>
-                                        <ToggleSwitch x:Name="DetailEnabledBox" Header="启用供应商" Toggled="ProviderDetailBasicChanged" />
-                                        <StackPanel Spacing="8">
-                                            <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                            <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" ValueChanged="ProviderDetailConcurrencyChanged" />
-                                            <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
-                                            <TextBlock Text="适用于 Responses 直连（含 Codex）、竞争池和测试，排队不计入供应商超时。保存后生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                        </StackPanel>
-                                        <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                            <StackPanel Spacing="4">
-                                                <TextBlock Text="API 性能 · 近 7 天" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                                <TextBlock x:Name="ProviderPerformanceRequestText" Text="成功率：读取中…" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="首字延迟：读取中…" TextWrapping="Wrap" />
-                                                <TextBlock x:Name="ProviderPerformanceSpeedText" Text="生成速度：读取中…" TextWrapping="Wrap" />
-                                                <Expander Header="统计依据">
-                                                    <StackPanel Spacing="2">
-                                                        <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                        <TextBlock Text="统计未取消的供应商请求，不含模型测试。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                    </StackPanel>
-                                                </Expander>
-                                            </StackPanel>
-                                        </Border>
-                                        <!-- 限额参考（v0.9.10）：纯展示与提醒，不参与路由/鉴权/启停，不影响下游调用 -->
-                                        <StackPanel x:Name="QuotaReferenceSection" Spacing="8" Margin="0,8,0,0">
-                                            <Grid ColumnSpacing="8">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="*" MinWidth="0" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <StackPanel Spacing="0">
-                                                    <TextBlock x:Name="QuotaReferenceHeaderTextBlock" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap">
-                                                        <Run Text="限额参考" />
-                                                        <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
-                                                    </TextBlock>
-                                                    <TextBlock x:Name="QuotaReferenceDescriptionText" Text="自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                </StackPanel>
-                                                <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
-                                            </Grid>
-                                            <StackPanel x:Name="QuotaPlansPanel" Spacing="12" Visibility="Collapsed">
-                                            <StackPanel x:Name="AntigravityQuotaPanel" Spacing="8" Visibility="Collapsed">
-                                                <local:OAuthQuotaReferenceView x:Name="AntigravityQuotaReferenceView" />
-                                            </StackPanel>
-                                            <Border x:Name="ProviderBalancePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
-                                                <StackPanel Spacing="8">
-                                                    <Grid ColumnSpacing="8">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="*" MinWidth="0" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="余额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                        <ToggleSwitch x:Name="ProviderBalanceEnabledToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="ProviderBalanceEnabledToggle_Toggled" Margin="0,-6,0,0" />
-                                                    </Grid>
-                                                    <StackPanel x:Name="ProviderBalanceBody" Spacing="8" Visibility="Collapsed">
-                                                        <TextBox x:Name="ProviderBalanceEndpointBox" Header="自定义查询接口地址（可选）" PlaceholderText="https://api.example.com/account/balance" TextChanged="ProviderBalanceEndpoint_TextChanged" />
-                                                        <TextBlock x:Name="ProviderBalanceHintText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                        <TextBlock x:Name="ProviderBalanceText" Text="尚未获取" TextWrapping="Wrap" />
-                                                        <Button x:Name="ProviderBalanceRefreshButton" Content="获取余额" Click="ProviderBalanceRefresh_Click" Padding="12,6" HorizontalAlignment="Right" Visibility="Collapsed" />
-                                                    </StackPanel>
-                                                </StackPanel>
-                                            </Border>
-                                                <Border x:Name="QuotaFiveHourCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                    <StackPanel Spacing="8">
-                                                        <Grid ColumnSpacing="8">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="Auto" MinWidth="0" />
-                                                                <ColumnDefinition Width="*" MinWidth="0" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBlock Text="5 小时限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            <TextBlock x:Name="QuotaFiveHourEstimateText" Grid.Column="1" VerticalAlignment="Center" FontSize="14" Opacity="0.86" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-                                                            <ToggleSwitch x:Name="QuotaFiveHourToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
-                                                        </Grid>
-                                                        <StackPanel x:Name="QuotaFiveHourBody" Spacing="8" Visibility="Collapsed">
-                                                            <Grid ColumnSpacing="16">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="*" MinWidth="0" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <local:QuotaRing x:Name="QuotaFiveHourRing" Width="76" Height="76" VerticalAlignment="Top" />
-                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                                                    <TextBlock x:Name="QuotaFiveHourUsedText" Text="已用：未知" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="QuotaFiveHourRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="QuotaFiveHourWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
-                                                                </StackPanel>
-                                                            </Grid>
-                                                            <StackPanel x:Name="QuotaFiveHourConfigPanel" Spacing="8">
-                                                                <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
-                                                                <Grid ColumnSpacing="8">
-                                                                    <Grid.ColumnDefinitions>
-                                                                        <ColumnDefinition Width="*" MinWidth="0" />
-                                                                        <ColumnDefinition Width="Auto" />
-                                                                    </Grid.ColumnDefinitions>
-                                                                    <StackPanel Spacing="0" VerticalAlignment="Center">
-                                                                        <TextBlock Text="调用启动" />
-                                                                        <TextBlock Text="周期结束后不立即计时，等下次调用时再开始。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                                    </StackPanel>
-                                                                    <ToggleSwitch x:Name="QuotaFiveHourCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="FiveHours" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
-                                                                </Grid>
-                                                                <Button x:Name="QuotaFiveHourCalibrateButton" Content="校准" Tag="FiveHours" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
-                                                            </StackPanel>
-                                                        </StackPanel>
-                                                    </StackPanel>
-                                                </Border>
-                                                <Border x:Name="QuotaWeekCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                    <StackPanel Spacing="8">
-                                                        <Grid ColumnSpacing="8">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="Auto" MinWidth="0" />
-                                                                <ColumnDefinition Width="*" MinWidth="0" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBlock Text="周限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            <TextBlock x:Name="QuotaWeekEstimateText" Grid.Column="1" VerticalAlignment="Center" FontSize="14" Opacity="0.86" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-                                                            <ToggleSwitch x:Name="QuotaWeekToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
-                                                        </Grid>
-                                                        <StackPanel x:Name="QuotaWeekBody" Spacing="8" Visibility="Collapsed">
-                                                            <Grid ColumnSpacing="16">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="*" MinWidth="0" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <local:QuotaRing x:Name="QuotaWeekRing" Width="76" Height="76" VerticalAlignment="Top" />
-                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                                                    <TextBlock x:Name="QuotaWeekUsedText" Text="已用：未知" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="QuotaWeekRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="QuotaWeekWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
-                                                                </StackPanel>
-                                                            </Grid>
-                                                            <StackPanel x:Name="QuotaWeekConfigPanel" Spacing="8">
-                                                                <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
-                                                                <Grid ColumnSpacing="8">
-                                                                    <Grid.ColumnDefinitions>
-                                                                        <ColumnDefinition Width="*" MinWidth="0" />
-                                                                        <ColumnDefinition Width="Auto" />
-                                                                    </Grid.ColumnDefinitions>
-                                                                    <StackPanel Spacing="0" VerticalAlignment="Center">
-                                                                        <TextBlock Text="调用启动" />
-                                                                        <TextBlock Text="周期结束后不立即计时，等下次调用时再开始。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
-                                                                    </StackPanel>
-                                                                    <ToggleSwitch x:Name="QuotaWeekCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="Weekly" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
-                                                                </Grid>
-                                                                <Button x:Name="QuotaWeekCalibrateButton" Content="校准" Tag="Weekly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
-                                                            </StackPanel>
-                                                        </StackPanel>
-                                                    </StackPanel>
-                                                </Border>
-                                                <Border x:Name="QuotaMonthCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                                    <StackPanel Spacing="8">
-                                                        <Grid ColumnSpacing="8">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" MinWidth="0" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBlock Text="月限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            <ToggleSwitch x:Name="QuotaMonthToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
-                                                        </Grid>
-                                                        <StackPanel x:Name="QuotaMonthBody" Spacing="8" Visibility="Collapsed">
-                                                            <Grid ColumnSpacing="16">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="*" MinWidth="0" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <local:QuotaRing x:Name="QuotaMonthRing" Width="76" Height="76" VerticalAlignment="Top" />
-                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
-                                                                    <TextBlock x:Name="QuotaMonthUsedText" Text="已用：未知" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="QuotaMonthRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
-                                                                    <TextBlock x:Name="QuotaMonthWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
-                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
-                                                                </StackPanel>
-                                                            </Grid>
-                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
-                                                            <Button x:Name="QuotaMonthCalibrateButton" Content="校准" Tag="Monthly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
-                                                        </StackPanel>
-                                                    </StackPanel>
-                                                </Border>
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" MinWidth="0" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
-                                                    <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" />
-                                                </Grid>
-                                                <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
-                                                <Grid ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" MinWidth="0" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock x:Name="QuotaOAuthEstimateText" Opacity="0.72" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
-                                                </Grid>
-                                             </StackPanel>
-                                         </StackPanel>
-                                         <StackPanel x:Name="ProviderDetailActionsPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
-                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
-                                            <Button x:Name="ProviderOAuthManageButton" Content="管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
-                                            <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
-                                            <Button x:Name="QuotaOAuthRefreshButton" Content="获取余额" Click="QuotaRefresh_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" Visibility="Collapsed" />
-                                            <Button x:Name="QuotaOAuthEstimateButton" Content="推算额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
-                                         </StackPanel>
-                                    </StackPanel>
-                                </Border>
-                                <Border x:Name="ProviderDetailModelsPanel" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                  <StackPanel Spacing="8">
-                                    <TextBlock x:Name="SystemOneModelCatalogHint" Text="SystemOne 不提供模型目录。默认建议 decision-model；请在添加模型中手动填写模型 ID。" TextWrapping="Wrap" Opacity="0.72" Visibility="Collapsed" />
-                                    <Grid x:Name="ProviderModelsHeader" ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <Grid.RowDefinitions>
-                                            <RowDefinition Height="Auto" />
-                                            <RowDefinition Height="Auto" />
-                                        </Grid.RowDefinitions>
-                                        <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                                        <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                            <Button Content="添加模型" Click="AddProviderModelButton_Click" />
-                                            <Button x:Name="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
-                                        </StackPanel>
-                                    </Grid>
-                                    <ListView x:Name="ProviderModelList"
-                                              HorizontalAlignment="Stretch"
-                                              ItemsSource="{x:Bind ProviderModels}"
-                                              ContainerContentChanging="ProviderSort_ContainerContentChanging"
-                                              CanDragItems="False"
-                                              CanReorderItems="False"
-                                              SelectionMode="None"
-                                              MinHeight="120">
-                                        <ListView.ItemTemplate>
-                                            <DataTemplate x:DataType="local:ProviderModelCard">
-                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
-                                                    <StackPanel Spacing="4" MinWidth="0">
-                                                            <Grid ColumnSpacing="8">
-                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                                <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            </Grid>
-                                                            <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind ContextText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <Grid ColumnSpacing="8" Margin="0,4,0,0">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                                    <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
-                                                                </StackPanel>
-                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
-                                                                    <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
-                                                                </StackPanel>
-                                                                <ToggleSwitch Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
-                                                            </Grid>
-                                                    </StackPanel>
-                                                </Border>
-                                            </DataTemplate>
-                                        </ListView.ItemTemplate>
-                                    </ListView>
-                                  </StackPanel>
-                                </Border>
-                            </Grid>
-                        </StackPanel>
-                    </StackPanel>
-
-
                     <!-- ============ 模型选择器 ============ -->
                     <StackPanel x:Name="ModelSelectorSection" Spacing="12" Visibility="Collapsed">
                         <Grid>
@@ -1255,46 +797,6 @@
                             <TextBlock x:Name="SearchUsageEmptyText" Text="此范围内没有搜索请求。" Opacity="0.72"
                                        TextAlignment="Center" Margin="0,12" Visibility="Collapsed" />
                         </StackPanel>
-                    </StackPanel>
-
-                    <!-- ============ 请求日志 ============ -->
-                    <StackPanel x:Name="LogsSection" Spacing="12" Visibility="Collapsed">
-                        <Grid>
-                            <TextBlock Text="请求日志" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        </Grid>
-                        <TextBlock Text="用于查看 API 状态和排查异常。默认不保存 Prompt / Response 正文。" Opacity="0.68" TextWrapping="Wrap" />
-                        <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
-                        <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
-                                 Title="暂无请求日志"
-                                 Message="尚未有任何请求通过网关，或还没有刷新。" />
-                        <ListView x:Name="LogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120">
-                            <ListView.ItemTemplate>
-<DataTemplate x:DataType="local:RequestLogEntry">
-                                    <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground, Mode=OneWay}">
-                                        <StackPanel Spacing="6">
-                                            <Grid ColumnSpacing="12">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{x:Bind TimeText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" VerticalAlignment="Center" />
-                                                <Grid Grid.Column="1" ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Top" />
-                                                </Grid>
-                                                <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                            </Grid>
-                                            <TextBlock Text="{x:Bind UsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-</ListView.ItemTemplate>
-                        </ListView>
                     </StackPanel>
 
                     <!-- ============ API Key ============ -->
@@ -1867,6 +1369,549 @@
 
                     </StackPanel>
                 </ScrollViewer>
+
+                    <!-- ============ 供应商 ============ -->
+                    <Grid x:Name="ProvidersSection"
+                          MaxWidth="1120"
+                          HorizontalAlignment="Stretch"
+                          Margin="36,28,36,48"
+                          RowSpacing="12"
+                          Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid>
+                            <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
+                                <Button x:Name="ProviderDetailBackTopButton" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- 列表视图 -->
+                        <Grid x:Name="ProviderListPanel" Grid.Row="1" RowSpacing="8">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Button Grid.Row="0" Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
+                            <ListView x:Name="ProviderList"
+                                      Grid.Row="1"
+                                      AutomationProperties.AutomationId="ProviderList"
+                                      HorizontalAlignment="Stretch"
+                                      ItemsSource="{x:Bind Providers}"
+                                      ContainerContentChanging="ProviderSort_ContainerContentChanging"
+                                      IsItemClickEnabled="True"
+                                      ItemClick="ProviderList_ItemClick"
+                                      KeyDown="ProviderList_KeyDown"
+                                      CanDragItems="False"
+                                      CanReorderItems="False"
+                                      SelectionMode="Single"
+                                      MinHeight="120">
+                                <ListView.Resources>
+                                    <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ListViewItemBackgroundSelectedPointerOver" Color="Transparent" />
+                                    <SolidColorBrush x:Key="ListViewItemBackgroundPressed" Color="Transparent" />
+                                    </ListView.Resources>
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:ProviderCard">
+                                            <Border Padding="14" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
+                                                <StackPanel Spacing="4" MinWidth="0">
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{x:Bind Name}" AutomationProperties.AutomationId="{x:Bind Source.Id}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="20" FontWeight="Bold" VerticalAlignment="Center" />
+                                                    </Grid>
+                                                    <TextBlock Text="{x:Bind SetupStatus}" Visibility="{x:Bind SetupStatusVisibility}" Opacity="0.72" FontSize="12" TextWrapping="Wrap" />
+                                                    <Grid ColumnSpacing="12" Margin="0,6,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" MinWidth="0" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="8">
+                                                            <Button Content="测试连接" Tag="{x:Bind Source}" Click="ProviderTest_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind ApiProviderVisibility}" />
+                                                            <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderDelete_Click" Padding="8,4" FontSize="12" Visibility="{x:Bind DeleteProviderVisibility}" />
+                                                        </StackPanel>
+                                                        <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderToggleSwitch_Toggled" MinWidth="0" Visibility="{x:Bind ToggleProviderVisibility}" />
+                                                    </Grid>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </Grid>
+
+                        <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
+                        <Grid x:Name="ProviderDetailPanel" Grid.Row="1" RowSpacing="8" Visibility="Collapsed">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Button Grid.Row="0" x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
+                            <Grid x:Name="ProviderDetailGrid" Grid.Row="1" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />
+                                    <ColumnDefinition x:Name="ProviderDetailModelsColumn" Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="0" />
+                                </Grid.RowDefinitions>
+                                <ScrollViewer x:Name="ProviderEditScrollViewer"
+                                              Grid.Row="0"
+                                              Grid.Column="0"
+                                              VerticalScrollBarVisibility="Auto"
+                                              VerticalScrollMode="Auto"
+                                              HorizontalScrollBarVisibility="Disabled">
+                                <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                        <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                                        <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" />
+                                        <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" />
+                                        <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
+                                            <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
+                                            <ComboBoxItem Content="Responses" Tag="Responses" />
+                                            <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
+                                            <ComboBoxItem Content="System One" Tag="SystemOne" />
+                                        </ComboBox>
+                                        <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
+                                            <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" />
+                                            <Button x:Name="DetailKeyToggleButton" Content="显示" VerticalAlignment="Bottom" Click="DetailKeyToggleButton_Click" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="ProviderCredentialPanel" Spacing="8" Visibility="Collapsed">
+                                            <TextBlock Text="供应商 API Key" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <StackPanel x:Name="ProviderCredentialMigrationPanel" Visibility="Collapsed" Spacing="4">
+                                                <TextBlock x:Name="ProviderSingleKeyStatus" AutomationProperties.AutomationId="ProviderSingleKeyStatus" TextWrapping="Wrap" />
+                                                <Button x:Name="ProviderCredentialMigrationButton" Content="启用多 Key 管理" Click="ProviderCredentialMigration_Click" AutomationProperties.AutomationId="ProviderCredentialMigrationButton" />
+                                            </StackPanel>
+                                            <StackPanel x:Name="ProviderManagedCredentialPanel" Spacing="8" Visibility="Collapsed">
+                                            <ComboBox x:Name="ProviderCredentialStrategyBox" AutomationProperties.AutomationId="ProviderCredentialStrategyBox" Header="调度方式" SelectionChanged="ProviderCredentialStrategy_SelectionChanged">
+                                                <ComboBoxItem Content="单 Key" Tag="LegacySingle" />
+                                                <ComboBoxItem Content="主备" Tag="PrimaryBackup" />
+                                                <ComboBoxItem Content="轮询" Tag="RoundRobin" />
+                                            </ComboBox>
+                                            <ListView x:Name="ProviderCredentialList" AutomationProperties.AutomationId="ProviderCredentialList" ItemsSource="{x:Bind ProviderCredentialRows}" MaxHeight="420" SelectionMode="None" HorizontalContentAlignment="Stretch"
+                                                      ContainerContentChanging="ProviderSort_ContainerContentChanging">
+                                                <ListView.ItemContainerStyle>
+                                                    <Style TargetType="ListViewItem">
+                                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                        <Setter Property="Padding" Value="0" />
+                                                        <Setter Property="Margin" Value="0,0,0,4" />
+                                                    </Style>
+                                                </ListView.ItemContainerStyle>
+                                                <ListView.ItemTemplate>
+                                                    <DataTemplate x:DataType="local:ProviderCredentialRow">
+                                                        <Border Padding="10,8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                          <Grid ColumnDefinitions="Auto,*">
+                                                            <Border Width="32" Margin="0,0,4,0" Background="Transparent" ManipulationMode="None"
+                                                                    Visibility="{x:Bind DragHandleVisibility, Mode=OneWay}"
+                                                                    Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded"
+                                                                    ToolTipService.ToolTip="拖动 API Key 调整顺序"
+                                                                    AutomationProperties.Name="{x:Bind DragAutomationName, Mode=OneWay}"
+                                                                    AutomationProperties.HelpText="聚焦此行，按 Ctrl+Shift+上或下方向键也可调整顺序。"
+                                                                    AutomationProperties.AutomationId="{x:Bind DragAutomationId}">
+                                                                <FontIcon Glyph="&#xE700;" FontSize="16" VerticalAlignment="Center" HorizontalAlignment="Center"
+                                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AccessibilityView="Raw" />
+                                                            </Border>
+                                                            <StackPanel Grid.Column="1" Spacing="8">
+                                                                <Grid ColumnSpacing="8">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <StackPanel Spacing="2" MinWidth="0">
+                                                                        <TextBlock Text="{x:Bind Alias, Mode=OneWay}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Alias, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind AliasAutomationId}" />
+                                                                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" AutomationProperties.Name="{x:Bind StatusAutomationName, Mode=OneWay}" />
+                                                                    </StackPanel>
+                                                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind IsEnabled, Mode=TwoWay}" OnContent="启用" OffContent="停用" MinWidth="0" VerticalAlignment="Center" AutomationProperties.Name="{x:Bind EnabledAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind EnabledAutomationId}" Tag="{x:Bind CredentialId}" />
+                                                                </Grid>
+                                                                <ItemsControl HorizontalAlignment="Stretch">
+                                                                    <ItemsControl.ItemsPanel>
+                                                                        <ItemsPanelTemplate>
+                                                                            <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="4" />
+                                                                        </ItemsPanelTemplate>
+                                                                    </ItemsControl.ItemsPanel>
+                                                                    <Button Content="{x:Bind PrimaryButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanSetPrimary, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialPrimary_Click" AutomationProperties.Name="{x:Bind PrimaryAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind PrimaryAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button Content="{x:Bind TestButtonText, Mode=OneWay}" IsEnabled="{x:Bind CanTest, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialTest_Click" AutomationProperties.Name="{x:Bind TestAutomationName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestHelpText, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind TestAutomationId}" Padding="8,4" Margin="0,0,6,6" />
+                                                                    <Button AutomationProperties.Name="{x:Bind MoreAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind MoreAutomationId}" Padding="8,4" Margin="0,0,6,6">
+                                                                        <FontIcon Glyph="&#xE712;" FontSize="14" />
+                                                                        <Button.Flyout>
+                                                                            <MenuFlyout>
+                                                                                <MenuFlyoutItem Text="重命名" Tag="{x:Bind CredentialId}" Click="ProviderCredentialRename_Click" AutomationProperties.Name="{x:Bind RenameAutomationName, Mode=OneWay}" />
+                                                                                <MenuFlyoutItem Text="替换" IsEnabled="{x:Bind CanReplace, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialReplace_Click" AutomationProperties.Name="{x:Bind ReplaceAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind ReplaceAutomationId}" />
+                                                                                <MenuFlyoutItem Text="删除" IsEnabled="{x:Bind CanDelete, Mode=OneWay}" Tag="{x:Bind CredentialId}" Click="ProviderCredentialDelete_Click" AutomationProperties.Name="{x:Bind DeleteAutomationName, Mode=OneWay}" AutomationProperties.AutomationId="{x:Bind DeleteAutomationId}" />
+                                                                            </MenuFlyout>
+                                                                        </Button.Flyout>
+                                                                    </Button>
+                                                                </ItemsControl>
+                                                            </StackPanel>
+                                                          </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ListView.ItemTemplate>
+                                            </ListView>
+                                            <TextBlock x:Name="ProviderCredentialEmptyState" AutomationProperties.AutomationId="ProviderCredentialEmptyState" Text="暂未保存 API Key。添加或导入后，至少启用一把 Key 才能处理新请求。" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <TextBlock Text="添加 Key 后可设置别名、启停、排序和主 Key。Key 只在本机内存中临时处理，预览仅显示尾部掩码。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            <StackPanel x:Name="ProviderCredentialActions" Spacing="8">
+                                              <StackPanel x:Name="ProviderCredentialImportActions" Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderCredentialAddSingleButton" AutomationProperties.AutomationId="ProviderCredentialAddSingleButton" AutomationProperties.Name="添加单个 API Key" Content="添加单个 Key" MinWidth="0" Click="ProviderCredentialAddSingle_Click" />
+                                                <Button x:Name="ProviderCredentialPasteButton" AutomationProperties.AutomationId="ProviderCredentialPasteButton" AutomationProperties.Name="粘贴 API Key 并预览导入" Content="粘贴并预览" MinWidth="0" Click="ProviderCredentialPaste_Click" />
+                                              </StackPanel>
+                                              <StackPanel x:Name="ProviderCredentialBulkActions" Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderCredentialEnableAllButton" AutomationProperties.AutomationId="ProviderCredentialEnableAllButton" AutomationProperties.Name="全部启用 API Key" Content="全部启用" MinWidth="0" Click="ProviderCredentialEnableAll_Click" />
+                                                <Button x:Name="ProviderCredentialDisableAllButton" AutomationProperties.AutomationId="ProviderCredentialDisableAllButton" AutomationProperties.Name="全部停用 API Key" Content="全部停用" MinWidth="0" Click="ProviderCredentialDisableAll_Click" />
+                                              </StackPanel>
+                                            </StackPanel>
+                                            <TextBlock x:Name="ProviderCredentialStatusText" AutomationProperties.AutomationId="ProviderCredentialStatusText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                            <TextBlock x:Name="ProviderCredentialFeedbackText" AutomationProperties.AutomationId="ProviderCredentialFeedbackText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel x:Name="ProviderNetworkSettingsPanel" Spacing="8" Visibility="Collapsed">
+                                            <TextBlock Text="网络连接" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <RadioButtons x:Name="ProviderNetworkModeRadio" AutomationProperties.AutomationId="ProviderNetworkModeRadio" Header="连接方式" MaxColumns="1" SelectionChanged="ProviderNetworkModeRadio_SelectionChanged">
+                                                <RadioButton Content="直连（不使用系统代理）" Tag="Direct" />
+                                                <RadioButton Content="系统代理" Tag="System" />
+                                                <RadioButton Content="指定代理" Tag="Explicit" />
+                                            </RadioButtons>
+                                            <TextBox x:Name="ProviderNetworkProxyBox" AutomationProperties.AutomationId="ProviderNetworkProxyBox" TextChanged="ProviderNetworkProxyBox_TextChanged" LostFocus="ProviderDetailEditCommitted" Header="代理地址" PlaceholderText="http://127.0.0.1:7890" Visibility="Collapsed" />
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <Button x:Name="ProviderNetworkCheckButton" AutomationProperties.AutomationId="ProviderNetworkCheckButton" Content="检查连接" Click="ProviderNetworkCheckButton_Click" />
+                                                <TextBlock x:Name="ProviderNetworkCheckText" Text="只检查能否连上供应商，不检查 API Key 是否正确。" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                            </StackPanel>
+                                            <InfoBar x:Name="ProviderNetworkCheckBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite" />
+                                        </StackPanel>
+                                        <ToggleSwitch x:Name="DetailEnabledBox" Header="启用供应商" Toggled="ProviderDetailBasicChanged" />
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                            <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" ValueChanged="ProviderDetailConcurrencyChanged" />
+                                            <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
+                                            <TextBlock Text="适用于 Responses 直连（含 Codex）、竞争池和测试，排队不计入供应商超时。保存后生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        </StackPanel>
+                                        <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                            <StackPanel Spacing="4">
+                                                <TextBlock Text="API 性能 · 近 7 天" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                <TextBlock x:Name="ProviderPerformanceRequestText" Text="成功率：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceTtftText" Text="首字延迟：读取中…" TextWrapping="Wrap" />
+                                                <TextBlock x:Name="ProviderPerformanceSpeedText" Text="生成速度：读取中…" TextWrapping="Wrap" />
+                                                <Expander Header="统计依据">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                        <TextBlock Text="统计未取消的供应商请求，不含模型测试。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Expander>
+                                            </StackPanel>
+                                        </Border>
+                                        <!-- 限额参考（v0.9.10）：纯展示与提醒，不参与路由/鉴权/启停，不影响下游调用 -->
+                                        <StackPanel x:Name="QuotaReferenceSection" Spacing="8" Margin="0,8,0,0">
+                                            <Grid ColumnSpacing="8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <StackPanel Spacing="0">
+                                                    <TextBlock x:Name="QuotaReferenceHeaderTextBlock" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap">
+                                                        <Run Text="限额参考" />
+                                                        <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
+                                                    </TextBlock>
+                                                    <TextBlock x:Name="QuotaReferenceDescriptionText" Text="自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                </StackPanel>
+                                                <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
+                                            </Grid>
+                                            <StackPanel x:Name="QuotaPlansPanel" Spacing="12" Visibility="Collapsed">
+                                            <StackPanel x:Name="AntigravityQuotaPanel" Spacing="8" Visibility="Collapsed">
+                                                <local:OAuthQuotaReferenceView x:Name="AntigravityQuotaReferenceView" />
+                                            </StackPanel>
+                                            <Border x:Name="ProviderBalancePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
+                                                <StackPanel Spacing="8">
+                                                    <Grid ColumnSpacing="8">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" MinWidth="0" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="余额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                        <ToggleSwitch x:Name="ProviderBalanceEnabledToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="ProviderBalanceEnabledToggle_Toggled" Margin="0,-6,0,0" />
+                                                    </Grid>
+                                                    <StackPanel x:Name="ProviderBalanceBody" Spacing="8" Visibility="Collapsed">
+                                                        <TextBox x:Name="ProviderBalanceEndpointBox" Header="自定义查询接口地址（可选）" PlaceholderText="https://api.example.com/account/balance" TextChanged="ProviderBalanceEndpoint_TextChanged" />
+                                                        <TextBlock x:Name="ProviderBalanceHintText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                        <TextBlock x:Name="ProviderBalanceText" Text="尚未获取" TextWrapping="Wrap" />
+                                                        <Button x:Name="ProviderBalanceRefreshButton" Content="获取余额" Click="ProviderBalanceRefresh_Click" Padding="12,6" HorizontalAlignment="Right" Visibility="Collapsed" />
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                                <Border x:Name="QuotaFiveHourCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" MinWidth="0" />
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="5 小时限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <TextBlock x:Name="QuotaFiveHourEstimateText" Grid.Column="1" VerticalAlignment="Center" FontSize="14" Opacity="0.86" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                                            <ToggleSwitch x:Name="QuotaFiveHourToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                        </Grid>
+                                                        <StackPanel x:Name="QuotaFiveHourBody" Spacing="8" Visibility="Collapsed">
+                                                            <Grid ColumnSpacing="16">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <local:QuotaRing x:Name="QuotaFiveHourRing" Width="76" Height="76" VerticalAlignment="Top" />
+                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="QuotaFiveHourUsedText" Text="已用：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaFiveHourRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaFiveHourWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                                    <TextBlock x:Name="QuotaFiveHourBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                            <StackPanel x:Name="QuotaFiveHourConfigPanel" Spacing="8">
+                                                                <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                                <Grid ColumnSpacing="8">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <StackPanel Spacing="0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="调用启动" />
+                                                                        <TextBlock Text="周期结束后不立即计时，等下次调用时再开始。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                                    </StackPanel>
+                                                                    <ToggleSwitch x:Name="QuotaFiveHourCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="FiveHours" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
+                                                                </Grid>
+                                                                <Button x:Name="QuotaFiveHourCalibrateButton" Content="校准" Tag="FiveHours" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border x:Name="QuotaWeekCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" MinWidth="0" />
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="周限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <TextBlock x:Name="QuotaWeekEstimateText" Grid.Column="1" VerticalAlignment="Center" FontSize="14" Opacity="0.86" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                                                            <ToggleSwitch x:Name="QuotaWeekToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                        </Grid>
+                                                        <StackPanel x:Name="QuotaWeekBody" Spacing="8" Visibility="Collapsed">
+                                                            <Grid ColumnSpacing="16">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <local:QuotaRing x:Name="QuotaWeekRing" Width="76" Height="76" VerticalAlignment="Top" />
+                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="QuotaWeekUsedText" Text="已用：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaWeekRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaWeekWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                                    <TextBlock x:Name="QuotaWeekBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                            <StackPanel x:Name="QuotaWeekConfigPanel" Spacing="8">
+                                                                <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                                <Grid ColumnSpacing="8">
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                                        <ColumnDefinition Width="Auto" />
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <StackPanel Spacing="0" VerticalAlignment="Center">
+                                                                        <TextBlock Text="调用启动" />
+                                                                        <TextBlock Text="周期结束后不立即计时，等下次调用时再开始。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                                    </StackPanel>
+                                                                    <ToggleSwitch x:Name="QuotaWeekCallActivationToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Tag="Weekly" Toggled="QuotaCallActivationToggle_Toggled" Margin="0,-6,0,0" />
+                                                                </Grid>
+                                                                <Button x:Name="QuotaWeekCalibrateButton" Content="校准" Tag="Weekly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
+                                                            </StackPanel>
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Border x:Name="QuotaMonthCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                    <StackPanel Spacing="8">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="月限额" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            <ToggleSwitch x:Name="QuotaMonthToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaPlanToggle_Toggled" Margin="0,-6,0,0" />
+                                                        </Grid>
+                                                        <StackPanel x:Name="QuotaMonthBody" Spacing="8" Visibility="Collapsed">
+                                                            <Grid ColumnSpacing="16">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="*" MinWidth="0" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <local:QuotaRing x:Name="QuotaMonthRing" Width="76" Height="76" VerticalAlignment="Top" />
+                                                                <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                                                    <TextBlock x:Name="QuotaMonthUsedText" Text="已用：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaMonthRemainingText" Text="剩余：未知" TextWrapping="Wrap" />
+                                                                    <TextBlock x:Name="QuotaMonthWindowText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                                    <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
+                                                                </StackPanel>
+                                                            </Grid>
+                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <Button x:Name="QuotaMonthCalibrateButton" Content="校准" Tag="Monthly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
+                                                    <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" />
+                                                </Grid>
+                                                <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+                                                <Grid ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" MinWidth="0" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="QuotaOAuthEstimateText" Opacity="0.72" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
+                                                </Grid>
+                                             </StackPanel>
+                                         </StackPanel>
+                                         <StackPanel x:Name="ProviderDetailActionsPanel" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Left">
+                                            <Button x:Name="ProviderOAuthLoginButton" Content="登录" Click="ProviderOAuthLogin_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
+                                            <Button x:Name="ProviderOAuthManageButton" Content="管理" Click="ProviderOAuthManage_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
+                                            <Button x:Name="ProviderDetailDeleteButton" Content="删除供应商" Click="ProviderDetailDelete_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
+                                            <Button x:Name="QuotaOAuthRefreshButton" Content="获取余额" Click="QuotaRefresh_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" Visibility="Collapsed" />
+                                            <Button x:Name="QuotaOAuthEstimateButton" Content="推算额度" Visibility="Collapsed" Click="QuotaOAuthEstimateButton_Click" Padding="16,8" Margin="0,4,0,4" VerticalAlignment="Center" />
+                                         </StackPanel>
+                                    </StackPanel>
+                                </Border>
+                                </ScrollViewer>
+                                <Border x:Name="ProviderDetailModelsPanel" Grid.Row="0" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                  <Grid RowSpacing="8">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.Row="0" x:Name="SystemOneModelCatalogHint" Text="SystemOne 不提供模型目录。默认建议 decision-model；请在添加模型中手动填写模型 ID。" TextWrapping="Wrap" Opacity="0.72" Visibility="Collapsed" />
+                                    <Grid Grid.Row="1" x:Name="ProviderModelsHeader" ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
+                                            <Button Content="添加模型" Click="AddProviderModelButton_Click" />
+                                            <Button x:Name="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <ListView Grid.Row="2" x:Name="ProviderModelList"
+                                              HorizontalAlignment="Stretch"
+                                              ItemsSource="{x:Bind ProviderModels}"
+                                              ContainerContentChanging="ProviderSort_ContainerContentChanging"
+                                              CanDragItems="False"
+                                              CanReorderItems="False"
+                                              SelectionMode="None"
+                                              MinHeight="120">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="local:ProviderModelCard">
+                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{x:Bind CardBackground, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
+                                                    <StackPanel Spacing="4" MinWidth="0">
+                                                            <Grid ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                            </Grid>
+                                                            <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind ContextText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <Grid ColumnSpacing="8" Margin="0,4,0,0">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                                                    <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
+                                                                </StackPanel>
+                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
+                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
+                                                                    <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
+                                                                </StackPanel>
+                                                                <ToggleSwitch Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
+                                                            </Grid>
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                  </Grid>
+                                </Border>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+
+                    <!-- ============ 请求日志 ============ -->
+                    <Grid x:Name="LogsSection"
+                          MaxWidth="1120"
+                          HorizontalAlignment="Stretch"
+                          Margin="36,28,36,48"
+                          RowSpacing="12"
+                          Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0" Spacing="12">
+                        <Grid>
+                            <TextBlock Text="请求日志" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        </Grid>
+                        <TextBlock Text="用于查看 API 状态和排查异常。默认不保存 Prompt / Response 正文。" Opacity="0.68" TextWrapping="Wrap" />
+                        <ScrollViewer MaxHeight="300"
+                                      VerticalScrollBarVisibility="Auto"
+                                      VerticalScrollMode="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
+                        </ScrollViewer>
+                        <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
+                                 Title="暂无请求日志"
+                                 Message="尚未有任何请求通过网关，或还没有刷新。" />
+                        </StackPanel>
+                        <ListView Grid.Row="1" x:Name="LogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120">
+                            <ListView.ItemTemplate>
+<DataTemplate x:DataType="local:RequestLogEntry">
+                                    <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground, Mode=OneWay}">
+                                        <StackPanel Spacing="6">
+                                            <Grid ColumnSpacing="12">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{x:Bind TimeText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" VerticalAlignment="Center" />
+                                                <Grid Grid.Column="1" ColumnSpacing="8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*" />
+                                                        <ColumnDefinition Width="Auto" />
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Top" />
+                                                </Grid>
+                                                <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                            </Grid>
+                                            <TextBlock Text="{x:Bind UsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                    </Border>
+                                </DataTemplate>
+</ListView.ItemTemplate>
+                        </ListView>
+                    </Grid>
 
                 <!-- ============ 项目记忆 ============ -->
                 <Grid x:Name="ProjectMemorySection"

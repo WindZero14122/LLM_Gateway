@@ -184,13 +184,17 @@ public sealed partial class MainPage : Page
     private int _providerNetworkCheckVersion;
     private CancellationTokenSource? _providerNetworkCheckCancellation;
     private bool _loadingProviderNetworkSettings;
+    private string? _currentSectionTag;
+    private int _sectionScrollResetVersion;
+    private readonly ResettableObservableCollection<RequestLogEntry> _recentRequests = new();
+    private readonly ResettableObservableCollection<RequestLogEntry> _logs = new();
 
     public ObservableCollection<ProviderCard> Providers { get; } = new();
     public ObservableCollection<ProviderModelCard> ProviderModels { get; } = new();
     public ObservableCollection<RacePoolCard> RacePools { get; } = new();
     public ObservableCollection<LocalApiKeyCard> LocalApiKeys { get; } = new();
-    public ObservableCollection<RequestLogEntry> RecentRequests { get; } = new();
-    public ObservableCollection<RequestLogEntry> Logs { get; } = new();
+    public ObservableCollection<RequestLogEntry> RecentRequests => _recentRequests;
+    public ObservableCollection<RequestLogEntry> Logs => _logs;
     public ObservableCollection<UsageGroupRow> UsageGroups { get; } = new();
     public ObservableCollection<UsageTrendRow> UsageTrendPoints { get; } = new();
     public ObservableCollection<SearchRequestGroupRow> SearchUsageGroups { get; } = new();
@@ -394,18 +398,26 @@ public sealed partial class MainPage : Page
             MainContentStackPanel.Margin = _responsiveWideMargin
                 ? new Thickness(36, 28, 36, 48)
                 : new Thickness(16, 20, 16, 32);
+            ProvidersSection.Margin = MainContentStackPanel.Margin;
+            LogsSection.Margin = MainContentStackPanel.Margin;
             SkillsSection.Padding = _responsiveWideMargin
                 ? new Thickness(28, 20, 28, 20)
                 : new Thickness(16, 14, 16, 16);
 
             ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
-            ProviderDetailGrid.RowSpacing = narrow ? 12 : 20;
+            ProviderDetailGrid.RowSpacing = narrow ? 12 : 0;
             ProviderDetailGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
             ProviderDetailGrid.ColumnDefinitions[1].Width = narrow
                 ? new GridLength(0)
                 : new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(ProviderEditPanel, 0);
-            Grid.SetColumn(ProviderEditPanel, 0);
+            ProviderDetailGrid.RowDefinitions[0].Height = narrow
+                ? new GridLength(3, GridUnitType.Star)
+                : new GridLength(1, GridUnitType.Star);
+            ProviderDetailGrid.RowDefinitions[1].Height = narrow
+                ? new GridLength(2, GridUnitType.Star)
+                : new GridLength(0);
+            Grid.SetRow(ProviderEditScrollViewer, 0);
+            Grid.SetColumn(ProviderEditScrollViewer, 0);
             Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
             Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
 
@@ -832,6 +844,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         // 菜单重排或首次加载时，NavigationView 可能短暂产生 SelectedItem=null；
         // 默认保持首页可见，避免所有区块被折叠后只能切页才能恢复。
         var selectedTag = string.IsNullOrWhiteSpace(tag) ? "home" : tag;
+        var sectionChanged = !string.Equals(_currentSectionTag, selectedTag, StringComparison.Ordinal);
+        _currentSectionTag = selectedTag;
         if (selectedTag != "usage")
         {
             InvalidateUsageQueries();
@@ -839,13 +853,15 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
         var isSkills = selectedTag == "skills";
         var isProjectMemory = selectedTag == "project-memory";
+        var isProviders = selectedTag == "providers";
+        var isLogs = selectedTag == "logs";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
-        MainScrollViewer.Visibility = isSkills || isProjectMemory ? Visibility.Collapsed : Visibility.Visible;
+        MainScrollViewer.Visibility = isSkills || isProjectMemory || isProviders || isLogs ? Visibility.Collapsed : Visibility.Visible;
+        ProvidersSection.Visibility = isProviders ? Visibility.Visible : Visibility.Collapsed;
+        LogsSection.Visibility = isLogs ? Visibility.Visible : Visibility.Collapsed;
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
-        ProvidersSection.Visibility = selectedTag == "providers" ? Visibility.Visible : Visibility.Collapsed;
         ModelSelectorSection.Visibility = selectedTag == "racepools" ? Visibility.Visible : Visibility.Collapsed;
         UsageSection.Visibility = selectedTag == "usage" ? Visibility.Visible : Visibility.Collapsed;
-        LogsSection.Visibility = selectedTag == "logs" ? Visibility.Visible : Visibility.Collapsed;
         KeysSection.Visibility = selectedTag == "keys" ? Visibility.Visible : Visibility.Collapsed;
         SearchSection.Visibility = selectedTag == "search" ? Visibility.Visible : Visibility.Collapsed;
         ConnectionsSection.Visibility = selectedTag == "connections" ? Visibility.Visible : Visibility.Collapsed;
@@ -854,6 +870,36 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         SettingsSection.Visibility = selectedTag == "settings" ? Visibility.Visible : Visibility.Collapsed;
         AboutSection.Visibility = selectedTag == "about" ? Visibility.Visible : Visibility.Collapsed;
         UpdateUsageSubviewVisibility();
+
+        if (sectionChanged)
+        {
+            var resetVersion = ++_sectionScrollResetVersion;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (resetVersion != _sectionScrollResetVersion)
+                {
+                    return;
+                }
+
+                MainScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+                if (isProviders)
+                {
+                    ProviderEditScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+                    if (ProviderListPanel.Visibility == Visibility.Visible && Providers.Count > 0)
+                    {
+                        ProviderList.ScrollIntoView(Providers[0], ScrollIntoViewAlignment.Leading);
+                    }
+                    else if (ProviderDetailPanel.Visibility == Visibility.Visible && ProviderModels.Count > 0)
+                    {
+                        ProviderModelList.ScrollIntoView(ProviderModels[0], ScrollIntoViewAlignment.Leading);
+                    }
+                }
+                else if (isLogs && Logs.Count > 0)
+                {
+                    LogList.ScrollIntoView(Logs[0], ScrollIntoViewAlignment.Leading);
+                }
+            });
+        }
     }
 
     private void InvalidateUsageQueries()
@@ -3463,19 +3509,14 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 return;
             }
 
-            Logs.Clear();
-            foreach (var record in recent)
+            var entries = recent.Select(record => new RequestLogEntry(record, _snapshot)).ToArray();
+            _logs.ReplaceAll(entries);
+            _recentRequests.ReplaceAll(entries.Take(20));
+            LogsEmptyHint.Visibility = entries.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_currentSectionTag == "logs" && entries.Length > 0)
             {
-                Logs.Add(new RequestLogEntry(record, _snapshot));
+                LogList.ScrollIntoView(entries[0], ScrollIntoViewAlignment.Leading);
             }
-
-            RecentRequests.Clear();
-            foreach (var entry in Logs.Take(20))
-            {
-                RecentRequests.Add(entry);
-            }
-
-            LogsEmptyHint.Visibility = Logs.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         catch (Exception exception)
         {
@@ -4951,7 +4992,15 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         UpdateProviderAutoSaveFeedback();
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
         // 可见后一帧重新测量，确保宽窗口恢复双栏。
-        DispatcherQueue.TryEnqueue(() => ApplyResponsiveLayout(ProviderDetailGrid.ActualWidth));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            ApplyResponsiveLayout(ProviderDetailGrid.ActualWidth);
+            ProviderEditScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+            if (ProviderModels.Count > 0)
+            {
+                ProviderModelList.ScrollIntoView(ProviderModels[0], ScrollIntoViewAlignment.Leading);
+            }
+        });
         if (_snapshot is not null)
         {
             ReloadModelCards(_snapshot,
