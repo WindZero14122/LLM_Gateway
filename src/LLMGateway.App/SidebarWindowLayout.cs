@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace LLMGateway.App;
 
@@ -9,6 +10,12 @@ public sealed record SidebarWindowBounds
     public int Width { get; init; }
     public int Height { get; init; }
     public bool Locked { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? DpiScale { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsMaximized { get; init; }
 }
 
 public enum SidebarResizeResult
@@ -87,12 +94,22 @@ public static class SidebarWindowLayout
     }
 
     public static (int Width, int Height) ClampSize(int width, int height, int workAreaWidth, int workAreaHeight)
+        => ClampSize(width, height, workAreaWidth, workAreaHeight, 1.0);
+
+    public static (int Width, int Height) ClampSize(
+        int width,
+        int height,
+        int workAreaWidth,
+        int workAreaHeight,
+        double dpiScale = 1.0)
     {
         if (workAreaWidth <= 0 || workAreaHeight <= 0)
             throw new ArgumentOutOfRangeException(nameof(workAreaWidth), "工作区尺寸必须为正数。");
+        if (!double.IsFinite(dpiScale) || dpiScale <= 0)
+            throw new ArgumentOutOfRangeException(nameof(dpiScale), "DPI 缩放比例必须为有效正数。");
 
-        var minimumWidth = Math.Min(MinimumWidthDip, workAreaWidth);
-        var minimumHeight = Math.Min(MinimumHeightDip, workAreaHeight);
+        var minimumWidth = (int)Math.Min(Math.Ceiling(MinimumWidthDip * dpiScale), workAreaWidth);
+        var minimumHeight = (int)Math.Min(Math.Ceiling(MinimumHeightDip * dpiScale), workAreaHeight);
         return (
             Math.Clamp(width, minimumWidth, workAreaWidth),
             Math.Clamp(height, minimumHeight, workAreaHeight));
@@ -107,12 +124,119 @@ public static class SidebarWindowLayout
         int workY,
         int workWidth,
         int workHeight)
+        => ClampBounds(x, y, width, height, workX, workY, workWidth, workHeight, 1.0);
+
+    public static (int X, int Y, int Width, int Height) ClampBounds(
+        int x,
+        int y,
+        int width,
+        int height,
+        int workX,
+        int workY,
+        int workWidth,
+        int workHeight,
+        double dpiScale = 1.0,
+        int horizontalFrameInset = 0,
+        int bottomFrameInset = 0)
     {
-        var (clampedWidth, clampedHeight) = ClampSize(width, height, workWidth, workHeight);
+        var (clampedWidth, clampedHeight) = ClampSize(width, height, workWidth, workHeight, dpiScale);
+        var horizontalInset = Math.Max(0, horizontalFrameInset);
+        var bottomInset = Math.Max(0, bottomFrameInset);
+        var minimumX = (long)workX - horizontalInset;
+        var maximumX = Math.Max(minimumX, (long)workX + workWidth - clampedWidth + horizontalInset);
+        var minimumY = (long)workY;
+        var maximumY = Math.Max(minimumY, (long)workY + workHeight - clampedHeight + bottomInset);
         return (
-            Math.Clamp(x, workX, Math.Max(workX, workX + workWidth - clampedWidth)),
-            Math.Clamp(y, workY, Math.Max(workY, workY + workHeight - clampedHeight)),
+            ClampCoordinate(x, minimumX, maximumX),
+            ClampCoordinate(y, minimumY, maximumY),
             clampedWidth,
             clampedHeight);
+    }
+
+    public static bool ShouldCaptureLiveBounds(bool isVisible, bool isMinimized, bool isMaximized)
+        => isVisible && !isMinimized && !isMaximized;
+
+    public static SidebarWindowBounds ResolveSnapshotForPersistence(
+        SidebarWindowBounds committed,
+        bool isVisible,
+        bool isMinimized,
+        bool isMaximized,
+        int liveX,
+        int liveY,
+        int liveWidth,
+        int liveHeight,
+        double? liveDpiScale,
+        bool locked)
+        => ResolveSnapshotForPersistence(
+            committed,
+            isVisible,
+            isMinimized,
+            isMaximized,
+            liveX,
+            liveY,
+            liveWidth,
+            liveHeight,
+            liveDpiScale,
+            locked,
+            normalBounds: null);
+
+    public static SidebarWindowBounds ResolveSnapshotForPersistence(
+        SidebarWindowBounds committed,
+        bool isVisible,
+        bool isMinimized,
+        bool isMaximized,
+        int liveX,
+        int liveY,
+        int liveWidth,
+        int liveHeight,
+        double? liveDpiScale,
+        bool locked,
+        (int X, int Y, int Width, int Height)? normalBounds)
+    {
+        if (!isVisible || isMinimized)
+            return committed with { Locked = locked };
+
+        var dpiScale = IsValidDpiScale(liveDpiScale) ? liveDpiScale : committed.DpiScale;
+        if (isMaximized)
+        {
+            if (normalBounds is { Width: > 0, Height: > 0 } normal)
+            {
+                return committed with
+                {
+                    X = normal.X,
+                    Y = normal.Y,
+                    Width = normal.Width,
+                    Height = normal.Height,
+                    DpiScale = dpiScale,
+                    IsMaximized = true,
+                    Locked = locked
+                };
+            }
+
+            return committed with { IsMaximized = true, Locked = locked };
+        }
+
+        if (liveWidth <= 0 || liveHeight <= 0)
+            return committed with { DpiScale = dpiScale, IsMaximized = false, Locked = locked };
+
+        return committed with
+        {
+            X = liveX,
+            Y = liveY,
+            Width = liveWidth,
+            Height = liveHeight,
+            DpiScale = dpiScale,
+            IsMaximized = false,
+            Locked = locked
+        };
+    }
+
+    private static bool IsValidDpiScale(double? dpiScale)
+        => dpiScale.HasValue && double.IsFinite(dpiScale.Value) && dpiScale.Value > 0;
+
+    private static int ClampCoordinate(int value, long minimum, long maximum)
+    {
+        var clamped = Math.Clamp((long)value, minimum, maximum);
+        return (int)Math.Clamp(clamped, int.MinValue, int.MaxValue);
     }
 }

@@ -19,6 +19,27 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
+    public void Legacy_bounds_keep_their_json_shape_and_new_state_round_trips()
+    {
+        const string legacyJson = "{\"X\":100,\"Y\":120,\"Width\":520,\"Height\":760,\"Locked\":false}";
+        var legacy = SidebarWindowLayout.ParseBounds(legacyJson);
+
+        Assert.NotNull(legacy);
+        Assert.Null(legacy.DpiScale);
+        Assert.False(legacy.IsMaximized);
+        Assert.Equal(legacyJson, SidebarWindowLayout.SerializeBounds(legacy));
+
+        var maximized = legacy with { DpiScale = 1.5, IsMaximized = true };
+        var serialized = SidebarWindowLayout.SerializeBounds(maximized);
+        var roundTripped = SidebarWindowLayout.ParseBounds(serialized);
+
+        Assert.Contains("\"DpiScale\":1.5", serialized, StringComparison.Ordinal);
+        Assert.Contains("\"IsMaximized\":true", serialized, StringComparison.Ordinal);
+        Assert.Equal(1.5, roundTripped?.DpiScale);
+        Assert.True(roundTripped?.IsMaximized);
+    }
+
+    [Fact]
     public void Lock_state_survives_resize_and_can_be_cleared()
     {
         var locked = new SidebarWindowBounds
@@ -168,7 +189,7 @@ public sealed class SidebarWindowLayoutTests
 
         Assert.Contains("await _inspirationWindow.RevealAsync();", appSource, StringComparison.Ordinal);
         Assert.Contains("await _initializationTask;", windowSource, StringComparison.Ordinal);
-        Assert.Contains("DisplayArea.GetFromPoint(", windowSource, StringComparison.Ordinal);
+        Assert.Contains("DisplayArea.GetFromRect(", windowSource, StringComparison.Ordinal);
         Assert.DoesNotContain("DisplayArea.GetFromWindowId(AppWindow.Id", windowSource, StringComparison.Ordinal);
     }
 
@@ -223,6 +244,136 @@ public sealed class SidebarWindowLayoutTests
         Assert.Equal(
             (expectedWidth, expectedHeight),
             SidebarWindowLayout.ClampSize(width, height, workWidth, workHeight));
+    }
+
+    [Theory]
+    [InlineData(1.0, 320, 480)]
+    [InlineData(1.5, 480, 720)]
+    [InlineData(2.0, 640, 960)]
+    public void Minimum_pixel_size_scales_with_target_dpi(double dpiScale, int expectedWidth, int expectedHeight)
+    {
+        Assert.Equal(
+            (expectedWidth, expectedHeight),
+            SidebarWindowLayout.ClampSize(1, 1, 2000, 1200, dpiScale));
+    }
+
+    [Fact]
+    public void Frame_insets_keep_edges_snapped_without_hiding_the_title_bar()
+    {
+        var left = SidebarWindowLayout.ClampBounds(
+            x: -40,
+            y: -20,
+            width: 520,
+            height: 760,
+            workX: 0,
+            workY: 0,
+            workWidth: 1920,
+            workHeight: 1080,
+            dpiScale: 1.0,
+            horizontalFrameInset: 7,
+            bottomFrameInset: 7);
+        var bottom = SidebarWindowLayout.ClampBounds(
+            x: 100,
+            y: 900,
+            width: 520,
+            height: 480,
+            workX: 0,
+            workY: 0,
+            workWidth: 1920,
+            workHeight: 1080,
+            dpiScale: 1.0,
+            horizontalFrameInset: 7,
+            bottomFrameInset: 7);
+
+        Assert.Equal(-7, left.X);
+        Assert.Equal(0, left.Y);
+        Assert.Equal(607, bottom.Y);
+    }
+
+    [Fact]
+    public void Disconnected_display_bounds_are_clamped_onto_the_nearest_work_area()
+    {
+        var restored = SidebarWindowLayout.ClampBounds(
+            x: 3200,
+            y: 1400,
+            width: 800,
+            height: 900,
+            workX: 0,
+            workY: 0,
+            workWidth: 1920,
+            workHeight: 1080,
+            dpiScale: 1.0,
+            horizontalFrameInset: 7,
+            bottomFrameInset: 7);
+
+        Assert.Equal((1127, 187, 800, 900), restored);
+    }
+
+    [Fact]
+    public void Live_bounds_are_captured_only_for_visible_restored_windows()
+    {
+        Assert.True(SidebarWindowLayout.ShouldCaptureLiveBounds(isVisible: true, isMinimized: false, isMaximized: false));
+        Assert.False(SidebarWindowLayout.ShouldCaptureLiveBounds(isVisible: true, isMinimized: true, isMaximized: false));
+        Assert.False(SidebarWindowLayout.ShouldCaptureLiveBounds(isVisible: true, isMinimized: false, isMaximized: true));
+        Assert.False(SidebarWindowLayout.ShouldCaptureLiveBounds(isVisible: false, isMinimized: false, isMaximized: false));
+    }
+
+    [Fact]
+    public void Persistence_snapshot_uses_live_geometry_only_for_visible_restored_state()
+    {
+        var committed = new SidebarWindowBounds
+        {
+            X = 40,
+            Y = 50,
+            Width = 520,
+            Height = 760,
+            Locked = false,
+            DpiScale = 1.0
+        };
+
+        var restored = SidebarWindowLayout.ResolveSnapshotForPersistence(
+            committed, true, false, false, 100, 120, 640, 800, 1.5, locked: true);
+        var maximized = SidebarWindowLayout.ResolveSnapshotForPersistence(
+            committed, true, false, true, 0, 0, 1920, 1080, 1.5, locked: true);
+        var minimized = SidebarWindowLayout.ResolveSnapshotForPersistence(
+            committed with { IsMaximized = true }, true, true, false, -32000, -32000, 0, 0, 2.0, locked: true);
+        var hidden = SidebarWindowLayout.ResolveSnapshotForPersistence(
+            committed with { IsMaximized = true }, false, false, false, -32000, -32000, 0, 0, 2.0, locked: true);
+
+        Assert.Equal((100, 120, 640, 800), (restored.X, restored.Y, restored.Width, restored.Height));
+        Assert.Equal(1.5, restored.DpiScale);
+        Assert.False(restored.IsMaximized);
+        Assert.True(restored.Locked);
+        Assert.Equal((40, 50, 520, 760), (maximized.X, maximized.Y, maximized.Width, maximized.Height));
+        Assert.True(maximized.IsMaximized);
+        Assert.Equal(1.0, maximized.DpiScale);
+        Assert.Equal((40, 50, 520, 760), (minimized.X, minimized.Y, minimized.Width, minimized.Height));
+        Assert.True(minimized.IsMaximized);
+        Assert.Equal((40, 50, 520, 760), (hidden.X, hidden.Y, hidden.Width, hidden.Height));
+        Assert.True(hidden.IsMaximized);
+        Assert.True(minimized.Locked);
+        Assert.True(hidden.Locked);
+    }
+
+    [Fact]
+    public void Maximized_snapshot_prefers_a_valid_normal_position_when_supplied()
+    {
+        var committed = new SidebarWindowBounds { X = 40, Y = 50, Width = 520, Height = 760 };
+        var snapshot = SidebarWindowLayout.ResolveSnapshotForPersistence(
+            committed,
+            true,
+            false,
+            true,
+            0,
+            0,
+            1920,
+            1080,
+            1.5,
+            locked: false,
+            normalBounds: (80, 90, 640, 800));
+
+        Assert.Equal((80, 90, 640, 800), (snapshot.X, snapshot.Y, snapshot.Width, snapshot.Height));
+        Assert.True(snapshot.IsMaximized);
     }
 
     [Theory]

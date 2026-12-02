@@ -11747,24 +11747,26 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 if (result == SidebarResizeResult.Applied)
                     return true;
             }
-            int x = 100, y = 100;
-            var locked = false;
-            if (!string.IsNullOrWhiteSpace(existingJson))
-            {
-                if (SidebarWindowLayout.ParseBounds(existingJson) is { } existingBounds)
+            var existingBounds = SidebarWindowLayout.ParseBounds(existingJson);
+            var savedScale = existingBounds?.DpiScale;
+            var scale = savedScale is { } value && double.IsFinite(value) && value > 0
+                ? value
+                : XamlRoot?.RasterizationScale ?? 1.0;
+            var (physicalWidth, physicalHeight) = SidebarWindowLayout.ScaleAndClampSize(width, height, scale);
+            var bounds = existingBounds is null
+                ? new SidebarWindowBounds
                 {
-                    x = existingBounds.X;
-                    y = existingBounds.Y;
-                    locked = existingBounds.Locked;
+                    X = 100,
+                    Y = 100,
+                    Width = physicalWidth,
+                    Height = physicalHeight,
+                    DpiScale = scale
                 }
-            }
-            var bounds = new SidebarWindowBounds
+                : existingBounds with
             {
-                X = x,
-                Y = y,
-                Width = width,
-                Height = height,
-                Locked = locked
+                Width = physicalWidth,
+                Height = physicalHeight,
+                DpiScale = scale
             };
             await _repository.SetAppSettingAsync(
                 "Inspiration.WindowBounds",
