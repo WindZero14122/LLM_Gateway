@@ -28,6 +28,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private bool _pendingActivate;
     private bool _pendingInstallerExit;
     private IntPtr _mainWindowHandle;
+    private volatile bool _mainWindowVisible = true;
     private bool _isExiting;
     private readonly SemaphoreSlim _gatewayLock = new(1, 1);
     private readonly IDataDirectoryProvider _dataDirectories = GatewayDataDirectories.Default;
@@ -46,6 +47,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     /// <summary>主窗口句柄，供设置页的文件选择器在解包 WinUI 进程中初始化。</summary>
     internal IntPtr MainWindowHandle => _mainWindowHandle;
+
+    internal bool IsMainWindowVisible => _mainWindowVisible;
 
     /// <summary>Executes a catalog-approved model through the embedded gateway without loopback HTTP.</summary>
     public Task<InternalModelExecutionResult> ExecuteInternalModelAsync(
@@ -176,12 +179,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
         // 允许 Win32 弹出菜单（托盘菜单）跟随系统深色主题；WinUI 3 unpackaged 标准做法。
         SetPreferredAppMode(2 /* AllowDark */);
+        var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
+        _mainWindowVisible = !isSilent;
         _window = new MainWindow();
         var appWindow = _window.AppWindow;
         appWindow.Closing += OnAppWindowClosing;
         _window.Closed += OnWindowClosed;
 
-        var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
         if (!isSilent)
         {
             _window.Activate();
@@ -359,15 +363,44 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             }
 
             window.Activate();
-            if (window is MainWindow mainWindow && mainWindow.CurrentPage is { } mainPage)
-            {
-                mainPage.RefreshVisibleProviderQuotaOnWindowShown();
-            }
+            SetMainWindowVisibility(isVisible: true);
             // Activate again after the native reveal so WinUI reclaims focus
             // when the window was hidden rather than merely minimized.
             window.DispatcherQueue.TryEnqueue(window.Activate);
             GatewayStatusChanged?.Invoke();
         });
+    }
+
+    private void SetMainWindowVisibility(bool isVisible)
+    {
+        if (_mainWindowVisible == isVisible)
+        {
+            return;
+        }
+
+        _mainWindowVisible = isVisible;
+        if (_window is not MainWindow mainWindow)
+        {
+            return;
+        }
+
+        void NotifyMainPage(bool windowIsVisible)
+        {
+            if (mainWindow.CurrentPage is { } mainPage)
+            {
+                mainPage.OnMainWindowVisibilityChanged(windowIsVisible);
+            }
+        }
+
+        var dispatcherQueue = mainWindow.DispatcherQueue;
+        if (dispatcherQueue.HasThreadAccess)
+        {
+            NotifyMainPage(isVisible);
+        }
+        else
+        {
+            dispatcherQueue.TryEnqueue(() => NotifyMainPage(isVisible));
+        }
     }
 
     private bool HideToTray()
@@ -382,6 +415,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             return false; // 设置页关闭了「关闭最小化到托盘」：放行真正关闭。
         }
 
+        SetMainWindowVisibility(isVisible: false);
         if (_mainWindowHandle != IntPtr.Zero)
         {
             ShowWindow(_mainWindowHandle, 0 /*SW_HIDE*/);
