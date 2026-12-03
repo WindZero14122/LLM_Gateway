@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Codex;
 
 namespace LLMGateway.Server;
 
@@ -16,7 +17,8 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
     private static readonly string[] ForwardedHeaders =
     [
         "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request",
-        "x-session-affinity", "x-session-id", "x-conversation-id", "x-cmd-zdr", "session-id", "session_id", "thread-id"
+        "x-session-affinity", "x-session-id", "x-conversation-id", "x-cmd-zdr", "session-id", "session_id",
+        .. CodexRoutingHeaders.Names
     ];
 
     private readonly IServiceProvider _services = services ?? throw new ArgumentNullException(nameof(services));
@@ -63,7 +65,9 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
         context.Request.ContentType = "application/json";
         foreach (var headerName in ForwardedHeaders)
         {
-            if (headers.TryGetValue(headerName, out var value))
+            if (headers.TryGetValue(headerName, out var value) &&
+                (!CodexRoutingHeaders.IsAllowed(headerName) ||
+                    (value.Count == 1 && CodexRoutingHeaders.IsValidValue(value[0]))))
             {
                 context.Request.Headers[headerName] = value;
             }

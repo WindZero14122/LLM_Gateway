@@ -10128,7 +10128,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                                 : null,
                             ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(reasoningEfforts),
                             Protocol: modelProtocol,
-                            UseFastMode: provider.Kind == ProviderKind.CodexOAuth,
+                            UseFastMode: false,
                             ContextWindowTokens: contextTokens));
                         sortOrder += 10;
                         imported++;

@@ -27,7 +27,8 @@ public sealed class CodexResponsesClient
         bool streaming,
         CancellationToken cancellationToken = default,
         string? chatGptAccountId = null,
-        string? sessionId = null)
+        string? sessionId = null,
+        IReadOnlyDictionary<string, string>? forwardedHeaders = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
@@ -46,10 +47,15 @@ public sealed class CodexResponsesClient
         request.Headers.TryAddWithoutValidation("User-Agent", profile.UserAgent);
         request.Headers.TryAddWithoutValidation("Version", profile.ClientVersion);
         request.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
-        var effectiveSessionId = !string.IsNullOrWhiteSpace(sessionId)
-            ? sessionId.Trim()
-            : CodexSessionAffinity.Resolve(rawJson) ?? Guid.NewGuid().ToString("D");
-        request.Headers.TryAddWithoutValidation("session_id", effectiveSessionId);
+        request.Headers.TryAddWithoutValidation("session-id", CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId));
+        if (forwardedHeaders is not null)
+        {
+            foreach (var (name, value) in forwardedHeaders)
+            {
+                if (CodexRoutingHeaders.IsAllowed(name) && CodexRoutingHeaders.IsValidValue(value))
+                    request.Headers.TryAddWithoutValidation(name, value);
+            }
+        }
         if (!string.IsNullOrWhiteSpace(chatGptAccountId))
         {
             request.Headers.TryAddWithoutValidation("ChatGPT-Account-Id", chatGptAccountId);

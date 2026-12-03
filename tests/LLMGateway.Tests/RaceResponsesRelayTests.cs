@@ -426,6 +426,12 @@ public sealed class RaceResponsesRelayTests
             }, testConcurrency: 1);
         var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, "account", "subject-a");
         var encrypted = EncryptedAgentMessageRequest(streaming);
+        context.Request.Headers["session-id"] = "native-session";
+        context.Request.Headers["x-codex-turn-state"] = "native-turn";
+        context.Request.Headers["thread-id"] = "native-thread";
+        context.Request.Headers["x-client-request-id"] = "native-request";
+        context.Request.Headers["x-codex-window-id"] = "unsafe\r\nheader";
+        context.Request.Headers["X-Evil"] = "blocked";
 
         var previousDiagnostic = DiagnosticExecution.Current;
         DiagnosticExecution.Current = session;
@@ -449,6 +455,13 @@ public sealed class RaceResponsesRelayTests
         Assert.Contains("opaque-agent-payload", sent, StringComparison.Ordinal);
         Assert.Equal("codex-model", executor.Provider?.Id);
         Assert.Equal("codex-model", executor.AccountId);
+        Assert.Equal("native-session", executor.SessionId);
+        Assert.Equal("native-turn", executor.ForwardedHeaders!["x-codex-turn-state"]);
+        Assert.Equal("native-thread", executor.ForwardedHeaders["thread-id"]);
+        Assert.Equal("native-request", executor.ForwardedHeaders["x-client-request-id"]);
+        Assert.False(executor.ForwardedHeaders.ContainsKey("x-codex-window-id"));
+        Assert.False(executor.ForwardedHeaders.ContainsKey("Authorization"));
+        Assert.False(executor.ForwardedHeaders.ContainsKey("X-Evil"));
         Assert.DoesNotContain("opaque-agent-payload", ReadBody(context), StringComparison.Ordinal);
         Assert.Empty(upstream.Requests);
         Assert.Empty(await fixture.Ledger.GetRecentAsync());
@@ -836,6 +849,25 @@ public sealed class RaceResponsesRelayTests
         public List<string> Requests { get; } = [];
         public Provider? Provider { get; private set; }
         public string? AccountId { get; private set; }
+        public string? SessionId { get; private set; }
+        public IReadOnlyDictionary<string, string>? ForwardedHeaders { get; private set; }
+
+        public Task<UpstreamResponse> ExecuteAsync(
+            Provider provider,
+            string accountId,
+            string rawJson,
+            bool streaming,
+            bool useFastMode,
+            bool allowTransportRetry,
+            CodexExecutionCapture? executionCapture,
+            string? sessionId,
+            IReadOnlyDictionary<string, string>? forwardedHeaders,
+            CancellationToken cancellationToken)
+        {
+            SessionId = sessionId;
+            ForwardedHeaders = forwardedHeaders;
+            return ExecuteAsync(provider, accountId, rawJson, streaming, cancellationToken);
+        }
 
         public Task<UpstreamResponse> ExecuteAsync(
             Provider provider,
