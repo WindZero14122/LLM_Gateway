@@ -47,7 +47,7 @@ public static class AutoStartManager
     /// 设置或清除开机自启动（HKCU Run 键）。
     /// </summary>
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    public static bool SetAutoStart(bool enabled, bool silent = false, Action<string>? log = null)
+    public static bool SetAutoStart(bool enabled, bool silent = false, Action<Exception>? log = null)
     {
         try
         {
@@ -78,7 +78,7 @@ public static class AutoStartManager
         }
         catch (Exception exception)
         {
-            log?.Invoke("Auto-start registry update failed: " + exception);
+            log?.Invoke(exception);
             return false;
         }
     }

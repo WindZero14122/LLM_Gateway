@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.Diagnostics;
 using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
@@ -126,13 +127,14 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
             throw new ArgumentException("Refreshing is a transient runtime state and cannot be persisted.", nameof(state));
         }
         var enabled = state != OAuthAccountState.Disabled;
+        var safeErrorCode = SafeLogFields.ErrorCode(errorCode);
         await using var db = new GatewayDbContext(_options);
         await db.OAuthAccounts
             .Where(row => row.Id == accountId)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(row => row.Enabled, enabled)
                 .SetProperty(row => row.State, state.ToString())
-                .SetProperty(row => row.LastErrorCode, errorCode)
+                .SetProperty(row => row.LastErrorCode, safeErrorCode)
                 .SetProperty(row => row.CooldownUntilUtc, cooldownUntilUtc.HasValue ? cooldownUntilUtc.Value.UtcDateTime : null)
                 .SetProperty(row => row.UpdatedAtUtc, DateTime.UtcNow), cancellationToken)
             .ConfigureAwait(false);
@@ -167,7 +169,7 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
         row.LastRefreshAtUtc = account.LastRefreshAtUtc?.UtcDateTime;
         row.LastSuccessAtUtc = account.LastSuccessAtUtc?.UtcDateTime;
         row.LastFailureAtUtc = account.LastFailureAtUtc?.UtcDateTime;
-        row.LastErrorCode = account.LastErrorCode;
+        row.LastErrorCode = SafeLogFields.ErrorCode(account.LastErrorCode);
         row.CooldownUntilUtc = account.CooldownUntilUtc?.UtcDateTime;
         row.MetadataJson = Required(account.MetadataJson);
         row.UpdatedAtUtc = DateTime.UtcNow;
@@ -195,7 +197,7 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
 
         return new OAuthAccount(row.Id, row.ProviderId, kind, row.DisplayName, row.Email, row.SubjectId,
             row.Enabled, state, AsOffset(row.ExpiresAtUtc), AsOffset(row.LastRefreshAtUtc), AsOffset(row.LastSuccessAtUtc),
-            AsOffset(row.LastFailureAtUtc), row.LastErrorCode, AsOffset(row.CooldownUntilUtc), row.MetadataJson);
+            AsOffset(row.LastFailureAtUtc), SafeLogFields.ErrorCode(row.LastErrorCode), AsOffset(row.CooldownUntilUtc), row.MetadataJson);
     }
 
     private static OAuthCredential ToDomain(OAuthCredentialRow row)

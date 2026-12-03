@@ -1,3 +1,5 @@
+using LLMGateway.Core.Diagnostics;
+using System.Collections.Frozen;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -39,6 +41,15 @@ public sealed class JsonFileAuditSink : IAuditSink, IAuditWriter
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
     };
 
+    private static readonly FrozenSet<string> Operations = new[]
+    {
+        "anthropic.messages", "anthropic.messages.failed", "chat.completions",
+        "chat.completions.failed", "chat.completions.cancelled", "chat.completions.adapted",
+        "chat.completions.adapted.failed", "chat.completions.antigravity", "chat.completions.antigravity.failed",
+        "chat.completions.race", "chat.completions.race.failed", "race.output.failed",
+        "race.candidate.cleanup.failed", "usage.record.failed", "usage.record.rejected.failed"
+    }.ToFrozenSet(StringComparer.Ordinal);
+
     private readonly string _filePath;
 
     public JsonFileAuditSink(string filePath)
@@ -70,11 +81,17 @@ public sealed class JsonFileAuditSink : IAuditSink, IAuditWriter
     public void Write(AuditEvent auditEvent)
     {
         ArgumentNullException.ThrowIfNull(auditEvent);
-        Validate(auditEvent);
-
-        // Serialize the exact known event type. No caller-supplied payload or
-        // dictionary can add prompt/body fields to the persisted line.
-        var line = JsonSerializer.Serialize(auditEvent, SerializerOptions);
+        // Strings on the public event contract can have upstream/configuration origin.
+        // Project known event kinds and error codes and write a request fingerprint.
+        // Provider identifiers are configured strings and are not needed in the audit file.
+        var safe = new PersistedAuditEvent(
+            auditEvent.Timestamp,
+            auditEvent.Operation is { Length: <= 64 } operation && Operations.Contains(operation) ? operation : "audit.event",
+            SafeLogFields.RequestId(auditEvent.RequestId),
+            auditEvent.StatusCode is >= 100 and <= 599 ? auditEvent.StatusCode : null,
+            auditEvent.DurationMilliseconds is >= 0 ? auditEvent.DurationMilliseconds : null,
+            SafeLogFields.ErrorCode(auditEvent.ErrorCode));
+        var line = JsonSerializer.Serialize(safe, SerializerOptions);
         RollingFileLogger.AppendLineToPath(
             _filePath,
             line,
@@ -82,21 +99,11 @@ public sealed class JsonFileAuditSink : IAuditSink, IAuditWriter
             flushToDisk: true);
     }
 
-    private static void Validate(AuditEvent auditEvent)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(auditEvent.Operation);
-        if (auditEvent.Operation.Length > 128 ||
-            auditEvent.ProviderId is { Length: > 128 } ||
-            auditEvent.RequestId is { Length: > 256 } ||
-            auditEvent.ErrorCode is { Length: > 128 })
-        {
-            throw new ArgumentException("Audit metadata is too long.", nameof(auditEvent));
-        }
-
-        if (auditEvent.DurationMilliseconds is < 0 ||
-            auditEvent.StatusCode is < 100 or > 599)
-        {
-            throw new ArgumentException("Audit metadata contains an invalid duration or status code.", nameof(auditEvent));
-        }
-    }
+    private sealed record PersistedAuditEvent(
+        DateTimeOffset Timestamp,
+        string Operation,
+        string? RequestId,
+        int? StatusCode,
+        long? DurationMilliseconds,
+        string? ErrorCode);
 }

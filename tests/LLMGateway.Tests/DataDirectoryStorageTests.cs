@@ -226,12 +226,14 @@ public sealed class DataDirectoryStorageTests : IDisposable
             LocalAppDataDirectoryProvider.DefaultApplicationName,
             Path.Combine(_root, "explicit-root"));
         var sink = new JsonFileAuditSink(directories);
-        sink.Record(new AuditEvent(DateTimeOffset.UnixEpoch, "request.failed", "provider-1", "request-1", 502, 7, "upstream_failed"));
+        sink.Record(new AuditEvent(DateTimeOffset.UnixEpoch, "chat.completions.failed", "provider-1", "request-1", 502, 7, "upstream_failed"));
 
         using var document = JsonDocument.Parse(File.ReadAllText(sink.FilePath));
         var root = document.RootElement;
-        Assert.Equal("request.failed", root.GetProperty("operation").GetString());
-        Assert.Equal("provider-1", root.GetProperty("providerId").GetString());
+        Assert.Equal("chat.completions.failed", root.GetProperty("operation").GetString());
+        Assert.False(root.TryGetProperty("providerId", out _));
+        Assert.Equal(LLMGateway.Core.Diagnostics.SafeLogFields.RequestId("request-1"), root.GetProperty("requestId").GetString());
+        Assert.Equal("upstream_failed", root.GetProperty("errorCode").GetString());
         Assert.Equal(502, root.GetProperty("statusCode").GetInt32());
         Assert.False(root.TryGetProperty("prompt", out _));
     }

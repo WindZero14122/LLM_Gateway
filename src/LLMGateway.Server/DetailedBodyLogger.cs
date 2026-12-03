@@ -75,6 +75,12 @@ internal static class DetailedBodyLogger
         }
     }
 
+    private static bool IsCredentialField(string name)
+        => name.Length <= 64 &&
+            string.Concat(name.Where(char.IsAsciiLetterOrDigit)).ToLowerInvariant() is
+                "authorization" or "proxyauthorization" or "cookie" or "setcookie" or "apikey" or "xapikey" or
+                "accesstoken" or "refreshtoken" or "idtoken" or "oauthtoken" or "clientsecret" or "password";
+
     private static void WriteRedacted(Utf8JsonWriter writer, JsonElement element, bool videoContext = false, bool inlineData = false)
     {
         if (element.ValueKind == JsonValueKind.Object)
@@ -85,7 +91,11 @@ internal static class DetailedBodyLogger
             foreach (var property in element.EnumerateObject())
             {
                 writer.WritePropertyName(property.Name);
-                if (inlineData && property.Name == "data")
+                if (IsCredentialField(property.Name))
+                {
+                    writer.WriteStringValue("[redacted credential field]");
+                }
+                else if (inlineData && property.Name == "data")
                 {
                     writer.WriteStringValue("[redacted inline media]");
                 }
