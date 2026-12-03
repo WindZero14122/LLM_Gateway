@@ -31,9 +31,12 @@ public sealed class CodexResponsesExecutorTests
     public async Task Unauthorized_response_forces_one_refresh_and_retries()
     {
         var calls = 0;
-        var handler = new Handler(_ =>
+        var handler = new Handler(request =>
         {
             calls++;
+            Assert.Equal("same-session", request.Headers.GetValues("session-id").Single());
+            Assert.Equal("same-turn", request.Headers.GetValues("x-codex-turn-state").Single());
+            Assert.Equal("access-" + calls, request.Headers.Authorization!.Parameter);
             return new HttpResponseMessage(calls == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
             {
                 Content = new StringContent("{}")
@@ -45,11 +48,38 @@ public sealed class CodexResponsesExecutorTests
         var executor = new CodexResponsesExecutor(tokens, client);
 
         using var response = await executor.ExecuteAsync(
-            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false);
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false,
+            useFastMode: false, allowTransportRetry: true, executionCapture: null, sessionId: "same-session",
+            forwardedHeaders: new Dictionary<string, string> { ["x-codex-turn-state"] = "same-turn" },
+            cancellationToken: CancellationToken.None);
 
         Assert.Equal(2, calls);
         Assert.Equal(2, tokens.AcquireCount);
         Assert.Equal(1, tokens.InvalidateCount);
+    }
+
+    [Fact]
+    public async Task Turn_state_is_not_retried_with_a_different_account_identity()
+    {
+        var calls = 0;
+        using var transport = new HttpClient(new Handler(request =>
+        {
+            calls++;
+            Assert.Equal("private-turn", request.Headers.GetValues("x-codex-turn-state").Single());
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        }));
+        var tokens = new FakeTokens(getIdentity: attempt => ("workspace", "user-" + attempt));
+        var executor = new CodexResponsesExecutor(tokens, new CodexResponsesClient(transport,
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test")));
+
+        var error = await Assert.ThrowsAsync<OAuthTokenException>(() => executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{}", false,
+            useFastMode: false, allowTransportRetry: true, executionCapture: null, sessionId: "session",
+            forwardedHeaders: new Dictionary<string, string> { ["x-codex-turn-state"] = "private-turn" },
+            cancellationToken: CancellationToken.None));
+        Assert.Equal("oauth_account_changed", error.Code);
+        Assert.Equal(1, calls);
+        Assert.Equal(2, tokens.AcquireCount);
     }
 
     [Theory]
@@ -581,7 +611,8 @@ public sealed class CodexResponsesExecutorTests
         var capture = new CodexExecutionCapture();
         var handler = new Handler(request =>
         {
-            sessions.Add(request.Headers.GetValues("session_id").Single());
+            sessions.Add(request.Headers.GetValues("session-id").Single());
+            Assert.Equal("stable-turn", request.Headers.GetValues("x-codex-turn-state").Single());
             calls++;
             if (calls == 1)
             {
@@ -606,7 +637,9 @@ public sealed class CodexResponsesExecutorTests
             useFastMode: false,
             allowTransportRetry: true,
             capture,
-            CancellationToken.None);
+            sessionId: null,
+            forwardedHeaders: new Dictionary<string, string> { ["x-codex-turn-state"] = "stable-turn" },
+            cancellationToken: CancellationToken.None);
 
         Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
         Assert.Equal(2, calls);
@@ -767,7 +800,7 @@ public sealed class CodexResponsesExecutorTests
 
         Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
         Assert.NotNull(captured);
-        Assert.Equal(expectedSessionId, captured.Headers.GetValues("session_id").Single());
+        Assert.Equal(expectedSessionId, captured.Headers.GetValues("session-id").Single());
     }
 }
 
