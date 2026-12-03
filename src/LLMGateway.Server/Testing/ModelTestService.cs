@@ -22,7 +22,8 @@ public sealed class ModelTestService(
     TestConcurrencyGate concurrencyGate,
     IProviderCredentialResolver credentialResolver,
     IUsageLedger? usageLedger = null, IProviderHttpClientResolver? httpClientResolver = null,
-    string? providerCredentialId = null)
+    string? providerCredentialId = null,
+    IProviderCredentialDispatchValidator? credentialDispatchValidator = null)
 {
     private readonly AsyncLocal<ModelTestPayloadCapture?> _currentPayloadCapture = new();
     private readonly IUsageLedger? _usageLedger = usageLedger;
@@ -31,6 +32,7 @@ public sealed class ModelTestService(
 
     private readonly IProviderHttpClientResolver _httpClientResolver = httpClientResolver ?? ProviderHttpClientResolver.Shared;
     private readonly string? _providerCredentialId = providerCredentialId;
+    private readonly IProviderCredentialDispatchValidator? _credentialDispatchValidator = credentialDispatchValidator;
 
     public static readonly string[] AllTestKeys =
     [
@@ -605,6 +607,15 @@ public sealed class ModelTestService(
 
         foreach (var candidate in candidates)
         {
+            if (_credentialDispatchValidator is not null)
+            {
+                var invalidCode = await _credentialDispatchValidator.ValidateAsync(
+                    provider.Kind, provider.Id, _providerCredentialId, apiKey, provider.BaseUrl,
+                    provider.Protocol, expectedCredentialRevision: null, cancellationToken: requestCancellationToken).ConfigureAwait(false);
+                if (invalidCode is not null)
+                    return (503, JsonSerializer.Serialize(new { error = new { message = "The selected provider credential is no longer available.", code = invalidCode } }));
+            }
+
             using var request = new HttpRequestMessage(HttpMethod.Post, candidate);
             if (useAnthropic)
             {
@@ -686,6 +697,14 @@ public sealed class ModelTestService(
             }
         });
         var payload = InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(systemOneRequest, model.UpstreamModelId);
+        if (_credentialDispatchValidator is not null)
+        {
+            var invalidCode = await _credentialDispatchValidator.ValidateAsync(
+                provider.Kind, provider.Id, _providerCredentialId, apiKey, provider.BaseUrl,
+                provider.Protocol, expectedCredentialRevision: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (invalidCode is not null)
+                return (503, JsonSerializer.Serialize(new { error = new { message = "The selected provider credential is no longer available.", code = invalidCode } }));
+        }
         using var request = new HttpRequestMessage(HttpMethod.Post, ProviderUpstreamRequestFactory.DecisionsEndpoint(provider));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         ApplyProviderHeaders(request, provider, payload);

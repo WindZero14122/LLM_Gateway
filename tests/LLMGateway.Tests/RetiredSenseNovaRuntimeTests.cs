@@ -36,15 +36,17 @@ public sealed class RetiredSenseNovaRuntimeTests
 
             var catalog = new GatewayCatalog();
             var quotaManager = new SearchQuotaManager();
-            var searchService = new SearchExecutionService(quotaManager, new StubHttpClientFactory(), NullLogger<SearchExecutionService>.Instance);
             var protector = new StubProtector();
+            var snapshots = new GatewayRuntimeSnapshotStore(new Microsoft.AspNetCore.Http.HttpContextAccessor());
+            catalog = new GatewayCatalog(snapshots);
             var runtime = new GatewayRuntimeConfiguration(
-                repository, catalog, new LocalApiKeyService(), protector,
+                repository, new LocalApiKeyService(), protector,
                 NullLogger<GatewayRuntimeConfiguration>.Instance,
                 new JsonFileDevelopmentConfigurationStore(Path.Combine(directory, "legacy.json"), protector),
-                searchService, quotaManager,
+                quotaManager,
                 new CodexOAuthRuntimeConfiguration(new ConfigurationBuilder().Build(), repository, protector,
-                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance));
+                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance, snapshots),
+                snapshots);
             await runtime.ReloadAsync();
 
             foreach (var id in oldIds)

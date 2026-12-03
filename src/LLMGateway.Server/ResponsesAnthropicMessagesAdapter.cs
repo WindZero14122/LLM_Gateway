@@ -16,7 +16,8 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
         string apiKey, bool streaming, CancellationToken cancellationToken = default,
         string? providerCredentialId = null,
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
-        UpstreamAttemptCollector? attemptCollector = null)
+        UpstreamAttemptCollector? attemptCollector = null,
+        int? providerCredentialRevision = null)
     {
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
         var anthropicJson = AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(chatJson, upstreamModelId,
@@ -33,7 +34,10 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
             new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages,
                 AllowRetry: true, ProviderCredentialId: providerCredentialId,
                 AuthenticationFailoverResolver: authenticationFailoverResolver,
-                AttemptCollector: attemptCollector)), cancellationToken).ConfigureAwait(false);
+                AttemptCollector: attemptCollector,
+                ProviderId: provider.Id,
+                ProviderCredentialRevision: providerCredentialRevision,
+                ProviderProtocol: provider.Protocol)), cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {

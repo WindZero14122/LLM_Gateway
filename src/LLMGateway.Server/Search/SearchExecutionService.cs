@@ -13,7 +13,9 @@ public sealed class SearchExecutionService(
     IHttpClientFactory httpClientFactory,
     ILogger<SearchExecutionService> logger,
     ISearchUsageStore? searchUsageStore = null,
-    IStoredGatewayConfigurationRepository? configurationRepository = null)
+    IStoredGatewayConfigurationRepository? configurationRepository = null,
+    GatewayRuntimeSnapshotStore? runtimeSnapshots = null,
+    ISearchProviderCredentialDispatchValidator? credentialDispatchValidator = null)
 {
     private readonly object _syncLock = new();
     private readonly SemaphoreSlim _quotaPersistenceLock = new(1, 1);
@@ -21,6 +23,8 @@ public sealed class SearchExecutionService(
     private readonly Dictionary<string, string?> _apiKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly ISearchUsageStore? _searchUsageStore = searchUsageStore;
     private readonly IStoredGatewayConfigurationRepository? _configurationRepository = configurationRepository;
+    private readonly GatewayRuntimeSnapshotStore? _runtimeSnapshots = runtimeSnapshots;
+    private readonly ISearchProviderCredentialDispatchValidator? _credentialDispatchValidator = credentialDispatchValidator;
     private readonly SearchQuotaManager _quotaManager = quotaManager ?? throw new ArgumentNullException(nameof(quotaManager));
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
     private readonly ILogger<SearchExecutionService> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -87,11 +91,21 @@ public sealed class SearchExecutionService(
         Dictionary<string, string?> currentApiKeys;
         SearchRoutingStrategy currentStrategy;
 
-        lock (_syncLock)
+        if (_runtimeSnapshots is { } snapshots)
         {
-            currentProviders = [.. _providers];
-            currentApiKeys = new Dictionary<string, string?>(_apiKeys, StringComparer.OrdinalIgnoreCase);
-            currentStrategy = _strategy;
+            var snapshot = snapshots.Current;
+            currentProviders = [.. snapshot.SearchProviders];
+            currentApiKeys = new Dictionary<string, string?>(snapshot.SearchApiKeys, StringComparer.OrdinalIgnoreCase);
+            currentStrategy = snapshot.SearchStrategy;
+        }
+        else
+        {
+            lock (_syncLock)
+            {
+                currentProviders = [.. _providers];
+                currentApiKeys = new Dictionary<string, string?>(_apiKeys, StringComparer.OrdinalIgnoreCase);
+                currentStrategy = _strategy;
+            }
         }
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
@@ -111,6 +125,17 @@ public sealed class SearchExecutionService(
         return currentStrategy == SearchRoutingStrategy.RaceSpeed
             ? await ExecuteRaceAsync(query, candidates, currentApiKeys, today, cancellationToken).ConfigureAwait(false)
             : await ExecuteSequentialAsync(query, candidates, currentApiKeys, today, now, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task ValidateSearchCredentialAsync(
+        SearchProviderConfig provider,
+        string? apiKey,
+        CancellationToken cancellationToken)
+    {
+        if (_credentialDispatchValidator is null) return;
+        var invalidCode = await _credentialDispatchValidator.ValidateSearchProviderAsync(
+            provider.Id, provider.Kind.ToString(), apiKey, provider.EndpointUrl, cancellationToken).ConfigureAwait(false);
+        if (invalidCode is not null) throw new InvalidOperationException(invalidCode);
     }
 
     private async Task TryRecordAsync(SearchRequestRecord record)
@@ -192,6 +217,7 @@ public sealed class SearchExecutionService(
 
             try
             {
+                await ValidateSearchCredentialAsync(config, apiKey, cancellationToken).ConfigureAwait(false);
                 var adapter = SearchAdapterFactory.Create(config, apiKey, _httpClientFactory.CreateClient("SearchUpstreamClient"));
                 _logger.LogInformation("Attempting search with provider '{ProviderId}' ({ProviderName}).", config.Id, config.Name);
                 var response = AttachProvider(await adapter.SearchAsync(query, cancellationToken).ConfigureAwait(false), config);
@@ -254,6 +280,7 @@ public sealed class SearchExecutionService(
                 }
 
                 apiKeys.TryGetValue(config.Id, out var apiKey);
+                await ValidateSearchCredentialAsync(config, apiKey, linkedCts.Token).ConfigureAwait(false);
                 var adapter = SearchAdapterFactory.Create(config, apiKey, _httpClientFactory.CreateClient("SearchUpstreamClient"));
                 var response = await adapter.SearchAsync(query, linkedCts.Token).ConfigureAwait(false);
                 return new SearchRaceAttempt(candidate, response);

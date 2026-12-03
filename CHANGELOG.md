@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.95.0（2026-12-04）
+
+- 将网关运行配置、模型目录、供应商凭据和相关设置合并为同一带 revision 的不可变快照；SQLite 一致性读取后构建候选配置，并在数据库 revision 与内容指纹仍匹配时原子发布。并发重载串行化，较旧候选不能覆盖更新快照。
+- 请求入口固定一个快照供模型解析、Direct/Race 路由、认证与运行设置读取；保留现有公开模型 ID 和 Direct/Race 行为。Provider API Key 每次实际发送前复核当前启用状态、归属、端点/协议绑定、credential revision 与密钥值；覆盖共享上游客户端、Race、Responses、Anthropic、MCP、Embedding、System One、供应商额度查询、搜索和模型测试发送路径。
+- 验证：运行时快照与凭据撤销等定向回归 121/121；最新凭据复验与额度客户端定向测试 37/37；全量 Release 测试 3308/3308；完整 Release solution build 0 错误；`eng/Validate-Project.ps1` 通过 0.95.0 / 0.95.0.0。保留 4 条既有代码警告（MainPage.xaml 的 WMC1506、CodexCompactionTests.cs 的 3 条 CS8602）；恢复阶段另有 NU1900（NuGet 漏洞源不可达）环境警告。x64 与原生 ARM64 安装器均通过版本、自包含资源和 PE 架构门禁，仅构建，未运行或安装；未做真实客户端或上游验收。
+
 ## 0.94.2（2026-12-03）
 
 - 供应商额度参考自动保存增加并发写入协调；保存失败时保留编辑内容并提示重试，离开页面、删除供应商或退出应用时保存失败会阻止离开，避免静默丢失。

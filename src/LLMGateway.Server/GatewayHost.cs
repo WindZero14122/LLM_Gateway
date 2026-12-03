@@ -252,9 +252,13 @@ public static class GatewayHost
             services.GetRequiredService<IHttpClientFactory>(),
             services.GetRequiredService<ILogger<SearchExecutionService>>(),
             services.GetRequiredService<ISearchUsageStore>(),
-            services.GetRequiredService<IStoredGatewayConfigurationRepository>()));
+            services.GetRequiredService<IStoredGatewayConfigurationRepository>(),
+            services.GetRequiredService<GatewayRuntimeSnapshotStore>(),
+            services.GetRequiredService<ISearchProviderCredentialDispatchValidator>()));
         builder.Services.AddSingleton<GatewayAuthenticator>();
         builder.Services.AddSingleton<CodexClientTokenValidator>();
+        builder.Services.AddHttpContextAccessor();
+        builder.Services.AddSingleton<GatewayRuntimeSnapshotStore>();
         builder.Services.AddSingleton<GatewayCatalog>();
         builder.Services.AddTransient<Diagnostics.DiagnosticDecompressionHandler>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
@@ -268,6 +272,9 @@ public static class GatewayHost
         builder.Services.AddSingleton<DeepSeekReasoningCache>();
         builder.Services.AddHostedService<ReplayCacheCleanupService>();
         builder.Services.AddSingleton<IProviderCredentialResolver>(static services => services.GetRequiredService<GatewayRuntimeConfiguration>());
+        builder.Services.AddSingleton<StoredProviderCredentialDispatchValidator>();
+        builder.Services.AddSingleton<IProviderCredentialDispatchValidator>(static services => services.GetRequiredService<StoredProviderCredentialDispatchValidator>());
+        builder.Services.AddSingleton<ISearchProviderCredentialDispatchValidator>(static services => services.GetRequiredService<StoredProviderCredentialDispatchValidator>());
         builder.Services.AddSingleton<IProviderHttpClientResolver, ProviderHttpClientResolver>();
         builder.Services.AddSingleton<CommandCodeConnectionProbe>();
         builder.Services.AddHostedService<GatewayRuntimeInitializer>();
@@ -334,6 +341,7 @@ public static class GatewayHost
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
         var app = builder.Build();
         var logDirectories = app.Services.GetRequiredService<IDataDirectoryProvider>();
+        app.UseMiddleware<GatewayRuntimeSnapshotMiddleware>();
         app.UseMiddleware<LLMGateway.Server.Diagnostics.DiagnosticMiddleware>();
         // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。
         app.Use(async (context, next) =>

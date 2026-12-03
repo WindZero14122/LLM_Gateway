@@ -1,4 +1,6 @@
 using LLMGateway.Core;
+using System.Collections.Immutable;
+using Microsoft.AspNetCore.Http;
 
 namespace LLMGateway.Server;
 
@@ -7,14 +9,17 @@ namespace LLMGateway.Server;
 /// routing policy: a public model remains mapped exactly as configured.
 /// Persistence is intentionally outside this type.
 /// </summary>
-public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegistry
+internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderModelRegistry
 {
     private sealed record ImplicitModelCandidate(ProviderModel Model, string PublicModelId, int Order);
 
     private readonly object _sync = new();
-    private readonly Dictionary<string, Provider> _providers = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ProviderModel> _providerModels = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, ExposedModel> _exposedModels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ImmutableDictionary<string, Provider> _providers;
+    private readonly ImmutableDictionary<string, ProviderModel> _providerModels;
+    private readonly ImmutableDictionary<string, ExposedModel> _exposedModels;
+    private readonly ImmutableArray<Provider> _providerOrder;
+    private readonly ImmutableArray<ProviderModel> _providerModelOrder;
+    private readonly ImmutableArray<ExposedModel> _exposedModelOrder;
     private IReadOnlyList<ImplicitModelCandidate>? _implicitModelSnapshot;
     private Dictionary<string, ImplicitModelCandidate>? _implicitByPublicId;
     private Dictionary<string, ImplicitModelCandidate>? _implicitByLegacyId;
@@ -22,10 +27,14 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
     private Dictionary<string, ImplicitModelCandidate>? _implicitBySlug;
     private IReadOnlyList<ExposedModel>? _enabledModelSnapshot;
 
-    public IEnumerable<ExposedModel> EnabledModels => GetEnabledModels();
+    internal static GatewayCatalogSnapshot Empty { get; } = new([], [], []);
 
-    /// <summary>Atomically replaces the complete configured catalog.</summary>
-    public void ReplaceAll(
+    public IEnumerable<ExposedModel> EnabledModels => GetEnabledModels();
+    internal IEnumerable<Provider> Providers => _providers.Values;
+    internal IEnumerable<ProviderModel> ProviderModels => _providerModels.Values;
+    internal IEnumerable<ExposedModel> ExposedModels => _exposedModels.Values;
+
+    internal GatewayCatalogSnapshot(
         IEnumerable<Provider> providers,
         IEnumerable<ProviderModel> providerModels,
         IEnumerable<ExposedModel> exposedModels)
@@ -34,61 +43,12 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
         ArgumentNullException.ThrowIfNull(providerModels);
         ArgumentNullException.ThrowIfNull(exposedModels);
 
-        var providerSnapshot = providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
-        var providerModelSnapshot = providerModels.ToDictionary(static providerModel => providerModel.Id, StringComparer.OrdinalIgnoreCase);
-        var exposedModelSnapshot = exposedModels.ToDictionary(static model => model.PublicModelId, StringComparer.OrdinalIgnoreCase);
-        lock (_sync)
-        {
-            _providers.Clear();
-            _providerModels.Clear();
-            _exposedModels.Clear();
-            foreach (var provider in providerSnapshot)
-            {
-                _providers.Add(provider.Key, provider.Value);
-            }
-
-            foreach (var providerModel in providerModelSnapshot)
-            {
-                _providerModels.Add(providerModel.Key, providerModel.Value);
-            }
-
-            foreach (var exposedModel in exposedModelSnapshot)
-            {
-                _exposedModels.Add(exposedModel.Key, exposedModel.Value);
-            }
-
-            InvalidateDerivedCatalogLocked();
-        }
-    }
-
-    public void UpsertProvider(Provider provider)
-    {
-        ArgumentNullException.ThrowIfNull(provider);
-        lock (_sync)
-        {
-            _providers[provider.Id] = provider;
-            InvalidateDerivedCatalogLocked();
-        }
-    }
-
-    public void UpsertProviderModel(ProviderModel providerModel)
-    {
-        ArgumentNullException.ThrowIfNull(providerModel);
-        lock (_sync)
-        {
-            _providerModels[providerModel.Id] = providerModel;
-            InvalidateDerivedCatalogLocked();
-        }
-    }
-
-    public void UpsertExposedModel(ExposedModel exposedModel)
-    {
-        ArgumentNullException.ThrowIfNull(exposedModel);
-        lock (_sync)
-        {
-            _exposedModels[exposedModel.PublicModelId] = exposedModel;
-            InvalidateDerivedCatalogLocked();
-        }
+        _providerOrder = providers.ToImmutableArray();
+        _providerModelOrder = providerModels.ToImmutableArray();
+        _exposedModelOrder = exposedModels.ToImmutableArray();
+        _providers = _providerOrder.ToImmutableDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        _providerModels = _providerModelOrder.ToImmutableDictionary(static providerModel => providerModel.Id, StringComparer.OrdinalIgnoreCase);
+        _exposedModels = _exposedModelOrder.ToImmutableDictionary(static model => model.PublicModelId, StringComparer.OrdinalIgnoreCase);
     }
 
     public Provider? FindProviderById(string providerId)
@@ -123,7 +83,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
 
             if (CodexModelIdAlias.TryExtractStableId(publicModelId, out var targetStableId))
             {
-                var byStableId = _exposedModels.Values.FirstOrDefault(model =>
+                var byStableId = _exposedModelOrder.FirstOrDefault(model =>
                     model.IsEnabled &&
                     !string.IsNullOrWhiteSpace(model.StableId) &&
                     string.Equals(model.StableId, targetStableId, StringComparison.OrdinalIgnoreCase));
@@ -163,7 +123,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
 
             if (isHashedCodexAlias)
             {
-                var hashedExposed = _exposedModels.Values.FirstOrDefault(model =>
+                var hashedExposed = _exposedModelOrder.FirstOrDefault(model =>
                     model.IsEnabled &&
                     (model.DirectMapping is { IsEnabled: true } ||
                      model.RaceConfig is not null) &&
@@ -237,7 +197,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
     }
 
     private HashSet<string> BuildUsedIdsLocked() => new(
-        _exposedModels.Values
+        _exposedModelOrder
             .Where(static model => model.IsEnabled)
             .Select(static model => model.PublicModelId),
         StringComparer.OrdinalIgnoreCase);
@@ -260,7 +220,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
             }
 
             var result = new List<ExposedModel>();
-            foreach (var exposed in _exposedModels.Values.Where(static model => model.IsEnabled))
+            foreach (var exposed in _exposedModelOrder.Where(static model => model.IsEnabled))
             {
                 result.Add(exposed);
             }
@@ -280,7 +240,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
         {
             var result = new List<ExposedModel>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var exposed in _exposedModels.Values.Where(static model => model.IsEnabled))
+            foreach (var exposed in _exposedModelOrder.Where(static model => model.IsEnabled))
             {
                 if (exposed.IsDirect || exposed.RaceConfig is { EnableInternalReuse: true })
                 {
@@ -352,19 +312,9 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
         }
     }
 
-    private void InvalidateDerivedCatalogLocked()
-    {
-        _implicitModelSnapshot = null;
-        _implicitByPublicId = null;
-        _implicitByLegacyId = null;
-        _implicitByProviderModelId = null;
-        _implicitBySlug = null;
-        _enabledModelSnapshot = null;
-    }
-
     private IEnumerable<(ProviderModel Model, string PublicModelId)> BuildImplicitModelsLocked(HashSet<string> usedIds)
     {
-        foreach (var model in _providerModels.Values
+        foreach (var model in _providerModelOrder
                      .OrderBy(static model => model.ProviderId, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(static model => model.Id, StringComparer.OrdinalIgnoreCase))
         {
@@ -399,4 +349,74 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
             model.DisplayName,
             new DirectModelMapping(model.Id, isEnabled: true, upstreamModelId: model.ModelId));
     }
+
+    internal GatewayCatalogSnapshot WithProvider(Provider provider)
+    {
+        var index = FindIndex(_providerOrder, existing => string.Equals(existing.Id, provider.Id, StringComparison.OrdinalIgnoreCase));
+        return new(index < 0 ? _providerOrder.Add(provider) : _providerOrder.SetItem(index, provider), _providerModelOrder, _exposedModelOrder);
+    }
+
+    internal GatewayCatalogSnapshot WithProviderModel(ProviderModel providerModel)
+    {
+        var index = FindIndex(_providerModelOrder, existing => string.Equals(existing.Id, providerModel.Id, StringComparison.OrdinalIgnoreCase));
+        return new(_providerOrder, index < 0 ? _providerModelOrder.Add(providerModel) : _providerModelOrder.SetItem(index, providerModel), _exposedModelOrder);
+    }
+
+    internal GatewayCatalogSnapshot WithExposedModel(ExposedModel exposedModel)
+    {
+        var index = FindIndex(_exposedModelOrder, existing => string.Equals(existing.PublicModelId, exposedModel.PublicModelId, StringComparison.OrdinalIgnoreCase));
+        return new(_providerOrder, _providerModelOrder, index < 0 ? _exposedModelOrder.Add(exposedModel) : _exposedModelOrder.SetItem(index, exposedModel));
+    }
+
+    private static int FindIndex<T>(ImmutableArray<T> values, Func<T, bool> predicate)
+    {
+        for (var index = 0; index < values.Length; index++)
+            if (predicate(values[index])) return index;
+        return -1;
+    }
+}
+
+/// <summary>Stable registry facade over the currently published runtime catalog snapshot.</summary>
+public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegistry
+{
+    private readonly GatewayRuntimeSnapshotStore _snapshots;
+
+    public GatewayCatalog() : this(new GatewayRuntimeSnapshotStore(new HttpContextAccessor()))
+    {
+    }
+
+    [Microsoft.Extensions.DependencyInjection.ActivatorUtilitiesConstructor]
+    public GatewayCatalog(GatewayRuntimeSnapshotStore snapshots)
+        => _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
+
+    public long Revision => _snapshots.Current.Revision;
+    public IEnumerable<ExposedModel> EnabledModels => GetEnabledModels();
+
+    public void ReplaceAll(IEnumerable<Provider> providers, IEnumerable<ProviderModel> providerModels, IEnumerable<ExposedModel> exposedModels)
+        => _snapshots.ReplaceCatalog(new GatewayCatalogSnapshot(providers, providerModels, exposedModels));
+
+    public void UpsertProvider(Provider provider)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        _snapshots.ReplaceCatalog(_snapshots.Current.Catalog.WithProvider(provider));
+    }
+
+    public void UpsertProviderModel(ProviderModel providerModel)
+    {
+        ArgumentNullException.ThrowIfNull(providerModel);
+        _snapshots.ReplaceCatalog(_snapshots.Current.Catalog.WithProviderModel(providerModel));
+    }
+
+    public void UpsertExposedModel(ExposedModel exposedModel)
+    {
+        ArgumentNullException.ThrowIfNull(exposedModel);
+        _snapshots.ReplaceCatalog(_snapshots.Current.Catalog.WithExposedModel(exposedModel));
+    }
+
+    public Provider? FindProviderById(string providerId) => _snapshots.Current.Catalog.FindProviderById(providerId);
+    public ProviderModel? FindById(string providerModelId) => _snapshots.Current.Catalog.FindById(providerModelId);
+    public ExposedModel? FindEnabledByPublicModelId(string publicModelId) => _snapshots.Current.Catalog.FindEnabledByPublicModelId(publicModelId);
+    public IEnumerable<ProviderModel> GetAll() => _snapshots.Current.Catalog.GetAll();
+    public IEnumerable<ExposedModel> GetEnabledModels() => _snapshots.Current.Catalog.GetEnabledModels();
+    public IEnumerable<ExposedModel> GetInternalModels() => _snapshots.Current.Catalog.GetInternalModels();
 }

@@ -29,7 +29,8 @@ public sealed class ChatCompletionsAnthropicMessagesAdapter(IUpstreamClient upst
         CancellationToken cancellationToken = default,
         string? providerCredentialId = null,
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
-        UpstreamAttemptCollector? attemptCollector = null)
+        UpstreamAttemptCollector? attemptCollector = null,
+        int? providerCredentialRevision = null)
     {
         var anthropicJson = AnthropicMessagesProtocolAdapter.ChatCompletionsToAnthropicMessages(rawChatJson, upstreamModelId,
             enablePromptCaching: CodexSessionAffinity.Resolve(rawChatJson, name => context.Request.Headers[name].FirstOrDefault()) is not null);
@@ -47,7 +48,10 @@ public sealed class ChatCompletionsAnthropicMessagesAdapter(IUpstreamClient upst
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages,
                     AllowRetry: true, ProviderCredentialId: providerCredentialId,
                     AuthenticationFailoverResolver: authenticationFailoverResolver,
-                    AttemptCollector: attemptCollector)),
+                    AttemptCollector: attemptCollector,
+                    ProviderId: provider.Id,
+                    ProviderCredentialRevision: providerCredentialRevision,
+                    ProviderProtocol: provider.Protocol)),
             cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

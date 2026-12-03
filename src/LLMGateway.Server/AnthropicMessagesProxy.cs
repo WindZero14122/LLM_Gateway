@@ -154,6 +154,7 @@ public sealed class AnthropicMessagesProxy(
         if (timeout is not null) timeout.CancelAfter(TimeSpan.FromSeconds(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider)!.Value));
         var cancellationToken = timeout?.Token ?? context.RequestAborted;
         string? credentialId = null;
+        int? credentialRevision = null;
         var attemptCollector = new UpstreamAttemptCollector();
         try
         {
@@ -168,6 +169,7 @@ public sealed class AnthropicMessagesProxy(
                 var selected = selector.Select(provider);
                 apiKey = selected.ApiKey;
                 credentialId = selected.CredentialId;
+                credentialRevision = selected.CredentialRevision;
                 if (selected.AllowsAuthenticationFailover)
                 {
                     authenticationFailoverResolver = excluded =>
@@ -192,7 +194,10 @@ public sealed class AnthropicMessagesProxy(
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages,
                     AllowRetry: true, ProviderCredentialId: credentialId,
                     AuthenticationFailoverResolver: authenticationFailoverResolver,
-                    AttemptCollector: attemptCollector)), cancellationToken).ConfigureAwait(false);
+                    AttemptCollector: attemptCollector,
+                    ProviderId: provider.Id,
+                    ProviderCredentialRevision: credentialRevision,
+                    ProviderProtocol: provider.Protocol)), cancellationToken).ConfigureAwait(false);
             status = response.StatusCode;
             context.Response.StatusCode = status;
             context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? (isStreaming ? "text/event-stream" : "application/json");
@@ -234,7 +239,7 @@ public sealed class AnthropicMessagesProxy(
                 if (response.IsSuccessStatusCode) tokens = ParseUsage(body);
             }
         }
-        catch (ProviderCredentialUnavailableException exception)
+        catch (ProviderCredentialDispatchException exception)
         {
             status = StatusCodes.Status503ServiceUnavailable;
             if (!context.Response.HasStarted)

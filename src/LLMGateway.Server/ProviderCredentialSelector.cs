@@ -9,13 +9,11 @@ public sealed record ProviderCredentialSelection(
     string ApiKey,
     string EndpointBinding,
     bool AllowsAuthenticationFailover,
-    bool IsManagedKeySet);
+    bool IsManagedKeySet,
+    int CredentialRevision = 0);
 
 public sealed class ProviderCredentialUnavailableException(string code)
-    : InvalidOperationException("No enabled provider credential is available for this request.")
-{
-    public string Code { get; } = code;
-}
+    : ProviderCredentialDispatchException(code);
 
 public sealed class ProviderCredentialSelector(GatewayRuntimeConfiguration runtime)
 {

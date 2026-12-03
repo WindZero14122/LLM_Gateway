@@ -18,56 +18,57 @@ namespace LLMGateway.Server;
 /// </summary>
 public sealed class GatewayRuntimeConfiguration(
     IStoredGatewayConfigurationRepository repository,
-    GatewayCatalog catalog,
     ILocalApiKeyService localApiKeyService,
     IReversibleSecretProtector secretProtector,
     ILogger<GatewayRuntimeConfiguration> logger,
     JsonFileDevelopmentConfigurationStore legacyConfigurationStore,
-    SearchExecutionService searchExecutionService,
     SearchQuotaManager searchQuotaManager,
-    CodexOAuthRuntimeConfiguration codexOAuthConfiguration) : IProviderCredentialResolver
+    CodexOAuthRuntimeConfiguration codexOAuthConfiguration,
+    GatewayRuntimeSnapshotStore snapshots) : IProviderCredentialResolver
 {
     public const string DiagnosticsSettingKey = "Diagnostics.Enabled";
     public const string ProjectMemoryEmbeddingModelSettingKey = "ProjectContext.EmbeddingModel";
-    private bool _diagnosticsEnabled;
-    public bool DiagnosticsEnabled { get { lock (_sync) return _diagnosticsEnabled; } }
-
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
     public const string CodexModelSelectorOrderSettingKey = CodexModelSelectorOrder.SettingKey;
     public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
     public const string QuotaProtectionFiveHourThresholdSettingKey = "Codex.QuotaProtection.FiveHourThresholdPercent";
     public const string QuotaProtectionWeeklyThresholdSettingKey = "Codex.QuotaProtection.WeeklyThresholdPercent";
+    private static readonly string[] RuntimeAppSettingKeys =
+    [
+        DiagnosticsSettingKey,
+        "DetailedRequestLogging",
+        "Mcp.Enabled",
+        "Mcp.VisionModel",
+        ProjectMemoryEmbeddingModelSettingKey,
+        .. VideoAnalysisSettings.SettingKeys,
+        "Search.Enabled",
+        "Search.Strategy",
+        "Upstream.ThinkingReplayHosts",
+        "Codex.AcceptClientToken",
+        PortableContextSettingKey,
+        .. CodexContextWindowSettings.SettingKeys,
+        CodexModelSelectorOrderSettingKey,
+        QuotaProtectionSettingKey,
+        QuotaProtectionFiveHourThresholdSettingKey,
+        QuotaProtectionWeeklyThresholdSettingKey,
+        .. CodexOAuthRuntimeConfiguration.SettingKeys
+    ];
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
-    private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly ILocalApiKeyService _localApiKeyService = localApiKeyService ?? throw new ArgumentNullException(nameof(localApiKeyService));
     private readonly IReversibleSecretProtector _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
     private readonly ILogger<GatewayRuntimeConfiguration> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     private readonly JsonFileDevelopmentConfigurationStore _legacyConfigurationStore = legacyConfigurationStore ?? throw new ArgumentNullException(nameof(legacyConfigurationStore));
-    private readonly SearchExecutionService _searchExecutionService = searchExecutionService ?? throw new ArgumentNullException(nameof(searchExecutionService));
     private readonly SearchQuotaManager _searchQuotaManager = searchQuotaManager ?? throw new ArgumentNullException(nameof(searchQuotaManager));
     private readonly CodexOAuthRuntimeConfiguration _codexOAuthConfiguration = codexOAuthConfiguration ?? throw new ArgumentNullException(nameof(codexOAuthConfiguration));
-    private readonly object _sync = new();
-    private Dictionary<string, StoredProvider> _storedProviders = new(StringComparer.OrdinalIgnoreCase);
-    private Dictionary<string, StoredProviderCredential[]> _providerCredentials = new(StringComparer.OrdinalIgnoreCase);
+    private readonly GatewayRuntimeSnapshotStore _snapshots = snapshots ?? throw new ArgumentNullException(nameof(snapshots));
+    private readonly SemaphoreSlim _reloadLock = new(1, 1);
     private readonly ConcurrentDictionary<string, long> _credentialRoundRobin = new(StringComparer.OrdinalIgnoreCase);
-    private IReadOnlyList<StoredLocalApiKey> _localApiKeys = Array.Empty<StoredLocalApiKey>();
-    private bool _detailedRequestLoggingEnabled;
-    private bool _mcpEnabled = true;
-    private string? _mcpVisionModelPublicId;
-    private string? _projectMemoryEmbeddingModelPublicId;
-    private VideoAnalysisSettings _videoAnalysisSettings = new();
-    private string? _videoAnalysisSettingsError;
-    public VideoAnalysisSettings VideoAnalysisSettings { get { lock (_sync) return _videoAnalysisSettings; } }
-    public string? VideoAnalysisSettingsError { get { lock (_sync) return _videoAnalysisSettingsError; } }
-    private bool _searchEnabled = true;
-    private SearchRoutingStrategy _searchStrategy = SearchRoutingStrategy.PriorityFailover;
-    private IReadOnlyList<string> _thinkingReplayHosts = Array.Empty<string>();
-    private bool _acceptCodexClientToken;
-    private bool _portableContextEnabled;
-    private CodexContextWindowSettings _codexContextWindowSettings = new();
-    private string? _codexModelSelectorOrder;
-    private bool _codexModelSelectorOrderLoaded;
-    private CodexQuotaProtectionSettings _quotaProtection = CodexQuotaProtectionSettings.Default;
+    private bool _searchQuotaInitialized;
+    public long Revision => _snapshots.Current.Revision;
+    public GatewayRuntimeSnapshot CurrentSnapshot => _snapshots.Current;
+    public bool DiagnosticsEnabled => CurrentSnapshot.DiagnosticsEnabled;
+    public VideoAnalysisSettings VideoAnalysisSettings => CurrentSnapshot.VideoAnalysisSettings;
+    public string? VideoAnalysisSettingsError => CurrentSnapshot.VideoAnalysisSettingsError;
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
@@ -84,282 +85,250 @@ public sealed class GatewayRuntimeConfiguration(
     /// <summary>Reloads settings atomically after an App-side save.</summary>
     public async Task ReloadAsync(CancellationToken cancellationToken = default)
     {
-        await _codexOAuthConfiguration.ReloadAsync(cancellationToken).ConfigureAwait(false);
-        var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
-        var networkOptions = new Dictionary<string, ProviderNetworkOptions>(StringComparer.OrdinalIgnoreCase);
-        foreach (var stored in snapshot.Providers.Where(static provider =>
-                     CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl)))
+        await _reloadLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
         {
-            networkOptions[stored.Id] = ProviderNetworkSettings.Deserialize(
-                await _repository.GetAppSettingAsync(ProviderNetworkSettings.Key(stored.Id), cancellationToken)
-                    .ConfigureAwait(false));
+            for (var attempt = 0; attempt < 3; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var stored = await _repository.LoadRuntimeSnapshotAsync(RuntimeAppSettingKeys, cancellationToken).ConfigureAwait(false);
+                var candidate = BuildRuntimeSnapshot(stored);
+                GatewayRuntimeSnapshot? published = null;
+                var didPublish = await _repository.TryPublishIfConfigurationRevisionMatchesAsync(
+                    stored.ConfigurationRevision,
+                    stored.ConfigurationFingerprint,
+                    RuntimeAppSettingKeys,
+                    () => published = _snapshots.Publish(candidate),
+                    cancellationToken).ConfigureAwait(false);
+                if (!didPublish)
+                    continue;
+
+                var publishedSnapshot = published ?? throw new InvalidOperationException("The runtime snapshot publication was not completed.");
+                var knownProviderIds = publishedSnapshot.Providers.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var providerId in _credentialRoundRobin.Keys)
+                    if (!knownProviderIds.Contains(providerId)) _credentialRoundRobin.TryRemove(providerId, out _);
+
+                var today = DateOnly.FromDateTime(DateTime.UtcNow);
+                if (!_searchQuotaInitialized)
+                {
+                    if (publishedSnapshot.SearchQuotas.Length > 0)
+                    {
+                        _searchQuotaManager.LoadInitial(publishedSnapshot.SearchQuotas.Select(quota =>
+                        {
+                            DateOnly.TryParse(quota.LastResetDate, out var resetDate);
+                            if (resetDate == default) resetDate = today;
+                            return new SearchQuotaUsage(
+                                quota.ProviderId, quota.UsedToday, quota.UsedThisMonth, quota.TotalUsed, resetDate,
+                                quota.ConsecutiveFailures,
+                                quota.CircuitBreakerUntilUtc.HasValue
+                                    ? new DateTimeOffset(quota.CircuitBreakerUntilUtc.Value, TimeSpan.Zero)
+                                    : null);
+                        }), today);
+                    }
+                    _searchQuotaInitialized = true;
+                }
+                return;
+            }
+
+            throw new InvalidOperationException("Gateway configuration changed repeatedly while it was being reloaded; the previous runtime snapshot remains active.");
         }
-        var runtimeProviders = snapshot.Providers
-            // Retire the two former built-in cards from routing as well as the UI.
-            // Keep their stored records, credentials and usage history recoverable.
+        finally
+        {
+            _reloadLock.Release();
+        }
+    }
+
+    private GatewayRuntimeSnapshot BuildRuntimeSnapshot(StoredGatewaySnapshot stored)
+    {
+        var settings = stored.AppSettings ?? throw new InvalidDataException("The repository did not provide a consistent app-settings snapshot.");
+        string? Setting(string key) => settings.GetValueOrDefault(key);
+        var networkOptions = stored.Providers
+            .Where(static provider => CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl))
+            .ToDictionary(
+                static provider => provider.Id,
+                provider => ProviderNetworkSettings.Deserialize(Setting(ProviderNetworkSettings.Key(provider.Id))),
+                StringComparer.OrdinalIgnoreCase);
+        var runtimeProviders = stored.Providers
             .Where(static provider => !IsRetiredSenseNovaBuiltIn(provider.Id) &&
                 !(provider.Protocol == UpstreamProtocol.SystemOne &&
                   provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
                   string.IsNullOrWhiteSpace(provider.BaseUrl)))
             .ToArray();
         var providers = runtimeProviders
-            .Select(provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol)
+            .Select(provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled,
+                provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol)
             {
                 NetworkOptions = networkOptions.GetValueOrDefault(provider.Id, ProviderNetworkOptions.Direct)
             })
             .ToArray();
-        var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var providersById = providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
         var providerModels = new List<ProviderModel>();
-        foreach (var stored in snapshot.ProviderModels)
+        foreach (var model in stored.ProviderModels)
         {
-            if (!providerIds.Contains(stored.ProviderId))
+            if (!providersById.TryGetValue(model.ProviderId, out var provider))
             {
-                _logger.LogWarning("Ignoring provider model {ProviderModelId} because provider {ProviderId} no longer exists.", stored.Id, stored.ProviderId);
+                _logger.LogWarning("Ignoring provider model {ProviderModelId} because provider {ProviderId} is retired or missing.", model.Id, model.ProviderId);
                 continue;
             }
 
-            try
-            {
-                var (reasoningHandling, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(stored.ReasoningHandlingJson);
-                var providerKind = providers.First(p => string.Equals(p.Id, stored.ProviderId, StringComparison.OrdinalIgnoreCase)).Kind;
-                var acp = providerKind == ProviderKind.AcpAgent;
-                var capabilities = GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson);
-                if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
-                providerModels.Add(new ProviderModel(
-                    stored.Id,
-                    stored.ProviderId,
-                    stored.UpstreamModelId,
-                    capabilities,
-                    stored.Enabled,
-                    stored.DisplayName,
-                    GatewayConfigurationJson.DeserializePricing(stored.PricingJson) ?? (acp ? null : ModelPricePresets.TryGet(stored.UpstreamModelId)),
-                    stored.PublicModelId,
-                    GatewayConfigurationJson.DeserializeReasoningEfforts(stored.ReasoningEffortsJson),
-                    reasoningHandling,
-                    defaultEffort,
-                    stored.Protocol,
-                    stored.UseFastMode,
-                    ModelContextWindowTiers.ResolveStored(stored.ContextWindowTokens, providerKind),
-                    GatewayConfigurationJson.DeserializeModelTypes(stored.ModelTypesJson),
-                    stored.PrimaryModelType));
-            }
-            catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
-            {
-                _logger.LogWarning(exception, "Ignoring invalid provider model configuration {ProviderModelId}.", stored.Id);
-            }
+            var (reasoningHandling, defaultEffort) = GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson);
+            var acp = provider.Kind == ProviderKind.AcpAgent;
+            var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
+            if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
+            providerModels.Add(new ProviderModel(
+                model.Id, model.ProviderId, model.UpstreamModelId, capabilities, model.Enabled, model.DisplayName,
+                GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (acp ? null : ModelPricePresets.TryGet(model.UpstreamModelId)),
+                model.PublicModelId,
+                GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson), reasoningHandling,
+                defaultEffort, model.Protocol, model.UseFastMode,
+                ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, provider.Kind),
+                GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType));
         }
 
         var providerModelIds = providerModels.Select(static model => model.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        // 竞争池：把池成员展开成 RaceModelConfig，供 Race 公开模型引用。
-        var poolConfigs = new Dictionary<string, RaceModelConfig>(StringComparer.OrdinalIgnoreCase);
-        foreach (var pool in snapshot.RacePools)
+        var pools = new Dictionary<string, RaceModelConfig>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pool in stored.RacePools)
         {
-            try
-            {
-                var members = pool.Members
-                    .Select(member => new RaceModelMember(
-                        member.ProviderModelId,
-                        member.Priority,
-                        member.IsEnabled,
-                        stage: member.Stage))
-                    .ToArray();
-                poolConfigs[pool.Id] = new RaceModelConfig(members, pool.AllowUnknownCapabilities,
-                    pool.FallbackMode, pool.EnableInternalReuse, pool.CompetitionFirstOutputTimeoutSeconds,
-                    pool.FallbackFirstOutputTimeoutSeconds);
-            }
-            catch (Exception exception) when (exception is ArgumentException)
-            {
-                _logger.LogWarning(exception, "Ignoring invalid race pool {RacePoolId}.", pool.Id);
-            }
+            var members = pool.Members.Select(member => new RaceModelMember(
+                member.ProviderModelId, member.Priority, member.IsEnabled, stage: member.Stage)).ToArray();
+            pools.Add(pool.Id, new RaceModelConfig(members, pool.AllowUnknownCapabilities, pool.FallbackMode,
+                pool.EnableInternalReuse, pool.CompetitionFirstOutputTimeoutSeconds, pool.FallbackFirstOutputTimeoutSeconds));
         }
 
         var exposedModels = new List<ExposedModel>();
-        foreach (var stored in snapshot.ExposedModels)
+        foreach (var model in stored.ExposedModels)
         {
-            try
+            if (string.Equals(model.Kind, ExposedModelKind.Direct.ToString(), StringComparison.OrdinalIgnoreCase))
             {
-                if (string.Equals(stored.Kind, ExposedModelKind.Direct.ToString(), StringComparison.OrdinalIgnoreCase))
+                if (string.IsNullOrWhiteSpace(model.DirectProviderModelId) || !providerModelIds.Contains(model.DirectProviderModelId))
                 {
-                    if (string.IsNullOrWhiteSpace(stored.DirectProviderModelId) || !providerModelIds.Contains(stored.DirectProviderModelId))
-                    {
-                        _logger.LogWarning("Ignoring direct exposed model {PublicModelId} because its target is not configured.", stored.PublicModelId);
-                        continue;
-                    }
-
-                    exposedModels.Add(ExposedModel.Direct(
-                        stored.PublicModelId,
-                        stored.DisplayName,
-                        new DirectModelMapping(stored.DirectProviderModelId),
-                        stored.Enabled,
-                        stableId: stored.Id));
+                    _logger.LogWarning("Ignoring direct exposed model {PublicModelId} because its target is not configured.", model.PublicModelId);
+                    continue;
                 }
-                else if (string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
-                {
-                    RaceModelConfig? config = null;
-                    if (!string.IsNullOrWhiteSpace(stored.RacePoolId) && poolConfigs.TryGetValue(stored.RacePoolId, out var poolConfig))
-                    {
-                        config = poolConfig;
-                    }
-                    else if (!string.IsNullOrWhiteSpace(stored.RaceConfigJson))
-                    {
-                        config = GatewayConfigurationJson.DeserializeRace(stored.RaceConfigJson);
-                    }
-
-                    if (config is null)
-                    {
-                        _logger.LogWarning("Ignoring race exposed model {PublicModelId} because its pool is not configured.", stored.PublicModelId);
-                        continue;
-                    }
-
-                    exposedModels.Add(ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled, stableId: stored.Id));
-                }
-                else
-                {
-                    _logger.LogWarning("Ignoring exposed model {PublicModelId} with unknown kind {Kind}.", stored.PublicModelId, stored.Kind);
-                }
+                exposedModels.Add(ExposedModel.Direct(model.PublicModelId, model.DisplayName,
+                    new DirectModelMapping(model.DirectProviderModelId), model.Enabled, stableId: model.Id));
+                continue;
             }
-            catch (Exception exception) when (exception is ArgumentException or InvalidDataException)
+
+            if (string.Equals(model.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
             {
-                _logger.LogWarning(exception, "Ignoring invalid exposed model configuration {PublicModelId}.", stored.PublicModelId);
+                RaceModelConfig? config = null;
+                if (!string.IsNullOrWhiteSpace(model.RacePoolId)) pools.TryGetValue(model.RacePoolId, out config);
+                if (config is null && !string.IsNullOrWhiteSpace(model.RaceConfigJson))
+                    config = GatewayConfigurationJson.DeserializeRace(model.RaceConfigJson);
+                if (config is null)
+                {
+                    _logger.LogWarning("Ignoring race exposed model {PublicModelId} because its pool is not configured.", model.PublicModelId);
+                    continue;
+                }
+                exposedModels.Add(ExposedModel.Race(model.PublicModelId, model.DisplayName, config, model.Enabled, stableId: model.Id));
+                continue;
             }
+
+            _logger.LogWarning("Ignoring exposed model {PublicModelId} with unknown kind {Kind}.", model.PublicModelId, model.Kind);
         }
 
-        var diagnosticsEnabled = await _repository.GetAppSettingAsync(DiagnosticsSettingKey, cancellationToken).ConfigureAwait(false);
-        var detailedLogging = await _repository.GetAppSettingAsync("DetailedRequestLogging", cancellationToken).ConfigureAwait(false);
-        var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled", cancellationToken).ConfigureAwait(false);
-        var mcpVisionModel = await _repository.GetAppSettingAsync("Mcp.VisionModel", cancellationToken).ConfigureAwait(false);
-        var projectMemoryEmbeddingModel = await _repository.GetAppSettingAsync(ProjectMemoryEmbeddingModelSettingKey, cancellationToken).ConfigureAwait(false);
-        var videoValues = await _repository.GetAppSettingsAsync(VideoAnalysisSettings.SettingKeys, cancellationToken).ConfigureAwait(false);
-        VideoAnalysisSettings? videoSettings = null;
-        string? videoSettingsError = null;
-        try { videoSettings = VideoAnalysisSettings.Parse(videoValues); }
+        var catalogSnapshot = new GatewayCatalogSnapshot(providers, providerModels, exposedModels);
+        ValidateSnapshotIntegrity(catalogSnapshot);
+        var videoSettingsError = (string?)null;
+        VideoAnalysisSettings videoSettings;
+        try
+        {
+            videoSettings = VideoAnalysisSettings.Parse(settings);
+        }
         catch (ArgumentException)
         {
+            videoSettings = _snapshots.Published.VideoAnalysisSettings;
             videoSettingsError = "invalid_video_analysis_settings";
             _logger.LogWarning("Video analysis settings are invalid; video analysis requires settings repair.");
         }
-        var searchEnabledSetting = await _repository.GetAppSettingAsync("Search.Enabled", cancellationToken).ConfigureAwait(false);
-        var searchStrategySetting = await _repository.GetAppSettingAsync("Search.Strategy", cancellationToken).ConfigureAwait(false);
-        // 额外的「需要 reasoning_content 回传」上游主机（逗号分隔）；默认只认 DeepSeek 官方 api.deepseek.com。
-        var thinkingReplayHostsSetting = await _repository.GetAppSettingAsync("Upstream.ThinkingReplayHosts", cancellationToken).ConfigureAwait(false);
-        var codexClientTokenSetting = await _repository.GetAppSettingAsync("Codex.AcceptClientToken", cancellationToken).ConfigureAwait(false);
-        var portableContextSetting = await _repository.GetAppSettingAsync(PortableContextSettingKey, cancellationToken).ConfigureAwait(false);
-        var contextWindowValues = await _repository.GetAppSettingsAsync(CodexContextWindowSettings.SettingKeys, cancellationToken).ConfigureAwait(false);
-        var contextWindowSettings = CodexContextWindowSettings.FromSettings(contextWindowValues);
-        var codexModelSelectorOrder = await _repository.GetAppSettingAsync(CodexModelSelectorOrderSettingKey, cancellationToken).ConfigureAwait(false);
-        var quotaProtectionSetting = await _repository.GetAppSettingAsync(QuotaProtectionSettingKey, cancellationToken).ConfigureAwait(false);
-        var quotaProtectionFiveHourThresholdSetting = await _repository.GetAppSettingAsync(QuotaProtectionFiveHourThresholdSettingKey, cancellationToken).ConfigureAwait(false);
-        var quotaProtectionWeeklyThresholdSetting = await _repository.GetAppSettingAsync(QuotaProtectionWeeklyThresholdSettingKey, cancellationToken).ConfigureAwait(false);
-        var quotaProtection = ParseQuotaProtection(
-            quotaProtectionSetting,
-            quotaProtectionFiveHourThresholdSetting,
-            quotaProtectionWeeklyThresholdSetting);
 
+        var contextWindowSettings = CodexContextWindowSettings.FromSettings(settings);
+        var quotaProtection = ParseQuotaProtection(
+            Setting(QuotaProtectionSettingKey),
+            Setting(QuotaProtectionFiveHourThresholdSettingKey),
+            Setting(QuotaProtectionWeeklyThresholdSettingKey));
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
-        if (!string.IsNullOrWhiteSpace(searchStrategySetting) &&
-            Enum.TryParse<SearchRoutingStrategy>(searchStrategySetting, ignoreCase: true, out var parsedStrategy))
-        {
+        if (!string.IsNullOrWhiteSpace(Setting("Search.Strategy")) &&
+            Enum.TryParse(Setting("Search.Strategy"), ignoreCase: true, out SearchRoutingStrategy parsedStrategy) &&
+            Enum.IsDefined(parsedStrategy))
             searchStrategy = parsedStrategy;
-        }
 
         var searchProviders = new List<SearchProviderConfig>();
         var searchApiKeys = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-
-        if (snapshot.SearchProviders is { Count: > 0 } storedSearchProviders)
+        foreach (var provider in stored.SearchProviders ?? Array.Empty<StoredSearchProvider>())
         {
-            foreach (var stored in storedSearchProviders)
+            var kind = Enum.TryParse<SearchProviderKind>(provider.Kind, ignoreCase: true, out var parsedKind) && Enum.IsDefined(parsedKind)
+                ? parsedKind : SearchProviderKind.CustomHttp;
+            string? decryptedKey = null;
+            try
             {
-                if (!Enum.TryParse<SearchProviderKind>(stored.Kind, ignoreCase: true, out var kind))
-                {
-                    kind = SearchProviderKind.CustomHttp;
-                }
-
-                string? decryptedKey = null;
-                try
-                {
-                    if (!string.IsNullOrWhiteSpace(stored.ProtectedApiKey))
-                    {
-                        decryptedKey = _secretProtector.Unprotect(stored.ProtectedApiKey);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogWarning(ex, "Failed to decrypt API key for search provider {ProviderId}.", stored.Id);
-                }
-
-                searchApiKeys[stored.Id] = decryptedKey;
-
-                var quota = (stored.DailyLimit.HasValue || stored.MonthlyLimit.HasValue || stored.TotalLimit.HasValue || stored.RequestsPerMinute.HasValue)
-                    ? new SearchQuotaConfig(stored.DailyLimit, stored.MonthlyLimit, stored.TotalLimit, stored.RequestsPerMinute)
-                    : null;
-
-                searchProviders.Add(new SearchProviderConfig(
-                    stored.Id,
-                    stored.Name,
-                    kind,
-                    stored.EndpointUrl,
-                    stored.Priority,
-                    stored.Weight,
-                    stored.CostPerSearch,
-                    stored.Enabled,
-                    quota,
-                    stored.CustomJsonConfig));
+                if (!string.IsNullOrWhiteSpace(provider.ProtectedApiKey)) decryptedKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
             }
+            catch (Exception exception)
+            {
+                _logger.LogWarning(exception, "Failed to decrypt API key for search provider {ProviderId}.", provider.Id);
+            }
+            searchApiKeys.Add(provider.Id, decryptedKey);
+            var quota = provider.DailyLimit.HasValue || provider.MonthlyLimit.HasValue || provider.TotalLimit.HasValue || provider.RequestsPerMinute.HasValue
+                ? new SearchQuotaConfig(provider.DailyLimit, provider.MonthlyLimit, provider.TotalLimit, provider.RequestsPerMinute)
+                : null;
+            searchProviders.Add(new SearchProviderConfig(provider.Id, provider.Name, kind, provider.EndpointUrl,
+                provider.Priority, provider.Weight, provider.CostPerSearch, provider.Enabled, quota, provider.CustomJsonConfig));
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (snapshot.SearchQuotas is { Count: > 0 } storedQuotas)
-        {
-            var quotaUsages = storedQuotas.Select(sq =>
-            {
-                DateOnly.TryParse(sq.LastResetDate, out var resetDate);
-                if (resetDate == default) resetDate = today;
-                return new SearchQuotaUsage(
-                    sq.ProviderId,
-                    sq.UsedToday,
-                    sq.UsedThisMonth,
-                    sq.TotalUsed,
-                    resetDate,
-                    sq.ConsecutiveFailures,
-                    sq.CircuitBreakerUntilUtc.HasValue ? new DateTimeOffset(sq.CircuitBreakerUntilUtc.Value, TimeSpan.Zero) : null);
-            });
-            _searchQuotaManager.LoadInitial(quotaUsages, today);
-        }
+        var credentials = (stored.ProviderCredentials ?? Array.Empty<StoredProviderCredential>())
+            .Where(credential => providersById.ContainsKey(credential.ProviderId))
+            .GroupBy(static credential => credential.ProviderId, StringComparer.OrdinalIgnoreCase)
+            .Select(static group => new KeyValuePair<string, IEnumerable<StoredProviderCredential>>(
+                group.Key, group.OrderBy(static credential => credential.SortOrder)));
+        return new GatewayRuntimeSnapshot(
+            revision: 0,
+            sourceConfigurationRevision: stored.ConfigurationRevision,
+            catalog: catalogSnapshot,
+            appSettings: settings,
+            providers: runtimeProviders,
+            credentialsByProvider: credentials,
+            localApiKeys: stored.LocalApiKeys,
+            diagnosticsEnabled: string.Equals(Setting(DiagnosticsSettingKey), "true", StringComparison.Ordinal),
+            detailedRequestLoggingEnabled: string.Equals(Setting("DetailedRequestLogging"), "true", StringComparison.OrdinalIgnoreCase),
+            mcpEnabled: !string.Equals(Setting("Mcp.Enabled"), "false", StringComparison.OrdinalIgnoreCase),
+            mcpVisionModelPublicId: NormalizeSetting(Setting("Mcp.VisionModel")),
+            projectMemoryEmbeddingModelPublicId: NormalizeSetting(Setting(ProjectMemoryEmbeddingModelSettingKey)),
+            videoAnalysisSettings: videoSettings,
+            videoAnalysisSettingsError: videoSettingsError,
+            searchEnabled: !string.Equals(Setting("Search.Enabled"), "false", StringComparison.OrdinalIgnoreCase),
+            searchStrategy: searchStrategy,
+            searchProviders: searchProviders,
+            searchApiKeys: searchApiKeys,
+            thinkingReplayHosts: ParseHosts(Setting("Upstream.ThinkingReplayHosts")),
+            acceptCodexClientToken: string.Equals(Setting("Codex.AcceptClientToken"), "true", StringComparison.OrdinalIgnoreCase),
+            portableContextEnabled: string.Equals(Setting(PortableContextSettingKey), "true", StringComparison.Ordinal),
+            codexContextWindowSettings: contextWindowSettings,
+            codexModelSelectorOrder: Setting(CodexModelSelectorOrderSettingKey),
+            quotaProtection: quotaProtection,
+            searchQuotas: stored.SearchQuotas ?? Array.Empty<StoredSearchQuota>(),
+            codexOAuth: _codexOAuthConfiguration.Prepare(settings));
+    }
 
-        _searchExecutionService.UpdateConfiguration(searchProviders, searchApiKeys, searchStrategy);
+    private static string? NormalizeSetting(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-        lock (_sync)
+    private static void ValidateSnapshotIntegrity(GatewayCatalogSnapshot catalog)
+    {
+        var providersById = catalog.Providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var modelsById = catalog.ProviderModels.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
+        foreach (var model in modelsById.Values)
+            if (!providersById.ContainsKey(model.ProviderId))
+                throw new InvalidDataException($"Provider model {model.Id} references an unavailable provider.");
+        foreach (var exposed in catalog.ExposedModels)
         {
-            _catalog.ReplaceAll(providers, providerModels, exposedModels);
-            _storedProviders = runtimeProviders.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
-            _providerCredentials = (snapshot.ProviderCredentials ?? Array.Empty<StoredProviderCredential>())
-                .GroupBy(static credential => credential.ProviderId, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(static group => group.Key, static group => group.OrderBy(static credential => credential.SortOrder).ToArray(), StringComparer.OrdinalIgnoreCase);
-            foreach (var providerId in _credentialRoundRobin.Keys)
+            if (exposed.DirectMapping is { } direct && !modelsById.ContainsKey(direct.ProviderModelId))
+                throw new InvalidDataException($"Direct model {exposed.PublicModelId} references an unavailable provider model.");
+            if (exposed.RaceConfig is { } race)
             {
-                if (!_storedProviders.ContainsKey(providerId)) _credentialRoundRobin.TryRemove(providerId, out _);
+                if (race.Members.Any(member => member.IsEnabled && !modelsById.ContainsKey(member.ProviderModelId)))
+                    throw new InvalidDataException($"Race model {exposed.PublicModelId} references an unavailable provider model.");
             }
-            _localApiKeys = snapshot.LocalApiKeys.ToArray();
-            _diagnosticsEnabled = string.Equals(diagnosticsEnabled, "true", StringComparison.Ordinal);
-            _detailedRequestLoggingEnabled = string.Equals(detailedLogging, "true", StringComparison.OrdinalIgnoreCase);
-            // MCP 默认启用；显式 "false" 才关闭。
-            _mcpEnabled = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
-            _mcpVisionModelPublicId = string.IsNullOrWhiteSpace(mcpVisionModel) ? null : mcpVisionModel.Trim();
-            _projectMemoryEmbeddingModelPublicId = string.IsNullOrWhiteSpace(projectMemoryEmbeddingModel) ? null : projectMemoryEmbeddingModel.Trim();
-            if (videoSettings is not null) _videoAnalysisSettings = videoSettings;
-            _videoAnalysisSettingsError = videoSettingsError;
-            _searchEnabled = !string.Equals(searchEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
-            _searchStrategy = searchStrategy;
-            _thinkingReplayHosts = ParseHosts(thinkingReplayHostsSetting);
-            // Opt-in: the built-in Codex provider sends the local ChatGPT token
-            // instead of a Local API Key when openai_base_url points here.
-            _acceptCodexClientToken = string.Equals(codexClientTokenSetting, "true", StringComparison.OrdinalIgnoreCase);
-            _portableContextEnabled = string.Equals(portableContextSetting, "true", StringComparison.Ordinal);
-            _codexContextWindowSettings = contextWindowSettings;
-            _codexModelSelectorOrder = codexModelSelectorOrder;
-            _codexModelSelectorOrderLoaded = true;
-            _quotaProtection = quotaProtection;
         }
     }
 
@@ -395,64 +364,22 @@ public sealed class GatewayRuntimeConfiguration(
     /// request in place of a Local API Key（app_settings "Codex.AcceptClientToken"，默认关）。
     /// </summary>
     public bool AcceptCodexClientToken
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _acceptCodexClientToken;
-            }
-        }
-    }
+        => CurrentSnapshot.AcceptCodexClientToken;
 
     /// <summary>Whether Responses conversations use the portable cross-model context policy.</summary>
     public bool PortableContextEnabled
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _portableContextEnabled;
-            }
-        }
-    }
+        => CurrentSnapshot.PortableContextEnabled;
 
     /// <summary>Context declaration settings, captured atomically for each Codex catalog response.</summary>
     public CodexContextWindowSettings CodexContextWindowSettings
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _codexContextWindowSettings;
-            }
-        }
-    }
+        => CurrentSnapshot.CodexContextWindowSettings;
 
-    public async Task<string?> GetCodexModelSelectorOrderAsync(CancellationToken cancellationToken = default)
-    {
-        lock (_sync)
-        {
-            if (_codexModelSelectorOrderLoaded)
-            {
-                return _codexModelSelectorOrder;
-            }
-        }
-
-        return await _repository.GetAppSettingAsync(CodexModelSelectorOrderSettingKey, cancellationToken).ConfigureAwait(false);
-    }
+    public Task<string?> GetCodexModelSelectorOrderAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(CurrentSnapshot.CodexModelSelectorOrder);
 
     /// <summary>OpenAI OAuth quota reserve settings, reloaded atomically from app settings.</summary>
     public CodexQuotaProtectionSettings QuotaProtection
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _quotaProtection;
-            }
-        }
-    }
+        => CurrentSnapshot.QuotaProtection;
 
     /// <summary>Whether OpenAI OAuth quota protection is currently enabled.</summary>
     public bool QuotaProtectionEnabled
@@ -460,39 +387,15 @@ public sealed class GatewayRuntimeConfiguration(
 
     /// <summary>Whether the gateway appends request/response bodies to request-bodies.log（默认关闭，临时排查用）。</summary>
     public bool DetailedRequestLoggingEnabled
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _detailedRequestLoggingEnabled;
-            }
-        }
-    }
+        => CurrentSnapshot.DetailedRequestLoggingEnabled;
 
     /// <summary>Whether the MCP endpoint (/mcp) is enabled（app_settings "Mcp.Enabled"，默认开）。</summary>
     public bool McpEnabled
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _mcpEnabled;
-            }
-        }
-    }
+        => CurrentSnapshot.McpEnabled;
 
     /// <summary>Whether the search proxy (/v1/search and MCP web_search) is enabled（app_settings "Search.Enabled"，默认开）。</summary>
     public bool SearchEnabled
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _searchEnabled;
-            }
-        }
-    }
+        => CurrentSnapshot.SearchEnabled;
 
     /// <summary>
     /// 额外的「需要 reasoning_content 回传」上游主机（app_settings "Upstream.ThinkingReplayHosts"，
@@ -500,15 +403,7 @@ public sealed class GatewayRuntimeConfiguration(
     /// 自建/镜像的 DeepSeek 兼容端点可在此追加。
     /// </summary>
     public IReadOnlyList<string> ThinkingReplayHosts
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _thinkingReplayHosts;
-            }
-        }
-    }
+        => CurrentSnapshot.ThinkingReplayHosts;
 
     private static IReadOnlyList<string> ParseHosts(string? value)
     {
@@ -533,41 +428,16 @@ public sealed class GatewayRuntimeConfiguration(
 
     /// <summary>Current search routing and quota allocation strategy（app_settings "Search.Strategy"）。</summary>
     public SearchRoutingStrategy SearchStrategy
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _searchStrategy;
-            }
-        }
-    }
+        => CurrentSnapshot.SearchStrategy;
 
     /// <summary>
     /// MCP 识图模型 public model id（app_settings "Mcp.VisionModel"，空 = 自动选第一个
     /// 已启用的 Vision 模型）。UI 选择后热重载立即生效。
     /// </summary>
     public string? McpVisionModelPublicId
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _mcpVisionModelPublicId;
-            }
-        }
-    }
+        => CurrentSnapshot.McpVisionModelPublicId;
 
-    public string? ProjectMemoryEmbeddingModelPublicId
-    {
-        get
-        {
-            lock (_sync)
-            {
-                return _projectMemoryEmbeddingModelPublicId;
-            }
-        }
-    }
+    public string? ProjectMemoryEmbeddingModelPublicId => CurrentSnapshot.ProjectMemoryEmbeddingModelPublicId;
 
     /// <summary>Persists the detailed body-logging switch and hot-reloads it.</summary>
     public async Task SetDetailedRequestLoggingAsync(bool enabled, CancellationToken cancellationToken = default)
@@ -579,22 +449,11 @@ public sealed class GatewayRuntimeConfiguration(
     public StoredLocalApiKey? VerifyLocalApiKey(string rawApiKey)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(rawApiKey);
-        IReadOnlyList<StoredLocalApiKey> localApiKeys;
-        lock (_sync)
-        {
-            localApiKeys = _localApiKeys;
-        }
-
-        return localApiKeys.FirstOrDefault(key => key.Enabled && _localApiKeyService.VerifyKey(rawApiKey, key.KeyHash));
+        return CurrentSnapshot.LocalApiKeys.FirstOrDefault(key => key.Enabled && _localApiKeyService.VerifyKey(rawApiKey, key.KeyHash));
     }
 
     public bool HasEnabledLocalApiKey()
-    {
-        lock (_sync)
-        {
-            return _localApiKeys.Any(static key => key.Enabled);
-        }
-    }
+        => CurrentSnapshot.LocalApiKeys.Any(static key => key.Enabled);
 
     public Task RecordLocalApiKeyUseAsync(string localApiKeyId, CancellationToken cancellationToken = default)
         => _repository.RecordLocalApiKeyUseAsync(localApiKeyId, DateTime.UtcNow, cancellationToken);
@@ -603,84 +462,76 @@ public sealed class GatewayRuntimeConfiguration(
     public string GetProviderApiKey(string providerId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
-        lock (_sync)
-        {
-            return _storedProviders.TryGetValue(providerId, out var provider) && !string.IsNullOrWhiteSpace(provider.ProtectedApiKey)
-                ? _secretProtector.Unprotect(provider.ProtectedApiKey)
-                : throw new KeyNotFoundException("The requested provider is not configured.");
-        }
+        return CurrentSnapshot.Providers.TryGetValue(providerId, out var provider) && !string.IsNullOrWhiteSpace(provider.ProtectedApiKey)
+            ? _secretProtector.Unprotect(provider.ProtectedApiKey)
+            : throw new KeyNotFoundException("The requested provider is not configured.");
     }
 
     public ProviderCredentialSelection SelectProviderCredential(
         string providerId, string? requiredCredentialId = null, Provider? expectedRoute = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
-        lock (_sync)
+        var snapshot = CurrentSnapshot;
+        if (!snapshot.Providers.TryGetValue(providerId, out var provider))
+            throw new ProviderCredentialUnavailableException("provider_credential_unavailable");
+        if (expectedRoute is not null && !MatchesCredentialRoute(provider, expectedRoute))
+            throw new ProviderCredentialUnavailableException(requiredCredentialId is null
+                ? "provider_credential_binding_mismatch" : "native_credential_unavailable");
+        if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
         {
-            if (!_storedProviders.TryGetValue(providerId, out var provider))
-                throw new ProviderCredentialUnavailableException("provider_credential_unavailable");
-            if (expectedRoute is not null && !MatchesCredentialRoute(provider, expectedRoute))
-                throw new ProviderCredentialUnavailableException(requiredCredentialId is null
-                    ? "provider_credential_binding_mismatch" : "native_credential_unavailable");
-            if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
-            {
-                if (requiredCredentialId is not null &&
-                    !string.Equals(requiredCredentialId, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase))
-                    throw new ProviderCredentialUnavailableException("native_credential_unavailable");
-                if (string.IsNullOrWhiteSpace(provider.ProtectedApiKey))
-                    throw new ProviderCredentialUnavailableException(requiredCredentialId is null
-                        ? "provider_credential_unavailable" : "native_credential_unavailable");
-                return new ProviderCredentialSelection(providerId, provider.PrimaryCredentialId,
-                    _secretProtector.Unprotect(provider.ProtectedApiKey), provider.BaseUrl,
-                    AllowsAuthenticationFailover: false, IsManagedKeySet: false);
-            }
-
-            var enabled = _providerCredentials.GetValueOrDefault(providerId, [])
-                .Where(credential => credential.Enabled &&
-                    ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) &&
-                    credential.ProtocolBinding == (provider.Protocol ?? UpstreamProtocol.ChatCompletions))
-                .ToArray();
-            if (enabled.Length == 0)
+            if (requiredCredentialId is not null &&
+                !string.Equals(requiredCredentialId, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase))
+                throw new ProviderCredentialUnavailableException("native_credential_unavailable");
+            if (string.IsNullOrWhiteSpace(provider.ProtectedApiKey))
                 throw new ProviderCredentialUnavailableException(requiredCredentialId is null
                     ? "provider_credential_unavailable" : "native_credential_unavailable");
+            return new ProviderCredentialSelection(providerId, provider.PrimaryCredentialId,
+                _secretProtector.Unprotect(provider.ProtectedApiKey), provider.BaseUrl,
+                AllowsAuthenticationFailover: false, IsManagedKeySet: false, provider.CredentialRevision);
+        }
 
-            StoredProviderCredential selected;
-            if (requiredCredentialId is not null)
+        var enabled = snapshot.ProviderCredentials.GetValueOrDefault(providerId, [])
+            .Where(credential => credential.Enabled &&
+                ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) &&
+                credential.ProtocolBinding == (provider.Protocol ?? UpstreamProtocol.ChatCompletions))
+            .ToArray();
+        if (enabled.Length == 0)
+            throw new ProviderCredentialUnavailableException(requiredCredentialId is null
+                ? "provider_credential_unavailable" : "native_credential_unavailable");
+
+        StoredProviderCredential selected;
+        if (requiredCredentialId is not null)
+        {
+            selected = enabled.FirstOrDefault(credential => string.Equals(credential.Id, requiredCredentialId, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ProviderCredentialUnavailableException("native_credential_unavailable");
+        }
+        else
+        {
+            var primary = enabled.FirstOrDefault(credential => string.Equals(
+                credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
+            if (provider.CredentialStrategy == ProviderCredentialStrategy.PrimaryBackup || enabled.Length == 1)
             {
-                selected = enabled.FirstOrDefault(credential => string.Equals(credential.Id, requiredCredentialId, StringComparison.OrdinalIgnoreCase))
-                    ?? throw new ProviderCredentialUnavailableException("native_credential_unavailable");
+                selected = primary ?? enabled[0];
             }
             else
             {
-                var primary = enabled.FirstOrDefault(credential => string.Equals(
-                    credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
-                if (provider.CredentialStrategy == ProviderCredentialStrategy.PrimaryBackup || enabled.Length == 1)
-                {
-                    selected = primary ?? enabled[0];
-                }
-                else
-                {
-                    var cursor = _credentialRoundRobin.AddOrUpdate(providerId, 0, static (_, current) => current + 1);
-                    selected = enabled[(int)(cursor % enabled.Length)];
-                }
+                var cursor = _credentialRoundRobin.AddOrUpdate(providerId, 0, static (_, current) => current + 1);
+                selected = enabled[(int)(cursor % enabled.Length)];
             }
-
-            return new ProviderCredentialSelection(providerId, selected.Id,
-                _secretProtector.Unprotect(selected.ProtectedApiKey), selected.BaseUrlBinding,
-                AllowsAuthenticationFailover: requiredCredentialId is null, IsManagedKeySet: true);
         }
+
+        return new ProviderCredentialSelection(providerId, selected.Id,
+            _secretProtector.Unprotect(selected.ProtectedApiKey), selected.BaseUrlBinding,
+            AllowsAuthenticationFailover: requiredCredentialId is null, IsManagedKeySet: true, provider.CredentialRevision);
     }
 
     public bool TryGetProviderCredentialStrategy(string providerId, out ProviderCredentialStrategy strategy)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
-        lock (_sync)
+        if (CurrentSnapshot.Providers.TryGetValue(providerId, out var provider))
         {
-            if (_storedProviders is not null && _storedProviders.TryGetValue(providerId, out var provider))
-            {
-                strategy = provider.CredentialStrategy;
-                return true;
-            }
+            strategy = provider.CredentialStrategy;
+            return true;
         }
 
         strategy = ProviderCredentialStrategy.LegacySingle;
@@ -694,22 +545,20 @@ public sealed class GatewayRuntimeConfiguration(
     {
         ArgumentNullException.ThrowIfNull(expectedRoute);
         ArgumentNullException.ThrowIfNull(excludedCredentialIds);
-        lock (_sync)
-        {
-            if (!_storedProviders.TryGetValue(expectedRoute.Id, out var provider) || !MatchesCredentialRoute(provider, expectedRoute) ||
-                provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
-                return null;
-            var candidates = _providerCredentials.GetValueOrDefault(expectedRoute.Id, [])
-                .Where(credential => credential.Enabled &&
-                    ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) &&
-                    credential.ProtocolBinding == (provider.Protocol ?? UpstreamProtocol.ChatCompletions) &&
-                    !excludedCredentialIds.Contains(credential.Id) &&
-                    !string.Equals(credential.Id, currentCredentialId, StringComparison.OrdinalIgnoreCase))
-                .OrderBy(credential => string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                .ThenBy(static credential => credential.SortOrder)
-                .FirstOrDefault();
-            return candidates is null ? null : new UpstreamCredential(candidates.Id, _secretProtector.Unprotect(candidates.ProtectedApiKey));
-        }
+        var snapshot = CurrentSnapshot;
+        if (!snapshot.Providers.TryGetValue(expectedRoute.Id, out var provider) || !MatchesCredentialRoute(provider, expectedRoute) ||
+            provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+            return null;
+        var candidates = snapshot.ProviderCredentials.GetValueOrDefault(expectedRoute.Id, [])
+            .Where(credential => credential.Enabled &&
+                ProviderCredentialEndpoint.Matches(credential.BaseUrlBinding, provider.BaseUrl) &&
+                credential.ProtocolBinding == (provider.Protocol ?? UpstreamProtocol.ChatCompletions) &&
+                !excludedCredentialIds.Contains(credential.Id) &&
+                !string.Equals(credential.Id, currentCredentialId, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(credential => string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(static credential => credential.SortOrder)
+            .FirstOrDefault();
+        return candidates is null ? null : new UpstreamCredential(candidates.Id, _secretProtector.Unprotect(candidates.ProtectedApiKey));
     }
 
     private static bool MatchesCredentialRoute(StoredProvider provider, Provider expectedRoute)

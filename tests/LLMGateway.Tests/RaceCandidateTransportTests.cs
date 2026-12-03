@@ -874,8 +874,7 @@ public sealed class RaceCandidateTransportTests
             var runtime = runtimeConfiguration ?? (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
             if (runtimeConfiguration is null)
             {
-                SetField(runtime, "_sync", new object());
-                SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+                SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
             }
             var deferredProvider = new DeferredProxyProvider();
             var transport = new RaceCandidateTransport(deferredProvider);
@@ -957,8 +956,7 @@ public sealed class RaceCandidateTransportTests
             var audit = new TestAuditSink();
             var credentials = new TestCredentialResolver();
             var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
-            SetField(runtime, "_sync", new object());
-            SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
             var race = new RaceExecutionService(catalog, credentials, Upstream, new MeaningfulOutputDetector(), audit,
                 Ledger, new TestConcurrencyGate(), runtime);
             var codex = new CodexChatCompletionsAdapter(
@@ -1177,8 +1175,7 @@ public sealed class RaceCandidateTransportTests
             catalog.ReplaceAll([provider], [Model], []);
             var ledger = new InMemoryUsageLedger();
             var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
-            SetField(runtime, "_sync", new object());
-            SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+            SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
             var race = new RaceExecutionService(catalog, new TestCredentialResolver(), new FakeUpstreamClient(),
                 new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate(), runtime);
             var codex = new CodexChatCompletionsAdapter(
