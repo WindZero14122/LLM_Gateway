@@ -1616,6 +1616,7 @@
                                                         <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
                                                     </TextBlock>
                                                     <TextBlock x:Name="QuotaReferenceDescriptionText" Text="自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                    <TextBlock x:Name="QuotaReferenceSaveFeedback" AutomationProperties.AutomationId="QuotaReferenceSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed" />
                                                 </StackPanel>
                                                 <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
                                             </Grid>

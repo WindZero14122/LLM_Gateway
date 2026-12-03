@@ -177,7 +177,7 @@ public sealed partial class MainPage : Page
     private readonly DispatcherTimer _quotaAutoSaveTimer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private bool _quotaEditorLoading;
     private bool _providerBalanceEditorLoading;
-    private bool _quotaAutoSavePending;
+    private readonly QuotaReferenceAutoSave _quotaReferenceAutoSave = new();
     // 会话内缓存已解密的 Local API Key；持久化副本始终是当前 Windows
     // 用户 DPAPI 密文，不把明文写入数据库。
     private readonly Dictionary<string, string> _rawKeysById = new(StringComparer.Ordinal);
@@ -835,7 +835,14 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                     finally { _restoringProviderNavigationSelection = false; }
                     return;
                 }
-                await SaveQuotaReferenceAsync();
+                var quotaSaveResult = await SaveQuotaReferenceAsync();
+                if (quotaSaveResult == QuotaReferenceSaveResult.Failed)
+                {
+                    _restoringProviderNavigationSelection = true;
+                    try { RootNavView.SelectedItem = _lastNavigationItem; }
+                    finally { _restoringProviderNavigationSelection = false; }
+                    return;
+                }
                 _quotaAutoSaveTimer.Stop();
             }
             finally
@@ -5002,7 +5009,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (_providerAddDialogOpen) return;
         if (!await ResolveProviderCredentialDraftAsync("返回供应商列表")) return;
         // 离开详情前冲刷尚未落库的自动保存（有待保存才写，无则直接返回）。
-        await SaveQuotaReferenceAsync();
+        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed) return;
         _quotaAutoSaveTimer.Stop();
         _quotaRefreshTimer.Stop();
         _quotaLoadVersion++; // 使在途的限额用量加载结果失效。
@@ -6655,10 +6662,20 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     internal bool HasProviderChangesBeforeExit()
-        => IsProviderDetailVisible() && (_providerDetailsSavePending || HasPendingProviderDetails());
+        => IsProviderDetailVisible() &&
+           (_providerDetailsSavePending || HasPendingProviderDetails() ||
+            _quotaReferenceAutoSave.HasPendingChanges || _quotaReferenceAutoSave.IsSaving);
 
-    internal Task<bool> ResolveProviderChangesBeforeExitAsync()
-        => HasProviderChangesBeforeExit() ? ResolveProviderCredentialDraftAsync("退出应用") : Task.FromResult(true);
+    internal async Task<bool> ResolveProviderChangesBeforeExitAsync()
+    {
+        if (HasPendingProviderDetails() && !await ResolveProviderCredentialDraftAsync("退出应用"))
+        {
+            return false;
+        }
+
+        return !IsProviderDetailVisible() ||
+               await SaveQuotaReferenceAsync() != QuotaReferenceSaveResult.Failed;
+    }
 
     private static string HashCredential(string value)
     {
@@ -7085,7 +7102,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (!await ResolveProviderCredentialDraftAsync("删除供应商")) return;
 
         // 删除前冲刷尚未落库的自动保存（供应商还在，写到的是其最终状态）。
-        await SaveQuotaReferenceAsync();
+        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed) return;
         var provider = _currentProvider;
         try
         {
@@ -7148,7 +7165,11 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id &&
             !await ResolveProviderCredentialDraftAsync("刷新余额")) return;
 
-        await SaveQuotaReferenceAsync();
+        if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id &&
+            await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed)
+        {
+            return;
+        }
         provider = _currentProvider;
         if (provider is null)
         {
@@ -8456,7 +8477,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
 
         // 去抖：连续编辑（如逐键输入额度）合并为一次写库。
-        _quotaAutoSavePending = true;
+        _quotaReferenceAutoSave.MarkPending();
         _quotaAutoSaveTimer.Interval = TimeSpan.FromMilliseconds(600);
         _quotaAutoSaveTimer.Stop();
         _quotaAutoSaveTimer.Start();
@@ -8469,17 +8490,27 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     }
 
     /// <summary>把当前编辑器状态定向写入 providers.QuotaReferenceJson，并同步内存快照后局部刷新用量。</summary>
-    private async Task SaveQuotaReferenceAsync()
+    private async Task<QuotaReferenceSaveResult> SaveQuotaReferenceAsync()
     {
         var provider = _currentProvider;
-        if (provider is null || _quotaEditorLoading || !_quotaAutoSavePending)
+        if (provider is null || _quotaEditorLoading)
         {
-            return;
+            return QuotaReferenceSaveResult.NoChanges;
         }
 
-        _quotaAutoSavePending = false;
-        try
+        if (!_quotaReferenceAutoSave.HasPendingChanges && !_quotaReferenceAutoSave.IsSaving)
         {
+            return QuotaReferenceSaveResult.NoChanges;
+        }
+
+        var result = await _quotaReferenceAutoSave.SaveAsync(async () =>
+        {
+            var currentProvider = _currentProvider;
+            if (currentProvider is null || currentProvider.Id != provider.Id)
+            {
+                throw new InvalidOperationException("The quota editor provider changed before its save completed.");
+            }
+
             var json = GatewayConfigurationJson.SerializeQuotaReference(BuildQuotaReferenceFromEditor());
             await _repository.UpdateProviderQuotaReferenceAsync(provider.Id, json);
             if (_snapshot is not null)
@@ -8493,23 +8524,37 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                 };
             }
 
-            // 写库期间用户可能已切换供应商：只在详情页仍是同一供应商时回写编辑基线。
-            if (_currentProvider?.Id == provider.Id)
-            {
-                _currentProvider = provider with { QuotaReferenceJson = json };
-            }
-
+            _currentProvider = currentProvider with { QuotaReferenceJson = json };
             await RefreshQuotaUsageAsync();
-        }
-        catch
+        });
+
+        if (result == QuotaReferenceSaveResult.Failed)
         {
             // 自动保存失败不打断编辑：保持待保存标记并稍后重试。
             // 退避到 5 秒：持续故障（如数据库被锁）时避免 600ms 热循环；下次用户编辑恢复 600ms。
-            _quotaAutoSavePending = true;
+            SetQuotaReferenceSaveError();
             _quotaAutoSaveTimer.Interval = TimeSpan.FromSeconds(5);
             _quotaAutoSaveTimer.Stop();
             _quotaAutoSaveTimer.Start();
+            return result;
         }
+
+        _quotaAutoSaveTimer.Stop();
+        ClearQuotaReferenceSaveError();
+        return result;
+    }
+
+    private void SetQuotaReferenceSaveError()
+    {
+        QuotaReferenceSaveFeedback.Text = "额度参考未能保存，编辑值已保留；请检查本地数据库后重试。";
+        QuotaReferenceSaveFeedback.Visibility = Visibility.Visible;
+        RaiseLiveRegionChanged(QuotaReferenceSaveFeedback);
+    }
+
+    private void ClearQuotaReferenceSaveError()
+    {
+        QuotaReferenceSaveFeedback.Text = string.Empty;
+        QuotaReferenceSaveFeedback.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>把指定的限额 JSON 定向写入数据库并同步内存状态；同时清除待保存标记（写入内容已含全部编辑器状态）。</summary>
@@ -8532,7 +8577,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (_currentProvider?.Id == provider.Id)
         {
             _currentProvider = provider with { QuotaReferenceJson = json };
-            _quotaAutoSavePending = false;
+            _quotaReferenceAutoSave.MarkPersisted();
             _quotaAutoSaveTimer.Stop();
         }
     }
@@ -8647,7 +8692,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showHeader: false);
         SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
 
-        _quotaAutoSavePending = false;
+        _quotaReferenceAutoSave.MarkPersisted();
         _quotaAutoSaveTimer.Stop();
     }
 

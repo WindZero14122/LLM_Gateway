@@ -85,6 +85,32 @@ public sealed class GatewayCatalogTests
     }
 
     [Fact]
+    public void Overlapping_legacy_and_public_ids_resolve_to_the_earliest_implicit_candidate()
+    {
+        var catalog = CreateLegacyAndPublicIdConflictCatalog(legacyProviderId: "provider-a", publicProviderId: "provider-b");
+
+        var resolved = catalog.FindEnabledByPublicModelId("Public Provider/Visible Model");
+
+        Assert.NotNull(resolved);
+        var providerModel = catalog.FindById(resolved.DirectMapping!.ProviderModelId)!;
+        Assert.Equal("provider-a", providerModel.ProviderId);
+        Assert.Equal("Public Provider/Visible Model", resolved.DirectMapping.ResolveModelId(providerModel));
+    }
+
+    [Fact]
+    public void Overlapping_public_and_legacy_ids_follow_reverse_candidate_order()
+    {
+        var catalog = CreateLegacyAndPublicIdConflictCatalog(legacyProviderId: "provider-b", publicProviderId: "provider-a");
+
+        var resolved = catalog.FindEnabledByPublicModelId("Public Provider/Visible Model");
+
+        Assert.NotNull(resolved);
+        var providerModel = catalog.FindById(resolved.DirectMapping!.ProviderModelId)!;
+        Assert.Equal("provider-a", providerModel.ProviderId);
+        Assert.Equal("upstream-public", resolved.DirectMapping.ResolveModelId(providerModel));
+    }
+
+    [Fact]
     public void Codex_ascii_alias_and_legacy_unicode_id_resolve_to_the_same_explicit_model()
     {
         const string publicId = "商汤日日新/DeepSeek-V4-Flash";
@@ -249,5 +275,37 @@ public sealed class GatewayCatalogTests
 
         Assert.NotNull(resolved);
         Assert.Equal("gemini-flash-high", resolved.DirectMapping!.ProviderModelId);
+    }
+
+    private static GatewayCatalog CreateLegacyAndPublicIdConflictCatalog(string legacyProviderId, string publicProviderId)
+    {
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            new[]
+            {
+                new Provider(
+                    "provider-a",
+                    legacyProviderId == "provider-a" ? "Legacy Provider" : "Public Provider",
+                    "https://provider-a.example"),
+                new Provider(
+                    "provider-b",
+                    legacyProviderId == "provider-b" ? "Legacy Provider" : "Public Provider",
+                    "https://provider-b.example")
+            },
+            new[]
+            {
+                new ProviderModel(
+                    "legacy-model",
+                    legacyProviderId,
+                    "Public Provider/Visible Model",
+                    displayName: "Legacy Model"),
+                new ProviderModel(
+                    "public-model",
+                    publicProviderId,
+                    "upstream-public",
+                    displayName: "Visible Model")
+            },
+            Array.Empty<ExposedModel>());
+        return catalog;
     }
 }

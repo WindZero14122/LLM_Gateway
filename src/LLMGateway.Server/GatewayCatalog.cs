@@ -9,15 +9,17 @@ namespace LLMGateway.Server;
 /// </summary>
 public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegistry
 {
+    private sealed record ImplicitModelCandidate(ProviderModel Model, string PublicModelId, int Order);
+
     private readonly object _sync = new();
     private readonly Dictionary<string, Provider> _providers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ProviderModel> _providerModels = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ExposedModel> _exposedModels = new(StringComparer.OrdinalIgnoreCase);
-    private IReadOnlyList<(ProviderModel Model, string PublicModelId)>? _implicitModelSnapshot;
-    private Dictionary<string, (ProviderModel Model, string PublicModelId)>? _implicitByPublicId;
-    private Dictionary<string, (ProviderModel Model, string PublicModelId)>? _implicitByLegacyId;
-    private Dictionary<string, (ProviderModel Model, string PublicModelId)>? _implicitByProviderModelId;
-    private Dictionary<string, (ProviderModel Model, string PublicModelId)>? _implicitBySlug;
+    private IReadOnlyList<ImplicitModelCandidate>? _implicitModelSnapshot;
+    private Dictionary<string, ImplicitModelCandidate>? _implicitByPublicId;
+    private Dictionary<string, ImplicitModelCandidate>? _implicitByLegacyId;
+    private Dictionary<string, ImplicitModelCandidate>? _implicitByProviderModelId;
+    private Dictionary<string, ImplicitModelCandidate>? _implicitBySlug;
     private IReadOnlyList<ExposedModel>? _enabledModelSnapshot;
 
     public IEnumerable<ExposedModel> EnabledModels => GetEnabledModels();
@@ -117,7 +119,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
                 return exposed;
             }
 
-        var implicitModels = GetImplicitModelsLocked();
+            var implicitModels = GetImplicitModelsLocked();
 
             if (CodexModelIdAlias.TryExtractStableId(publicModelId, out var targetStableId))
             {
@@ -146,18 +148,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
 
             // 供应商模型天然暴露：下游 ID = "供应商名称/模型名称"（未配置公开 ID 时）。
             // 同时兼容旧格式（PublicModelId / 上游模型 ID），避免客户端升级后立刻失效。
-            if (_implicitByPublicId!.TryGetValue(publicModelId, out var implicitModel) ||
-                (hasDecodedCodexAlias && _implicitByPublicId.TryGetValue(decodedPublicModelId, out implicitModel)))
-            {
-                return CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId);
-            }
-
-            if (isHashedCodexAlias && _implicitBySlug!.TryGetValue(publicModelId, out implicitModel))
-            {
-                return CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId);
-            }
-
-            if (_implicitByLegacyId!.TryGetValue(publicModelId, out implicitModel))
+            if (FindImplicitModelLocked(publicModelId, decodedPublicModelId, hasDecodedCodexAlias, isHashedCodexAlias) is { } implicitModel)
             {
                 return CreateDirectFromProviderModel(implicitModel.Model, implicitModel.PublicModelId);
             }
@@ -196,7 +187,7 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
     /// </summary>
     private ExposedModel? ResolveRenamedImplicitModelLocked(
         string decodedPublicModelId,
-        IReadOnlyList<(ProviderModel Model, string PublicModelId)> implicitModels)
+        IReadOnlyList<ImplicitModelCandidate> implicitModels)
     {
         var suffixStart = decodedPublicModelId.LastIndexOf(" [", StringComparison.Ordinal);
         if (suffixStart > 0 && decodedPublicModelId.EndsWith(']'))
@@ -304,16 +295,18 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
         }
     }
 
-    private IReadOnlyList<(ProviderModel Model, string PublicModelId)> GetImplicitModelsLocked()
+    private IReadOnlyList<ImplicitModelCandidate> GetImplicitModelsLocked()
     {
         if (_implicitModelSnapshot is null)
         {
-            var generated = BuildImplicitModelsLocked(BuildUsedIdsLocked()).ToArray();
+            var generated = BuildImplicitModelsLocked(BuildUsedIdsLocked())
+                .Select(static (item, order) => new ImplicitModelCandidate(item.Model, item.PublicModelId, order))
+                .ToArray();
             _implicitModelSnapshot = Array.AsReadOnly(generated);
-            _implicitByPublicId = new Dictionary<string, (ProviderModel Model, string PublicModelId)>(StringComparer.OrdinalIgnoreCase);
-            _implicitByLegacyId = new Dictionary<string, (ProviderModel Model, string PublicModelId)>(StringComparer.OrdinalIgnoreCase);
-            _implicitByProviderModelId = new Dictionary<string, (ProviderModel Model, string PublicModelId)>(StringComparer.OrdinalIgnoreCase);
-            _implicitBySlug = new Dictionary<string, (ProviderModel Model, string PublicModelId)>(StringComparer.Ordinal);
+            _implicitByPublicId = new Dictionary<string, ImplicitModelCandidate>(StringComparer.OrdinalIgnoreCase);
+            _implicitByLegacyId = new Dictionary<string, ImplicitModelCandidate>(StringComparer.OrdinalIgnoreCase);
+            _implicitByProviderModelId = new Dictionary<string, ImplicitModelCandidate>(StringComparer.OrdinalIgnoreCase);
+            _implicitBySlug = new Dictionary<string, ImplicitModelCandidate>(StringComparer.Ordinal);
             foreach (var item in generated)
             {
                 _implicitByPublicId.TryAdd(item.PublicModelId, item);
@@ -327,6 +320,36 @@ public sealed class GatewayCatalog : IExposedModelRegistry, IProviderModelRegist
         }
 
         return _implicitModelSnapshot;
+    }
+
+    private ImplicitModelCandidate? FindImplicitModelLocked(
+        string publicModelId,
+        string decodedPublicModelId,
+        bool hasDecodedCodexAlias,
+        bool isHashedCodexAlias)
+    {
+        ImplicitModelCandidate? match = null;
+        Consider(_implicitByPublicId!, publicModelId);
+        if (hasDecodedCodexAlias)
+        {
+            Consider(_implicitByPublicId!, decodedPublicModelId);
+        }
+
+        if (isHashedCodexAlias)
+        {
+            Consider(_implicitBySlug!, publicModelId);
+        }
+
+        Consider(_implicitByLegacyId!, publicModelId);
+        return match;
+
+        void Consider(Dictionary<string, ImplicitModelCandidate> index, string key)
+        {
+            if (index.TryGetValue(key, out var candidate) && (match is null || candidate.Order < match.Order))
+            {
+                match = candidate;
+            }
+        }
     }
 
     private void InvalidateDerivedCatalogLocked()

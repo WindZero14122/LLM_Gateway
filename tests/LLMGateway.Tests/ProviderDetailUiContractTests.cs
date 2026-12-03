@@ -113,18 +113,38 @@ public sealed class ProviderDetailUiContractTests
         var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var navigation = ExtractMethod(source, "private async void NavigationView_SelectionChanged(", "private void ApplySectionVisibility(");
         var providerDraftResolution = navigation.IndexOf("ResolveProviderCredentialDraftAsync(\"离开供应商详情\")", StringComparison.Ordinal);
-        var quotaSave = navigation.IndexOf("await SaveQuotaReferenceAsync();", StringComparison.Ordinal);
+        var quotaSave = navigation.IndexOf("var quotaSaveResult = await SaveQuotaReferenceAsync();", StringComparison.Ordinal);
+        var quotaSaveFailure = navigation.IndexOf("if (quotaSaveResult == QuotaReferenceSaveResult.Failed)", StringComparison.Ordinal);
         var quotaTimerStop = navigation.IndexOf("_quotaAutoSaveTimer.Stop();", StringComparison.Ordinal);
         var skillsGuard = navigation.IndexOf("_lastNavigationItem?.Tag?.ToString() == \"skills\"", StringComparison.Ordinal);
         var skillsConfirmation = navigation.IndexOf("skillsPage.ConfirmLeaveEditorAsync()", StringComparison.Ordinal);
         var visibilityChange = navigation.IndexOf("ApplySectionVisibility(selectedTag);", StringComparison.Ordinal);
 
         Assert.True(providerDraftResolution >= 0 && providerDraftResolution < quotaSave);
-        Assert.True(quotaSave < quotaTimerStop && quotaTimerStop < skillsConfirmation);
+        Assert.True(quotaSave < quotaSaveFailure && quotaSaveFailure < quotaTimerStop && quotaTimerStop < skillsConfirmation);
+        Assert.Contains("RootNavView.SelectedItem = _lastNavigationItem;", navigation[quotaSaveFailure..quotaTimerStop], StringComparison.Ordinal);
+        Assert.Contains("return;", navigation[quotaSaveFailure..quotaTimerStop], StringComparison.Ordinal);
         Assert.True(quotaTimerStop < skillsGuard && skillsGuard < skillsConfirmation && skillsConfirmation < visibilityChange);
         Assert.Contains("_navigationResolutionInProgress = true;", navigation[skillsGuard..visibilityChange], StringComparison.Ordinal);
         Assert.Contains("_navigationResolutionInProgress = false;", navigation[skillsGuard..visibilityChange], StringComparison.Ordinal);
         Assert.Contains("RootNavView.SelectedItem = _lastNavigationItem;", navigation, StringComparison.Ordinal);
+
+        var back = ExtractMethod(source, "private async void ProviderDetailBack_Click(", "private async Task ShowProviderDetailAsync(");
+        var backSave = back.IndexOf("await SaveQuotaReferenceAsync()", StringComparison.Ordinal);
+        var backFailure = back.IndexOf("QuotaReferenceSaveResult.Failed) return;", StringComparison.Ordinal);
+        var backTimerStop = back.IndexOf("_quotaAutoSaveTimer.Stop();", StringComparison.Ordinal);
+        Assert.True(backSave >= 0 && backSave < backFailure && backFailure < backTimerStop);
+
+        var quotaSaveMethod = ExtractMethod(source, "private async Task<QuotaReferenceSaveResult> SaveQuotaReferenceAsync()", "private async Task PersistQuotaReferenceJsonAsync(");
+        Assert.Contains("_quotaReferenceAutoSave.SaveAsync", quotaSaveMethod, StringComparison.Ordinal);
+        Assert.Contains("SetQuotaReferenceSaveError();", quotaSaveMethod, StringComparison.Ordinal);
+        Assert.Contains("_quotaAutoSaveTimer.Start();", quotaSaveMethod, StringComparison.Ordinal);
+        Assert.DoesNotContain("_quotaAutoSaveTimer.Stop();", quotaSaveMethod[..quotaSaveMethod.IndexOf("if (result == QuotaReferenceSaveResult.Failed)", StringComparison.Ordinal)], StringComparison.Ordinal);
+
+        var xaml = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        Assert.Contains(xaml.Descendants().Where(element => (string?)element.Attribute(XamlNamespace + "Name") == "QuotaReferenceSaveFeedback"), element =>
+            (string?)element.Attribute("AutomationProperties.LiveSetting") == "Polite" &&
+            (string?)element.Attribute("Visibility") == "Collapsed");
 
         var skillsSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SkillsPage.xaml.cs"));
         var confirm = ExtractMethod(skillsSource, "internal async Task<bool> ConfirmLeaveEditorAsync()", "private void SetEditing(");
