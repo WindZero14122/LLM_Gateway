@@ -10,6 +10,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Runtime.InteropServices;
 using Windows.Graphics;
 using Windows.Storage.Pickers;
 
@@ -17,6 +18,10 @@ namespace LLMGateway.App;
 
 public sealed partial class InspirationWindow : Window
 {
+    private const int SwHide = 0;
+    private const int SwShow = 5;
+    private const int SwRestore = 9;
+    private const int DwmwaExtendedFrameBounds = 9;
     internal const string BoundsSettingKey = "Inspiration.WindowBounds";
     private const string PinSettingKey = "Inspiration.AlwaysOnTop";
     private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
@@ -41,11 +46,19 @@ public sealed partial class InspirationWindow : Window
     private bool _restoringWindowSettings;
     private bool _applyingLayoutLock;
     private bool _layoutLockSaveInFlight;
-    private SidebarWindowBounds _committedBounds = new();
+    private SidebarWindowBounds _committedBounds = new()
+    {
+        X = 100,
+        Y = 100,
+        Width = 520,
+        Height = 760
+    };
     private readonly InputNonClientPointerSource? _nonClientPointerSource;
     private readonly SidebarWindowGeometryGuard _geometryGuard;
     private readonly SemaphoreSlim _layoutPersistenceLock = new(1, 1);
     private readonly DispatcherQueueTimer _boundsDebounceTimer;
+    private long _boundsPersistenceRevision;
+    private long _lastPersistedBoundsRevision;
 
     public ObservableCollection<ProjectPickerCard> ProjectCards => _projectCards;
 
@@ -157,9 +170,69 @@ public sealed partial class InspirationWindow : Window
         }
 
         var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
-        ShowWindow(handle, 5 /* SW_SHOW */);
-        ShowWindow(handle, 9 /* SW_RESTORE */);
-        Activate();
+        var wasMinimized = IsIconic(handle);
+        _boundsDebounceTimer.Stop();
+        _restoringWindowSettings = true;
+        var bounds = _committedBounds;
+        try
+        {
+            var locked = bounds.Locked;
+            if (_layoutLocked) SetLayoutLocked(false);
+            else _geometryGuard.IsLocked = false;
+
+            try
+            {
+                await RestoreWindowBoundsAsync(bounds);
+            }
+            catch (Exception exception)
+            {
+                App.WriteDiagnosticLog("Sidebar bounds restore failed: " + exception);
+            }
+
+            ShowWindow(handle, wasMinimized ? SwRestore : SwShow);
+            Activate();
+            try
+            {
+                ApplyVisibleFrameClamp();
+            }
+            catch (Exception exception)
+            {
+                App.WriteDiagnosticLog("Sidebar visible-area clamp failed: " + exception);
+            }
+
+            var maximized = false;
+            if (bounds.IsMaximized && AppWindow.Presenter is OverlappedPresenter presenter)
+            {
+                try
+                {
+                    presenter.Maximize();
+                    maximized = true;
+                }
+                catch (Exception exception)
+                {
+                    App.WriteDiagnosticLog("Sidebar maximize restore failed: " + exception);
+                }
+            }
+
+            _committedBounds = _committedBounds with
+            {
+                IsMaximized = maximized,
+                Locked = locked
+            };
+            SetLayoutLocked(locked);
+            await PersistWindowSettingsAsync(CaptureCurrentBoundsSnapshot());
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Sidebar reveal failed: " + exception);
+            ShowWindow(handle, wasMinimized ? SwRestore : SwShow);
+            Activate();
+        }
+        finally
+        {
+            _restoringWindowSettings = false;
+        }
+
         UpdatePageActivation();
         if (_selectedTab == SidebarTab.Inspiration) PageContent.Refresh();
     }
@@ -178,10 +251,20 @@ public sealed partial class InspirationWindow : Window
 
     public async Task CloseForApplicationExitAsync()
     {
-        _allowClose = true;
+        try
+        {
+            await _initializationTask;
+        }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog("Sidebar initialization failed before application exit: " + exception);
+        }
+
+        _boundsDebounceTimer.Stop();
         CostPageContent.Shutdown();
         FilesPageContent.Shutdown();
-        await PersistWindowSettingsAsync();
+        await PersistWindowSettingsAsync(CaptureCurrentBoundsSnapshot());
+        _allowClose = true;
         Close();
     }
 
@@ -189,10 +272,12 @@ public sealed partial class InspirationWindow : Window
     {
         CostPageContent.SetActive(false);
         FilesPageContent.SetActive(false);
+        _boundsDebounceTimer.Stop();
         if (_allowClose) return;
         args.Cancel = true;
-        _ = PersistWindowSettingsAsync();
-        ShowWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), 0 /* SW_HIDE */);
+        var snapshot = CaptureCurrentBoundsSnapshot();
+        _ = PersistWindowSettingsAsync(snapshot);
+        ShowWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), SwHide);
     }
 
     private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Inspiration);
@@ -257,8 +342,7 @@ public sealed partial class InspirationWindow : Window
                 presenter.IsAlwaysOnTop = pinEnabled;
             PageContent.SetAlwaysOnTop(pinEnabled);
             var bounds = SidebarWindowLayout.ParseBounds(saved);
-            if (bounds is not null)
-                RestoreWindowBounds(bounds);
+            if (bounds is not null) _committedBounds = bounds;
             SetLayoutLocked(bounds?.Locked == true);
         }
         catch
@@ -293,14 +377,27 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private void RestoreWindowBounds(SidebarWindowBounds bounds)
+    private async Task RestoreWindowBoundsAsync(SidebarWindowBounds bounds)
     {
-        var area = DisplayArea.GetFromPoint(
-            new PointInt32(bounds.X, bounds.Y),
-            DisplayAreaFallback.Nearest);
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        _geometryGuard.IsLocked = false;
+        if (AppWindow.Presenter is OverlappedPresenter presenter &&
+            presenter.State != OverlappedPresenterState.Restored)
+        {
+            presenter.Restore();
+        }
+
+        var requestedRect = new RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height);
+        var area = DisplayArea.GetFromRect(requestedRect, DisplayAreaFallback.Nearest);
         if (area is null) return;
+
+        var initialScale = GetWindowDpiScale(handle) ??
+                           (IsValidDpiScale(bounds.DpiScale) ? bounds.DpiScale!.Value : 1.0);
+        var initialInset = EstimateFrameInset(initialScale);
         var work = area.WorkArea;
-        var (x, y, width, height) = SidebarWindowLayout.ClampBounds(
+        var provisional = SidebarWindowLayout.ClampBounds(
             bounds.X,
             bounds.Y,
             bounds.Width,
@@ -308,44 +405,251 @@ public sealed partial class InspirationWindow : Window
             work.X,
             work.Y,
             work.Width,
-            work.Height);
-        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
-        _committedBounds = bounds with { X = x, Y = y, Width = width, Height = height };
+            work.Height,
+            initialScale,
+            initialInset,
+            initialInset);
+        AppWindow.MoveAndResize(new RectInt32(provisional.X, provisional.Y, provisional.Width, provisional.Height));
+
+        // Let the HWND process WM_DPICHANGED after moving to the saved display.
+        await Task.Yield();
+
+        var targetScale = GetWindowDpiScale(handle) ??
+                          PageContent.XamlRoot?.RasterizationScale ??
+                          (IsValidDpiScale(bounds.DpiScale) ? bounds.DpiScale!.Value : initialScale);
+        var sourceScale = IsValidDpiScale(bounds.DpiScale) ? bounds.DpiScale!.Value : targetScale;
+        var (targetWidth, targetHeight) = SidebarWindowLayout.ScaleAndClampSize(
+            bounds.Width / sourceScale,
+            bounds.Height / sourceScale,
+            targetScale);
+        var hasFrameInsets = TryGetFrameInsets(handle, out var horizontalInset, out var bottomInset);
+        if (!hasFrameInsets)
+        {
+            horizontalInset = EstimateFrameInset(targetScale);
+            bottomInset = horizontalInset;
+        }
+
+        area = DisplayArea.GetFromRect(
+                   new RectInt32(provisional.X, provisional.Y, provisional.Width, provisional.Height),
+                   DisplayAreaFallback.Nearest) ?? area;
+        work = area.WorkArea;
+        var target = SidebarWindowLayout.ClampBounds(
+            bounds.X,
+            bounds.Y,
+            targetWidth,
+            targetHeight,
+            work.X,
+            work.Y,
+            work.Width,
+            work.Height,
+            targetScale,
+            horizontalInset,
+            bottomInset);
+
+        var currentPosition = AppWindow.Position;
+        var currentSize = AppWindow.Size;
+        if (currentPosition.X != target.X || currentPosition.Y != target.Y ||
+            currentSize.Width != target.Width || currentSize.Height != target.Height)
+        {
+            AppWindow.MoveAndResize(new RectInt32(target.X, target.Y, target.Width, target.Height));
+        }
+
+        _committedBounds = bounds with
+        {
+            X = target.X,
+            Y = target.Y,
+            Width = target.Width,
+            Height = target.Height,
+            DpiScale = targetScale,
+            IsMaximized = false
+        };
     }
 
-    private async Task<bool> PersistWindowSettingsAsync()
+    private void ApplyVisibleFrameClamp()
     {
-        SidebarWindowBounds snapshot;
+        if (AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored }) return;
+
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var dpiScale = GetWindowDpiScale(handle) ??
+                       (IsValidDpiScale(_committedBounds.DpiScale) ? _committedBounds.DpiScale!.Value : 1.0);
+        var hasFrameInsets = TryGetFrameInsets(handle, out var horizontalInset, out var bottomInset);
+        if (!hasFrameInsets)
+        {
+            horizontalInset = EstimateFrameInset(dpiScale);
+            bottomInset = horizontalInset;
+        }
+
+        var current = _committedBounds;
+        var area = DisplayArea.GetFromRect(
+            new RectInt32(current.X, current.Y, current.Width, current.Height),
+            DisplayAreaFallback.Nearest);
+        if (area is null) return;
+
+        var work = area.WorkArea;
+        var target = SidebarWindowLayout.ClampBounds(
+            current.X,
+            current.Y,
+            current.Width,
+            current.Height,
+            work.X,
+            work.Y,
+            work.Width,
+            work.Height,
+            dpiScale,
+            horizontalInset,
+            bottomInset);
+        var position = AppWindow.Position;
+        var size = AppWindow.Size;
+        if (position.X == target.X && position.Y == target.Y &&
+            size.Width == target.Width && size.Height == target.Height)
+            return;
+
+        AppWindow.MoveAndResize(new RectInt32(target.X, target.Y, target.Width, target.Height));
+        _committedBounds = current with
+        {
+            X = target.X,
+            Y = target.Y,
+            Width = target.Width,
+            Height = target.Height,
+            DpiScale = dpiScale
+        };
+    }
+
+    private static int EstimateFrameInset(double dpiScale)
+        => Math.Max(0, (int)Math.Round(7 * dpiScale, MidpointRounding.AwayFromZero));
+
+    private static bool IsValidDpiScale(double? dpiScale)
+        => dpiScale.HasValue && double.IsFinite(dpiScale.Value) && dpiScale.Value > 0;
+
+    private static double? GetWindowDpiScale(IntPtr handle)
+    {
+        var dpi = GetDpiForWindow(handle);
+        return dpi == 0 ? null : dpi / 96.0;
+    }
+
+    private bool TryGetFrameInsets(IntPtr handle, out int horizontalInset, out int bottomInset)
+    {
+        horizontalInset = 0;
+        bottomInset = 0;
+        if (!GetWindowRect(handle, out var windowRect) ||
+            DwmGetWindowAttribute(
+                handle,
+                DwmwaExtendedFrameBounds,
+                out var visibleRect,
+                Marshal.SizeOf<NativeRect>()) != 0)
+            return false;
+
+        horizontalInset = Math.Max(
+            0,
+            Math.Max(visibleRect.Left - windowRect.Left, windowRect.Right - visibleRect.Right));
+        bottomInset = Math.Max(0, windowRect.Bottom - visibleRect.Bottom);
+        return visibleRect.Right > visibleRect.Left && visibleRect.Bottom > visibleRect.Top;
+    }
+
+    private static (int X, int Y, int Width, int Height)? TryGetWindowNormalBounds(IntPtr handle)
+    {
+        var placement = new NativeWindowPlacement { Length = (uint)Marshal.SizeOf<NativeWindowPlacement>() };
+        if (!GetWindowPlacement(handle, ref placement)) return null;
+
+        var normal = placement.NormalPosition;
+        var width = normal.Right - normal.Left;
+        var height = normal.Bottom - normal.Top;
+        if (width <= 0 || height <= 0) return null;
+
+        var monitor = MonitorFromWindow(handle, MonitorDefaultToNearest);
+        if (monitor == IntPtr.Zero) return null;
+
+        var monitorInfo = new NativeMonitorInfo { Size = (uint)Marshal.SizeOf<NativeMonitorInfo>() };
+        if (!GetMonitorInfo(monitor, ref monitorInfo)) return null;
+        return (
+            ClampCoordinate((long)monitorInfo.Work.Left + normal.Left),
+            ClampCoordinate((long)monitorInfo.Work.Top + normal.Top),
+            width,
+            height);
+    }
+
+    private const uint MonitorDefaultToNearest = 2;
+
+    private static int ClampCoordinate(long coordinate)
+        => (int)Math.Clamp(coordinate, int.MinValue, int.MaxValue);
+
+    private async Task<bool> PersistWindowSettingsAsync()
+        => await PersistWindowSettingsAsync(CaptureCurrentBoundsSnapshot());
+
+    private SidebarWindowBounds CaptureCurrentBoundsSnapshot()
+    {
         try
         {
-            var position = AppWindow.Position;
-            var size = AppWindow.Size;
-            snapshot = _committedBounds with
+            var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var presenterState = AppWindow.Presenter is OverlappedPresenter presenter
+                ? presenter.State
+                : OverlappedPresenterState.Restored;
+            var visible = AppWindow.IsVisible;
+            var minimized = IsIconic(handle) || presenterState == OverlappedPresenterState.Minimized;
+            var maximized = presenterState == OverlappedPresenterState.Maximized;
+            var captureLiveBounds = SidebarWindowLayout.ShouldCaptureLiveBounds(visible, minimized, maximized);
+            if (visible && !minimized)
             {
-                X = position.X,
-                Y = position.Y,
-                Width = size.Width,
-                Height = size.Height,
-                Locked = _layoutLocked
-            };
-            _committedBounds = snapshot;
+                var position = captureLiveBounds ? AppWindow.Position : default;
+                var size = captureLiveBounds ? AppWindow.Size : default;
+                var dpiScale = GetWindowDpiScale(handle) ?? PageContent.XamlRoot?.RasterizationScale;
+                _committedBounds = SidebarWindowLayout.ResolveSnapshotForPersistence(
+                    _committedBounds,
+                    visible,
+                    minimized,
+                    maximized,
+                    position.X,
+                    position.Y,
+                    size.Width,
+                    size.Height,
+                    dpiScale,
+                    _layoutLocked,
+                    maximized ? TryGetWindowNormalBounds(handle) : null);
+            }
+            else
+            {
+                _committedBounds = SidebarWindowLayout.ResolveSnapshotForPersistence(
+                    _committedBounds,
+                    visible,
+                    minimized,
+                    maximized,
+                    0,
+                    0,
+                    0,
+                    0,
+                    null,
+                    _layoutLocked);
+            }
         }
         catch (Exception exception)
         {
             App.WriteDiagnosticLog("Sidebar window bounds capture failed: " + exception);
-            return false;
+            _committedBounds = _committedBounds with { Locked = _layoutLocked };
         }
 
+        return _committedBounds;
+    }
+
+    private async Task<bool> PersistWindowSettingsAsync(SidebarWindowBounds snapshot)
+    {
+        var revision = Interlocked.Increment(ref _boundsPersistenceRevision);
         try
         {
             if (_settingsRepository is null) return false;
-            await _settingsRepository.InitializeAsync();
             await _layoutPersistenceLock.WaitAsync();
             try
             {
+                if (revision < _lastPersistedBoundsRevision ||
+                    revision < Interlocked.Read(ref _boundsPersistenceRevision))
+                    return true;
+                await _settingsRepository.InitializeAsync();
+                if (revision < _lastPersistedBoundsRevision ||
+                    revision < Interlocked.Read(ref _boundsPersistenceRevision))
+                    return true;
                 await _settingsRepository.SetAppSettingAsync(
                     BoundsSettingKey,
                     SidebarWindowLayout.SerializeBounds(snapshot));
+                _lastPersistedBoundsRevision = revision;
                 return true;
             }
             finally
@@ -431,14 +735,7 @@ public sealed partial class InspirationWindow : Window
                 ApplyPreferredMinimumSize(presenter);
             }
 
-            _committedBounds = _committedBounds with
-            {
-                X = AppWindow.Position.X,
-                Y = AppWindow.Position.Y,
-                Width = AppWindow.Size.Width,
-                Height = AppWindow.Size.Height,
-                Locked = locked
-            };
+            _committedBounds = CaptureCurrentBoundsSnapshot();
             LayoutLockButton.IsChecked = locked;
             ToolTipService.SetToolTip(LayoutLockButton, SidebarWindowLayout.GetLockToolTip(locked));
             AutomationProperties.SetName(LayoutLockButton, SidebarWindowLayout.GetLockAutomationName(locked));
@@ -598,11 +895,38 @@ public sealed partial class InspirationWindow : Window
     private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
         UpdatePageActivation();
-        if (!_windowClosed && !_allowClose && !_restoringWindowSettings && AppWindow.IsVisible &&
-            (args.DidPositionChange || args.DidSizeChange))
+        if (_windowClosed || _allowClose || _restoringWindowSettings) return;
+
+        var state = AppWindow.Presenter is OverlappedPresenter presenter
+            ? presenter.State
+            : OverlappedPresenterState.Restored;
+        var visible = AppWindow.IsVisible;
+        var minimized = IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this)) ||
+                        state == OverlappedPresenterState.Minimized;
+        if (!visible || minimized)
         {
             _boundsDebounceTimer.Stop();
+            return;
+        }
+
+        var geometryChanged = args.DidPositionChange || args.DidSizeChange;
+        if (state == OverlappedPresenterState.Restored && geometryChanged)
+        {
+            _committedBounds = CaptureCurrentBoundsSnapshot();
+            _boundsDebounceTimer.Stop();
             if (!_layoutLocked) _boundsDebounceTimer.Start();
+            return;
+        }
+
+        if (state == OverlappedPresenterState.Maximized)
+        {
+            var wasMaximized = _committedBounds.IsMaximized;
+            _committedBounds = CaptureCurrentBoundsSnapshot();
+            if (geometryChanged || !wasMaximized)
+            {
+                _boundsDebounceTimer.Stop();
+                if (!_layoutLocked) _boundsDebounceTimer.Start();
+            }
         }
     }
 
@@ -620,7 +944,9 @@ public sealed partial class InspirationWindow : Window
             Y = AppWindow.Position.Y,
             Width = targetW,
             Height = targetH,
-            Locked = false
+            Locked = false,
+            DpiScale = GetWindowDpiScale(WinRT.Interop.WindowNative.GetWindowHandle(this)) ?? scale,
+            IsMaximized = false
         };
         await PersistWindowSettingsAsync();
     }
@@ -932,6 +1258,67 @@ public sealed partial class InspirationWindow : Window
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
+
+    [DllImport("dwmapi.dll", PreserveSig = true)]
+    private static extern int DwmGetWindowAttribute(
+        IntPtr hWnd,
+        int attribute,
+        out NativeRect value,
+        int valueSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowPlacement(IntPtr hWnd, ref NativeWindowPlacement placement);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint flags);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref NativeMonitorInfo info);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeWindowPlacement
+    {
+        public uint Length;
+        public uint Flags;
+        public uint ShowCommand;
+        public NativePoint MinPosition;
+        public NativePoint MaxPosition;
+        public NativeRect NormalPosition;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMonitorInfo
+    {
+        public uint Size;
+        public NativeRect Monitor;
+        public NativeRect Work;
+        public uint Flags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
 }
 
 public sealed class SidebarLayoutLockedException : InvalidOperationException
