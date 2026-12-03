@@ -1,5 +1,9 @@
 using System.Net;
+using System.Collections.Concurrent;
+using System.Reflection;
 using LLMGateway.Core.Search;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Server.Search;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -44,6 +48,196 @@ public sealed class SearchExecutionServiceUsageTests
         Assert.Equal(0, record.ResultCount);
     }
 
+    [Fact]
+    public async Task Race_waits_for_cancelled_loser_and_persists_each_started_call_once()
+    {
+        var providers = new[]
+        {
+            CreateRaceProvider("race-slow", "https://slow.search.example.test/search", priority: 1),
+            CreateRaceProvider("race-fast", "https://fast.search.example.test/search", priority: 2)
+        };
+        var slowStarted = NewSignal();
+        var slowCancelled = NewSignal();
+        var releaseSlow = NewSignal();
+        var persistence = new CapturingQuotaPersistence();
+        try
+        {
+            var handler = new StubHandler(async (request, cancellationToken) =>
+            {
+                if (request.RequestUri!.Host.StartsWith("slow.", StringComparison.Ordinal))
+                {
+                    slowStarted.TrySetResult(true);
+                    using var registration = cancellationToken.Register(() => slowCancelled.TrySetResult(true));
+                    await releaseSlow.Task.ConfigureAwait(false); // Model a provider that completes despite cancellation.
+                }
+                else
+                {
+                    await slowStarted.Task.ConfigureAwait(false);
+                }
+
+                return SearchResponseMessage();
+            });
+            var (service, quotaManager) = CreateRaceService(handler, providers, persistence.Repository);
+
+            var execution = service.ExecuteSearchAsync(new SearchQuery("race settlement"));
+            await Task.WhenAll(slowStarted.Task, slowCancelled.Task, persistence.FirstWriteStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(execution.IsCompleted);
+            releaseSlow.TrySetResult(true);
+            persistence.ReleaseWrites();
+
+            var response = await execution.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal("race-fast", response.UpstreamProviderId);
+            foreach (var provider in providers)
+            {
+                var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+                Assert.Equal(1, usage.UsedToday);
+                Assert.Equal(1, usage.UsedThisMonth);
+                Assert.Equal(1, usage.TotalUsed);
+                Assert.Equal(0, usage.ConsecutiveFailures);
+            }
+
+            var persisted = persistence.Writes.ToArray();
+            Assert.Equal(2, persisted.Length);
+            Assert.All(persisted, quota => Assert.Equal(1, quota.TotalUsed));
+            Assert.Equal(1, persisted[^1].TotalUsed);
+        }
+        finally
+        {
+            releaseSlow.TrySetResult(true);
+            persistence.ReleaseWrites();
+        }
+    }
+
+    [Fact]
+    public async Task Race_winner_cancels_loser_and_persists_its_quota_without_failure()
+    {
+        var providers = new[]
+        {
+            CreateRaceProvider("race-cancelled-loser", "https://slow.search.example.test/search", priority: 1),
+            CreateRaceProvider("race-cancelling-winner", "https://fast.search.example.test/search", priority: 2)
+        };
+        var slowStarted = NewSignal();
+        var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            if (request.RequestUri!.Host.StartsWith("slow.", StringComparison.Ordinal))
+            {
+                slowStarted.TrySetResult(true);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                await slowStarted.Task.ConfigureAwait(false);
+            }
+
+            return SearchResponseMessage();
+        });
+        var persistence = new CapturingQuotaPersistence();
+        persistence.ReleaseWrites();
+        var (service, quotaManager) = CreateRaceService(handler, providers, persistence.Repository);
+
+        var response = await service.ExecuteSearchAsync(new SearchQuery("race cancellation settlement"))
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal("race-cancelling-winner", response.UpstreamProviderId);
+        foreach (var provider in providers)
+        {
+            var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+            Assert.Equal(1, usage.TotalUsed);
+            Assert.Equal(0, usage.ConsecutiveFailures);
+        }
+
+        var loser = Assert.Single(persistence.Writes, static quota => quota.ProviderId == "race-cancelled-loser");
+        Assert.Equal(1, loser.UsedToday);
+        Assert.Equal(1, loser.UsedThisMonth);
+        Assert.Equal(1, loser.TotalUsed);
+        Assert.Equal(0, loser.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task Race_cancelled_in_flight_calls_consume_quota_without_counting_as_provider_failures()
+    {
+        var started = new[] { NewSignal(), NewSignal() };
+        var providers = new[]
+        {
+            CreateRaceProvider("race-p1", "https://p1.search.example.test/search", priority: 1),
+            CreateRaceProvider("race-p2", "https://p2.search.example.test/search", priority: 2)
+        };
+        var persistence = new CapturingQuotaPersistence();
+        var handler = new StubHandler(async (request, cancellationToken) =>
+        {
+            var index = request.RequestUri!.Host.StartsWith("p1.", StringComparison.Ordinal) ? 0 : 1;
+            started[index].TrySetResult(true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return SearchResponseMessage();
+        });
+        var (service, quotaManager) = CreateRaceService(handler, providers, persistence.Repository);
+        using var cancellation = new CancellationTokenSource();
+
+        var execution = service.ExecuteSearchAsync(new SearchQuery("cancel race"), cancellation.Token);
+        await Task.WhenAll(started.Select(static signal => signal.Task)).WaitAsync(TimeSpan.FromSeconds(10));
+        cancellation.Cancel();
+        persistence.ReleaseWrites();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+        foreach (var provider in providers)
+        {
+            var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+            Assert.Equal(1, usage.TotalUsed);
+            Assert.Equal(0, usage.ConsecutiveFailures);
+        }
+        Assert.Equal(2, persistence.Writes.Count);
+        Assert.All(persistence.Writes, quota => Assert.Equal(1, quota.TotalUsed));
+    }
+
+    [Fact]
+    public async Task Race_failed_upstream_calls_consume_quota_and_increment_failures()
+    {
+        var providers = new[]
+        {
+            CreateRaceProvider("race-p1", "https://p1.search.example.test/search", priority: 1),
+            CreateRaceProvider("race-p2", "https://p2.search.example.test/search", priority: 2)
+        };
+        var handler = new StubHandler((_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway)
+        {
+            Content = new StringContent("upstream failed")
+        }));
+        var (service, quotaManager) = CreateRaceService(handler, providers);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.ExecuteSearchAsync(new SearchQuery("failed race")));
+
+        foreach (var provider in providers)
+        {
+            var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+            Assert.Equal(1, usage.UsedToday);
+            Assert.Equal(1, usage.UsedThisMonth);
+            Assert.Equal(1, usage.TotalUsed);
+            Assert.Equal(1, usage.ConsecutiveFailures);
+        }
+    }
+
+    [Fact]
+    public async Task Race_rate_limit_rejection_does_not_consume_upstream_quota()
+    {
+        var provider = CreateRaceProvider(
+            "race-limited",
+            "https://limited.search.example.test/search",
+            priority: 1,
+            quota: new SearchQuotaConfig(RequestsPerMinute: 1));
+        var quotaManager = new SearchQuotaManager();
+        Assert.True(quotaManager.TryAcquireRequest(provider.Id, provider.Quota, DateTimeOffset.UtcNow));
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"results\":[]}")
+        });
+        var service = CreateRaceService(handler, [provider], quotaManager).Service;
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteSearchAsync(new SearchQuery("rate limited")));
+
+        Assert.Equal("search_rate_limited", exception.Message);
+        Assert.Equal(0, quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow)).TotalUsed);
+    }
+
     private static SearchExecutionService CreateService(
         CapturingSearchUsageStore store,
         HttpStatusCode statusCode,
@@ -71,6 +265,43 @@ public sealed class SearchExecutionServiceUsageTests
         SearchRoutingStrategy.PriorityFailover);
         return service;
     }
+
+    private static (SearchExecutionService Service, SearchQuotaManager QuotaManager) CreateRaceService(
+        StubHandler handler,
+        IReadOnlyList<SearchProviderConfig> providers,
+        IStoredGatewayConfigurationRepository? configurationRepository = null)
+        => CreateRaceService(handler, providers, new SearchQuotaManager(), configurationRepository);
+
+    private static (SearchExecutionService Service, SearchQuotaManager QuotaManager) CreateRaceService(
+        StubHandler handler,
+        IReadOnlyList<SearchProviderConfig> providers,
+        SearchQuotaManager quotaManager,
+        IStoredGatewayConfigurationRepository? configurationRepository = null)
+    {
+        var service = new SearchExecutionService(
+            quotaManager,
+            new StubHttpClientFactory(handler),
+            NullLogger<SearchExecutionService>.Instance,
+            configurationRepository: configurationRepository);
+        service.UpdateConfiguration(providers, new Dictionary<string, string?>(), SearchRoutingStrategy.RaceSpeed);
+        return (service, quotaManager);
+    }
+
+    private static SearchProviderConfig CreateRaceProvider(
+        string id,
+        string endpoint,
+        int priority,
+        SearchQuotaConfig? quota = null)
+        => new(id, id, SearchProviderKind.SearXNG, endpoint, Priority: priority, Enabled: true, Quota: quota);
+
+    private static TaskCompletionSource<bool> NewSignal()
+        => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static HttpResponseMessage SearchResponseMessage()
+        => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent("{\"results\":[{\"title\":\"Result\",\"url\":\"https://result.example.test/\",\"content\":\"snippet\"}]}")
+        };
 
     private sealed class CapturingSearchUsageStore : ISearchUsageStore
     {
@@ -100,9 +331,66 @@ public sealed class SearchExecutionServiceUsageTests
         public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
-    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handler) : HttpMessageHandler
+    private sealed class StubHandler : HttpMessageHandler
     {
+        private readonly Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> _handler;
+
+        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> handler)
+            : this((request, _) => Task.FromResult(handler(request)))
+        {
+        }
+
+        public StubHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> handler)
+            => _handler = handler;
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(handler(request));
+            => _handler(request, cancellationToken);
+    }
+
+    private sealed class CapturingQuotaPersistence
+    {
+        private readonly TaskCompletionSource<bool> _allowWrites = NewSignal();
+        private int _writeCount;
+
+        public TaskCompletionSource<bool> FirstWriteStarted { get; } = NewSignal();
+        public ConcurrentQueue<StoredSearchQuota> Writes { get; } = new();
+        public IStoredGatewayConfigurationRepository Repository { get; }
+
+        public CapturingQuotaPersistence()
+        {
+            var proxy = DispatchProxy.Create<IStoredGatewayConfigurationRepository, QuotaPersistenceProxy>();
+            ((QuotaPersistenceProxy)(object)proxy).Owner = this;
+            Repository = proxy;
+        }
+
+        public void ReleaseWrites() => _allowWrites.TrySetResult(true);
+
+        private async Task PersistAsync(StoredSearchQuota quota)
+        {
+            if (Interlocked.Increment(ref _writeCount) == 1)
+            {
+                FirstWriteStarted.TrySetResult(true);
+                await _allowWrites.Task.ConfigureAwait(false);
+            }
+
+            Writes.Enqueue(quota);
+        }
+
+        public class QuotaPersistenceProxy : DispatchProxy
+        {
+            public CapturingQuotaPersistence Owner { get; set; } = null!;
+
+            protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            {
+                ArgumentNullException.ThrowIfNull(targetMethod);
+                if (targetMethod.Name == nameof(IStoredGatewayConfigurationRepository.UpdateSearchQuotaAsync) &&
+                    args is { Length: > 0 } && args[0] is StoredSearchQuota quota)
+                {
+                    return Owner.PersistAsync(quota);
+                }
+
+                throw new NotSupportedException($"Unexpected repository call: {targetMethod.Name}.");
+            }
+        }
     }
 }

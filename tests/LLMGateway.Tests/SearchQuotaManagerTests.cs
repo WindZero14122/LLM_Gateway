@@ -113,4 +113,95 @@ public sealed class SearchQuotaManagerTests
 
         Assert.Equal(iterations, manager.GetUsage("p1", today).UsedToday);
     }
+
+    [Fact]
+    public void LoadInitial_DoesNotReplaceLiveUsageWithAnOlderSnapshot()
+    {
+        var manager = new SearchQuotaManager();
+        var today = new DateOnly(2026, 8, 30);
+        manager.LoadInitial([new SearchQuotaUsage("p1", 4, 9, 20, today)], today);
+        manager.RecordSuccess("p1", today);
+
+        manager.LoadInitial([new SearchQuotaUsage("p1", 4, 9, 20, today)], today);
+
+        var usage = manager.GetUsage("p1", today);
+        Assert.Equal(5, usage.UsedToday);
+        Assert.Equal(10, usage.UsedThisMonth);
+        Assert.Equal(21, usage.TotalUsed);
+    }
+
+    [Fact]
+    public void OlderDateReadOrSettlement_DoesNotMoveResetDateBackwards()
+    {
+        var manager = new SearchQuotaManager();
+        var day1 = new DateOnly(2026, 8, 30);
+        var day2 = new DateOnly(2026, 8, 31);
+        manager.RecordSuccess("p1", day1);
+        manager.GetUsage("p1", day2);
+
+        var afterOlderRead = manager.GetUsage("p1", day1);
+        var afterOlderSettlement = manager.RecordSuccess("p1", day1);
+
+        Assert.Equal(day2, afterOlderRead.LastResetDate);
+        Assert.Equal(day2, afterOlderSettlement.LastResetDate);
+        Assert.Equal(0, afterOlderSettlement.UsedToday);
+        Assert.Equal(2, afterOlderSettlement.UsedThisMonth);
+        Assert.Equal(2, afterOlderSettlement.TotalUsed);
+    }
+
+    [Fact]
+    public void OlderMonthSettlement_DoesNotRestorePreviousMonthUsage()
+    {
+        var manager = new SearchQuotaManager();
+        var january = new DateOnly(2026, 1, 31);
+        var february = new DateOnly(2026, 2, 1);
+        manager.RecordSuccess("p1", january);
+        manager.GetUsage("p1", february);
+
+        var usage = manager.RecordSuccess("p1", january);
+
+        Assert.Equal(february, usage.LastResetDate);
+        Assert.Equal(0, usage.UsedToday);
+        Assert.Equal(0, usage.UsedThisMonth);
+        Assert.Equal(2, usage.TotalUsed);
+    }
+
+    [Fact]
+    public void LatePriorDayOutcomes_DoNotChangeCurrentCircuitState()
+    {
+        var manager = new SearchQuotaManager();
+        var yesterday = new DateOnly(2026, 8, 30);
+        var today = new DateOnly(2026, 8, 31);
+        manager.RecordFailure("p1", yesterday, DateTimeOffset.UtcNow);
+        manager.RecordSuccess("p1", today);
+
+        var lateFailure = manager.RecordFailure("p1", yesterday, DateTimeOffset.UtcNow);
+        var lateSuccess = manager.RecordSuccess("p1", yesterday);
+
+        Assert.Equal(today, lateSuccess.LastResetDate);
+        Assert.Equal(1, lateSuccess.UsedToday);
+        Assert.Equal(4, lateSuccess.UsedThisMonth);
+        Assert.Equal(4, lateSuccess.TotalUsed);
+        Assert.Equal(0, lateSuccess.ConsecutiveFailures);
+        Assert.Null(lateSuccess.CircuitBreakerUntilUtc);
+        Assert.Equal(1, lateFailure.UsedToday);
+        Assert.Equal(3, lateFailure.TotalUsed);
+        Assert.Equal(0, lateFailure.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public void RecordFailure_ConsumesQuotaAndCancellationDoesNotAddFailure()
+    {
+        var manager = new SearchQuotaManager();
+        var today = new DateOnly(2026, 8, 30);
+
+        var failed = manager.RecordFailure("p1", today, DateTimeOffset.UtcNow);
+        var cancelled = manager.RecordCancellation("p1", today);
+
+        Assert.Equal(2, cancelled.UsedToday);
+        Assert.Equal(2, cancelled.UsedThisMonth);
+        Assert.Equal(2, cancelled.TotalUsed);
+        Assert.Equal(1, failed.ConsecutiveFailures);
+        Assert.Equal(1, cancelled.ConsecutiveFailures);
+    }
 }

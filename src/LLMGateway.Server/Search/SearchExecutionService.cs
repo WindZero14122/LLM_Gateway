@@ -109,8 +109,8 @@ public sealed class SearchExecutionService(
         }
 
         return currentStrategy == SearchRoutingStrategy.RaceSpeed
-            ? await ExecuteRaceAsync(query, candidates, currentApiKeys, today, cancellationToken).ConfigureAwait(false)
-            : await ExecuteSequentialAsync(query, candidates, currentApiKeys, today, now, cancellationToken).ConfigureAwait(false);
+            ? await ExecuteRaceAsync(query, candidates, currentApiKeys, cancellationToken).ConfigureAwait(false)
+            : await ExecuteSequentialAsync(query, candidates, currentApiKeys, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task TryRecordAsync(SearchRequestRecord record)
@@ -169,8 +169,6 @@ public sealed class SearchExecutionService(
         SearchQuery query,
         IReadOnlyList<SearchCandidate> candidates,
         IReadOnlyDictionary<string, string?> apiKeys,
-        DateOnly today,
-        DateTimeOffset now,
         CancellationToken cancellationToken)
     {
         var errors = new List<string>();
@@ -180,39 +178,34 @@ public sealed class SearchExecutionService(
         foreach (var candidate in candidates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var config = candidate.Config;
-            apiKeys.TryGetValue(config.Id, out var apiKey);
+            var attempt = await ExecuteCandidateAttemptAsync(query, candidate, apiKeys, cancellationToken).ConfigureAwait(false);
+            await attempt.PersistenceTask.ConfigureAwait(false);
 
-            if (!_quotaManager.TryAcquireRequest(config.Id, config.Quota, DateTimeOffset.UtcNow))
+            switch (attempt.Status)
             {
-                rateLimited = true;
-                _logger.LogWarning("Search provider {ProviderId} exceeded its requests-per-minute limit.", config.Id);
-                continue;
-            }
-
-            try
-            {
-                var adapter = SearchAdapterFactory.Create(config, apiKey, _httpClientFactory.CreateClient("SearchUpstreamClient"));
-                _logger.LogInformation("Attempting search with provider '{ProviderId}' ({ProviderName}).", config.Id, config.Name);
-                var response = AttachProvider(await adapter.SearchAsync(query, cancellationToken).ConfigureAwait(false), config);
-                _quotaManager.RecordSuccess(config.Id, today);
-                await PersistQuotaAsync(config.Id, today).ConfigureAwait(false);
-
-                if (response.Results.Count == 0)
-                {
-                    emptyFallback ??= response;
-                    _logger.LogWarning("Search provider '{ProviderId}' returned 0 results; falling over to next candidate.", config.Id);
+                case SearchAttemptStatus.RateLimited:
+                    rateLimited = true;
+                    _logger.LogWarning("Search provider {ProviderId} exceeded its requests-per-minute limit.", candidate.Config.Id);
                     continue;
-                }
+                case SearchAttemptStatus.Cancelled:
+                    cancellationToken.ThrowIfCancellationRequested();
+                    errors.Add(candidate.Config.Id);
+                    _logger.LogWarning("Search provider '{ProviderId}' cancelled its call without a request cancellation.", candidate.Config.Id);
+                    continue;
+                case SearchAttemptStatus.Failed:
+                    errors.Add(candidate.Config.Id);
+                    _logger.LogWarning(attempt.Error, "Search provider '{ProviderId}' failed with {ExceptionType}; falling over to next candidate.", candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
+                    continue;
+                case SearchAttemptStatus.Succeeded:
+                    var response = AttachProvider(attempt.Response!, candidate.Config);
+                    if (response.Results.Count == 0)
+                    {
+                        emptyFallback ??= response;
+                        _logger.LogWarning("Search provider '{ProviderId}' returned 0 results; falling over to next candidate.", candidate.Config.Id);
+                        continue;
+                    }
 
-                return response;
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                _quotaManager.RecordFailure(config.Id, today, now);
-                await PersistQuotaAsync(config.Id, today).ConfigureAwait(false);
-                errors.Add(config.Id);
-                _logger.LogWarning(exception, "Search provider '{ProviderId}' failed with {ExceptionType}; falling over to next candidate.", config.Id, exception.GetType().Name);
+                    return response;
             }
         }
 
@@ -233,7 +226,6 @@ public sealed class SearchExecutionService(
         SearchQuery query,
         IReadOnlyList<SearchCandidate> candidates,
         IReadOnlyDictionary<string, string?> apiKeys,
-        DateOnly today,
         CancellationToken cancellationToken)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -243,78 +235,53 @@ public sealed class SearchExecutionService(
             availableCandidates = [.. candidates];
         }
 
-        var tasks = availableCandidates.Select(async candidate =>
-        {
-            var config = candidate.Config;
-            try
-            {
-                if (!_quotaManager.TryAcquireRequest(config.Id, config.Quota, DateTimeOffset.UtcNow))
-                {
-                    throw new SearchRateLimitException(config.Id);
-                }
-
-                apiKeys.TryGetValue(config.Id, out var apiKey);
-                var adapter = SearchAdapterFactory.Create(config, apiKey, _httpClientFactory.CreateClient("SearchUpstreamClient"));
-                var response = await adapter.SearchAsync(query, linkedCts.Token).ConfigureAwait(false);
-                return new SearchRaceAttempt(candidate, response);
-            }
-            catch (SearchRateLimitException)
-            {
-                throw;
-            }
-            catch (OperationCanceledException)
-            {
-                throw;
-            }
-            catch (Exception exception)
-            {
-                throw new SearchProviderException(config.Id, exception);
-            }
-        }).ToList();
+        var allTasks = availableCandidates
+            .Select(candidate => ExecuteCandidateAttemptAsync(query, candidate, apiKeys, linkedCts.Token))
+            .ToArray();
+        var pendingTasks = allTasks.ToList();
 
         SearchResponse? emptyFallback = null;
         var rateLimited = false;
-        while (tasks.Count > 0)
+        while (pendingTasks.Count > 0)
         {
-            var finished = await Task.WhenAny(tasks).ConfigureAwait(false);
-            tasks.Remove(finished);
+            var finished = await Task.WhenAny(pendingTasks).ConfigureAwait(false);
+            pendingTasks.Remove(finished);
+            var attempt = await finished.ConfigureAwait(false);
 
-            try
+            switch (attempt.Status)
             {
-                var attempt = await finished.ConfigureAwait(false);
-                var winner = attempt.Candidate;
-                var response = attempt.Response;
-                _quotaManager.RecordSuccess(winner.Config.Id, today);
-                await PersistQuotaAsync(winner.Config.Id, today).ConfigureAwait(false);
-                var attached = AttachProvider(response, winner.Config);
-                if (attached.Results.Count == 0)
-                {
-                    emptyFallback ??= attached;
-                    _logger.LogWarning("Search race candidate '{ProviderId}' returned 0 results; waiting for a non-empty result.", winner.Config.Id);
-                    continue;
-                }
+                case SearchAttemptStatus.RateLimited:
+                    rateLimited = true;
+                    _logger.LogWarning("Search race candidate {ProviderId} exceeded its requests-per-minute limit.", attempt.Candidate.Config.Id);
+                    break;
+                case SearchAttemptStatus.Failed:
+                    _logger.LogWarning(attempt.Error, "A race candidate {ProviderId} failed with {ExceptionType}.", attempt.Candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
+                    break;
+                case SearchAttemptStatus.Cancelled:
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        _logger.LogDebug("Search race candidate {ProviderId} was cancelled by the request.", attempt.Candidate.Config.Id);
+                    }
+                    break;
+                case SearchAttemptStatus.Succeeded:
+                    var response = AttachProvider(attempt.Response!, attempt.Candidate.Config);
+                    if (response.Results.Count == 0)
+                    {
+                        emptyFallback ??= response;
+                        _logger.LogWarning("Search race candidate '{ProviderId}' returned 0 results; waiting for a non-empty result.", attempt.Candidate.Config.Id);
+                        break;
+                    }
 
-                linkedCts.Cancel();
-                _ = ObserveCancelledRaceTasksAsync(tasks);
-                _logger.LogInformation("Search race won by provider '{ProviderId}' ({ProviderName}) in {ElapsedMs}ms.", winner.Config.Id, winner.Config.Name, response.ElapsedMilliseconds);
-                return attached;
-            }
-            catch (SearchRateLimitException exception)
-            {
-                rateLimited = true;
-                _logger.LogWarning("Search race candidate {ProviderId} exceeded its requests-per-minute limit.", exception.ProviderId);
-            }
-            catch (SearchProviderException exception)
-            {
-                _quotaManager.RecordFailure(exception.ProviderId, today, DateTimeOffset.UtcNow);
-                await PersistQuotaAsync(exception.ProviderId, today).ConfigureAwait(false);
-                _logger.LogWarning(exception.InnerException, "A race candidate {ProviderId} failed with {ExceptionType}.", exception.ProviderId, exception.InnerException?.GetType().Name ?? exception.GetType().Name);
-            }
-            catch (Exception exception) when (exception is not OperationCanceledException)
-            {
-                _logger.LogWarning(exception, "A race candidate failed with {ExceptionType}.", exception.GetType().Name);
+                    CancelRace(linkedCts);
+                    await AwaitCandidateSettlementsAsync(allTasks).ConfigureAwait(false);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _logger.LogInformation("Search race won by provider '{ProviderId}' ({ProviderName}) in {ElapsedMs}ms.", attempt.Candidate.Config.Id, attempt.Candidate.Config.Name, response.ElapsedMilliseconds);
+                    return response;
             }
         }
+
+        await AwaitCandidateSettlementsAsync(allTasks).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (emptyFallback is not null)
         {
@@ -329,27 +296,89 @@ public sealed class SearchExecutionService(
         throw new HttpRequestException("All search race candidates failed.");
     }
 
-    private static async Task ObserveCancelledRaceTasksAsync(IEnumerable<Task> tasks)
+    private async Task<SearchAttemptResult> ExecuteCandidateAttemptAsync(
+        SearchQuery query,
+        SearchCandidate candidate,
+        IReadOnlyDictionary<string, string?> apiKeys,
+        CancellationToken cancellationToken)
+    {
+        var config = candidate.Config;
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
+        }
+
+        ISearchUpstreamAdapter adapter;
+        try
+        {
+            apiKeys.TryGetValue(config.Id, out var apiKey);
+            adapter = SearchAdapterFactory.Create(config, apiKey, _httpClientFactory.CreateClient("SearchUpstreamClient"));
+        }
+        catch (Exception exception)
+        {
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.Failed, null, exception, Task.CompletedTask);
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
+        }
+
+        if (!_quotaManager.TryAcquireRequest(config.Id, config.Quota, DateTimeOffset.UtcNow))
+        {
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.RateLimited, null, null, Task.CompletedTask);
+        }
+
+        var dispatchDate = DateOnly.FromDateTime(DateTime.UtcNow);
+        _logger.LogInformation("Attempting search with provider '{ProviderId}' ({ProviderName}).", config.Id, config.Name);
+        try
+        {
+            var response = await adapter.SearchAsync(query, cancellationToken).ConfigureAwait(false);
+            _quotaManager.RecordSuccess(config.Id, dispatchDate);
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.Succeeded, response, null, PersistQuotaAsync(config.Id, dispatchDate));
+        }
+        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            _quotaManager.RecordCancellation(config.Id, dispatchDate);
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
+        }
+        catch (Exception exception)
+        {
+            _quotaManager.RecordFailure(config.Id, dispatchDate, DateTimeOffset.UtcNow);
+            return new SearchAttemptResult(candidate, SearchAttemptStatus.Failed, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
+        }
+    }
+
+    private async Task AwaitCandidateSettlementsAsync(IEnumerable<Task<SearchAttemptResult>> tasks)
+    {
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(results.Select(static result => result.PersistenceTask)).ConfigureAwait(false);
+    }
+
+    private void CancelRace(CancellationTokenSource cancellationTokenSource)
     {
         try
         {
-            await Task.WhenAll(tasks).ConfigureAwait(false);
+            cancellationTokenSource.Cancel();
         }
-        catch
+        catch (Exception exception)
         {
-            // Losers are expected to observe cancellation; their outcomes are not the winner's response.
+            _logger.LogWarning(exception, "A search race cancellation callback failed.");
         }
     }
 
-    private sealed record SearchRaceAttempt(SearchCandidate Candidate, SearchResponse Response);
-
-    private sealed class SearchRateLimitException(string providerId) : Exception
+    private enum SearchAttemptStatus
     {
-        public string ProviderId { get; } = providerId;
+        RateLimited,
+        Succeeded,
+        Failed,
+        Cancelled
     }
 
-    private sealed class SearchProviderException(string providerId, Exception innerException) : Exception(innerException.Message, innerException)
-    {
-        public string ProviderId { get; } = providerId;
-    }
+    private sealed record SearchAttemptResult(
+        SearchCandidate Candidate,
+        SearchAttemptStatus Status,
+        SearchResponse? Response,
+        Exception? Error,
+        Task PersistenceTask);
 }

@@ -76,8 +76,10 @@ public sealed class GatewayRuntimeConfiguration(
         if (snapshot.Providers.Count == 0 && snapshot.LocalApiKeys.Count == 0)
         {
             await ImportLegacyDevelopmentConfigurationAsync(cancellationToken).ConfigureAwait(false);
+            snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        LoadInitialSearchQuotas(snapshot.SearchQuotas, DateOnly.FromDateTime(DateTime.UtcNow));
         await ReloadAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -308,25 +310,6 @@ public sealed class GatewayRuntimeConfiguration(
             }
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (snapshot.SearchQuotas is { Count: > 0 } storedQuotas)
-        {
-            var quotaUsages = storedQuotas.Select(sq =>
-            {
-                DateOnly.TryParse(sq.LastResetDate, out var resetDate);
-                if (resetDate == default) resetDate = today;
-                return new SearchQuotaUsage(
-                    sq.ProviderId,
-                    sq.UsedToday,
-                    sq.UsedThisMonth,
-                    sq.TotalUsed,
-                    resetDate,
-                    sq.ConsecutiveFailures,
-                    sq.CircuitBreakerUntilUtc.HasValue ? new DateTimeOffset(sq.CircuitBreakerUntilUtc.Value, TimeSpan.Zero) : null);
-            });
-            _searchQuotaManager.LoadInitial(quotaUsages, today);
-        }
-
         _searchExecutionService.UpdateConfiguration(searchProviders, searchApiKeys, searchStrategy);
 
         lock (_sync)
@@ -361,6 +344,35 @@ public sealed class GatewayRuntimeConfiguration(
             _codexModelSelectorOrderLoaded = true;
             _quotaProtection = quotaProtection;
         }
+    }
+
+    private void LoadInitialSearchQuotas(IReadOnlyList<StoredSearchQuota>? storedQuotas, DateOnly today)
+    {
+        if (storedQuotas is not { Count: > 0 })
+        {
+            return;
+        }
+
+        var quotaUsages = storedQuotas.Select(sq =>
+        {
+            var resetDate = DateOnly.TryParseExact(
+                sq.LastResetDate,
+                "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out var parsedDate)
+                    ? parsedDate
+                    : today;
+            return new SearchQuotaUsage(
+                sq.ProviderId,
+                sq.UsedToday,
+                sq.UsedThisMonth,
+                sq.TotalUsed,
+                resetDate,
+                sq.ConsecutiveFailures,
+                sq.CircuitBreakerUntilUtc.HasValue ? new DateTimeOffset(sq.CircuitBreakerUntilUtc.Value, TimeSpan.Zero) : null);
+        });
+        _searchQuotaManager.LoadInitial(quotaUsages, today);
     }
 
     private CodexQuotaProtectionSettings ParseQuotaProtection(
