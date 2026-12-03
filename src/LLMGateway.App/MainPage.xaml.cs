@@ -93,6 +93,7 @@ public sealed partial class MainPage : Page
     private bool _loadingProviderDetails;
     private ModelTestService? _testService;
     private bool _isLoaded;
+    private bool _mainWindowVisible = true;
     private bool _updatingDetailedLogging;
     private bool _updatingWindowSettings;
     private readonly SemaphoreSlim _sidebarQuotaVisibilityLock = new(1, 1);
@@ -157,6 +158,7 @@ public sealed partial class MainPage : Page
     private int _logsLoadVersion;
     private int _homeLoadVersion;
     private bool _homeRefreshRunning;
+    private bool _homeRefreshRequestedWhileRunning;
     private readonly DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly DispatcherTimer _gatewayInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     // 限额参考：供应商详情页停留期间每分钟局部刷新一次；离开详情立即停止。
@@ -268,6 +270,7 @@ public sealed partial class MainPage : Page
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
         InitializeProviderReordering();
         InitializeCodexConnectionControls();
         RacePoolViewControl.EditRequested += RacePoolView_EditRequested;
@@ -480,7 +483,17 @@ public sealed partial class MainPage : Page
         await LoadCodexNativeContextAsync();
         await InitializeCodexSubagentSettingsAsync();
         await InitializeDshIntegrationAsync();
-        await RefreshHomeAsync();
+        if (IsMainWindowVisible)
+        {
+            if (HomeSection.Visibility == Visibility.Visible)
+            {
+                await RefreshHomeAsync();
+            }
+            else if (IsProviderDetailVisible())
+            {
+                await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
+            }
+        }
         StartHomeRefreshTimerIfVisible();
     }
 
@@ -501,6 +514,7 @@ public sealed partial class MainPage : Page
         await WaitForCodexSubagentAutoSaveAsync();
         _codexQuotaProtectionSaveTimer.Stop();
         _oauthQuotaLoadVersion++;
+        _homeRefreshRequestedWhileRunning = false;
         if (_startGatewayOnLoad)
             ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _isLoaded = false;
@@ -508,7 +522,7 @@ public sealed partial class MainPage : Page
 
     private async void HomeRefreshTimer_Tick(object? sender, object e)
     {
-        if (HomeSection.Visibility == Visibility.Visible)
+        if (IsMainWindowVisible && HomeSection.Visibility == Visibility.Visible)
         {
             await RefreshHomeAsync();
         }
@@ -516,6 +530,12 @@ public sealed partial class MainPage : Page
 
     private async void QuotaRefreshTimer_Tick(object? sender, object e)
     {
+        if (!IsMainWindowVisible)
+        {
+            _quotaRefreshTimer.Stop();
+            return;
+        }
+
         // 只在供应商详情可见时刷新；离开详情由 Back/Delete 停表，这里是兜底。
         if (IsProviderDetailVisible() && _lastQuotaFetchedAtUtc is { } lastFetched)
         {
@@ -549,7 +569,7 @@ public sealed partial class MainPage : Page
 
     private void StartHomeRefreshTimerIfVisible()
     {
-        if (!_isLoaded || HomeSection.Visibility != Visibility.Visible)
+        if (!_isLoaded || !IsMainWindowVisible || HomeSection.Visibility != Visibility.Visible)
         {
             _homeRefreshTimer.Stop();
             return;
@@ -558,6 +578,53 @@ public sealed partial class MainPage : Page
         _homeRefreshTimer.Stop();
         _homeRefreshTimer.Start();
     }
+
+    internal void OnMainWindowVisibilityChanged(bool isVisible)
+    {
+        if (_mainWindowVisible == isVisible)
+        {
+            return;
+        }
+
+        _mainWindowVisible = isVisible;
+        if (!isVisible)
+        {
+            _homeLoadVersion++;
+            _quotaLoadVersion++;
+            _oauthQuotaLoadVersion++;
+            _homeRefreshRequestedWhileRunning = false;
+            _homeRefreshTimer.Stop();
+            _quotaRefreshTimer.Stop();
+            return;
+        }
+
+        if (!_isLoaded)
+        {
+            return;
+        }
+
+        if (HomeSection.Visibility == Visibility.Visible)
+        {
+            StartHomeRefreshTimerIfVisible();
+            _ = RefreshHomeAsync(requestAfterCurrent: true);
+        }
+        else
+        {
+            _homeRefreshTimer.Stop();
+        }
+
+        if (IsProviderDetailVisible())
+        {
+            _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
+        }
+        else
+        {
+            _quotaRefreshTimer.Stop();
+        }
+    }
+
+    private bool IsMainWindowVisible =>
+        _mainWindowVisible && (Application.Current as App)?.IsMainWindowVisible != false;
 
 private void UpdateGatewayStatus()
     {
@@ -804,11 +871,14 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (tag == "home")
         {
             StartHomeRefreshTimerIfVisible();
-            _ = RefreshHomeAsync();
+            if (IsMainWindowVisible)
+            {
+                _ = RefreshHomeAsync();
+            }
         }
         else if (tag == "providers")
         {
-            if (IsProviderDetailVisible())
+            if (IsMainWindowVisible && IsProviderDetailVisible())
             {
                 _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
             }
@@ -2487,10 +2557,16 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
 
     // ---------- 首页、统计与日志 ----------
 
-    private async Task RefreshHomeAsync()
+    private async Task RefreshHomeAsync(bool requestAfterCurrent = false)
     {
         if (_homeRefreshRunning)
         {
+            if (requestAfterCurrent && _isLoaded && IsMainWindowVisible &&
+                HomeSection.Visibility == Visibility.Visible)
+            {
+                _homeRefreshRequestedWhileRunning = true;
+            }
+
             return;
         }
 
@@ -2505,7 +2581,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             var summary = homeUsage.Summary;
             var performance = homeUsage.Performance;
             var recent = await _usageLedger.GetRecentAsync(20);
-            if (version != _homeLoadVersion)
+            if (version != _homeLoadVersion || !IsMainWindowVisible ||
+                HomeSection.Visibility != Visibility.Visible)
             {
                 return;
             }
@@ -2538,6 +2615,13 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         finally
         {
             _homeRefreshRunning = false;
+            var refreshAgain = _homeRefreshRequestedWhileRunning;
+            _homeRefreshRequestedWhileRunning = false;
+            if (refreshAgain && _isLoaded && IsMainWindowVisible &&
+                HomeSection.Visibility == Visibility.Visible)
+            {
+                _ = RefreshHomeAsync();
+            }
         }
     }
 
@@ -5056,18 +5140,6 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
     }
 
-    /// <summary>
-    /// Called by the app when a hidden/tray window is shown again. A visible
-    /// provider detail must perform a fresh quota read for every reactivation.
-    /// </summary>
-    public void RefreshVisibleProviderQuotaOnWindowShown()
-    {
-        if (IsProviderDetailVisible())
-        {
-            _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
-        }
-    }
-
     private bool IsProviderDetailVisible()
         => ProvidersSection.Visibility == Visibility.Visible &&
            ProviderDetailPanel.Visibility == Visibility.Visible &&
@@ -5093,7 +5165,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
     private async Task RefreshVisibleProviderQuotaAsync(bool restoreCachedOAuth)
     {
         var provider = _currentProvider;
-        if (provider is null || !IsProviderDetailVisible())
+        if (!_isLoaded || !IsMainWindowVisible || provider is null || !IsProviderDetailVisible())
         {
             return;
         }
@@ -5108,7 +5180,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await RestoreCachedAntigravityOAuthQuotaAsync(provider);
         }
 
-        if (!IsProviderDetailVisible() || _currentProvider?.Id != provider.Id)
+        if (!_isLoaded || !IsMainWindowVisible ||
+            !IsProviderDetailVisible() || _currentProvider?.Id != provider.Id)
         {
             return;
         }
@@ -5126,7 +5199,8 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
             await RefreshQuotaUsageAsync();
         }
 
-        if (IsProviderDetailVisible() && _currentProvider?.Id == provider.Id)
+        if (_isLoaded && IsMainWindowVisible &&
+            IsProviderDetailVisible() && _currentProvider?.Id == provider.Id)
         {
             _quotaRefreshTimer.Start();
         }
