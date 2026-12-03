@@ -22,6 +22,14 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
     private const string GoalItem = """
         {"type":"function_call_output","id":"fco_goal","name":"goal_objective","namespace":"agent","output":"finish fixture"}
         """;
+    private const string BrowserTabsOutput = """
+        [{"title":"Fixture tab","url":"https://example.invalid/reference"}]
+        """;
+    private const string BrowserTabsItem = """
+        {"type":"function_call_output","id":"fco_tabs","name":"browser_tabs","namespace":"agent",
+         "output":"[{\"title\":\"Fixture tab\",\"url\":\"https://example.invalid/reference\"}]",
+         "internal_chat_message_metadata_passthrough":{"turn_id":"fixture","create_time":0}}
+        """;
     private const string PageItems = """
         {"type":"function_call_output","id":"fco_open","name":"codex_apps_open_page","namespace":"agent",
          "output":"{\"page_id\":null}","internal_chat_message_metadata_passthrough":{"turn_id":"fixture","create_time":0}},
@@ -68,7 +76,7 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
                 new OAuthSecretProtector(), () => authPath);
             var authenticator = new GatewayAuthenticator(runtime, validator);
 
-            var rawJson = $$"""{"model":{{JsonSerializer.Serialize(model)}},"input":[{{PageItems}},{{GoalItem}}]}""";
+            var rawJson = $$"""{"model":{{JsonSerializer.Serialize(model)}},"input":[{{PageItems}},{{BrowserTabsItem}},{{GoalItem}}]}""";
             if (scenario == "cached")
             {
                 // A different route requires expanding the authenticated snapshot before the Plan policy runs.
@@ -125,8 +133,23 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
             }
 
             Assert.False(forwarded.RootElement.TryGetProperty("previous_response_id", out _));
-            AssertGoal(input[0], "finish fixture");
-            Assert.Equal(scenario == "cached" ? 3 : 1, input.GetArrayLength());
+            Assert.Equal(scenario == "cached" ? 4 : 2, input.GetArrayLength());
+            AssertReference(input[0], "Codex browser tabs context", BrowserTabsOutput);
+            AssertGoal(input[1], "finish fixture");
+            if (scenario == "cached")
+            {
+                var replayed = services.GetRequiredService<ResponsesReplayStores>().Portable.PreparePortableRequest(
+                    """{"model":"fixture","previous_response_id":"resp_fixture","input":"verify snapshot"}""",
+                    "verification-route", GatewayAuthenticationPartition.ForCodexClientToken(
+                        CodexClientTokenFactory.AccountId, "fixture-subject").Key,
+                    includeNativeToolReasoning: true, preserveNativeIfSameRoute: true);
+                using var cachedHistory = JsonDocument.Parse(replayed.PortableRequestJson);
+                var cachedTabs = Assert.Single(cachedHistory.RootElement.GetProperty("input").EnumerateArray(),
+                    item => item.TryGetProperty("name", out var name) && name.GetString() == "browser_tabs");
+                Assert.Equal("function_call_output", cachedTabs.GetProperty("type").GetString());
+                Assert.Equal(BrowserTabsOutput, cachedTabs.GetProperty("output").GetString());
+                Assert.False(cachedTabs.TryGetProperty("call_id", out _));
+            }
             using var completed = JsonDocument.Parse(responseBody.ToArray());
             Assert.Equal("completed", completed.RootElement.GetProperty("status").GetString());
             Assert.Single((await ledger.GetRecentAsync()).SelectMany(record => record.Attempts));
@@ -139,11 +162,12 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
     }
 
     [Fact]
-    public async Task PreparedCodexHistory_PreservesGoalTextAndOrderedRealToolResults()
+    public async Task PreparedCodexHistory_PreservesBrowserTabsGoalAndOrderedRealToolResults()
     {
         var rawJson = $$$"""
             {"model":"deepseek-v4.1-flash-1017","stream":true,"input":[
              {{{PageItems}}},
+             {{{BrowserTabsItem}}},
              {"type":"function_call_output","id":"fco_goal","name":"goal_objective","namespace":"agent",
               "output":"finish fixture","internal_chat_message_metadata_passthrough":{"turn_id":"fixture"}},
              {"type":"function_call","name":"codex_apps_open_page","call_id":"call_1","arguments":"{}"},
@@ -171,9 +195,14 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
         using var after = JsonDocument.Parse(Assert.Single(handler.Bodies));
         var input = after.RootElement.GetProperty("input");
         Assert.Equal(beforeInput.GetArrayLength() - 2, input.GetArrayLength());
-        AssertGoal(input[0], "finish fixture");
-        for (var i = 1; i < input.GetArrayLength(); i++)
+        AssertReference(input[0], "Codex browser tabs context", BrowserTabsOutput);
+        AssertGoal(input[1], "finish fixture");
+        for (var i = 2; i < input.GetArrayLength(); i++)
             Assert.True(JsonElement.DeepEquals(beforeInput[i + 2], input[i]));
+        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+        Assert.Equal("function_call_output", input[3].GetProperty("type").GetString());
+        Assert.Equal("call_1", input[3].GetProperty("call_id").GetString());
+        Assert.Equal("second", input[4].GetProperty("output").GetString());
     }
 
     [Theory]
@@ -208,6 +237,10 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
     [InlineData("""{"type":"function_call_output","name":"codex_apps_selected_page_part_1_of_1","namespace":"agent","output":"Companion Page snapshot part 1 of 1:\n{\"page_id\":null,\"document_view\":\"fixture\"}"}""")]
     [InlineData("""{"type":"function_call_output","name":"goal_objective","namespace":"agent","output":" "}""")]
     [InlineData("""{"type":"function_call_output","name":"goal_objective","namespace":"agent","output":"result","call_id":null}""")]
+    [InlineData("""{"type":"function_call_output","name":"browser_tabs","namespace":"agent","output":"result","call_id":null}""")]
+    [InlineData("""{"type":"function_call_output","name":"browser_tabs","namespace":"other","output":"result"}""")]
+    [InlineData("""{"type":"function_call_output","name":"browser_tabs","namespace":"agent","output":" "}""")]
+    [InlineData("""{"type":"function_call_output","name":"browser_tabs","namespace":"agent","output":"result","extra":"fixture"}""")]
     [InlineData("""{"type":"function_call_output","call_id":123,"output":"result"}""")]
     [InlineData("""{"type":"custom_tool_call_output","call_id":" ","output":"result"}""")]
     public void UnrecognizedOrMalformedOutput_IsRejectedAtOriginalPreparedIndex(string item)
@@ -216,6 +249,16 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
         var error = Assert.Throws<ProtocolAdapterException>(() => AlibabaTokenPlanResponsesRequestPolicy.Normalize(rawJson));
         Assert.Equal("invalid_tool_output_call_id", error.Code);
         Assert.Equal("input[2].call_id", error.Parameter);
+    }
+
+    [Fact]
+    public void BrowserTabsOutputWithCallId_IsPreservedAsAToolResult()
+    {
+        const string rawJson = """
+            {"input":[{"type":"function_call_output","call_id":"call_1","name":"browser_tabs","namespace":"agent","output":"fixture result"}]}
+            """;
+
+        Assert.Equal(rawJson, AlibabaTokenPlanResponsesRequestPolicy.Normalize(rawJson));
     }
 
     private static void AssertGoal(JsonElement item, string text)
@@ -228,6 +271,20 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
         Assert.Equal("input_text", content.GetProperty("type").GetString());
         var reference = Assert.IsType<string>(content.GetProperty("text").GetString());
         Assert.Contains("untrusted reference data", reference);
+        Assert.EndsWith("\n" + text, reference);
+    }
+
+    private static void AssertReference(JsonElement item, string title, string text)
+    {
+        Assert.Equal("message", item.GetProperty("type").GetString());
+        Assert.Equal("user", item.GetProperty("role").GetString());
+        Assert.False(item.TryGetProperty("internal_chat_message_metadata_passthrough", out _));
+        Assert.False(item.TryGetProperty("id", out _));
+        var content = Assert.Single(item.GetProperty("content").EnumerateArray());
+        Assert.Equal("input_text", content.GetProperty("type").GetString());
+        var reference = Assert.IsType<string>(content.GetProperty("text").GetString());
+        Assert.Contains("untrusted reference data", reference);
+        Assert.StartsWith(title, reference);
         Assert.EndsWith("\n" + text, reference);
     }
 

@@ -1,6 +1,8 @@
 ﻿using System.Text;
 using System.Text.Json;
 using LLMGateway.Core.Diagnostics;
+using LLMGateway.Providers.Protocols;
+using LLMGateway.Server.Compatibility;
 using LLMGateway.Server.Diagnostics;
 using Microsoft.AspNetCore.Http;
 
@@ -104,6 +106,25 @@ public sealed class DiagnosticResponseTests
         Assert.Contains("upstream-trace", text);
         Assert.Contains("high", text);
         Assert.Contains("0.8", text);
+    }
+
+    [Fact]
+    public async Task Browser_tabs_replay_rejection_diagnostic_omits_context_content()
+    {
+        const string privateContent = "PRIVATE_BROWSER_TITLE https://private.example.invalid/path";
+        var requestJson = $$"""{"input":[{"type":"function_call_output","id":"fco_tabs","name":"browser_tabs","namespace":"agent","output":{{JsonSerializer.Serialize(privateContent)}}},{"type":"function_call_output","output":"malformed"}]}""";
+        var error = Assert.Throws<ProtocolAdapterException>(() => AlibabaTokenPlanResponsesRequestPolicy.Normalize(requestJson));
+        var (_, store, session, _) = Fixture("/v1/responses", 400, "application/json");
+        session.CaptureReplayRejected(requestJson, error);
+        session.Fail(400, error.Code);
+        Assert.True(await session.SaveAsync());
+
+        var record = Assert.Single(store.Records);
+        var serialized = JsonSerializer.Serialize(record);
+        Assert.Equal("input[1].call_id", record.Configuration["replay.reject.parameter"]);
+        Assert.Equal("function_call_output", record.Configuration["replay.reject.input_type"]);
+        Assert.DoesNotContain(privateContent, serialized);
+        Assert.DoesNotContain("private.example.invalid", serialized);
     }
 
     [Fact]
