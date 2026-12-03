@@ -18,6 +18,12 @@ internal static class RequestBodyReader
         HttpRequest request,
         long maxBytes,
         CancellationToken cancellationToken = default)
+        => Encoding.UTF8.GetString((await ReadUtf8PayloadAsync(request, maxBytes, cancellationToken).ConfigureAwait(false)).Span);
+
+    public static async Task<ReadOnlyMemory<byte>> ReadUtf8PayloadAsync(
+        HttpRequest request,
+        long maxBytes,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (maxBytes <= 0)
@@ -81,17 +87,70 @@ internal static class RequestBodyReader
                     contentEncoding,
                     isChunked,
                     cancellationToken).ConfigureAwait(false);
-            using var reader = new StreamReader(
-                content,
-                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
-                detectEncodingFromByteOrderMarks: true);
-            return await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
+            return await NormalizeToUtf8Async(content, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }
+
+    private static async Task<ReadOnlyMemory<byte>> NormalizeToUtf8Async(Stream content, CancellationToken cancellationToken)
+    {
+        MemoryStream? owned = null;
+        if (content is not MemoryStream buffer)
+        {
+            owned = new MemoryStream();
+            await content.CopyToAsync(owned, cancellationToken).ConfigureAwait(false);
+            buffer = owned;
+        }
+
+        try
+        {
+            buffer.Position = 0;
+            if (!buffer.TryGetBuffer(out var segment))
+            {
+                owned = new MemoryStream();
+                buffer.Position = 0;
+                await buffer.CopyToAsync(owned, cancellationToken).ConfigureAwait(false);
+                owned.Position = 0;
+                buffer = owned;
+                buffer.TryGetBuffer(out segment);
+            }
+
+            var bytes = segment.AsMemory(0, checked((int)buffer.Length));
+            if (HasUtf16OrUtf32Bom(bytes.Span))
+            {
+                buffer.Position = 0;
+                using var reader = new StreamReader(buffer,
+                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+                    detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+                return Encoding.UTF8.GetBytes(await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false));
+            }
+
+            if (bytes.Length >= 3 && bytes.Span[0] == 0xEF && bytes.Span[1] == 0xBB && bytes.Span[2] == 0xBF)
+            {
+                bytes = bytes[3..];
+            }
+
+            _ = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetCharCount(bytes.Span);
+            return bytes;
+        }
+        finally
+        {
+            if (owned is not null)
+            {
+                await owned.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static bool HasUtf16OrUtf32Bom(ReadOnlySpan<byte> bytes)
+        => (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xFE && bytes[2] == 0x00 && bytes[3] == 0x00) ||
+           (bytes.Length >= 4 && bytes[0] == 0x00 && bytes[1] == 0x00 && bytes[2] == 0xFE && bytes[3] == 0xFF) ||
+           (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) ||
+           (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF);
 
     private static Func<Stream, long, Stream>? ResolveDecompression(HttpRequest request)
     {

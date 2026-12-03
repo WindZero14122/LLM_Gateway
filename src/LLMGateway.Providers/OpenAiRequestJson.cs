@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 
@@ -23,17 +24,27 @@ public static class OpenAiRequestJson
         }
 
         using var document = JsonDocument.Parse(rawJson);
-        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        return Encoding.UTF8.GetString(ReplaceModelIdUtf8(document.RootElement, upstreamModelId).Span);
+    }
+
+    /// <summary>Rewrites the model field directly to UTF-8 for the upstream HTTP content.</summary>
+    public static ReadOnlyMemory<byte> ReplaceModelIdUtf8(JsonElement root, string upstreamModelId)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
         {
             throw new JsonException("An OpenAI-compatible request body must be a JSON object.");
         }
+        if (string.IsNullOrWhiteSpace(upstreamModelId))
+        {
+            throw new ArgumentException("An upstream model id is required.", nameof(upstreamModelId));
+        }
 
-        using var buffer = new MemoryStream();
+        var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
             var foundModel = false;
-            foreach (var property in document.RootElement.EnumerateObject())
+            foreach (var property in root.EnumerateObject())
             {
                 writer.WritePropertyName(property.Name);
                 if (property.NameEquals("model"))
@@ -55,7 +66,7 @@ public static class OpenAiRequestJson
             }
         }
 
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
+        return buffer.WrittenMemory;
     }
 
     public static bool IsStreamingRequest(string rawJson)
@@ -66,16 +77,24 @@ public static class OpenAiRequestJson
         }
 
         using var document = JsonDocument.Parse(rawJson);
-        return document.RootElement.ValueKind == JsonValueKind.Object
-            && document.RootElement.TryGetProperty("stream", out var stream)
-            && stream.ValueKind is JsonValueKind.True;
+        return IsStreamingRequest(document.RootElement);
     }
+
+    public static bool IsStreamingRequest(JsonElement root)
+        => root.ValueKind == JsonValueKind.Object
+           && root.TryGetProperty("stream", out var stream)
+           && stream.ValueKind is JsonValueKind.True;
 
     public static string GetRequiredModelId(string rawJson)
     {
         using var document = JsonDocument.Parse(rawJson);
-        if (document.RootElement.ValueKind != JsonValueKind.Object ||
-            !document.RootElement.TryGetProperty("model", out var model) ||
+        return GetRequiredModelId(document.RootElement);
+    }
+
+    public static string GetRequiredModelId(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("model", out var model) ||
             model.ValueKind != JsonValueKind.String ||
             string.IsNullOrWhiteSpace(model.GetString()))
         {

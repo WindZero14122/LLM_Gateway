@@ -6,6 +6,29 @@ namespace LLMGateway.Tests;
 public sealed class GatewayCatalogTests
 {
     [Fact]
+    public void Derived_implicit_catalog_is_cached_and_invalidated_after_mutation()
+    {
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("provider-cache", "Cache Provider", "https://provider.example");
+        catalog.ReplaceAll([provider],
+            [new ProviderModel("model-cache-a", provider.Id, "upstream-a", displayName: "A")],
+            Array.Empty<ExposedModel>());
+
+        var first = catalog.GetEnabledModels();
+        Assert.Same(first, catalog.GetEnabledModels());
+
+        catalog.UpsertProviderModel(new ProviderModel("model-cache-b", provider.Id, "upstream-b", displayName: "B"));
+        var afterModelUpdate = catalog.GetEnabledModels();
+        Assert.NotSame(first, afterModelUpdate);
+        Assert.Equal(2, afterModelUpdate.Count());
+
+        catalog.UpsertProvider(new Provider(provider.Id, "Renamed Provider", provider.BaseUrl));
+        var afterProviderUpdate = catalog.GetEnabledModels();
+        Assert.NotSame(afterModelUpdate, afterProviderUpdate);
+        Assert.Contains(afterProviderUpdate, model => model.PublicModelId == "Renamed Provider/A");
+    }
+
+    [Fact]
     public void Implicit_model_ids_remain_unique_and_resolve_to_the_same_model()
     {
         var catalog = new GatewayCatalog();

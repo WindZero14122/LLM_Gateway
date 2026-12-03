@@ -157,10 +157,13 @@ internal static class ProviderUpstreamRequestFactory
         IHeaderDictionary? incomingHeaders,
         string? requestId,
         string? rawJson = null,
-        string? sessionIdOverride = null)
+        string? sessionIdOverride = null,
+        JsonElement? requestRoot = null,
+        string? upstreamModelId = null)
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        var openCode = OpenCodeHeaders(provider, incomingHeaders, requestId, rawJson, sessionIdOverride);
+        var openCode = OpenCodeHeaders(provider, incomingHeaders, requestId, rawJson, sessionIdOverride,
+            requestRoot, upstreamModelId);
         if (openCode is not null)
         {
             foreach (var pair in openCode)
@@ -186,7 +189,9 @@ internal static class ProviderUpstreamRequestFactory
         IHeaderDictionary? incomingHeaders,
         string? requestId,
         string? rawJson = null,
-        string? sessionIdOverride = null)
+        string? sessionIdOverride = null,
+        JsonElement? requestRoot = null,
+        string? upstreamModelId = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         if (provider.Kind is not (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey))
@@ -208,9 +213,12 @@ internal static class ProviderUpstreamRequestFactory
         // preserve those as the stable OpenCode session key when using Zen or Go.
         var sessionId = SafeHeaderValue(sessionIdOverride)
             ?? FirstHeader(incomingHeaders, "x-opencode-session", "x-session-affinity", "x-session-id", "x-conversation-id")
-            ?? (rawJson is null ? null : CodexSessionAffinity.Resolve(rawJson, name => incomingHeaders?[name].FirstOrDefault()));
+            ?? (requestRoot is { } root
+                ? CodexSessionAffinity.Resolve(root, name => incomingHeaders?[name].FirstOrDefault())
+                : rawJson is null ? null : CodexSessionAffinity.Resolve(rawJson, name => incomingHeaders?[name].FirstOrDefault()));
 
-        if (provider.Kind == ProviderKind.OpenCodeGoApiKey && IsGoFreeModel(rawJson))
+        if (provider.Kind == ProviderKind.OpenCodeGoApiKey &&
+            (upstreamModelId is not null ? IsGoFreeModelId(upstreamModelId) : IsGoFreeModel(rawJson)))
         {
             headers["User-Agent"] = OpenCodeFreeUserAgent(incomingHeaders);
             sessionId = OpenCodeGoFreeSessionIds.Get(provider.Id, provider.BaseUrl, sessionId, requestId);
@@ -234,14 +242,17 @@ internal static class ProviderUpstreamRequestFactory
             if (!document.RootElement.TryGetProperty("model", out var model) || model.ValueKind != JsonValueKind.String)
                 return false;
             var id = model.GetString();
-            return id is not null && (id.EndsWith("-free", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(id, "big-pickle", StringComparison.OrdinalIgnoreCase));
+            return id is not null && IsGoFreeModelId(id);
         }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
             return false;
         }
     }
+
+    private static bool IsGoFreeModelId(string modelId)
+        => modelId.EndsWith("-free", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(modelId, "big-pickle", StringComparison.OrdinalIgnoreCase);
 
     private static string OpenCodeFreeUserAgent(IHeaderDictionary? incomingHeaders)
     {

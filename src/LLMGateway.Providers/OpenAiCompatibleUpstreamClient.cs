@@ -46,10 +46,26 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
             ? _httpClientResolver.GetClient(networkOptions, ProviderHttpPurpose.Inference)
             : _httpClient;
         var modelMatchesRetryPolicy = CommandCodeRequestPolicy.IsDeepSeekV41Flash(execution?.UpstreamModelId);
-        var rawJson = request.RawJson ?? throw new ArgumentNullException(nameof(request.RawJson));
+        var rawJson = request.Utf8Body is null ? request.RawJson : string.Empty;
+        if (rawJson.Length == 0 && request.Utf8Body is null)
+        {
+            throw new ArgumentException("An upstream JSON body is required.", nameof(request));
+        }
+        if (rawJson.Length == 0 && LLMGateway.Core.Diagnostics.DiagnosticExecution.Current is not null &&
+            request.Utf8Body is { } diagnosticBody)
+        {
+            rawJson = Encoding.UTF8.GetString(diagnosticBody.Span);
+        }
+
+        var utf8Body = request.Utf8Body;
         if (commandCode && execution!.Protocol == UpstreamProtocol.Responses)
         {
+            if (utf8Body is { } responseBody)
+            {
+                rawJson = Encoding.UTF8.GetString(responseBody.Span);
+            }
             rawJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(rawJson, execution.UpstreamModelId);
+            utf8Body = null;
         }
 
         var transient400RetryEnabled = commandCode && execution!.AllowRetry && modelMatchesRetryPolicy;
@@ -80,7 +96,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         for (var attemptIndex = 1; ; attemptIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            using var message = CreateRequestMessage(request, rawJson, apiKey);
+            using var message = CreateRequestMessage(request, rawJson, apiKey, utf8Body);
             var stopwatch = Stopwatch.StartNew();
             var observe = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(execution?.Kind.ToString() ?? "ApiKey", request.Endpoint.AbsoluteUri, execution?.UpstreamModelId, execution?.Protocol?.ToString(), rawJson);
             HttpResponseMessage response;
@@ -313,12 +329,19 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
     private static string? ReadTrace(HttpResponseMessage response)
         => response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : response.Headers.TryGetValues("request-id", out var other) ? other.FirstOrDefault() : null;
 
-    private static HttpRequestMessage CreateRequestMessage(UpstreamRequest request, string rawJson, string apiKey)
+    private static HttpRequestMessage CreateRequestMessage(
+        UpstreamRequest request,
+        string rawJson,
+        string apiKey,
+        ReadOnlyMemory<byte>? utf8Body)
     {
         var message = new HttpRequestMessage(HttpMethod.Post, request.Endpoint)
         {
-            Content = new StringContent(rawJson, Encoding.UTF8, "application/json")
+            Content = utf8Body is { } bytes
+                ? new ReadOnlyMemoryContent(bytes)
+                : new StringContent(rawJson, Encoding.UTF8, "application/json")
         };
+        message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
         if (request.Authentication == UpstreamAuthentication.ApiKeyHeader)
         {
             message.Headers.TryAddWithoutValidation("x-api-key", apiKey);

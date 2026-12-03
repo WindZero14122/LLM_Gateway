@@ -78,6 +78,14 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     public void CaptureRequest(string json, string stage)
     {
         var values = ProjectRequest(json);
+        CaptureRequestProjection(values, stage);
+    }
+
+    public void CaptureRequest(JsonElement root, string stage, int utf8ByteCount)
+        => CaptureRequestProjection(ProjectRequest(root, utf8ByteCount), stage);
+
+    private void CaptureRequestProjection(Dictionary<string, string> values, string stage)
+    {
         lock (_sync)
         {
             // Synthetic adapters/candidates must not replace the original client configuration.
@@ -161,13 +169,19 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
 
     internal static Dictionary<string, string> ProjectRequest(string json)
     {
-        var result = new Dictionary<string, string>();
         try
         {
             using var document = JsonDocument.Parse(json);
-            var root = document.RootElement;
+            return ProjectRequest(document.RootElement, Encoding.UTF8.GetByteCount(json));
+        }
+        catch (JsonException) { return new Dictionary<string, string> { ["parse"] = "invalid_json" }; }
+    }
+
+    internal static Dictionary<string, string> ProjectRequest(JsonElement root, int utf8ByteCount)
+    {
+            var result = new Dictionary<string, string>();
             if (root.ValueKind != JsonValueKind.Object) return result;
-            result["bytes"] = Encoding.UTF8.GetByteCount(json).ToString(CultureInfo.InvariantCulture);
+            result["bytes"] = utf8ByteCount.ToString(CultureInfo.InvariantCulture);
             foreach (var name in new[] { "model", "stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "max_output_tokens", "parallel_tool_calls", "store", "reasoning_effort", "prompt_cache_retention" })
                 if (root.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
                     result[name] = Safe(value.ToString());
@@ -200,8 +214,6 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             }
             if (root.TryGetProperty("tool_choice", out var choice))
                 result["tool_choice"] = choice.ValueKind == JsonValueKind.String ? Safe(choice.GetString()) : "structured";
-        }
-        catch (JsonException) { result["parse"] = "invalid_json"; }
         return result;
     }
 

@@ -125,6 +125,8 @@ public sealed class ChatCompletionProxy(
         ProviderModel? routedProviderModel = null;
         CancellationTokenSource? providerTimeout = null;
         var requestWasStreaming = false;
+        JsonDocument? requestDocument = null;
+        string? rawJson = null;
         ResponseUsageCapture? captured = null;
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
         CodexExecutionCapture? codexExecutionCapture = null;
@@ -138,10 +140,13 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
-            var rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
-            Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
-            publicModelId = poolPublicModelId ?? OpenAiRequestJson.GetRequiredModelId(rawJson);
-            var requirements = DetectCapabilityRequirements(rawJson);
+            rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+            requestDocument = JsonDocument.Parse(rawJson);
+            var requestRoot = requestDocument.RootElement;
+            Diagnostics.DiagnosticSession.Current?.CaptureRequest(
+                requestRoot, "downstream", Encoding.UTF8.GetByteCount(rawJson));
+            publicModelId = poolPublicModelId ?? OpenAiRequestJson.GetRequiredModelId(requestRoot);
+            var requirements = DetectCapabilityRequirements(requestRoot);
             ProviderModel? providerModel;
             string? directUpstreamModelId;
             if (candidateModel is not null)
@@ -163,7 +168,7 @@ public sealed class ChatCompletionProxy(
 
                 if (exposedModel.IsRace)
                 {
-                    await _raceExecutionService.ForwardAsync(context, exposedModel, rawJson, requirements).ConfigureAwait(false);
+                    await _raceExecutionService.ForwardAsync(context, exposedModel, GetRawJson(), requirements).ConfigureAwait(false);
                     return;
                 }
 
@@ -224,7 +229,7 @@ public sealed class ChatCompletionProxy(
             routedProviderModel = providerModel;
             upstreamModelId = directUpstreamModelId!;
             Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId);
-            var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
+            var isStreaming = OpenAiRequestJson.IsStreamingRequest(requestRoot);
             requestWasStreaming = isStreaming;
             // DeepSeek 思考模式的工具循环要求每条 assistant(tool_calls) 都回传 reasoning_content；
             // 客户端序列化时普遍会丢，网关在这里补齐（缓存命中用真实推理，否则空串）。
@@ -245,7 +250,7 @@ public sealed class ChatCompletionProxy(
                 }
                 acpExecutionCapture = new();
                 var adapted = await context.RequestServices.GetRequiredService<AcpApiAdapter>().ExecuteAsync(
-                    context, provider, rawJson, publicModelId, upstreamModelId, isStreaming, responses: false, upstreamCancellationToken, acpExecutionCapture);
+                    context, provider, GetRawJson(), publicModelId, upstreamModelId, isStreaming, responses: false, upstreamCancellationToken, acpExecutionCapture);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var acpCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
                 await RecordUsageAsync(context, new UsageRecord(requestId, startedAt, publicModelId, isStreaming,
@@ -264,7 +269,7 @@ public sealed class ChatCompletionProxy(
                 var adapted = await _codexChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
-                    rawJson,
+                    GetRawJson(),
                     upstreamModelId,
                     isStreaming,
                     upstreamCancellationToken,
@@ -276,7 +281,7 @@ public sealed class ChatCompletionProxy(
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
                 {
                     await DetailedBodyLogger.WriteAsync(
-                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        publicModelId, provider.Id, upstreamModelId, GetRawJson(),
                         adapted.StatusCode, isStreaming, adapted.Body,
                         context.RequestAborted,
                         _dataDirectories).ConfigureAwait(false);
@@ -316,7 +321,7 @@ public sealed class ChatCompletionProxy(
                 var adapted = await _workBuddyChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
-                    rawJson,
+                    GetRawJson(),
                     upstreamModelId,
                     isStreaming,
                     upstreamCancellationToken).ConfigureAwait(false);
@@ -325,7 +330,7 @@ public sealed class ChatCompletionProxy(
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
                 {
                     await DetailedBodyLogger.WriteAsync(
-                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        publicModelId, provider.Id, upstreamModelId, GetRawJson(),
                         adapted.StatusCode, isStreaming, adapted.Body,
                         context.RequestAborted,
                         _dataDirectories).ConfigureAwait(false);
@@ -353,7 +358,7 @@ public sealed class ChatCompletionProxy(
                 var adapted = await _antigravityChatCompletionsAdapter.ExecuteAsync(
                     context,
                     provider,
-                    rawJson,
+                    GetRawJson(),
                     upstreamModelId,
                     isStreaming,
                     upstreamCancellationToken,
@@ -364,7 +369,7 @@ public sealed class ChatCompletionProxy(
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
                 {
                     await DetailedBodyLogger.WriteAsync(
-                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        publicModelId, provider.Id, upstreamModelId, GetRawJson(),
                         adapted.StatusCode, isStreaming, adapted.Body,
                         context.RequestAborted,
                         _dataDirectories).ConfigureAwait(false);
@@ -426,7 +431,7 @@ public sealed class ChatCompletionProxy(
                 var adapted = await _chatCompletionsResponsesAdapter.ExecuteAsync(
                     context,
                     provider,
-                    rawJson,
+                    GetRawJson(),
                     publicModelId,
                     upstreamModelId,
                     providerKey,
@@ -440,7 +445,7 @@ public sealed class ChatCompletionProxy(
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
                 {
                     await DetailedBodyLogger.WriteAsync(
-                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        publicModelId, provider.Id, upstreamModelId, GetRawJson(),
                         adapted.StatusCode, isStreaming, adapted.Body,
                         context.RequestAborted,
                         _dataDirectories).ConfigureAwait(false);
@@ -470,7 +475,7 @@ public sealed class ChatCompletionProxy(
                 var adapted = await _chatCompletionsAnthropicMessagesAdapter.ExecuteAsync(
                     context,
                     provider,
-                    rawJson,
+                    GetRawJson(),
                     publicModelId,
                     upstreamModelId,
                     providerKey,
@@ -484,7 +489,7 @@ public sealed class ChatCompletionProxy(
                 if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
                 {
                     await DetailedBodyLogger.WriteAsync(
-                        publicModelId, provider.Id, upstreamModelId, rawJson,
+                        publicModelId, provider.Id, upstreamModelId, GetRawJson(),
                         adapted.StatusCode, isStreaming, adapted.Body,
                         context.RequestAborted,
                         _dataDirectories).ConfigureAwait(false);
@@ -509,11 +514,13 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
-            var upstreamJson = OpenAiRequestJson.ReplaceModelId(rawJson, upstreamModelId);
+            var upstreamUtf8Body = OpenAiRequestJson.ReplaceModelIdUtf8(requestRoot, upstreamModelId);
+            string? upstreamJson = null;
             var caller = GatewayAuthenticationPartitionAccessor.Get(context);
             var thinkingReplay = DeepSeekThinkingReplay.IsDeepSeekHost(provider.BaseUrl, _runtimeConfiguration.ThinkingReplayHosts);
-            if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplay(upstreamJson))
+            if (thinkingReplay && DeepSeekThinkingReplay.NeedsReplayRequestRoot(requestRoot))
             {
+                upstreamJson = OpenAiRequestJson.ReplaceModelId(GetRawJson(), upstreamModelId);
                 var providerIdForReplay = provider.Id;
                 var credentialIdForReplay = providerCredentialId;
                 var usedCredentialReasoning = false;
@@ -526,21 +533,43 @@ public sealed class ChatCompletionProxy(
                         return reasoning;
                     });
                 if (usedCredentialReasoning) authenticationFailoverResolver = null;
+                upstreamUtf8Body = default;
             }
 
-            upstreamJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, upstreamJson);
+            if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
+            {
+                upstreamJson = ProviderUpstreamRequestFactory.AdaptChatRequest(
+                    provider, upstreamJson ?? Encoding.UTF8.GetString(upstreamUtf8Body.Span));
+                upstreamUtf8Body = default;
+            }
+            var detailedRequestLogging = _runtimeConfiguration.DetailedRequestLoggingEnabled;
+            if (detailedRequestLogging)
+            {
+                _ = GetRawJson();
+            }
+            ReadOnlyMemory<byte> finalUtf8Body = upstreamJson is null
+                ? upstreamUtf8Body
+                : Encoding.UTF8.GetBytes(upstreamJson);
             var upstreamRequest = new UpstreamRequest(
                 ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
                 providerKey,
-                upstreamJson,
+                string.Empty,
                 isStreaming,
-                ProviderUpstreamRequestFactory.UpstreamHeaders(provider, context.Request.Headers, requestId, upstreamJson),
+                ProviderUpstreamRequestFactory.UpstreamHeaders(
+                    provider, context.Request.Headers, requestId, upstreamJson,
+                    requestRoot: upstreamJson is null ? requestRoot : null,
+                    upstreamModelId: upstreamModelId),
                 UpstreamAuthentication.Bearer,
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions,
                     AllowRetry: true, NetworkOptions: provider.NetworkOptions,
                     ProviderCredentialId: providerCredentialId,
                     AuthenticationFailoverResolver: authenticationFailoverResolver,
-                    AttemptCollector: providerCredentialAttempts));
+                    AttemptCollector: providerCredentialAttempts),
+                Utf8Body: finalUtf8Body);
+
+            requestRoot = default;
+            requestDocument.Dispose();
+            requestDocument = null;
 
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
             var (capture, responseBody) = await CopyUpstreamResponseAsync(
@@ -558,10 +587,10 @@ public sealed class ChatCompletionProxy(
             captured = capture;
             var usage = capture.Tokens;
             var cost = CostCalculator.Calculate(usage, providerModel.Pricing);
-            if (_runtimeConfiguration.DetailedRequestLoggingEnabled)
+            if (detailedRequestLogging)
             {
                 await DetailedBodyLogger.WriteAsync(
-                    publicModelId, provider.Id, upstreamModelId, rawJson,
+                    publicModelId, provider.Id, upstreamModelId, GetRawJson(),
                     upstreamResponse.StatusCode, isStreaming, responseBody,
                     context.RequestAborted,
                     _dataDirectories).ConfigureAwait(false);
@@ -703,9 +732,13 @@ public sealed class ChatCompletionProxy(
         }
         finally
         {
+            requestDocument?.Dispose();
             managedCredentialGateLease?.Dispose();
             providerTimeout?.Dispose();
         }
+
+        string GetRawJson()
+            => rawJson ?? throw new InvalidOperationException("The request body has not been loaded.");
 
         void WriteDiagnostics(string tag, Exception exception)
         {
@@ -836,11 +869,9 @@ public sealed class ChatCompletionProxy(
     private static async Task<string> ReadRequestBodyAsync(HttpRequest request, CancellationToken cancellationToken)
         => await RequestBodyReader.ReadUtf8Async(request, MaxRequestBodyBytes, cancellationToken).ConfigureAwait(false);
 
-    private static CapabilityRequirements DetectCapabilityRequirements(string rawJson)
+    private static CapabilityRequirements DetectCapabilityRequirements(JsonElement root)
     {
-        using var document = JsonDocument.Parse(rawJson);
         var required = new HashSet<Capability>();
-        var root = document.RootElement;
         if (root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
         {
             required.Add(Capability.ToolCalling);

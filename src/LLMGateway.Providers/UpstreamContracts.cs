@@ -69,7 +69,21 @@ public sealed record UpstreamRequest(
     bool IsStreaming,
     IReadOnlyDictionary<string, string>? Headers = null,
     UpstreamAuthentication Authentication = UpstreamAuthentication.Bearer,
-    UpstreamExecutionContext? ExecutionContext = null);
+    UpstreamExecutionContext? ExecutionContext = null,
+    ReadOnlyMemory<byte>? Utf8Body = null)
+{
+    private string? _rawJsonBacking = RawJson;
+
+    public string RawJson
+    {
+        get => !string.IsNullOrEmpty(_rawJsonBacking)
+            ? _rawJsonBacking
+            : Utf8Body is { } body
+                ? System.Text.Encoding.UTF8.GetString(body.Span)
+                : _rawJsonBacking ?? string.Empty;
+        init => _rawJsonBacking = value;
+    }
+}
 
 /// <summary>
 /// Owns the upstream response. Dispose it when the downstream request ends so

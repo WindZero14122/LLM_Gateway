@@ -278,13 +278,15 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
     public async Task Gateway_replays_reasoning_content_for_the_following_tool_loop_request()
     {
         // 第 1 轮：上游返回 reasoning_content + tool_calls，网关应把它按 tool_call id 记住。
-        var (firstStatus, _) = await PostAsync(ToolRequest());
+        var (firstStatus, firstResponseBody) = await PostAsync(ToolRequest());
         Assert.Equal(System.Net.HttpStatusCode.OK, firstStatus);
+        Assert.True(ReadForwardedRequestByteCount(firstResponseBody) > 0);
 
         // 第 2 轮：客户端（模拟 DSH/pi-ai）回传的 assistant 丢了 reasoning_content，网关必须补齐。
         _upstreamBodies.Clear();
-        var (secondStatus, _) = await PostAsync(ToolFollowUpRequest());
+        var (secondStatus, secondResponseBody) = await PostAsync(ToolFollowUpRequest());
         Assert.Equal(System.Net.HttpStatusCode.OK, secondStatus);
+        Assert.True(ReadForwardedRequestByteCount(secondResponseBody) > 0);
 
         var forwarded = Assert.Single(_upstreamBodies);
         using var document = JsonDocument.Parse(forwarded);
@@ -328,6 +330,7 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
             _upstreamBodies.Add(body);
             return Results.Json(new
             {
+                fixture_request_bytes = Encoding.UTF8.GetByteCount(body),
                 id = "stub-completion",
                 @object = "chat.completion",
                 model = "deepseek-flash",
@@ -354,5 +357,11 @@ public sealed class DeepSeekThinkingReplayTests : IAsyncLifetime
         });
         await app.StartAsync();
         return app;
+    }
+
+    private static int ReadForwardedRequestByteCount(string responseBody)
+    {
+        using var document = JsonDocument.Parse(responseBody);
+        return document.RootElement.GetProperty("fixture_request_bytes").GetInt32();
     }
 }

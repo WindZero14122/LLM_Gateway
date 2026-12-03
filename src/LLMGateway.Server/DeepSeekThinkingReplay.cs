@@ -231,27 +231,29 @@ public static class DeepSeekThinkingReplay
         try
         {
             using var document = JsonDocument.Parse(rawJson);
-            if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                !document.RootElement.TryGetProperty("messages", out var messages) ||
-                messages.ValueKind != JsonValueKind.Array)
-            {
-                return false;
-            }
-
-            foreach (var message in messages.EnumerateArray())
-            {
-                if (NeedsReplay(message))
-                {
-                    return true;
-                }
-            }
-
-            return false;
+            return NeedsReplayRequestRoot(document.RootElement);
         }
         catch (JsonException)
         {
             return false;
         }
+    }
+
+    public static bool NeedsReplayRequestRoot(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("messages", out var messages) ||
+            messages.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var message in messages.EnumerateArray())
+        {
+            if (NeedsReplay(message)) return true;
+        }
+
+        return false;
     }
 
     /// <summary>

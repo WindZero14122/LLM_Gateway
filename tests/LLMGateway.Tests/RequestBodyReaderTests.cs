@@ -23,6 +23,29 @@ public sealed class RequestBodyReaderTests
     }
 
     [Fact]
+    public async Task Utf8_payload_reader_preserves_plain_payload_bytes_without_a_string_round_trip()
+    {
+        var payload = Encoding.UTF8.GetBytes("{\"messages\":[{\"content\":\"你好🌱\"}]}");
+        var request = CreateRequest(payload, contentEncoding: null);
+
+        var actual = await RequestBodyReader.ReadUtf8PayloadAsync(request, 1024);
+
+        Assert.Equal(payload, actual.ToArray());
+    }
+
+    [Fact]
+    public async Task Utf8_payload_reader_transcodes_a_bom_marked_utf16_body()
+    {
+        var encoding = Encoding.Unicode;
+        var payload = encoding.GetPreamble().Concat(encoding.GetBytes(Payload)).ToArray();
+        var request = CreateRequest(payload, contentEncoding: null);
+
+        var actual = await RequestBodyReader.ReadUtf8PayloadAsync(request, 1024);
+
+        Assert.Equal(Encoding.UTF8.GetBytes(Payload), actual.ToArray());
+    }
+
+    [Fact]
     public async Task Reads_a_zstd_compressed_body()
     {
         var request = CreateRequest(CompressZstd(Encoding.UTF8.GetBytes(Payload)), "zstd");

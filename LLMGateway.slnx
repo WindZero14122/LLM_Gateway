@@ -15,4 +15,5 @@
     <Project Path="tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" />
     <Project Path="tools/LLMGateway.AcpMcpBridge/LLMGateway.AcpMcpBridge.csproj" />
     <Project Path="tools/LLMGateway.ProjectContext.Cli/LLMGateway.ProjectContext.Cli.csproj" />
+    <Project Path="tools/LLMGateway.PerformanceBenchmarks/LLMGateway.PerformanceBenchmarks.csproj" />
   </Folder></Solution>

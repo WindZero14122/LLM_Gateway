@@ -15,8 +15,19 @@ public static class CodexSessionAffinity
         try
         {
             using var document = JsonDocument.Parse(rawJson);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return null;
+            return Resolve(document.RootElement, header);
+        }
+        catch (JsonException) { return null; }
+    }
+
+    public static string? Resolve(JsonElement root, Func<string, string?>? header = null)
+    {
+        foreach (var name in new[] { "session-id", "session_id", "sessionId", "x-session-id", "x-conversation-id" })
+        {
+            if (Clean(header?.Invoke(name)) is { } value) return value;
+        }
+
+        if (root.ValueKind != JsonValueKind.Object) return null;
             foreach (var container in new[] { root, Object(root, "client_metadata"), Object(root, "metadata") })
             {
                 foreach (var name in new[] { "session_id", "sessionId", "conversation_id", "conversationId" })
@@ -28,8 +39,6 @@ public static class CodexSessionAffinity
                 foreach (var name in new[] { "thread_id", "threadId" })
                     if (Read(container, name) is { } value) return value;
             return Read(root, "prompt_cache_key");
-        }
-        catch (JsonException) { return null; }
     }
 
     private static JsonElement Object(JsonElement root, string name)
