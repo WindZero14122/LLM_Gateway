@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using LLMGateway.Core;
 using LLMGateway.Core.Diagnostics;
 using LLMGateway.Core.Usage;
@@ -34,28 +33,16 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     public bool SawTerminal { get; set; }
     public bool SawStream { get; set; }
 
-    [GeneratedRegex("(?i)(?:sk-[a-z0-9_-]{8,}|Bearer\\s+[^\\s]+|eyJ[a-z0-9_-]+\\.[a-z0-9_-]+\\.[a-z0-9_-]+)")]
-    private static partial Regex SecretPattern();
-    [GeneratedRegex("\\A[a-zA-Z0-9_.-]{1,96}\\z")]
-    private static partial Regex CodePattern();
-    public static string Safe(string? value)
+    internal static string SafeEndpoint(string endpoint)
     {
-        if (value is null) return "unknown";
-        // Bound before regex inspection, including deliberately oversized/invalid model identifiers.
-        var text = SecretPattern().Replace(value.Length > 1024 ? value[..1024] : value, "[redacted]");
-        return new string(text.Take(256).Select(c => char.IsControl(c) ? ' ' : c).ToArray());
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https"))
+            return "not_configured";
+        // Do not disclose private hosts, tenant-bearing authorities, or arbitrary path segments.
+        var path = string.Join("/", uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Take(12)
+            .Select(DiagnosticMetadata.SafeEndpointSegment));
+        return uri.Scheme + "://[" + DiagnosticMetadata.Identifier(uri.IdnHost) + "]/" + path;
     }
-    public static string SafeEndpoint(string endpoint)
-    {
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)) return "not_configured";
-        // Path segments may themselves contain API keys; retain shape through a fingerprint, not arbitrary paths.
-        var authority = new UriBuilder(uri) { UserName = "", Password = "", Query = "", Fragment = "", Path = "/" }.Uri.GetLeftPart(UriPartial.Authority);
-        var knownSegments = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        { "v1", "v1beta", "v1internal", "v2", "chat", "completions", "responses", "messages", "api", "backend-api", "codex", "generateContent", "streamGenerateContent" };
-        var path = string.Join("/", uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries).Select(segment =>
-            knownSegments.Contains(segment) ? segment : "[sha256:" + Fingerprint(segment)[..16] + "]"));
-        return authority + "/" + path;
-    }
+
     public static string Fingerprint(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
     public static int ProtocolAdapterStatus(ProtocolAdapterException exception)
@@ -67,12 +54,23 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
 
     public void Set(string name, object? value)
     {
+        if (DiagnosticMetadata.TryProject(name, value, out var key, out var projected))
+            SetProjected(key, projected);
+    }
+
+    private void SetProjected(string name, string value)
+    {
         lock (_sync)
         {
             if (_configuration.Count >= 256 && !_configuration.ContainsKey(name)) { _truncated = true; return; }
-            _configuration[Safe(name)] = Safe(Convert.ToString(value, CultureInfo.InvariantCulture));
+            _configuration[name] = value;
         }
     }
+
+    internal void RecordException(Exception exception)
+        => SetProjected("exception.type", exception.GetType().IsVisible && exception.GetType().Assembly.IsDynamic == false
+            ? exception.GetType().Name
+            : nameof(Exception));
 
     public static DiagnosticSession? Current => DiagnosticExecution.Current as DiagnosticSession;
     public void CaptureRequest(string json, string stage)
@@ -86,11 +84,12 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
 
     private void CaptureRequestProjection(Dictionary<string, string> values, string stage)
     {
+        stage = DiagnosticMetadata.Stage(stage);
         lock (_sync)
         {
             // Synthetic adapters/candidates must not replace the original client configuration.
             if (stage == "downstream" && _configuration.ContainsKey("downstream.bytes")) return;
-            foreach (var value in values) Set(stage + "." + value.Key, value.Value);
+            foreach (var value in values) SetProjected(stage + "." + value.Key, value.Value);
             _failureStage = stage;
         }
     }
@@ -107,7 +106,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             Failed = true;
             _failedAt ??= DateTimeOffset.UtcNow;
             _status = ProtocolAdapterStatus(exception);
-            _errorCode = CodePattern().IsMatch(exception.Code) ? exception.Code : "unsupported_conversation_replay";
+            _errorCode = DiagnosticMetadata.Code(exception.Code, "unsupported_conversation_replay");
             Set("replay.reject.parameter", SafeParameter(exception.Parameter));
             Set("replay.reject.input_type", itemType ?? projection.FailureItemType ?? "not_available");
             Set("replay.reject.upstream_sent", false);
@@ -182,14 +181,27 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             var result = new Dictionary<string, string>();
             if (root.ValueKind != JsonValueKind.Object) return result;
             result["bytes"] = utf8ByteCount.ToString(CultureInfo.InvariantCulture);
-            foreach (var name in new[] { "model", "stream", "temperature", "top_p", "max_tokens", "max_completion_tokens", "max_output_tokens", "parallel_tool_calls", "store", "reasoning_effort", "prompt_cache_retention" })
-                if (root.TryGetProperty(name, out var value) && value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False)
-                    result[name] = Safe(value.ToString());
+            if (root.TryGetProperty("model", out var model) && model.ValueKind == JsonValueKind.String)
+                result["model"] = DiagnosticMetadata.Identifier(model.GetString());
+            foreach (var name in new[] { "stream", "parallel_tool_calls", "store" })
+                if (root.TryGetProperty(name, out var flag) && flag.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                    result[name] = flag.GetBoolean().ToString();
+            foreach (var name in new[] { "temperature", "top_p" })
+                if (root.TryGetProperty(name, out var scalar) && scalar.ValueKind == JsonValueKind.Number &&
+                    scalar.TryGetDecimal(out var number) && number is >= 0 and <= 2)
+                    result[name] = number.ToString(CultureInfo.InvariantCulture);
+            foreach (var name in new[] { "max_tokens", "max_completion_tokens", "max_output_tokens" })
+                if (root.TryGetProperty(name, out var count) && count.ValueKind == JsonValueKind.Number &&
+                    count.TryGetInt32(out var tokens) && tokens >= 0)
+                    result[name] = tokens.ToString(CultureInfo.InvariantCulture);
+            foreach (var name in new[] { "reasoning_effort", "prompt_cache_retention" })
+                if (root.TryGetProperty(name, out var text) && text.ValueKind == JsonValueKind.String)
+                    result[name] = DiagnosticMetadata.Value(text.GetString());
             foreach (var (parent, child) in new[] { ("reasoning", "effort"), ("reasoning", "summary"), ("text", "verbosity"), ("response_format", "type"), ("text", "format"), ("cache_control", "type"), ("cache_control", "ttl"), ("prompt_cache_options", "mode"), ("prompt_cache_options", "ttl"), ("prompt_cache_breakpoint", "mode"), ("prompt_cache_breakpoint", "ttl") })
                 if (root.TryGetProperty(parent, out var obj) && obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(child, out var value))
                 {
-                    if (value.ValueKind == JsonValueKind.String) result[parent + "." + child] = Safe(value.GetString());
-                    else if (child == "format" && value.ValueKind == JsonValueKind.Object && value.TryGetProperty("type", out var type)) result["text.format.type"] = Safe(type.ToString());
+                    if (value.ValueKind == JsonValueKind.String) result[parent + "." + child] = DiagnosticMetadata.Value(value.GetString());
+                    else if (child == "format" && value.ValueKind == JsonValueKind.Object && value.TryGetProperty("type", out var type)) result["text.format.type"] = DiagnosticMetadata.Value(type.ValueKind == JsonValueKind.String ? type.GetString() : null);
                 }
             foreach (var name in new[] { "previous_response_id", "prompt_cache_key" })
                 if (root.TryGetProperty(name, out var value)) result[name + ".sha256"] = Fingerprint(value.GetRawText());
@@ -213,7 +225,7 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
                 result["agent_message.encrypted_content_blocks"] = agentMetrics.AgentEncryptedBlocks.ToString(CultureInfo.InvariantCulture);
             }
             if (root.TryGetProperty("tool_choice", out var choice))
-                result["tool_choice"] = choice.ValueKind == JsonValueKind.String ? Safe(choice.GetString()) : "structured";
+                result["tool_choice"] = choice.ValueKind == JsonValueKind.String ? DiagnosticMetadata.Value(choice.GetString()) : "structured";
         return result;
     }
 
@@ -247,29 +259,24 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
         };
 
     private static string SafeParameter(string? parameter)
-    {
-        if (parameter is null) return "unknown";
-        if (parameter.Length > 64 || parameter.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '.' or '[' or ']')))
-            return "unrecognized";
-        return parameter;
-    }
+        => DiagnosticMetadata.Parameter(parameter);
 
     public void Route(Provider provider, ProviderModel model, string upstreamModel, string? protocol = null)
     {
         lock (_sync)
         {
-            var prefix = "route." + Safe(model.Id) + ".";
-            Set(prefix + "provider_id", provider.Id);
-            Set(prefix + "provider_kind", provider.Kind);
-            Set(prefix + "upstream_model", upstreamModel);
-            Set(prefix + "endpoint", SafeEndpoint(provider.BaseUrl));
-            Set(prefix + "protocol", protocol ?? (model.ProtocolOverride ?? provider.Protocol).ToString());
-            Set(prefix + "timeout_seconds", provider.TimeoutSeconds?.ToString() ?? "unlimited");
-            Set(prefix + "reasoning_policy", model.ReasoningHandling);
-            Set(prefix + "default_effort", model.DefaultReasoningEffort);
-            Set(prefix + "fast_mode", model.UseFastMode);
-            Set(prefix + "context_tokens", model.ContextWindowTokens);
-            Set(prefix + "capabilities", string.Join(",", model.CapabilityStates.Select(v => v.Key + ":" + v.Value)));
+            var prefix = "route." + DiagnosticMetadata.Identifier(model.Id) + ".";
+            SetProjected(prefix + "provider_id", DiagnosticMetadata.Identifier(provider.Id));
+            SetProjected(prefix + "provider_kind", provider.Kind.ToString());
+            SetProjected(prefix + "upstream_model", DiagnosticMetadata.Identifier(upstreamModel));
+            SetProjected(prefix + "endpoint", SafeEndpoint(provider.BaseUrl));
+            SetProjected(prefix + "protocol", DiagnosticMetadata.Protocol(protocol ?? (model.ProtocolOverride ?? provider.Protocol).ToString()));
+            SetProjected(prefix + "timeout_seconds", provider.TimeoutSeconds?.ToString(CultureInfo.InvariantCulture) ?? "unlimited");
+            SetProjected(prefix + "reasoning_policy", DiagnosticMetadata.Value(model.ReasoningHandling.ToString()));
+            SetProjected(prefix + "default_effort", DiagnosticMetadata.Value(model.DefaultReasoningEffort?.ToString()));
+            SetProjected(prefix + "fast_mode", model.UseFastMode.ToString());
+            SetProjected(prefix + "context_tokens", model.ContextWindowTokens.ToString(CultureInfo.InvariantCulture));
+            SetProjected(prefix + "capabilities", string.Join(",", model.CapabilityStates.Select(v => v.Key + ":" + v.Value)));
             _failureStage = "route_prepared";
         }
     }
@@ -277,15 +284,15 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     public Action<int, long, string?, string?>? BeginAttempt(string kind, string endpoint, string? model, string? protocol, string json)
     {
         var configuration = ProjectRequest(json);
-        configuration["kind"] = Safe(kind);
+        configuration["kind"] = DiagnosticMetadata.ProviderKind(kind);
         configuration["endpoint"] = SafeEndpoint(endpoint);
-        configuration["protocol"] = Safe(protocol);
+        configuration["protocol"] = DiagnosticMetadata.Protocol(protocol);
         int index;
         lock (_sync)
         {
             if (_attempts.Count >= 256) { _truncated = true; return null; }
             index = _attempts.Count;
-            _attempts.Add(new((index + 1).ToString(CultureInfo.InvariantCulture), null, null, Safe(model), null, null, null, configuration));
+            _attempts.Add(new((index + 1).ToString(CultureInfo.InvariantCulture), null, null, DiagnosticMetadata.Identifier(model), null, null, null, configuration));
             _failureStage = "upstream";
         }
         return (status, duration, reason, upstreamTrace) =>
@@ -293,8 +300,8 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             lock (_sync)
             {
                 var copy = new Dictionary<string, string>(configuration);
-                if (!string.IsNullOrEmpty(upstreamTrace)) copy["upstream_trace_id"] = Safe(upstreamTrace);
-                _attempts[index] = _attempts[index] with { StatusCode = status, DurationMilliseconds = duration, FailureReason = reason is null ? null : Safe(reason), Configuration = copy };
+                if (!string.IsNullOrEmpty(upstreamTrace)) copy["upstream_trace_id"] = DiagnosticMetadata.Identifier(upstreamTrace);
+                _attempts[index] = _attempts[index] with { StatusCode = status, DurationMilliseconds = duration, FailureReason = reason is null ? null : DiagnosticMetadata.Code(reason), Configuration = copy };
             }
         };
     }
@@ -306,9 +313,9 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             foreach (var attempt in attempts.Take(128))
             {
                 if (_attempts.Count >= 256) { _truncated = true; break; }
-                _attempts.Add(new("outcome-" + (_attempts.Count + 1), Safe(attempt.ProviderId), Safe(attempt.ProviderModelId), Safe(attempt.UpstreamModelId),
-                    attempt.StatusCode, attempt.DurationMilliseconds, attempt.FailureReason is null ? null : Safe(attempt.FailureReason),
-                    new Dictionary<string, string> { ["winner"] = attempt.IsWinner.ToString(), ["cancelled"] = attempt.WasCancelled.ToString(), ["pool_stage"] = Safe(attempt.PoolStage) }));
+                _attempts.Add(new("outcome-" + (_attempts.Count + 1), DiagnosticMetadata.Identifier(attempt.ProviderId), DiagnosticMetadata.Identifier(attempt.ProviderModelId), DiagnosticMetadata.Identifier(attempt.UpstreamModelId),
+                    attempt.StatusCode, attempt.DurationMilliseconds, attempt.FailureReason is null ? null : DiagnosticMetadata.Code(attempt.FailureReason),
+                    new Dictionary<string, string> { ["winner"] = attempt.IsWinner.ToString(), ["cancelled"] = attempt.WasCancelled.ToString(), ["pool_stage"] = DiagnosticMetadata.Value(attempt.PoolStage) }));
             }
         }
     }
@@ -320,8 +327,8 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             Failed = true;
             _failedAt ??= DateTimeOffset.UtcNow;
             _status = status;
-            if (code is not null) _errorCode = CodePattern().IsMatch(code) ? Safe(code) : "upstream_error";
-            if (stage is not null) _failureStage = stage;
+            if (code is not null) _errorCode = DiagnosticMetadata.Code(code);
+            if (stage is not null) _failureStage = DiagnosticMetadata.Stage(stage);
         }
     }
 
@@ -334,9 +341,9 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
             if (_saveAttempted && !refresh) return Saved;
             _saveAttempted = true;
             var recordedAt = _failedAt ?? DateTimeOffset.UtcNow;
-            record = new(TraceId, context.TraceIdentifier, _started, recordedAt,
+            record = new(TraceId, SafeLogFields.RequestId(context.TraceIdentifier) ?? "unknown", _started, recordedAt,
                 typeof(GatewayHost).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "unknown",
-                Safe(context.Request.Method), SafePath(context.Request.Path.Value), Failed ? _status : context.Response.StatusCode, _failureStage, _errorCode,
+                DiagnosticMetadata.Method(context.Request.Method), SafePath(context.Request.Path.Value), Failed ? _status : context.Response.StatusCode, _failureStage, _errorCode,
                 Failed ? "Error content omitted; use the error code, effective configuration and attempt outcomes." : "Title processing outcome recorded; response content omitted.",
                 new Dictionary<string, string>(_configuration), _attempts.ToArray(), _truncated);
         }

@@ -5,6 +5,7 @@ using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
+using LLMGateway.Server.Logging;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
@@ -118,6 +119,7 @@ public sealed class ChatCompletionProxy(
         string? providerModelId = null;
         string? upstreamModelId = null;
         string? publicModelId = null;
+        var usageModelId = poolPublicModelId ?? "unknown_model";
         string? providerCredentialId = null;
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
         var providerCredentialAttempts = new UpstreamAttemptCollector();
@@ -166,6 +168,7 @@ public sealed class ChatCompletionProxy(
                     return;
                 }
 
+                usageModelId = exposedModel.PublicModelId;
                 if (exposedModel.IsRace)
                 {
                     await _raceExecutionService.ForwardAsync(context, exposedModel, GetRawJson(), requirements).ConfigureAwait(false);
@@ -253,7 +256,7 @@ public sealed class ChatCompletionProxy(
                     context, provider, GetRawJson(), publicModelId, upstreamModelId, isStreaming, responses: false, upstreamCancellationToken, acpExecutionCapture);
                 captured = new ResponseUsageCapture(adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds);
                 var acpCost = CostCalculator.Calculate(adapted.Tokens, providerModel.Pricing);
-                await RecordUsageAsync(context, new UsageRecord(requestId, startedAt, publicModelId, isStreaming,
+                await RecordUsageAsync(context, new UsageRecord(requestId, startedAt, usageModelId, isStreaming,
                     adapted.StatusCode, stopwatch.ElapsedMilliseconds,
                     acpExecutionCapture.PromptSent ? [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, adapted.StatusCode, adapted.IsSuccessStatusCode, false,
                         adapted.Tokens, adapted.TimeToFirstMeaningfulOutputMilliseconds, stopwatch.ElapsedMilliseconds,
@@ -291,7 +294,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId,
+                    usageModelId,
                     isStreaming,
                     adaptedStatus,
                     stopwatch.ElapsedMilliseconds,
@@ -339,7 +342,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId,
+                    usageModelId,
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
@@ -378,7 +381,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId,
+                    usageModelId,
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
@@ -454,7 +457,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId,
+                    usageModelId,
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
@@ -498,7 +501,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId,
+                    usageModelId,
                     isStreaming,
                     adapted.StatusCode,
                     stopwatch.ElapsedMilliseconds,
@@ -602,7 +605,7 @@ public sealed class ChatCompletionProxy(
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,
-                publicModelId,
+                usageModelId,
                 isStreaming,
                 upstreamResponse.StatusCode,
                 stopwatch.ElapsedMilliseconds,
@@ -685,7 +688,7 @@ public sealed class ChatCompletionProxy(
         }
         catch (AntigravityTransportException exception) when (CanWriteError(context))
         {
-            WriteDiagnostics("chat.completions.antigravity_transport_failed", exception);
+            WriteDiagnostics(exception);
             var attempts = antigravityExecutionCapture?.Attempts.Attempts ?? exception.Attempts;
             var usageAttempts = routedProviderModel is null || providerId is null || providerModelId is null || upstreamModelId is null
                 ? Array.Empty<UsageAttempt>()
@@ -695,7 +698,7 @@ public sealed class ChatCompletionProxy(
                     null, stopwatch.ElapsedMilliseconds, routedProviderModel.Pricing, attempts,
                     exception.Code, antigravityExecutionCapture?.OAuthAccountScopeKey);
             await RecordUsageAsync(context, new UsageRecord(
-                requestId, startedAt, publicModelId ?? "unknown_model", requestWasStreaming,
+                requestId, startedAt, usageModelId, requestWasStreaming,
                 StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, usageAttempts, LogicalRequestStatus.Failed),
                 CancellationToken.None).ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId,
@@ -705,13 +708,13 @@ public sealed class ChatCompletionProxy(
         }
         catch (Exception exception) when (exception is JsonException or DecoderFallbackException or InvalidOperationException)
         {
-            WriteDiagnostics("chat.completions.invalid_request", exception);
+            WriteDiagnostics(exception);
             await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "The request must be a valid OpenAI-compatible JSON object with a string model field.", "invalid_request_body", "model").ConfigureAwait(false);
         }
         catch (ProviderCredentialUnavailableException exception)
         {
-            WriteDiagnostics("chat.completions.credential_missing", exception);
+            WriteDiagnostics(exception);
             await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
                 "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
@@ -719,13 +722,13 @@ public sealed class ChatCompletionProxy(
         catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
         {
             // 凭据缺失/解密失败与请求体错误是不同故障，必须分开归类并留下原因。
-            WriteDiagnostics("chat.completions.credential_missing", exception);
+            WriteDiagnostics(exception);
             await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The provider credential is not configured.", "provider_credential_missing").ConfigureAwait(false);
         }
         catch (Exception exception) when (CanWriteError(context))
         {
-            WriteDiagnostics("chat.completions.upstream_failed", exception);
+            WriteDiagnostics(exception);
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId, requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, "upstream_request_failed"));
             await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The upstream provider request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
@@ -740,20 +743,13 @@ public sealed class ChatCompletionProxy(
         string GetRawJson()
             => rawJson ?? throw new InvalidOperationException("The request body has not been loaded.");
 
-        void WriteDiagnostics(string tag, Exception exception)
+        void WriteDiagnostics(Exception exception)
         {
-            try
-            {
-                RollingFileLogger.AppendLine(
-                    _dataDirectories ?? GatewayDataDirectories.Default,
-                    "LLMGateway-app.log",
-                    DateTimeOffset.UtcNow.ToString("O") + " " + tag + " -> " + exception,
-                    maxFileBytes: 8 * 1024 * 1024);
-            }
-            catch
-            {
-                // 诊断失败不影响 API 错误响应。
-            }
+            // The request middleware owns correlation and the sink drops arbitrary text.
+            context.RequestServices?.GetService<GatewaySafeLogStore>()?.Write(new(
+                DateTimeOffset.UtcNow, "request_exception", "warning", "upstream_failure",
+                GatewayLogPrivacy.ExceptionType(exception), GatewayRequestLog.RequestId,
+                ElapsedMs: stopwatch.ElapsedMilliseconds, Component: "gateway"));
         }
 
         async Task RecordUnsuccessfulAttemptAsync(int statusCode, bool wasCancelled, UsageTokens? partialTokens = null)
@@ -799,7 +795,7 @@ public sealed class ChatCompletionProxy(
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,
-                publicModelId,
+                usageModelId,
                 IsStreaming: requestWasStreaming,
                 statusCode,
                 stopwatch.ElapsedMilliseconds,
@@ -814,7 +810,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId ?? "unknown_model",
+                    usageModelId,
                     IsStreaming: false,
                     statusCode,
                     stopwatch.ElapsedMilliseconds,

@@ -166,7 +166,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar layout restore failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
 
         var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -186,7 +186,7 @@ public sealed partial class InspirationWindow : Window
             }
             catch (Exception exception)
             {
-                App.WriteDiagnosticLog("Sidebar bounds restore failed: " + exception);
+                App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             }
 
             ShowWindow(handle, wasMinimized ? SwRestore : SwShow);
@@ -197,7 +197,7 @@ public sealed partial class InspirationWindow : Window
             }
             catch (Exception exception)
             {
-                App.WriteDiagnosticLog("Sidebar visible-area clamp failed: " + exception);
+                App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             }
 
             var maximized = false;
@@ -210,7 +210,7 @@ public sealed partial class InspirationWindow : Window
                 }
                 catch (Exception exception)
                 {
-                    App.WriteDiagnosticLog("Sidebar maximize restore failed: " + exception);
+                    App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
                 }
             }
 
@@ -224,7 +224,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar reveal failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             ShowWindow(handle, wasMinimized ? SwRestore : SwShow);
             Activate();
         }
@@ -257,7 +257,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar initialization failed before application exit: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
 
         _boundsDebounceTimer.Stop();
@@ -373,7 +373,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar quota visibility restore failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
     }
 
@@ -623,7 +623,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar window bounds capture failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             _committedBounds = _committedBounds with { Locked = _layoutLocked };
         }
 
@@ -659,7 +659,7 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar window bounds save failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             return false;
         }
     }

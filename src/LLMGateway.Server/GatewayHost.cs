@@ -9,6 +9,7 @@ using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.Antigravity;
+using LLMGateway.Server.Logging;
 using LLMGateway.Server.Mcp;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
@@ -50,23 +51,8 @@ public static class GatewayHost
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
-        builder.Logging.AddDebug();
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                // 桌面 App 内嵌运行：把 Server 日志写入 Windows 事件日志，便于诊断启动/请求异常。
-                builder.Logging.AddEventLog(settings =>
-                {
-                    settings.LogName = "LLMGateway";
-                    settings.SourceName = "LLMGateway";
-                });
-            }
-        }
-        catch
-        {
-            // 无事件日志权限时忽略，不影响启动。
-        }
+        builder.Services.AddSingleton<GatewaySafeLogStore>();
+        builder.Services.AddSingleton<ILoggerProvider, GatewaySafeLoggerProvider>();
 
         // 显式传入的地址（桌面 App 端口设置）优先于 appsettings，避免 UI 显示端口与实际监听端口不一致。
         var effectiveListenUrl = string.IsNullOrWhiteSpace(listenUrl)
@@ -332,34 +318,11 @@ public static class GatewayHost
 
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
+        builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.RollingLogCleanupService>();
         var app = builder.Build();
-        var logDirectories = app.Services.GetRequiredService<IDataDirectoryProvider>();
+        var safeLog = app.Services.GetRequiredService<GatewaySafeLogStore>();
+        app.Use((HttpContext context, RequestDelegate next) => GatewayRequestLog.InvokeAsync(context, next, safeLog));
         app.UseMiddleware<LLMGateway.Server.Diagnostics.DiagnosticMiddleware>();
-        // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。
-        app.Use(async (context, next) =>
-        {
-            try
-            {
-                await next();
-            }
-            catch (Exception exception)
-            {
-                try
-                {
-                    RollingFileLogger.AppendLine(
-                        logDirectories,
-                        "LLMGateway-app.log",
-                        DateTimeOffset.UtcNow.ToString("O") + " HTTP " + context.Request.Method + " " + context.Request.Path + " -> " + exception,
-                        maxFileBytes: 8 * 1024 * 1024);
-                }
-                catch
-                {
-                    // 诊断失败不影响请求。
-                }
-
-                throw;
-            }
-        });
         app.MapGatewayMetadataEndpoints();
         app.MapOpenAiGatewayEndpoints();
         app.MapSystemOneEndpoints();

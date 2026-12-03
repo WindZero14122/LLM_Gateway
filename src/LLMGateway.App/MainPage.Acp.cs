@@ -67,7 +67,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Unable to open ACP provider configuration: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
     }
 
@@ -79,7 +79,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Unable to open ACP provider configuration: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
     }
 
@@ -97,7 +97,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("ACP configuration dialog failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             GatewayInfoBar.Severity = InfoBarSeverity.Error;
             GatewayInfoBar.Title = "无法打开 ACP 本机配置";
             GatewayInfoBar.Message = "无法打开 ACP 配置窗口。请重试，或查看应用日志排查。";

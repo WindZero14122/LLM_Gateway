@@ -1464,7 +1464,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("Sidebar quota visibility load failed: " + exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
         finally
         {
@@ -3797,7 +3797,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog($"Provider add dialog failed ({exception.GetType().Name}).");
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             await ShowMessageAsync("无法打开供应商配置", saved is null ? "未保存配置，请重试。" : "配置已保存，请重新打开供应商详情。", null);
         }
         finally { _providerAddDialogOpen = false; }
@@ -4077,7 +4077,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog($"Unable to open provider detail '{provider.Id}': {exception}");
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
     }
 
@@ -4101,7 +4101,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog($"Unable to read OAuth action state for provider '{provider.Id}': {exception}");
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             if (_currentProvider?.Id == provider.Id && IsProviderDetailVisible())
             {
                 ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
@@ -11906,7 +11906,7 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
                         }
                         catch (Exception exception)
                         {
-                            App.WriteDiagnosticLog("Sidebar quota visibility apply failed after save: " + exception);
+                            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
                             await ShowMessageAsync("设置已保存，侧边栏未更新", "设置已保存，重新打开侧边栏后会恢复；请重试即时更新。", exception);
                         }
                     }

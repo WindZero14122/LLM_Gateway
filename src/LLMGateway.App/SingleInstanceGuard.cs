@@ -22,7 +22,7 @@ internal sealed class SingleInstanceGuard : IDisposable
     private readonly EventWaitHandle? _activationEvent;
     private readonly EventWaitHandle? _installerExitEvent;
     private readonly Thread? _listenerThread;
-    private readonly Action<string>? _log;
+    private readonly Action<Exception>? _log;
     private readonly string _activationEventName;
     private volatile bool _disposed;
 
@@ -39,12 +39,12 @@ internal sealed class SingleInstanceGuard : IDisposable
     public event Action? InstallerExitRequested;
 
     /// <param name="log">可选诊断日志（与 App.WriteDiagnosticLog 同一落盘通道）。</param>
-    public SingleInstanceGuard(Action<string>? log = null)
+    public SingleInstanceGuard(Action<Exception>? log = null)
         : this(log, Environment.GetEnvironmentVariable)
     {
     }
 
-    internal SingleInstanceGuard(Action<string>? log, Func<string, string?> environmentVariableGetter)
+    internal SingleInstanceGuard(Action<Exception>? log, Func<string, string?> environmentVariableGetter)
     {
         ArgumentNullException.ThrowIfNull(environmentVariableGetter);
         _log = log;
@@ -78,7 +78,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         catch (Exception exception)
         {
             // 事件创建失败不影响单实例保护本身，只是失去「唤醒已有窗口」能力。
-            _log?.Invoke("Single-instance activation event creation failed: " + exception);
+            _log?.Invoke(exception);
             _activationEvent = null;
         }
 
@@ -89,7 +89,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         }
         catch (Exception exception)
         {
-            _log?.Invoke("Installer-exit event creation failed: " + exception);
+            _log?.Invoke(exception);
             _installerExitEvent = null;
         }
 
@@ -237,7 +237,7 @@ internal sealed class SingleInstanceGuard : IDisposable
             }
             catch (Exception exception)
             {
-                _log?.Invoke("Single-instance listener wait failed: " + exception);
+                _log?.Invoke(exception);
                 return;
             }
 
@@ -260,7 +260,7 @@ internal sealed class SingleInstanceGuard : IDisposable
             }
             catch (Exception exception)
             {
-                _log?.Invoke("Single-instance activation callback failed: " + exception);
+                _log?.Invoke(exception);
             }
         }
     }
