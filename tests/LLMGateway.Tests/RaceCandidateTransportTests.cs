@@ -121,6 +121,50 @@ public sealed class RaceCandidateTransportTests
         Assert.Equal(900, Assert.Single(response.Usage!.Attempts).Tokens.CachedReadTokens);
     }
 
+    [Fact]
+    public async Task Codex_race_candidate_receives_session_and_turn_state_after_both_synthetic_hops()
+    {
+        var provider = new Provider("codex", "Codex", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("member", provider.Id, "gpt-test",
+            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling));
+        var executor = new CapturingCodexExecutor();
+        var adapter = new CodexChatCompletionsAdapter(executor, new CodexAccountResolver(new CodexRaceAccounts()));
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, codexAdapter: adapter);
+        using var services = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
+        using var body = new MemoryStream();
+        var context = new DefaultHttpContext { RequestServices = services, Response = { Body = body } };
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
+        context.Request.Headers["x-codex-turn-state"] = "opaque-turn";
+        context.Request.Headers["thread-id"] = "downstream-thread";
+        context.Request.Headers["x-client-request-id"] = "client-request";
+        context.Request.Headers["x-codex-turn-metadata"] = """{"turn": 1}""";
+        context.Request.Headers["x-codex-window-id"] = "window";
+        context.Request.Headers["x-codex-parent-thread-id"] = "parent";
+        context.Request.Headers["x-codex-beta-features"] = "fast";
+        context.Request.Headers.Cookie = "must-not-forward";
+        context.Request.Headers.Authorization = "Bearer must-not-forward";
+
+        await harness.Relay.ForwardAsync(context, harness.Race,
+            """{"model":"race","input":"hello","client_metadata":{"session_id":"session-from-original-json"}}""");
+
+        var result = await ReadBodyAsync(context);
+        var usage = (await harness.Ledger.GetRecentAsync()).SingleOrDefault();
+        var attempts = string.Join(",", usage?.Attempts.Select(a => $"{a.StatusCode}:{a.FailureReason}") ?? []);
+        Assert.True(context.Response.StatusCode == StatusCodes.Status200OK,
+            $"{result}; session={executor.SessionId}; attempts={attempts}");
+        Assert.Equal("session-from-original-json", executor.SessionId);
+        var headers = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(executor.Headers);
+        Assert.Equal(7, headers.Count);
+        Assert.Equal("opaque-turn", headers["x-codex-turn-state"]);
+        Assert.Equal("downstream-thread", headers["thread-id"]);
+        Assert.Equal("client-request", headers["x-client-request-id"]);
+        Assert.Equal("""{"turn": 1}""", headers["x-codex-turn-metadata"]);
+        Assert.Equal("window", headers["x-codex-window-id"]);
+        Assert.Equal("parent", headers["x-codex-parent-thread-id"]);
+        Assert.Equal("fast", headers["x-codex-beta-features"]);
+        Assert.Empty(harness.Upstream.Requests);
+    }
+
     [Theory]
     [InlineData(UpstreamProtocol.ChatCompletions, "/v1/chat/completions")]
     [InlineData(UpstreamProtocol.Responses, "/v1/responses")]
@@ -133,7 +177,7 @@ public sealed class RaceCandidateTransportTests
             fixture.Model,
             "pool-public-id",
             ChatRequest(),
-            new HeaderDictionary { ["Authorization"] = "Bearer must-not-forward" },
+            new HeaderDictionary { ["Authorization"] = "Bearer must-not-forward", ["x-codex-turn-state"] = "private-turn" },
             "candidate-request",
             CancellationToken.None);
 
@@ -141,6 +185,7 @@ public sealed class RaceCandidateTransportTests
         var request = Assert.Single(fixture.Upstream.Requests);
         Assert.EndsWith(expectedPath, request.Endpoint.AbsolutePath, StringComparison.Ordinal);
         Assert.DoesNotContain("must-not-forward", string.Join(";", request.Headers?.Values ?? []), StringComparison.Ordinal);
+        Assert.False(request.Headers?.ContainsKey("x-codex-turn-state") ?? false);
         Assert.Equal("provider-model-upstream", System.Text.Json.JsonDocument.Parse(request.RawJson).RootElement.GetProperty("model").GetString());
         Assert.Equal("pool-public-id", System.Text.Json.JsonDocument.Parse(body).RootElement.GetProperty("model").GetString());
         Assert.NotNull(response.Usage);
@@ -849,7 +894,8 @@ public sealed class RaceCandidateTransportTests
             TaskCompletionSource? firstPoolChunkRead = null,
             GatewayRuntimeConfiguration? runtimeConfiguration = null,
             ProviderCredentialSelector? providerCredentialSelector = null,
-            IUpstreamClient? upstreamClient = null)
+            IUpstreamClient? upstreamClient = null,
+            CodexChatCompletionsAdapter? codexAdapter = null)
         {
             var catalog = new GatewayCatalog();
             foreach (var provider in members.Select(static member => member.Provider).DistinctBy(static provider => provider.Id))
@@ -884,7 +930,7 @@ public sealed class RaceCandidateTransportTests
             var raceService = new RaceExecutionService(catalog, credentials, candidateUpstream, raceOutputDetector, audit,
                 Ledger, new TestConcurrencyGate(), runtime, candidateTransport: transport);
 
-            var codex = new CodexChatCompletionsAdapter(
+            var codex = codexAdapter ?? new CodexChatCompletionsAdapter(
                 new ThrowingCodexExecutor(),
                 (CodexAccountResolver)RuntimeHelpers.GetUninitializedObject(typeof(CodexAccountResolver)));
             var antigravity = new AntigravityChatCompletionsAdapter(
@@ -1142,6 +1188,48 @@ public sealed class RaceCandidateTransportTests
     private sealed class TestAuditSink : IAuditSink
     {
         public void Record(AuditEvent auditEvent) { }
+    }
+
+    private sealed class CapturingCodexExecutor : ICodexResponsesExecutor
+    {
+        public string? SessionId { get; private set; }
+        public IReadOnlyDictionary<string, string>? Headers { get; private set; }
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            CancellationToken cancellationToken = default)
+            => throw new NotSupportedException("Expected the routing-aware overload.");
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            IReadOnlyDictionary<string, string>? forwardedHeaders, CancellationToken cancellationToken)
+        {
+            SessionId = sessionId;
+            Headers = forwardedHeaders;
+            if (executionCapture is not null) executionCapture.UpstreamRequestSent = true;
+            const string completed = """{"id":"resp-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}""";
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = streaming
+                    ? new StringContent(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n" +
+                        "data: {\"type\":\"response.completed\",\"response\":" + completed + "}\n\n",
+                        Encoding.UTF8, "text/event-stream")
+                    : new StringContent(completed, Encoding.UTF8, "application/json")
+            };
+            return Task.FromResult(new UpstreamResponse(response));
+        }
+    }
+
+    private sealed class CodexRaceAccounts : IOAuthCredentialRepository
+    {
+        public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthAccount?>(new OAuthAccount("codex", "codex", OAuthProviderKind.Codex, "Test", null,
+                "fake-subject", true, OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}"));
+        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateAccountStateAsync(string id, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
     }
 
     private sealed class ThrowingCodexExecutor : ICodexResponsesExecutor

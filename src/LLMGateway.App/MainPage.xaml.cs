@@ -9250,7 +9250,7 @@ private void UpdateGatewayStatus()
                                 : null,
                             ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(reasoningEfforts),
                             Protocol: modelProtocol,
-                            UseFastMode: provider.Kind == ProviderKind.CodexOAuth,
+                            UseFastMode: false,
                             ContextWindowTokens: contextTokens));
                         sortOrder += 10;
                         imported++;
