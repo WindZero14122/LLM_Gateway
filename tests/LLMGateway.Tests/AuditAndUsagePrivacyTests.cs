@@ -75,10 +75,17 @@ public sealed class AuditAndUsagePrivacyTests : IDisposable
 
     public void Dispose()
     {
-        var directories = new LocalAppDataDirectoryProvider("GatewayData", _root);
-        using var connection = new SqliteConnection($"Data Source={directories.GetFilePath("gateway.db")}");
-        SqliteConnection.ClearPool(connection);
+        var databasePath = new LocalAppDataDirectoryProvider("GatewayData", _root).GetFilePath("gateway.db");
+        ClearPool($"Data Source={databasePath}");
+        ClearPool(new SqliteConnectionStringBuilder { DataSource = databasePath, DefaultTimeout = 2 }.ToString());
         if (Directory.Exists(_root))
             Directory.Delete(_root, recursive: true);
+    }
+
+    private static void ClearPool(string connectionString)
+    {
+        using var connection = new SqliteConnection(connectionString);
+        connection.Open();
+        SqliteConnection.ClearPool(connection);
     }
 }

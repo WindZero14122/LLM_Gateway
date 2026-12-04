@@ -51,7 +51,11 @@ internal static partial class DiagnosticMetadata
         "Competition", "Fallback", "competition", "fallback", "Conflict", "Native", "Portable",
         "Standard", "Expanded", "budget", "other", "non_object", "message", "reasoning",
         "function_call", "function_call_output", "custom_tool_call", "custom_tool_call_output",
-        "agent_message", "compaction", "tool_search_call", "tool_search_output"
+        "agent_message", "compaction", "tool_search_call", "tool_search_output", "5-hour",
+        "opaque_agent_message_not_portable",
+        "tool_round_duplicate_call", "tool_round_mismatched_output", "tool_round_missing_call",
+        "tool_round_missing_input", "tool_round_missing_output", "tool_round_output_before_call",
+        "missing"
     };
 
     private static readonly HashSet<string> Codes = new(StringComparer.Ordinal)

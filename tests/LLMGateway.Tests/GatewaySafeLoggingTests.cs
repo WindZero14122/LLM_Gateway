@@ -143,9 +143,22 @@ public sealed class GatewaySafeLoggingTests
         {
             if (!Directory.Exists(_root)) return;
             // Host startup opens an SQLite pool even though this fixture has no data.
-            using var connection = new SqliteConnection($"Data Source={Directories.GetFilePath("gateway.db")}");
-            SqliteConnection.ClearPool(connection);
+            var databasePath = Path.GetFullPath(Directories.GetFilePath("gateway.db"));
+            ClearPool($"Data Source={databasePath}");
+            ClearPool(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Mode = SqliteOpenMode.ReadWrite,
+                DefaultTimeout = 2
+            }.ToString());
             Directory.Delete(_root, recursive: true);
+        }
+
+        private static void ClearPool(string connectionString)
+        {
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            SqliteConnection.ClearPool(connection);
         }
     }
 }

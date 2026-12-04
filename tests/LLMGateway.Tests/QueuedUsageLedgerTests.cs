@@ -311,14 +311,6 @@ public sealed class QueuedUsageLedgerTests : IDisposable
 
     private static void ClearDatabasePools(string root)
     {
-        var databasePath = Path.Combine(root, "GatewayData", "gateway.db");
-        using var readConnection = new SqliteConnection($"Data Source={databasePath}");
-        using var writeConnection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            DefaultTimeout = 2
-        }.ToString());
-        SqliteConnection.ClearPool(readConnection);
-        SqliteConnection.ClearPool(writeConnection);
+        SqliteConnection.ClearAllPools();
     }
 }
