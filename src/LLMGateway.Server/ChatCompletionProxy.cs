@@ -257,7 +257,7 @@ public sealed class ChatCompletionProxy(
                 provider,
                 providerModel,
                 resolution,
-                publicModelId,
+                publicModelId!,
                 upstreamModelId,
                 isStreaming,
                 upstreamCancellationToken,
