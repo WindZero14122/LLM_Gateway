@@ -8,7 +8,7 @@
 - 下列侧栏浏览器测试与 smoke 是该功能分支的历史验证；本次七分支整合验证见后文。
 - 验证：侧栏定向测试 227/227、全量 Release 测试 3403/3403；WinUI Release build 0 错误（仅既有 `MainPage.xaml:1534` 的 WMC1506）；项目版本门禁通过 `0.97.0 / 0.97.0.0`，安装器策略 15 项断言通过。320 DIP 隔离侧栏 smoke 确认五个外层标签完整可见、项目菜单独立，WebView2 不覆盖工具栏；顶部热区可恢复工具栏，收起时网页视口不重排且工具栏不会越界覆盖外层标签。地址栏历史建议可见，提交后建议列表关闭且焦点释放；`target="_blank"` 在侧栏内部新建标签成功。原生 x64 与 ARM64 安装器均通过版本、自包含运行时、XBF/PRI、资源和 PE 架构门禁。安装器未运行或安装，真实客户端/上游端到端未验证。
 
-- 合并后整合验证：完整 Release solution build 成功，0 错误、4 条警告（`MainPage.xaml` WMC1506 与 `CodexCompactionTests.cs` 3 条 CS8602）；`eng/Validate-Project.ps1` 与 x64/原生 ARM64 安装器版本、自包含运行时、XBF/PRI 资源及 PE 架构门禁均通过。x64（65.5 MiB，SHA-256 `DFE760860B9F00DC29073030799E5E38722EF8F33CF16562DD09870EAD57D3FE`）与原生 ARM64（60.7 MiB，SHA-256 `EDC48B3D9EEFA73E5B1739A269EDA815522FEB5F7D8220CD7E2D36E418FD8272`）安装器仅构建，未运行或安装。此次合并后未运行定向或全量测试；未做安装后桌面、真实客户端或上游端到端验收。
+- 合并后整合验证：完整 Release 测试 3472/3472 通过（0 失败、0 跳过）；完整 Release solution build 0 错误、4 条既有警告（`MainPage.xaml` WMC1506 与 `CodexCompactionTests.cs` 3 条 CS8602）；`eng/Validate-Project.ps1` 与 x64/原生 ARM64 安装器版本、自包含运行时、XBF/PRI 资源及 PE 架构门禁均通过。x64（65.4 MiB，SHA-256 `3AB04A6321C2D048ED51E7E2590E7F471C66A3EFF699DFA5E5D601EDC4F7A769`）与原生 ARM64（60.7 MiB，SHA-256 `5745EA797D0FD827CC744A082A3FBDEF2A69F9495022106EFFDCF8867F32E4E3`）安装器仅构建，未运行或安装；未做安装后桌面、真实客户端或上游端到端验收。
 
 - 侧边栏成本页的 OpenAI OAuth 额度卡片增加并排的「连接 Codex」与「额度保护」快捷开关；Google OAuth 卡片不显示快捷控制。操作中禁用对应开关，失败时恢复原状态并以内联提示说明原因。
 - 连接开关复用主窗口 Codex 集成、模型目录同步、原配置备份/恢复和子代理偏好链路；侧栏操作不弹主窗口对话框，并在条件不满足时返回可操作提示。

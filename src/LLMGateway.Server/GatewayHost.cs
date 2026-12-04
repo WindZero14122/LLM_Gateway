@@ -51,23 +51,8 @@ public static class GatewayHost
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
-        builder.Logging.AddDebug();
-        try
-        {
-            if (OperatingSystem.IsWindows())
-            {
-                // 桌面 App 内嵌运行：把 Server 日志写入 Windows 事件日志，便于诊断启动/请求异常。
-                builder.Logging.AddEventLog(settings =>
-                {
-                    settings.LogName = "LLMGateway";
-                    settings.SourceName = "LLMGateway";
-                });
-            }
-        }
-        catch
-        {
-            // 无事件日志权限时忽略，不影响启动。
-        }
+        builder.Services.AddSingleton<GatewaySafeLogStore>();
+        builder.Services.AddSingleton<ILoggerProvider, GatewaySafeLoggerProvider>();
 
         // 显式传入的地址（桌面 App 端口设置）优先于 appsettings，避免 UI 显示端口与实际监听端口不一致。
         var effectiveListenUrl = string.IsNullOrWhiteSpace(listenUrl)

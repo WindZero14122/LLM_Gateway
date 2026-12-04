@@ -518,15 +518,7 @@ public sealed class SqliteUsageLedgerTests : IDisposable
 
     public void Dispose()
     {
-        var databasePath = Path.Combine(_temporaryRoot, "GatewayData", "gateway.db");
-        using var readConnection = new SqliteConnection($"Data Source={databasePath}");
-        using var writeConnection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = databasePath,
-            DefaultTimeout = 2
-        }.ToString());
-        SqliteConnection.ClearPool(readConnection);
-        SqliteConnection.ClearPool(writeConnection);
+        SqliteConnection.ClearAllPools();
         if (Directory.Exists(_temporaryRoot))
         {
             Directory.Delete(_temporaryRoot, recursive: true);

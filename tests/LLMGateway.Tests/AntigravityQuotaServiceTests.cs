@@ -210,10 +210,7 @@ public sealed class AntigravityQuotaServiceTests
 
     private static void DeleteTemporaryStore(LocalAppDataDirectoryProvider directories, string root)
     {
-        using (var connection = new SqliteConnection($"Data Source={directories.GetFilePath("gateway.db")}"))
-        {
-            SqliteConnection.ClearPool(connection);
-        }
+        SqliteConnection.ClearAllPools();
 
         try
         {
