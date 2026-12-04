@@ -5,6 +5,10 @@
 - Local API Key 的 `LastUsedAt` 遥测改为鉴权后投递有界后台队列；按 Key 原子节流，避免并发鉴权在 60 秒窗口内重复触发 SQLite 更新，遥测延迟或失败不改变鉴权结果。
 - SQLite busy/locked 与 IO 暂时性失败最多重试 3 次；写入最终失败进入 1 秒冷却，数据库中的 Key 已删除时立即释放节流状态。
 - 验证：遥测/鉴权定向测试 30/30、合入 0.96.0 基线后的全量 Release 测试 3367/3367；完整 Release solution build 0 错误，保留 4 条既有警告；项目版本门禁通过，x64 与原生 ARM64 安装器均通过门禁，仅构建，未运行或安装。
+- 修复第三方 Responses 模型在多轮顺序对话中复用同一 `call_id`（如 `call_0`）且后续切回第一方（Codex OAuth）或另一家 Responses 路线时触发 `409 Conflict`（`native_tool_context_unavailable` / `foreign_round_incomplete`）及上游 `400` 重复 ID 拒绝的问题。
+- 新增 `ResponsesToolRoundDisambiguator`，在无状态/跨路线全量上游请求（及兼容/扩展路径）中，仅当同 `call_id` 多轮满足“严格顺序、前一轮已闭环配对、无错配、且未与前置 opaque `reasoning`（`encrypted_content`）绑定”时，保留第 1 轮原始 `call_id` 与未碰撞前缀以维持提示词缓存稳定性，并为第 2 轮起的工具调用及配对结果生成确定性唯一 `call_<24 hex>` 与 `fc_`/`ctc_`/`fco_`/`ctco_` 工具项 ID；同时保留 `PortableRequestJson` 与原生 `previous_response_id` 快路径不变。
+- `ResponsesConversationReplayStore` 对已识别的 `ForeignRoute` 顺序闭环工具轮放开自洽校验（`allowSequentialClosedRounds: true`），并在同一推理组中按所有组内成员逐项校验；重叠未闭环调用、结果缺失/早于调用/类型错配、路线归属冲突，以及进程重启后无缓存的原生推理重复调用继续 fail closed。
+- 验证：定向 Release 测试 142/142 通过；完整 Release `LLMGateway.slnx` 非增量构建 0 错误、保留 4 条既有警告（`MainPage.xaml` WMC1506 与 `CodexCompactionTests.cs` 3 条 CS8602）；全量 Release 测试 `LLMGateway.Tests` 重跑 3370/3370 通过（0 失败、0 跳过；相对 `0.96.0` 基线 3360/3360 新增 10 项测试；首次全量并行 run 曾有 1 项 `AcpApiTests.Failures_do_not_emit_success` `eof` 2 秒冷启动超时返回 504，单独重跑全量通过）；`eng/Validate-Project.ps1` 通过 `0.96.1 (0.96.1.0)`。x64（65.3 MiB，SHA-256 `A66469E9B1E4473E39B4A7C3113AC1A0ACCBD2EDBB209EF42AE39240273B6A74`）与原生 ARM64（60.6 MiB，SHA-256 `CBD91E3AC13271B01F0D5D8906F51656AD2A6B547A9E1015C018ED0C460D6B51`）自包含安装器均通过版本、自包含运行时、XBF/PRI 资源与 PE 架构门禁。安装器仅构建，未运行或安装；真实上游端到端、桌面安装后及宿主 UI 交互未验收。
 
 ## 0.96.0（2026-12-04）
 
