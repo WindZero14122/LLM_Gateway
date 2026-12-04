@@ -74,7 +74,10 @@ public sealed class AlibabaTokenPlanResponsesUpstreamTests
             }));
             var validator = new CodexClientTokenValidator(services.GetRequiredService<IOAuthCredentialRepository>(),
                 new OAuthSecretProtector(), () => authPath);
-            var authenticator = new GatewayAuthenticator(runtime, validator);
+            var authenticator = new GatewayAuthenticator(
+                runtime,
+                validator,
+                services.GetRequiredService<LocalApiKeyUsageTelemetryService>());
 
             var rawJson = $$"""{"model":{{JsonSerializer.Serialize(model)}},"input":[{{PageItems}},{{BrowserTabsItem}},{{GoalItem}}]}""";
             if (scenario == "cached")
