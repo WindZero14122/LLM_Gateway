@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core;
+using LLMGateway.Core;
 using System.Collections.Concurrent;
 using LLMGateway.Core.Search;
 using LLMGateway.Core.Video;
@@ -69,7 +69,12 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _codexModelSelectorOrderLoaded;
     private CodexQuotaProtectionSettings _quotaProtection = CodexQuotaProtectionSettings.Default;
 
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    private readonly SemaphoreSlim _reloadGate = new(1, 1);
+
+    public Task InitializeAsync(CancellationToken cancellationToken = default)
+        => InitializeAsync(ReloadAsync, cancellationToken);
+
+    internal async Task InitializeAsync(Func<CancellationToken, Task> initialReload, CancellationToken cancellationToken)
     {
         await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -78,11 +83,24 @@ public sealed class GatewayRuntimeConfiguration(
             await ImportLegacyDevelopmentConfigurationAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await ReloadAsync(cancellationToken).ConfigureAwait(false);
+        await initialReload(cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Reloads settings atomically after an App-side save.</summary>
+    /// <summary>Serializes runtime reloads so a slower load cannot overwrite a newer load.</summary>
     public async Task ReloadAsync(CancellationToken cancellationToken = default)
+    {
+        await _reloadGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await ReloadCoreAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _reloadGate.Release();
+        }
+    }
+
+    private async Task ReloadCoreAsync(CancellationToken cancellationToken)
     {
         await _codexOAuthConfiguration.ReloadAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
@@ -776,11 +794,3 @@ public sealed class GatewayRuntimeConfiguration(
 }
 
 /// <summary>Initializes the local database before the server accepts requests.</summary>
-public sealed class GatewayRuntimeInitializer(GatewayRuntimeConfiguration configuration) : IHostedService
-{
-    private readonly GatewayRuntimeConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-
-    public Task StartAsync(CancellationToken cancellationToken) => _configuration.InitializeAsync(cancellationToken);
-
-    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-}

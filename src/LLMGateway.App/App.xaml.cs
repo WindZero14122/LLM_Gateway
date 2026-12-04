@@ -40,6 +40,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     /// <summary>True once the in-process Kestrel gateway is listening.</summary>
     public bool GatewayRunning { get; private set; }
 
+    internal GatewayReloadWatcher? GetRunningGatewayReloadWatcher()
+        => GatewayRunning ? _gateway?.Services.GetService<GatewayReloadWatcher>() : null;
+
     internal bool DefaultLocalKeyInitializationFailed { get; private set; }
 
     /// <summary>当前内嵌网关监听端口；启动前由首页从 app_settings 设置。</summary>
