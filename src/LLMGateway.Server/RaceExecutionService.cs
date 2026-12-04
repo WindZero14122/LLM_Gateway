@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -566,7 +566,7 @@ public sealed class RaceExecutionService(
                 requestJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, requestJson);
                 var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(provider, incomingHeaders, requestId, requestJson);
                 prepared.Add(new PreparedCandidate(candidate, provider, apiKey, requestJson, providerHeaders,
-                    resolvedCredential.CredentialId));
+                    resolvedCredential.CredentialId, resolvedCredential.Selection.CredentialRevision));
             }
             catch (Exception)
             {
@@ -628,7 +628,10 @@ public sealed class RaceExecutionService(
                         UpstreamProtocol.ChatCompletions,
                         AllowRetry: true,
                         NetworkOptions: session.Candidate.Provider.NetworkOptions,
-                        ProviderCredentialId: session.Candidate.ProviderCredentialId)),
+                        ProviderCredentialId: session.Candidate.ProviderCredentialId,
+                        ProviderId: session.Candidate.Provider.Id,
+                        ProviderCredentialRevision: session.Candidate.ProviderCredentialRevision,
+                        ProviderProtocol: session.Candidate.Provider.Protocol)),
                 requestCancellationToken).ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -930,7 +933,8 @@ public sealed class RaceExecutionService(
         string ApiKey,
         string RequestJson,
         IReadOnlyDictionary<string, string>? Headers,
-        string? ProviderCredentialId = null);
+        string? ProviderCredentialId = null,
+        int? ProviderCredentialRevision = null);
 
     /// <summary>Mutable outcome container filled while a candidate runs. Defaults: no HTTP response (0), not cancelled, unknown tokens.</summary>
     private sealed class CandidateOutcome

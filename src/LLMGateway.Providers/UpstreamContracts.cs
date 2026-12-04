@@ -57,9 +57,31 @@ public sealed record UpstreamExecutionContext(
     bool AllowDirectResponsesTlsRetry = false,
     bool AllowInferenceRateLimitRetry = false,
     string? ProviderCredentialId = null,
-    Func<IReadOnlySet<string>, UpstreamCredential?>? AuthenticationFailoverResolver = null);
+    Func<IReadOnlySet<string>, UpstreamCredential?>? AuthenticationFailoverResolver = null,
+    string? ProviderId = null,
+    int? ProviderCredentialRevision = null,
+    UpstreamProtocol? ProviderProtocol = null);
 
 public sealed record UpstreamCredential(string? CredentialId, string ApiKey);
+
+public interface IProviderCredentialDispatchValidator
+{
+    ValueTask<string?> ValidateAsync(
+        ProviderKind kind,
+        string providerId,
+        string? credentialId,
+        string apiKey,
+        string baseUrl,
+        UpstreamProtocol protocol,
+        int? expectedCredentialRevision,
+        CancellationToken cancellationToken = default);
+}
+
+public class ProviderCredentialDispatchException(string code)
+    : InvalidOperationException("The provider credential is no longer valid for this request.")
+{
+    public string Code { get; } = string.IsNullOrWhiteSpace(code) ? "provider_credential_unavailable" : code;
+}
 
 /// <summary>A raw OpenAI-compatible request ready to send upstream.</summary>
 public sealed record UpstreamRequest(

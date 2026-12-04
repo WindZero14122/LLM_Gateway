@@ -64,6 +64,41 @@ public sealed class SystemOneDecisionServiceTests
     }
 
     [Fact]
+    public async Task Revoked_credential_is_rejected_before_direct_systemone_http_send()
+    {
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-systemone-revoke-" + Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        var provider = new StoredProvider("workspace", "Bailian", Endpoint, protector.Protect("fake-key"), true, 0,
+            Protocol: UpstreamProtocol.SystemOne);
+        await repository.UpsertProviderAsync(provider);
+        await repository.UpsertProviderModelAsync(new("model", provider.Id, "decision-model", "Judge", "{}", true, 0));
+        await repository.UpsertExposedModelAsync(new("exposed", "bailian-judge", "Judge", "Direct", "model", null, true, 0));
+        await app.Services.GetRequiredService<GatewayRuntimeConfiguration>().InitializeAsync();
+
+        var handler = new CountingHandler();
+        using var client = new HttpClient(handler);
+        var ledger = new InMemoryUsageLedger();
+        var service = new SystemOneDecisionService(
+            app.Services.GetRequiredService<GatewayCatalog>(),
+            app.Services.GetRequiredService<ProviderCredentialSelector>(),
+            new Resolver(client),
+            new TestConcurrencyGate(),
+            ledger,
+            NullLogger<SystemOneDecisionService>.Instance,
+            new RejectingDispatchValidator("provider_credential_unavailable"));
+
+        var outcome = await service.ExecutePublicAsync(Request, "request-revoked", CancellationToken.None);
+
+        Assert.Equal(503, outcome.StatusCode);
+        Assert.Equal("provider_credential_unavailable", outcome.ErrorCode);
+        Assert.Equal(0, handler.SendCount);
+        Assert.Empty(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+    }
+
+    [Fact]
     public async Task Http_endpoint_requires_local_key_and_wrong_protocols_reject_before_upstream()
     {
         var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-systemone-http-" + Guid.NewGuid().ToString("N")));
@@ -197,6 +232,31 @@ public sealed class SystemOneDecisionServiceTests
     private sealed class Resolver(HttpClient client) : IProviderHttpClientResolver
     {
         public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose) => client;
+    }
+
+    private sealed class CountingHandler : HttpMessageHandler
+    {
+        public int SendCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            SendCount++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Response) });
+        }
+    }
+
+    private sealed class RejectingDispatchValidator(string code) : IProviderCredentialDispatchValidator
+    {
+        public ValueTask<string?> ValidateAsync(
+            ProviderKind kind,
+            string providerId,
+            string? credentialId,
+            string apiKey,
+            string baseUrl,
+            UpstreamProtocol protocol,
+            int? expectedCredentialRevision,
+            CancellationToken cancellationToken = default)
+            => ValueTask.FromResult<string?>(code);
     }
 
     private sealed class OpenAiDecisionHandler(string expectedEndpoint, bool shouldReceiveRequest = true) : HttpMessageHandler

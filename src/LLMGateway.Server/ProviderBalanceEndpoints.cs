@@ -22,6 +22,7 @@ public static class ProviderBalanceEndpoints
         GatewayAuthenticator authenticator,
         IStoredGatewayConfigurationRepository configuration,
         IReversibleSecretProtector secretProtector,
+        IProviderCredentialDispatchValidator credentialDispatchValidator,
         ProviderBalanceClient balanceClient,
         CancellationToken cancellationToken)
     {
@@ -104,6 +105,17 @@ public static class ProviderBalanceEndpoints
         {
             return Error(StatusCodes.Status400BadRequest, "provider_balance_api_key_required", "Save a valid provider API key before querying its balance.");
         }
+
+        var selectedCredentialId = provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle
+            ? provider.PrimaryCredentialId
+            : credentialId;
+        var providerProtocol = provider.Protocol ?? (provider.Kind == ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        var invalidCredential = await credentialDispatchValidator.ValidateAsync(
+            provider.Kind, provider.Id, selectedCredentialId, apiKey, provider.BaseUrl,
+            providerProtocol, provider.CredentialRevision, cancellationToken).ConfigureAwait(false);
+        if (invalidCredential is not null)
+            return Error(StatusCodes.Status503ServiceUnavailable, invalidCredential, "The selected provider API key is no longer available.");
 
         try
         {

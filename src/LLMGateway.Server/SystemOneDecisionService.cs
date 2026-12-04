@@ -23,9 +23,11 @@ public sealed class SystemOneDecisionService(
     IProviderHttpClientResolver clients,
     TestConcurrencyGate gate,
     IUsageLedger ledger,
-    ILogger<SystemOneDecisionService> logger)
+    ILogger<SystemOneDecisionService> logger,
+    IProviderCredentialDispatchValidator? credentialDispatchValidator = null)
 {
     internal const int MaximumRequestBytes = 20 * 1024 * 1024;
+    private readonly IProviderCredentialDispatchValidator? _credentialDispatchValidator = credentialDispatchValidator;
 
     internal Task<SystemOneDecisionResult> ExecutePublicAsync(string json, string requestId, CancellationToken cancellationToken)
     {
@@ -157,17 +159,26 @@ public sealed class SystemOneDecisionService(
             var endpoint = protocol == UpstreamProtocol.OpenAiDecisions
                 ? ProviderUpstreamRequestFactory.DecisionsEndpoint(provider)
                 : provider.EndpointUri;
-            var first = await SendOnceAsync(client, endpoint, credential.ApiKey, credential.CredentialId).ConfigureAwait(false);
+            var first = await SendOnceAsync(client, endpoint, credential.ApiKey, credential.CredentialId, credential.CredentialRevision).ConfigureAwait(false);
             if (first.StatusCode == 401 && credential.AllowsAuthenticationFailover && !linked.IsCancellationRequested &&
                 credentials.SelectAlternative(provider, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
                     { credential.CredentialId! }, credential.CredentialId) is { } alternative)
-                result = await SendOnceAsync(client, endpoint, alternative.ApiKey, alternative.CredentialId).ConfigureAwait(false);
+                result = await SendOnceAsync(client, endpoint, alternative.ApiKey, alternative.CredentialId, credential.CredentialRevision).ConfigureAwait(false);
             else
                 result = first;
             return result;
 
-            async Task<SystemOneDecisionResult> SendOnceAsync(HttpClient http, Uri endpoint, string key, string? credentialId)
+            async Task<SystemOneDecisionResult> SendOnceAsync(
+                HttpClient http, Uri endpoint, string key, string? credentialId, int credentialRevision)
             {
+                if (_credentialDispatchValidator is not null)
+                {
+                    var invalidCode = await _credentialDispatchValidator.ValidateAsync(
+                        provider.Kind, provider.Id, credentialId, key, provider.BaseUrl, provider.Protocol,
+                        credentialRevision, linked.Token).ConfigureAwait(false);
+                    if (invalidCode is not null) return new(503, invalidCode);
+                }
+
                 using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
                 {
                     Content = new StringContent(payload, Encoding.UTF8, "application/json")
@@ -217,7 +228,7 @@ public sealed class SystemOneDecisionService(
             }
         }
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { return result = CancellationResult(cancellationToken); }
-        catch (ProviderCredentialUnavailableException exception) { return result = new(503, exception.Code); }
+        catch (ProviderCredentialDispatchException exception) { return result = new(503, exception.Code); }
         catch (CryptographicException) { return result = new(503, "provider_credential_unavailable"); }
         catch (Exception exception) when (exception is JsonException or ArgumentException)
         { return result = new(400, "systemone_invalid_request"); }

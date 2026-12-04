@@ -160,7 +160,10 @@ public sealed class AnthropicMessagesProxy(
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages,
                     AllowRetry: true, ProviderCredentialId: resolvedCredential.CredentialId,
                     AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver,
-                    AttemptCollector: attemptCollector)), cancellationToken).ConfigureAwait(false);
+                    AttemptCollector: attemptCollector,
+                    ProviderId: provider.Id,
+                    ProviderCredentialRevision: resolvedCredential.Selection.CredentialRevision,
+                    ProviderProtocol: provider.Protocol)), cancellationToken).ConfigureAwait(false);
             status = response.StatusCode;
             context.Response.StatusCode = status;
             context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? (isStreaming ? "text/event-stream" : "application/json");
@@ -202,7 +205,7 @@ public sealed class AnthropicMessagesProxy(
                 if (response.IsSuccessStatusCode) tokens = ParseUsage(body);
             }
         }
-        catch (ProviderCredentialUnavailableException exception)
+        catch (ProviderCredentialDispatchException exception)
         {
             status = StatusCodes.Status503ServiceUnavailable;
             if (!context.Response.HasStarted)

@@ -121,7 +121,10 @@ public sealed class ImageRecognitionTools(
                 AllowRetry: false,
                 ProviderCredentialId: resolvedCredential.CredentialId,
                 AttemptCollector: attemptCollector,
-                AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver));
+                AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver,
+                ProviderId: directProvider.Id,
+                ProviderCredentialRevision: resolvedCredential.Selection.CredentialRevision,
+                ProviderProtocol: directProvider.Protocol));
 
         string body;
         int statusCode;

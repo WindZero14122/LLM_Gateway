@@ -245,8 +245,7 @@ public sealed class CodexChatCompletionsAdapterTests
         InMemoryUsageLedger ledger)
     {
         var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
-        SetField(runtime, "_sync", new object());
-        SetField(runtime, "_thinkingReplayHosts", Array.Empty<string>());
+        SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
         var audit = new NoopAuditSink();
         var upstream = new UnusedUpstreamClient();
         var codex = CreateAdapter(executor);

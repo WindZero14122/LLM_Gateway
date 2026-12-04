@@ -1823,7 +1823,9 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (_testService is null)
         {
             // 注入 usage ledger：测试请求计入统计（v0.8.3）。
-            _testService = new ModelTestService(GetGatewayTestConcurrencyGate(), new SnapshotCredentialResolver(this), _usageLedger, _providerHttpClientResolver);
+            _testService = new ModelTestService(GetGatewayTestConcurrencyGate(), new SnapshotCredentialResolver(this),
+                _usageLedger, _providerHttpClientResolver,
+                credentialDispatchValidator: GetGatewayCredentialDispatchValidator());
         }
 
         return _testService;
@@ -1834,12 +1836,16 @@ LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起�
         if (string.IsNullOrWhiteSpace(providerCredentialId)) return GetTestService();
         return new ModelTestService(GetGatewayTestConcurrencyGate(),
             new SnapshotCredentialResolver(this, providerCredentialId), _usageLedger, _providerHttpClientResolver,
-            providerCredentialId);
+            providerCredentialId, GetGatewayCredentialDispatchValidator());
     }
 
     private static TestConcurrencyGate GetGatewayTestConcurrencyGate()
         => (Application.Current as App)?.GetEmbeddedGatewayServices()?.GetService<TestConcurrencyGate>()
            ?? new TestConcurrencyGate();
+
+    private IProviderCredentialDispatchValidator GetGatewayCredentialDispatchValidator()
+        => (Application.Current as App)?.GetEmbeddedGatewayServices()?.GetService<IProviderCredentialDispatchValidator>()
+           ?? new StoredProviderCredentialDispatchValidator(_repository, _secretProtector);
 
     private async Task RefreshInspirationReviewModelComboAsync()
     {

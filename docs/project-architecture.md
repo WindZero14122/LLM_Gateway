@@ -21,6 +21,8 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - `GatewayHost.CreateHost()` 是唯一网关 host 构建点。Server 独立入口、桌面内嵌 host、测试和 smoke 必须共用该路径；新增端点、middleware、hosted service 和 DI 注册接入此处，并复用现有 `Map*Endpoint()` 模式。
 - 启动阶段必须防止重复创建网关 host。桌面壳和独立 Server 不应同时绑定默认端口或同一数据根。
 - `GatewayRuntimeConfiguration` 是持久化配置的只读运行快照。保存后 App 写数据目录下的 `reload.requested` 信号文件，`GatewayReloadWatcher` 以去重锁轮询并调用 `ReloadAsync()`；信号只跨进程传递“有变化”，不得写入配置正文或密钥。
+- 运行期配置按单一不可变快照发布，并为每次发布分配递增 revision。仓储在一致性数据库读取中加载供应商、模型、凭据、路由、搜索配置和相关设置；运行时完成构建与关联完整性校验后，在数据库配置指纹仍匹配的串行化门内原子发布。HTTP 请求入口固定捕获一个快照，目录、路由与配置读取在该请求结束前共用相同 revision。
+- Provider API Key 的撤销、禁用、端点改绑和密钥轮换须在每次实际上游 HTTP 发送前从仓储重新核验，包括传输重试与 401 凭据切换；无法验证的旧凭据不发送。该检查不改变显式 Direct 映射和 Race 池候选/胜出规则。
 - 新增设置必须完整接入以下链路：SQLite `app_settings` 键/默认值、读取与校验、运行期属性、保存、热重载、UI 回显、错误恢复和测试。只改 UI 或只改启动读取会导致运行态与重启后行为不一致。
 - `GatewayCatalog.GetEnabledModels()` 决定下游可见模型：显式 Direct/竞争池映射加已启用供应商模型。天然暴露 ID 首选 `供应商名称/模型名称`；冲突时稳定追加 `[供应商 ID/模型 ID]`。既有 ID 的兼容查找不得无故破坏。
 - Direct 模型始终绑定单一 `ProviderModel`。禁止隐式自动 Failover、Round Robin、最低延迟或最低成本路由；只有用户显式配置的竞争池可执行池内竞争或保底。

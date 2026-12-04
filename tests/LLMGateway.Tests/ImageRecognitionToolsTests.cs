@@ -13,6 +13,7 @@ using LLMGateway.Server.Search;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.AspNetCore.Http;
 
 namespace LLMGateway.Tests;
 
@@ -146,7 +147,7 @@ public sealed class ImageRecognitionToolsTests
     {
         private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-tools-test-" + Guid.NewGuid().ToString("N"));
 
-        public GatewayCatalog Catalog { get; } = new();
+        public GatewayCatalog Catalog { get; set; } = new();
         public InMemoryUsageLedger Ledger { get; } = new();
         public StubUpstreamClient UpstreamClient { get; } = new();
         public ImageRecognitionTools Tools { get; private set; } = null!;
@@ -191,21 +192,22 @@ public sealed class ImageRecognitionToolsTests
             }
 
             var quotaManager = new SearchQuotaManager();
-            var searchService = new SearchExecutionService(quotaManager, new StubHttpClientFactory(), NullLogger<SearchExecutionService>.Instance);
+            var snapshots = new GatewayRuntimeSnapshotStore(new HttpContextAccessor());
+            fixture.Catalog = new GatewayCatalog(snapshots);
             var configuration = new GatewayRuntimeConfiguration(
                 repository,
-                fixture.Catalog,
                 new LocalApiKeyService(),
                 protector,
                 NullLogger<GatewayRuntimeConfiguration>.Instance,
                 new JsonFileDevelopmentConfigurationStore(Path.Combine(fixture._tempDir, "legacy.json"), protector),
-                searchService,
                 quotaManager,
                 new CodexOAuthRuntimeConfiguration(
                     new ConfigurationBuilder().Build(),
                     repository,
                     protector,
-                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance));
+                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance,
+                    snapshots),
+                snapshots);
             await configuration.ReloadAsync();
 
             fixture.Tools = new ImageRecognitionTools(

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -119,6 +119,7 @@ public sealed class ChatCompletionProxy(
         string? upstreamModelId = null;
         string? publicModelId = null;
         string? providerCredentialId = null;
+        int? providerCredentialRevision = null;
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
         var providerCredentialAttempts = new UpstreamAttemptCollector();
         IDisposable? managedCredentialGateLease = null;
@@ -336,7 +337,7 @@ public sealed class ChatCompletionProxy(
             await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "The request must be a valid OpenAI-compatible JSON object with a string model field.", "invalid_request_body", "model").ConfigureAwait(false);
         }
-        catch (ProviderCredentialUnavailableException exception)
+        catch (ProviderCredentialDispatchException exception)
         {
             WriteDiagnostics("chat.completions.credential_missing", exception);
             await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
@@ -514,6 +515,7 @@ public sealed class ChatCompletionProxy(
                 onFailover: alternative => providerCredentialId = alternative.CredentialId);
             var providerKey = resolvedCredential.ApiKey;
             providerCredentialId = resolvedCredential.CredentialId;
+            providerCredentialRevision = resolvedCredential.Selection.CredentialRevision;
             if (resolvedCredential.IsManagedKeySet && candidateModel is null)
             {
                 managedCredentialGateLease = await ProviderAdmissionGate.AcquireOrRejectOpenAiAsync(
@@ -539,7 +541,8 @@ public sealed class ChatCompletionProxy(
                     upstreamCancellationToken,
                     providerCredentialId,
                     authenticationFailoverResolver,
-                    providerCredentialAttempts).ConfigureAwait(false);
+                    providerCredentialAttempts,
+                    providerCredentialRevision).ConfigureAwait(false);
                 return new ChatDispatchResult(
                     adapted.StatusCode,
                     adapted.IsSuccessStatusCode,
@@ -565,7 +568,8 @@ public sealed class ChatCompletionProxy(
                     upstreamCancellationToken,
                     providerCredentialId,
                     authenticationFailoverResolver,
-                    providerCredentialAttempts).ConfigureAwait(false);
+                    providerCredentialAttempts,
+                    providerCredentialRevision).ConfigureAwait(false);
                 return new ChatDispatchResult(
                     adapted.StatusCode,
                     adapted.IsSuccessStatusCode,
@@ -629,7 +633,10 @@ public sealed class ChatCompletionProxy(
                     AllowRetry: true, NetworkOptions: provider.NetworkOptions,
                     ProviderCredentialId: providerCredentialId,
                     AuthenticationFailoverResolver: authenticationFailoverResolver,
-                    AttemptCollector: providerCredentialAttempts),
+                    AttemptCollector: providerCredentialAttempts,
+                    ProviderId: provider.Id,
+                    ProviderCredentialRevision: providerCredentialRevision,
+                    ProviderProtocol: provider.Protocol),
                 Utf8Body: finalUtf8Body);
 
             requestRoot = default;

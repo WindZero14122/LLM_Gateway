@@ -1,5 +1,8 @@
 using LLMGateway.Core;
 using System.Collections.Concurrent;
+using System.Data;
+using System.Security.Cryptography;
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
@@ -30,6 +33,7 @@ public sealed record StoredRacePoolMember(string Id, string PoolId, string Provi
 public sealed record StoredRacePool(string Id, string Name, bool AllowUnknownCapabilities, IReadOnlyList<StoredRacePoolMember> Members, RaceFallbackMode FallbackMode = RaceFallbackMode.Serial, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30);
 public sealed record StoredSearchProvider(string Id, string Name, string Kind, string EndpointUrl, string ProtectedApiKey, int Priority, int Weight, decimal? CostPerSearch, int? DailyLimit, int? MonthlyLimit, long? TotalLimit, int? RequestsPerMinute, string? CustomJsonConfig, bool Enabled, int SortOrder);
 public sealed record StoredSearchQuota(string ProviderId, int UsedToday, int UsedThisMonth, long TotalUsed, string LastResetDate, int ConsecutiveFailures, DateTime? CircuitBreakerUntilUtc);
+public sealed record StoredProviderCredentialDispatchState(StoredProvider Provider, StoredProviderCredential? Credential);
 public sealed record StoredGatewaySnapshot(
     IReadOnlyList<StoredProvider> Providers,
     IReadOnlyList<StoredProviderModel> ProviderModels,
@@ -38,12 +42,45 @@ public sealed record StoredGatewaySnapshot(
     IReadOnlyList<StoredRacePool> RacePools,
     IReadOnlyList<StoredSearchProvider>? SearchProviders = null,
     IReadOnlyList<StoredSearchQuota>? SearchQuotas = null,
-    IReadOnlyList<StoredProviderCredential>? ProviderCredentials = null);
+    IReadOnlyList<StoredProviderCredential>? ProviderCredentials = null,
+    IReadOnlyDictionary<string, string?>? AppSettings = null,
+    long ConfigurationRevision = 1,
+    string ConfigurationFingerprint = "");
 
 public interface IStoredGatewayConfigurationRepository
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default);
+    async Task<StoredGatewaySnapshot> LoadRuntimeSnapshotAsync(
+        IReadOnlyCollection<string> appSettingKeys,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(appSettingKeys);
+        var snapshot = await LoadAsync(cancellationToken).ConfigureAwait(false);
+        return snapshot with { AppSettings = await GetAppSettingsAsync(appSettingKeys.ToArray(), cancellationToken).ConfigureAwait(false) };
+    }
+    Task<long> GetConfigurationRevisionAsync(CancellationToken cancellationToken = default) => Task.FromResult(1L);
+    async Task<bool> TryPublishIfConfigurationRevisionMatchesAsync(
+        long expectedRevision,
+        string expectedFingerprint,
+        IReadOnlyCollection<string> appSettingKeys,
+        Action publish,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(publish);
+        var current = await LoadRuntimeSnapshotAsync(appSettingKeys, cancellationToken).ConfigureAwait(false);
+        if (current.ConfigurationRevision != expectedRevision ||
+            !string.Equals(current.ConfigurationFingerprint, expectedFingerprint, StringComparison.Ordinal))
+            return false;
+        publish();
+        return true;
+    }
+    Task<StoredProviderCredentialDispatchState?> GetProviderCredentialForDispatchAsync(
+        string providerId, string? credentialId, CancellationToken cancellationToken = default)
+        => Task.FromResult<StoredProviderCredentialDispatchState?>(null);
+    Task<StoredSearchProvider?> GetSearchProviderForDispatchAsync(
+        string providerId, CancellationToken cancellationToken = default)
+        => Task.FromResult<StoredSearchProvider?>(null);
     Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default);
     Task SaveProviderCredentialsAsync(
         string providerId,
@@ -237,6 +274,30 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     public async Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default)
     {
         await using var db = new GatewayDbContext(_options);
+        return await LoadSnapshotCoreAsync(db, appSettingKeys: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<StoredGatewaySnapshot> LoadRuntimeSnapshotAsync(
+        IReadOnlyCollection<string> appSettingKeys,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(appSettingKeys);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            .ConfigureAwait(false);
+        var snapshot = await LoadSnapshotCoreAsync(db, appSettingKeys, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return snapshot;
+    }
+
+    private static async Task<StoredGatewaySnapshot> LoadSnapshotCoreAsync(
+        GatewayDbContext db,
+        IReadOnlyCollection<string>? appSettingKeys,
+        CancellationToken cancellationToken)
+    {
+        var configurationRevision = await db.SyncDatabaseStates.AsNoTracking()
+            .Select(static row => (long?)row.DataRevision)
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false) ?? 1L;
         var providers = await db.Providers.AsNoTracking().OrderBy(row => row.SortOrder).ThenBy(row => row.Name).ToListAsync(cancellationToken).ConfigureAwait(false);
         var providerModels = await db.ProviderModels.AsNoTracking().OrderBy(row => row.ProviderId).ThenBy(row => row.SortOrder).ThenBy(row => row.DisplayName).ToListAsync(cancellationToken).ConfigureAwait(false);
         var exposedModels = await db.ExposedModels.AsNoTracking().OrderBy(row => row.SortOrder).ThenBy(row => row.PublicModelId).ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -268,7 +329,20 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             }
         }
         var allProviderCredentials = credentialsByProvider.Values.SelectMany(static items => items).ToArray();
-        return new StoredGatewaySnapshot(
+        IReadOnlyDictionary<string, string?>? appSettings = null;
+        if (appSettingKeys is not null)
+        {
+            var relevantKeys = appSettingKeys
+                .Concat(providers.Select(static provider => ProviderNetworkSettings.Key(provider.Id)))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            appSettings = await db.AppSettings.AsNoTracking()
+                .Where(row => relevantKeys.Contains(row.Key))
+                .ToDictionaryAsync(static row => row.Key, static row => (string?)row.Value, StringComparer.Ordinal, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var snapshot = new StoredGatewaySnapshot(
             providers.Select(ToStored).ToArray(),
             providerModels.Select(ToStored).ToArray(),
             exposedModels.Select(ToStored).ToArray(),
@@ -276,7 +350,126 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             storedPools,
             searchProviders.Select(ToStored).ToArray(),
             searchQuotas.Select(ToStored).ToArray(),
-            allProviderCredentials);
+            allProviderCredentials,
+            appSettings,
+            configurationRevision);
+        return snapshot with { ConfigurationFingerprint = ComputeConfigurationFingerprint(snapshot) };
+    }
+
+    public async Task<long> GetConfigurationRevisionAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = new GatewayDbContext(_options);
+        return await db.SyncDatabaseStates.AsNoTracking()
+            .Select(static row => (long?)row.DataRevision)
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false) ?? 1L;
+    }
+
+    public async Task<bool> TryPublishIfConfigurationRevisionMatchesAsync(
+        long expectedRevision,
+        string expectedFingerprint,
+        IReadOnlyCollection<string> appSettingKeys,
+        Action publish,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(publish);
+        ArgumentNullException.ThrowIfNull(expectedFingerprint);
+        ArgumentNullException.ThrowIfNull(appSettingKeys);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            .ConfigureAwait(false);
+        var current = await LoadSnapshotCoreAsync(db, appSettingKeys, cancellationToken).ConfigureAwait(false);
+        if (current.ConfigurationRevision != expectedRevision ||
+            !string.Equals(current.ConfigurationFingerprint, expectedFingerprint, StringComparison.Ordinal))
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return false;
+        }
+
+        publish();
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    private static string ComputeConfigurationFingerprint(StoredGatewaySnapshot snapshot)
+    {
+        var canonicalConfiguration = new
+        {
+            snapshot.Providers,
+            snapshot.ProviderModels,
+            snapshot.ExposedModels,
+            LocalApiKeys = snapshot.LocalApiKeys.Select(static key => key with { LastUsedAtUtc = null }).ToArray(),
+            snapshot.RacePools,
+            snapshot.SearchProviders,
+            ProviderCredentials = (snapshot.ProviderCredentials ?? Array.Empty<StoredProviderCredential>())
+                .OrderBy(static credential => credential.ProviderId, StringComparer.Ordinal)
+                .ThenBy(static credential => credential.SortOrder)
+                .ThenBy(static credential => credential.Id, StringComparer.Ordinal),
+            AppSettings = snapshot.AppSettings?.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
+                .Select(static pair => new KeyValuePair<string, string?>(pair.Key, pair.Value)).ToArray()
+        };
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(canonicalConfiguration)));
+    }
+
+    public async Task<StoredProviderCredentialDispatchState?> GetProviderCredentialForDispatchAsync(
+        string providerId,
+        string? credentialId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
+            .ConfigureAwait(false);
+        var providerRow = await db.Providers.AsNoTracking()
+            .SingleOrDefaultAsync(row => row.Id == providerId, cancellationToken).ConfigureAwait(false);
+        if (providerRow is null)
+        {
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+
+        var provider = ToStored(providerRow);
+        StoredProviderCredential? credential = null;
+        if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle)
+        {
+            if (credentialId is not null && !string.Equals(credentialId, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase))
+            {
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return new StoredProviderCredentialDispatchState(provider, null);
+            }
+
+            if (!string.IsNullOrWhiteSpace(provider.ProtectedApiKey) && provider.PrimaryCredentialId is { Length: > 0 } primaryId)
+            {
+                credential = new StoredProviderCredential(primaryId, provider.Id, "主 Key", provider.ProtectedApiKey,
+                    provider.BaseUrl, provider.Protocol ?? UpstreamProtocol.ChatCompletions, Enabled: true, SortOrder: 0);
+            }
+        }
+        else
+        {
+            credentialId ??= provider.PrimaryCredentialId;
+            if (credentialId is null)
+            {
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return new StoredProviderCredentialDispatchState(provider, null);
+            }
+            var row = await db.ProviderCredentials.AsNoTracking()
+                .SingleOrDefaultAsync(item => item.ProviderId == providerId && item.Id == credentialId, cancellationToken)
+                .ConfigureAwait(false);
+            if (row is not null) credential = ToStored(row);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new StoredProviderCredentialDispatchState(provider, credential);
+    }
+
+    public async Task<StoredSearchProvider?> GetSearchProviderForDispatchAsync(
+        string providerId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        await using var db = new GatewayDbContext(_options);
+        var row = await db.SearchProviders.AsNoTracking()
+            .SingleOrDefaultAsync(provider => provider.Id == providerId, cancellationToken).ConfigureAwait(false);
+        return row is null ? null : ToStored(row);
     }
 
     public async Task SaveProviderCredentialsAsync(

@@ -23,7 +23,8 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
         CancellationToken cancellationToken,
         string? providerCredentialId = null,
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
-        UpstreamAttemptCollector? attemptCollector = null)
+        UpstreamAttemptCollector? attemptCollector = null,
+        int? providerCredentialRevision = null)
     {
         var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawChatJson, upstreamModelId);
         var headers = ProviderUpstreamRequestFactory.UpstreamHeaders(
@@ -44,7 +45,10 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
                 NetworkOptions: provider.NetworkOptions,
                 ProviderCredentialId: providerCredentialId,
                 AuthenticationFailoverResolver: authenticationFailoverResolver,
-                AttemptCollector: attemptCollector),
+                AttemptCollector: attemptCollector,
+                ProviderId: provider.Id,
+                ProviderCredentialRevision: providerCredentialRevision,
+                ProviderProtocol: provider.Protocol),
             cancellationToken).ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)

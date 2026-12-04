@@ -90,7 +90,8 @@ public static class ResponsesEndpoint
         AntigravityResponsesAdapter antigravityResponsesAdapter,
         WorkBuddyResponsesAdapter? workBuddyResponsesAdapter = null,
         ResponsesAnthropicMessagesAdapter? responsesAnthropicMessagesAdapter = null,
-        CodexInternalModelRouteResolver? internalRouteResolver = null)
+        CodexInternalModelRouteResolver? internalRouteResolver = null,
+        IProviderCredentialDispatchValidator? credentialDispatchValidator = null)
     {
         var stopwatch = Stopwatch.StartNew();
         var startedAt = DateTimeOffset.UtcNow;
@@ -320,6 +321,7 @@ public static class ResponsesEndpoint
         string apiKey = string.Empty;
         ProviderCredentialSelection? credentialSelection = null;
         string? providerCredentialId = null;
+        int? providerCredentialRevision = null;
         string routeKey = string.Empty;
         Func<string>? createRouteKey = null;
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
@@ -378,6 +380,7 @@ public static class ResponsesEndpoint
                 credentialSelection = resolvedCredential.Selection;
                 apiKey = resolvedCredential.ApiKey;
                 providerCredentialId = resolvedCredential.CredentialId;
+                providerCredentialRevision = credentialSelection.CredentialRevision;
                 authenticationFailoverResolver = resolvedCredential.AuthenticationFailoverResolver;
             }
         }
@@ -390,7 +393,7 @@ public static class ResponsesEndpoint
                 exception.Code, exception.Parameter).ConfigureAwait(false);
             return;
         }
-        catch (ProviderCredentialUnavailableException exception)
+        catch (ProviderCredentialDispatchException exception)
         {
             rejectedByProviderAdmission = true;
             var isNativeContinuation = exception.Code == "native_credential_unavailable";
@@ -749,7 +752,8 @@ public static class ResponsesEndpoint
                     upstreamCancellationToken,
                     providerCredentialId,
                     authenticationFailoverResolver,
-                    attempts).ConfigureAwait(false);
+                    attempts,
+                    providerCredentialRevision).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
@@ -779,7 +783,8 @@ public static class ResponsesEndpoint
                     upstreamCancellationToken,
                     providerCredentialId,
                     authenticationFailoverResolver,
-                    attempts).ConfigureAwait(false);
+                    attempts,
+                    providerCredentialRevision).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
@@ -804,7 +809,9 @@ public static class ResponsesEndpoint
                     allowDirectResponsesTlsRetry: directResponsesTlsRetryEnabled,
                     allowInferenceRateLimitRetry: !isCompactionTurn && singleSlotResponses,
                     providerCredentialId: providerCredentialId,
-                    authenticationFailoverResolver: authenticationFailoverResolver).ConfigureAwait(false);
+                    authenticationFailoverResolver: authenticationFailoverResolver,
+                    providerCredentialRevision: providerCredentialRevision,
+                    credentialDispatchValidator: credentialDispatchValidator).ConfigureAwait(false);
             }
 
             if (isCompactionTurn &&
@@ -1073,7 +1080,9 @@ public static class ResponsesEndpoint
         bool allowDirectResponsesTlsRetry = false,
         bool allowInferenceRateLimitRetry = false,
         string? providerCredentialId = null,
-        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null)
+        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
+        int? providerCredentialRevision = null,
+        IProviderCredentialDispatchValidator? credentialDispatchValidator = null)
     {
         upstreamJson = UpstreamResponsesTransport.NormalizeProviderRequest(provider, upstreamJson, upstreamModelId);
         var attemptCollector = new UpstreamAttemptCollector();
@@ -1090,12 +1099,15 @@ public static class ResponsesEndpoint
             AllowDirectResponsesTlsRetry: allowDirectResponsesTlsRetry,
             AllowInferenceRateLimitRetry: allowInferenceRateLimitRetry,
             ProviderCredentialId: providerCredentialId,
-            AuthenticationFailoverResolver: authenticationFailoverResolver);
+            AuthenticationFailoverResolver: authenticationFailoverResolver,
+            ProviderId: provider.Id,
+            ProviderCredentialRevision: providerCredentialRevision,
+            ProviderProtocol: provider.Protocol);
 
         var providerHeaders = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, upstreamJson);
 
-        var upstreamClient = new OpenAiCompatibleUpstreamClient(httpClient);
+        var upstreamClient = new OpenAiCompatibleUpstreamClient(httpClient, credentialDispatchValidator: credentialDispatchValidator);
         UpstreamResponse? upstreamResponse = null;
         try
         {

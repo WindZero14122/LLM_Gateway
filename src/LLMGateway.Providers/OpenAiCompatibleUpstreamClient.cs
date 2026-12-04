@@ -18,11 +18,16 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
     private static readonly TimeSpan MaxRateLimitRetryAfter = TimeSpan.FromSeconds(10);
     private readonly HttpClient _httpClient;
     private readonly IProviderHttpClientResolver _httpClientResolver;
+    private readonly IProviderCredentialDispatchValidator? _credentialDispatchValidator;
 
-    public OpenAiCompatibleUpstreamClient(HttpClient httpClient, IProviderHttpClientResolver? httpClientResolver = null)
+    public OpenAiCompatibleUpstreamClient(
+        HttpClient httpClient,
+        IProviderHttpClientResolver? httpClientResolver = null,
+        IProviderCredentialDispatchValidator? credentialDispatchValidator = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _httpClientResolver = httpClientResolver ?? ProviderHttpClientResolver.Shared;
+        _credentialDispatchValidator = credentialDispatchValidator;
     }
 
     public async Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
@@ -96,6 +101,22 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         for (var attemptIndex = 1; ; attemptIndex++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (_credentialDispatchValidator is not null && execution?.ProviderId is { Length: > 0 } providerId &&
+                execution.Kind is not (ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent))
+            {
+                var invalidCredentialCode = await _credentialDispatchValidator.ValidateAsync(
+                    execution.Kind,
+                    providerId,
+                    credentialId,
+                    apiKey,
+                    execution.BaseUrl,
+                    execution.ProviderProtocol ?? execution.Protocol ?? UpstreamProtocol.ChatCompletions,
+                    execution.ProviderCredentialRevision,
+                    cancellationToken).ConfigureAwait(false);
+                if (invalidCredentialCode is not null)
+                    throw new ProviderCredentialDispatchException(invalidCredentialCode);
+            }
+
             using var message = CreateRequestMessage(request, rawJson, apiKey, utf8Body);
             var stopwatch = Stopwatch.StartNew();
             var observe = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(execution?.Kind.ToString() ?? "ApiKey", request.Endpoint.AbsoluteUri, execution?.UpstreamModelId, execution?.Protocol?.ToString(), rawJson);

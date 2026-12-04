@@ -92,7 +92,10 @@ public sealed class ProjectContextEmbeddingService(
                     AllowRetry: false,
                     ProviderCredentialId: resolvedCredential.CredentialId,
                     AttemptCollector: attemptCollector,
-                    AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver));
+                    AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver,
+                    ProviderId: provider.Id,
+                    ProviderCredentialRevision: resolvedCredential.Selection.CredentialRevision,
+                    ProviderProtocol: provider.Protocol));
 
             await using var response = await _upstreamClient.SendAsync(request, linked.Token).ConfigureAwait(false);
             statusCode = response.StatusCode;
