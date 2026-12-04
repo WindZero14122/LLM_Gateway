@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.App;
 
@@ -22,7 +23,8 @@ public sealed partial class MainPage
     private async Task<IReadOnlyDictionary<string, ModelTestResult>> RunAcpModelTestsAsync(Provider provider, ProviderModel model, IReadOnlyCollection<string> keys)
     {
         var results = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
-        var adapter = ((App)Application.Current).GetAcpApiAdapter();
+        var app = (App)Application.Current;
+        var adapter = app.GetAcpApiAdapter();
         foreach (var key in keys)
         {
             if (key is not (TestCapabilityKeys.Text or TestCapabilityKeys.Streaming))
@@ -53,9 +55,23 @@ public sealed partial class MainPage
             var passed = result.IsSuccessStatusCode && text.Trim() == "ACP_TEST_OK";
             results[key] = passed ? ModelTestResult.Passed(key, "ACP 响应正常。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body)
                 : ModelTestResult.Inconclusive(key, "ACP 调用失败或返回内容不对。请检查本机登录状态和模型 ID。", TestSource.AutoTest, watch.ElapsedMilliseconds, rawRequest: raw, rawResponse: result.Body);
-            await _usageLedger.RecordAsync(new UsageRecord("acp-test-" + Guid.NewGuid().ToString("N"), started, model.ModelId, streaming, result.StatusCode, watch.ElapsedMilliseconds,
-                capture.PromptSent ? [new UsageAttempt(provider.Id, model.Id, model.ModelId, result.StatusCode, result.IsSuccessStatusCode, false, result.Tokens, result.TimeToFirstMeaningfulOutputMilliseconds, watch.ElapsedMilliseconds)] : [],
-                result.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : capture.PromptSent ? LogicalRequestStatus.Failed : LogicalRequestStatus.Rejected));
+            try
+            {
+                var ledger = app.GetEmbeddedGatewayServices()?.GetService<IUsageLedger>();
+                if (ledger is null)
+                {
+                    App.WriteDiagnosticLog("ACP usage persistence skipped because the embedded gateway stopped before the ledger was available.");
+                    continue;
+                }
+
+                await ledger.RecordAsync(new UsageRecord("acp-test-" + Guid.NewGuid().ToString("N"), started, model.ModelId, streaming, result.StatusCode, watch.ElapsedMilliseconds,
+                    capture.PromptSent ? [new UsageAttempt(provider.Id, model.Id, model.ModelId, result.StatusCode, result.IsSuccessStatusCode, false, result.Tokens, result.TimeToFirstMeaningfulOutputMilliseconds, watch.ElapsedMilliseconds)] : [],
+                    result.IsSuccessStatusCode ? LogicalRequestStatus.Succeeded : capture.PromptSent ? LogicalRequestStatus.Failed : LogicalRequestStatus.Rejected));
+            }
+            catch (Exception exception)
+            {
+                App.WriteDiagnosticLog($"ACP usage persistence failed ({exception.GetType().Name}).");
+            }
         }
         return results;
     }

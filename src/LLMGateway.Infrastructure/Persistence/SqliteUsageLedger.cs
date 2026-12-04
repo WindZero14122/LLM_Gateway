@@ -1,5 +1,6 @@
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
@@ -14,6 +15,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
 {
     private const int MaximumRecords = 10_000;
     private readonly DbContextOptions<GatewayDbContext> _options;
+    private readonly DbContextOptions<GatewayDbContext> _writeOptions;
     private readonly Action? _recordsRead;
 
     public SqliteUsageLedger(IDataDirectoryProvider dataDirectories)
@@ -26,40 +28,93 @@ public sealed class SqliteUsageLedger : IUsageLedger
     {
         ArgumentNullException.ThrowIfNull(dataDirectories);
         var databasePath = dataDirectories.GetFilePath("gateway.db");
-        _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite($"Data Source={databasePath}").Options;
+        var readConnectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath
+        }.ToString();
+        var writeConnectionString = new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            DefaultTimeout = 2
+        }.ToString();
+        _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite(readConnectionString).Options;
+        _writeOptions = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite(writeConnectionString).Options;
         _recordsRead = recordsRead;
     }
 
-    public async Task RecordAsync(UsageRecord record, CancellationToken cancellationToken = default)
+    public Task RecordAsync(UsageRecord record, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(record);
-        var finishedAtUtc = (record.FinishedAt ?? DateTimeOffset.UtcNow).UtcDateTime;
-        await using var db = new GatewayDbContext(_options);
-        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        return RecordBatchAsync([record], cancellationToken);
+    }
 
-        var requestRow = await db.LogicalRequests.FindAsync([record.RequestId], cancellationToken).ConfigureAwait(false);
-        if (requestRow is null)
+    /// <summary>Persists a batch of logical requests and their attempts in one transaction.</summary>
+    public async Task RecordBatchAsync(
+        IReadOnlyList<UsageRecord> records,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        if (records.Count == 0)
         {
-            requestRow = new LogicalRequestRow { Id = record.RequestId, CreatedAtUtc = DateTime.UtcNow };
-            db.LogicalRequests.Add(requestRow);
+            return;
         }
 
-        requestRow.StartedAtUtc = record.StartedAt.UtcDateTime;
-        requestRow.FinishedAtUtc = finishedAtUtc;
-        requestRow.PublicModelId = record.PublicModelId;
-        requestRow.IsStreaming = record.IsStreaming;
-        requestRow.FinalStatus = record.FinalStatus.ToString();
-        requestRow.FinalStatusCode = record.FinalStatusCode;
-        requestRow.DurationMilliseconds = record.DurationMilliseconds;
+        // Re-recording a RequestId replaces the logical row and all attempts. Keep
+        // the latest occurrence if one channel batch contains that ID more than once.
+        var latestByRequestId = new Dictionary<string, UsageRecord>(StringComparer.Ordinal);
+        foreach (var record in records)
+        {
+            ArgumentNullException.ThrowIfNull(record);
+            latestByRequestId[record.RequestId] = record;
+        }
+
+        await PersistBatchOnceAsync(latestByRequestId.Values.ToArray(), cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task PersistBatchOnceAsync(
+        IReadOnlyList<UsageRecord> records,
+        CancellationToken cancellationToken)
+    {
+        var requestIds = records.Select(static record => record.RequestId).ToArray();
+        await using var db = new GatewayDbContext(_writeOptions);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+
+        var requestRows = await db.LogicalRequests
+            .Where(row => requestIds.Contains(row.Id))
+            .ToDictionaryAsync(static row => row.Id, StringComparer.Ordinal, cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var record in records)
+        {
+            if (!requestRows.TryGetValue(record.RequestId, out var requestRow))
+            {
+                requestRow = new LogicalRequestRow
+                {
+                    Id = record.RequestId,
+                    CreatedAtUtc = DateTime.UtcNow
+                };
+                db.LogicalRequests.Add(requestRow);
+                requestRows.Add(record.RequestId, requestRow);
+            }
+
+            requestRow.StartedAtUtc = record.StartedAt.UtcDateTime;
+            requestRow.FinishedAtUtc = (record.FinishedAt ?? DateTimeOffset.UtcNow).UtcDateTime;
+            requestRow.PublicModelId = record.PublicModelId;
+            requestRow.IsStreaming = record.IsStreaming;
+            requestRow.FinalStatus = record.FinalStatus.ToString();
+            requestRow.FinalStatusCode = record.FinalStatusCode;
+            requestRow.DurationMilliseconds = record.DurationMilliseconds;
+        }
 
         await db.UpstreamAttempts
-            .Where(row => row.LogicalRequestId == record.RequestId)
+            .Where(row => requestIds.Contains(row.LogicalRequestId))
             .ExecuteDeleteAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        var attemptRows = record.Attempts.Select((attempt, index) => ToAttemptRow(record.RequestId, attempt, index)).ToArray();
+        var attemptRows = records
+            .SelectMany(record => record.Attempts.Select((attempt, index) =>
+                ToAttemptRow(record.RequestId, attempt, index)))
+            .ToArray();
         db.UpstreamAttempts.AddRange(attemptRows);
-
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }

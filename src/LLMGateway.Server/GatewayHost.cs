@@ -265,7 +265,10 @@ public static class GatewayHost
         builder.Services.AddHttpClient("McpMediaDownload", static client => client.Timeout = TimeSpan.FromSeconds(30))
             .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         builder.Services.AddSingleton<IMeaningfulOutputDetector, MeaningfulOutputDetector>();
-        builder.Services.AddSingleton<IUsageLedger, SqliteUsageLedger>();
+        builder.Services.AddSingleton<SqliteUsageLedger>();
+        builder.Services.AddSingleton<QueuedUsageLedger>();
+        builder.Services.AddSingleton<IUsageLedger>(static services => services.GetRequiredService<QueuedUsageLedger>());
+        builder.Services.AddHostedService<QueuedUsageLedger>(static services => services.GetRequiredService<QueuedUsageLedger>());
         builder.Services.AddSingleton<ISearchUsageStore, SqliteSearchUsageStore>();
         builder.Services.AddSingleton<RaceExecutionService>();
         builder.Services.AddSingleton<RaceCandidateTransport>();

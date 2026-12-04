@@ -228,6 +228,34 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Record_batch_keeps_one_logical_request_and_latest_attempts_per_request_id()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var startedAt = DateTimeOffset.UtcNow;
+        await ledger.RecordBatchAsync(
+        [
+            CreateRecord("batch-replay", startedAt,
+                attempts: [new UsageAttempt("first", "model-a", "upstream-a", 502, false, false, Tokens(10, 2), null, 10)]),
+            CreateRecord("other-request", startedAt.AddSeconds(1),
+                attempts: [new UsageAttempt("other", "model-c", "upstream-c", 200, true, false, Tokens(30, 4), null, 20)]),
+            CreateRecord("batch-replay", startedAt.AddSeconds(2),
+                attempts: [new UsageAttempt("retry", "model-b", "upstream-b", 200, true, false, Tokens(20, 3), null, 15)])
+        ]);
+
+        var recent = await new SqliteUsageLedger(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot))
+            .GetRecentAsync();
+
+        Assert.Equal(2, recent.Count);
+        var replay = Assert.Single(recent, record => record.RequestId == "batch-replay");
+        Assert.Equal(startedAt.AddSeconds(2), replay.StartedAt);
+        var attempt = Assert.Single(replay.Attempts);
+        Assert.Equal("retry", attempt.ProviderId);
+        Assert.Equal(20, attempt.Tokens.InputTokens);
+        Assert.Equal(2, (await ledger.GetSummaryAsync()).RequestCount);
+        Assert.Equal(2, (await ledger.GetSummaryAsync()).AttemptCount);
+    }
+
+    [Fact]
     public async Task Persisted_attempt_numbers_start_at_one()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);
@@ -490,7 +518,15 @@ public sealed class SqliteUsageLedgerTests : IDisposable
 
     public void Dispose()
     {
-        SqliteConnection.ClearAllPools();
+        var databasePath = Path.Combine(_temporaryRoot, "GatewayData", "gateway.db");
+        using var readConnection = new SqliteConnection($"Data Source={databasePath}");
+        using var writeConnection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = databasePath,
+            DefaultTimeout = 2
+        }.ToString());
+        SqliteConnection.ClearPool(readConnection);
+        SqliteConnection.ClearPool(writeConnection);
         if (Directory.Exists(_temporaryRoot))
         {
             Directory.Delete(_temporaryRoot, recursive: true);
