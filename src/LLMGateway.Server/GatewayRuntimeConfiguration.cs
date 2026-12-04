@@ -459,8 +459,8 @@ public sealed class GatewayRuntimeConfiguration(
     public bool HasEnabledLocalApiKey()
         => CurrentSnapshot.LocalApiKeys.Any(static key => key.Enabled);
 
-    public Task RecordLocalApiKeyUseAsync(string localApiKeyId, CancellationToken cancellationToken = default)
-        => _repository.RecordLocalApiKeyUseAsync(localApiKeyId, DateTime.UtcNow, cancellationToken);
+    public Task<bool> RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default)
+        => _repository.RecordLocalApiKeyUseAsync(localApiKeyId, usedAtUtc, cancellationToken);
 
     /// <summary>Decrypts a provider key only at the moment an upstream request is sent.</summary>
     public string GetProviderApiKey(string providerId)

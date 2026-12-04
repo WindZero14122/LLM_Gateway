@@ -381,7 +381,7 @@ public sealed class RacePoolUiRuleAndCoordinatorTests
         }
         public Task UpsertLocalApiKeyAsync(StoredLocalApiKey localApiKey, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-        public Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<bool> RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task UpdateProviderQuotaReferenceAsync(string providerId, string? quotaReferenceJson, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteProviderAsync(string providerId, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task DeleteProviderModelAsync(string providerModelId, CancellationToken cancellationToken = default) => throw new NotSupportedException();

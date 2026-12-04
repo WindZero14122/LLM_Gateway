@@ -108,7 +108,7 @@ public interface IStoredGatewayConfigurationRepository
     Task UpsertRacePoolAsync(StoredRacePool racePool, CancellationToken cancellationToken = default);
     Task SaveRacePoolAsync(StoredRacePool pool, StoredExposedModel exposed, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This repository does not support atomic race-pool saves.");
-    Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default);
+    Task<bool> RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default);
     Task UpdateProviderQuotaReferenceAsync(string providerId, string? quotaReferenceJson, CancellationToken cancellationToken = default);
     Task DeleteProviderAsync(string providerId, CancellationToken cancellationToken = default);
     Task DeleteProviderModelAsync(string providerModelId, CancellationToken cancellationToken = default);
@@ -772,16 +772,17 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO local_api_keys (Id, Name, KeyHash, ProtectedRawKey, Enabled, CreatedAtUtc, LastUsedAtUtc) SELECT {key.Id}, {key.Name}, {key.KeyHash}, {key.ProtectedRawKey}, {key.Enabled}, {key.CreatedAtUtc}, {key.LastUsedAtUtc} WHERE NOT EXISTS (SELECT 1 FROM local_api_keys)", cancellationToken).ConfigureAwait(false);
     }
 
-    public async Task RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default)
+    public async Task<bool> RecordLocalApiKeyUseAsync(string localApiKeyId, DateTime usedAtUtc, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(localApiKeyId);
         await using var db = new GatewayDbContext(_options);
-        await db.LocalApiKeys
+        var updatedRows = await db.LocalApiKeys
             .Where(row => row.Id == localApiKeyId)
             .ExecuteUpdateAsync(
                 setters => setters.SetProperty(row => row.LastUsedAtUtc, usedAtUtc.ToUniversalTime()),
                 cancellationToken)
             .ConfigureAwait(false);
+        return updatedRows > 0;
     }
 
     /// <summary>

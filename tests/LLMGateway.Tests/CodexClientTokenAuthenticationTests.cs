@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -24,6 +26,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     private const string RawLocalApiKey = "sk-local-auth-test";
     private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "llm-gateway-codex-token-" + Guid.NewGuid().ToString("N"));
     private LocalAppDataDirectoryProvider _directories = null!;
+    private SqliteGatewayConfigurationRepository _configurationRepository = null!;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
     private readonly string _trustedToken = CodexClientTokenFactory.Create();
@@ -33,18 +36,18 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _directories = new LocalAppDataDirectoryProvider("LLMGateway", _tempDir);
-        var repository = new SqliteGatewayConfigurationRepository(_directories);
-        await repository.InitializeAsync();
-        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+        _configurationRepository = new SqliteGatewayConfigurationRepository(_directories);
+        await _configurationRepository.InitializeAsync();
+        await _configurationRepository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
             "auth-test-key",
             "Authentication tests",
             LocalApiKey.ComputeSecretHash(RawLocalApiKey),
             true,
             DateTime.UtcNow,
             null));
-        await repository.SetAppSettingAsync("Codex.AcceptClientToken", "true");
-        await repository.UpsertProviderAsync(new StoredProvider("auth-provider", "Auth test", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
-        await repository.UpsertProviderModelAsync(new StoredProviderModel("auth-model", "auth-provider", "gpt-test", "GPT test", "{}", true, 0));
+        await _configurationRepository.SetAppSettingAsync("Codex.AcceptClientToken", "true");
+        await _configurationRepository.UpsertProviderAsync(new StoredProvider("auth-provider", "Auth test", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        await _configurationRepository.UpsertProviderModelAsync(new StoredProviderModel("auth-model", "auth-provider", "gpt-test", "GPT test", "{}", true, 0));
         _oauthRepository = new SqliteOAuthCredentialRepository(_directories);
         var expires = DateTimeOffset.UtcNow.AddHours(1);
         var account = new OAuthAccount(CodexClientTokenFactory.AccountId, "auth-provider", OAuthProviderKind.Codex,
@@ -387,6 +390,179 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         await new SqliteGatewayConfigurationRepository(_directories).SetAppSettingAsync("Codex.AcceptClientToken", "false");
         await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
         Assert.False((await authenticator.AuthenticateAsync(request)).IsAuthenticated);
+    }
+
+    [Fact]
+    public async Task Concurrent_local_key_authentication_does_not_wait_for_or_duplicate_usage_writes()
+    {
+        await using var connection = new SqliteConnection($"Data Source={_directories.GetFilePath("gateway.db")}");
+        await connection.OpenAsync();
+        await using (var setup = connection.CreateCommand())
+        {
+            setup.CommandText = """
+                CREATE TABLE local_api_key_usage_write_probe (Id INTEGER PRIMARY KEY, Writes INTEGER NOT NULL);
+                INSERT INTO local_api_key_usage_write_probe (Id, Writes) VALUES (1, 0);
+                CREATE TRIGGER local_api_key_usage_write_probe_trigger
+                AFTER UPDATE OF LastUsedAtUtc ON local_api_keys
+                WHEN OLD.Id = 'auth-test-key'
+                BEGIN
+                    UPDATE local_api_key_usage_write_probe SET Writes = Writes + 1 WHERE Id = 1;
+                END;
+                BEGIN IMMEDIATE;
+                """;
+            await setup.ExecuteNonQueryAsync();
+        }
+
+        var authenticator = _app.Services.GetRequiredService<GatewayAuthenticator>();
+        var start = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = Enumerable.Range(0, 128).Select(async _ =>
+        {
+            await start.Task.ConfigureAwait(false);
+            var context = new DefaultHttpContext();
+            context.Request.Headers.Authorization = "Bearer " + RawLocalApiKey;
+            var result = await authenticator.AuthenticateAsync(context.Request).ConfigureAwait(false);
+            return (Result: result, Partition: GatewayAuthenticationPartitionAccessor.Get(context));
+        }).ToArray();
+        start.SetResult(true);
+
+        var allRequests = Task.WhenAll(requests);
+        var completedBeforeUnlock = await Task.WhenAny(allRequests, Task.Delay(TimeSpan.FromSeconds(5))) == allRequests;
+
+        await using (var unlock = connection.CreateCommand())
+        {
+            unlock.CommandText = "ROLLBACK;";
+            await unlock.ExecuteNonQueryAsync();
+        }
+
+        var results = await allRequests;
+        Assert.True(completedBeforeUnlock, "Authentication waited for the SQLite telemetry write to finish.");
+        Assert.All(results, result => Assert.Equal(GatewayAuthenticationStatus.Authenticated, result.Result.Status));
+        Assert.All(results, result => Assert.Equal(
+            GatewayAuthenticationPartition.ForLocalApiKey("auth-test-key"), result.Partition));
+
+        async Task<long> ReadWriteCountAsync()
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT Writes FROM local_api_key_usage_write_probe WHERE Id = 1;";
+            return (long)(await command.ExecuteScalarAsync())!;
+        }
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        long writes = 0;
+        while (DateTime.UtcNow < deadline)
+        {
+            writes = await ReadWriteCountAsync();
+            if (writes > 0)
+            {
+                break;
+            }
+
+            await Task.Delay(20);
+        }
+
+        await Task.Delay(100);
+        Assert.Equal(1, writes);
+        Assert.Equal(1, await ReadWriteCountAsync());
+    }
+
+    [Fact]
+    public async Task Missing_database_key_releases_its_usage_throttle_state()
+    {
+        await _configurationRepository.DeleteLocalApiKeyAsync("auth-test-key");
+
+        var authenticator = _app.Services.GetRequiredService<GatewayAuthenticator>();
+        var request = CodexClientTokenFactory.CreateRequest(RawLocalApiKey, null);
+        Assert.True((await authenticator.AuthenticateLocalApiKeyAsync(request)).IsAuthenticated);
+
+        var writer = _app.Services.GetRequiredService<LocalApiKeyUsageTelemetryService>();
+        var writeCompleted = new TaskCompletionSource<LocalApiKeyUsageWriteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(writer.TryQueue("usage-write-barrier", DateTime.UtcNow, writeCompleted.SetResult));
+        Assert.Equal(
+            LocalApiKeyUsageWriteResult.KeyMissing,
+            await writeCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+
+        await _configurationRepository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "auth-test-key",
+            "Authentication tests",
+            LocalApiKey.ComputeSecretHash(RawLocalApiKey),
+            true,
+            DateTime.UtcNow,
+            null));
+
+        var secondRequest = CodexClientTokenFactory.CreateRequest(RawLocalApiKey, null);
+        Assert.True((await authenticator.AuthenticateLocalApiKeyAsync(secondRequest)).IsAuthenticated);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        DateTime? lastUsedAt = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            lastUsedAt = (await _configurationRepository.LoadAsync()).LocalApiKeys
+                .Single(key => key.Id == "auth-test-key").LastUsedAtUtc;
+            if (lastUsedAt is not null)
+            {
+                break;
+            }
+
+            await Task.Delay(20);
+        }
+
+        Assert.NotNull(lastUsedAt);
+    }
+
+    [Fact]
+    public async Task Failed_usage_write_does_not_affect_authentication_and_releases_throttle_state()
+    {
+        await using var connection = new SqliteConnection($"Data Source={_directories.GetFilePath("gateway.db")}");
+        await connection.OpenAsync();
+        await using (var createTrigger = connection.CreateCommand())
+        {
+            createTrigger.CommandText = """
+                CREATE TRIGGER reject_local_api_key_usage_update
+                BEFORE UPDATE OF LastUsedAtUtc ON local_api_keys
+                WHEN OLD.Id = 'auth-test-key'
+                BEGIN
+                    SELECT RAISE(ABORT, 'test telemetry failure');
+                END;
+                """;
+            await createTrigger.ExecuteNonQueryAsync();
+        }
+
+        var authenticator = _app.Services.GetRequiredService<GatewayAuthenticator>();
+        var firstRequest = CodexClientTokenFactory.CreateRequest(RawLocalApiKey, null);
+        Assert.True((await authenticator.AuthenticateLocalApiKeyAsync(firstRequest)).IsAuthenticated);
+
+        var writer = _app.Services.GetRequiredService<LocalApiKeyUsageTelemetryService>();
+        var writeCompleted = new TaskCompletionSource<LocalApiKeyUsageWriteResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.True(writer.TryQueue("usage-write-barrier", DateTime.UtcNow, writeCompleted.SetResult));
+        Assert.Equal(
+            LocalApiKeyUsageWriteResult.KeyMissing,
+            await writeCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Null((await _configurationRepository.LoadAsync()).LocalApiKeys.Single().LastUsedAtUtc);
+
+        await using (var dropTrigger = connection.CreateCommand())
+        {
+            dropTrigger.CommandText = "DROP TRIGGER reject_local_api_key_usage_update;";
+            await dropTrigger.ExecuteNonQueryAsync();
+        }
+
+        await Task.Delay(TimeSpan.FromMilliseconds(1100));
+        var secondRequest = CodexClientTokenFactory.CreateRequest(RawLocalApiKey, null);
+        Assert.True((await authenticator.AuthenticateLocalApiKeyAsync(secondRequest)).IsAuthenticated);
+
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        DateTime? lastUsedAt = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            lastUsedAt = (await _configurationRepository.LoadAsync()).LocalApiKeys.Single().LastUsedAtUtc;
+            if (lastUsedAt is not null)
+            {
+                break;
+            }
+
+            await Task.Delay(20);
+        }
+
+        Assert.NotNull(lastUsedAt);
     }
 
     [Fact]

@@ -232,6 +232,9 @@ public static class GatewayHost
         builder.Services.AddSingleton<GatewayCatalog>();
         builder.Services.AddTransient<Diagnostics.DiagnosticDecompressionHandler>();
         builder.Services.AddSingleton<GatewayRuntimeConfiguration>();
+        builder.Services.AddSingleton<LocalApiKeyUsageTelemetryService>();
+        builder.Services.AddHostedService<LocalApiKeyUsageTelemetryService>(services =>
+            services.GetRequiredService<LocalApiKeyUsageTelemetryService>());
         builder.Services.AddSingleton<ProviderCredentialSelector>();
         builder.Services.AddSingleton<SystemOneDecisionService>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
