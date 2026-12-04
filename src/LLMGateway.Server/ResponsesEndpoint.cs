@@ -170,7 +170,6 @@ public static class ResponsesEndpoint
             }
 
             modelId = modelElement.GetString() ?? string.Empty;
-            publicModelId = modelId;
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
             isThreadTitleRequest = CodexThreadTitleRequest.IsThreadTitleRequest(

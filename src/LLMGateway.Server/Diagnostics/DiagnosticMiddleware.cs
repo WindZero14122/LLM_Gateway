@@ -41,7 +41,7 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
         { session.Fail(499, "client_cancelled", "downstream_delivery"); }
         catch (Exception exception)
         {
-            session.Set("exception.type", exception.GetType().Name);
+            session.RecordException(exception);
             session.Fail(context.Response.HasStarted ? 502 : 500, "gateway_request_failed");
             if (!context.Response.HasStarted)
             {

@@ -5,6 +5,7 @@ using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
+using LLMGateway.Server.Logging;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Protocols;
@@ -118,6 +119,7 @@ public sealed class ChatCompletionProxy(
         string? providerModelId = null;
         string? upstreamModelId = null;
         string? publicModelId = null;
+        var usageModelId = poolPublicModelId ?? "unknown_model";
         string? providerCredentialId = null;
         int? providerCredentialRevision = null;
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
@@ -202,6 +204,7 @@ public sealed class ChatCompletionProxy(
                     await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{publicModelId}'.", "model_not_found", "model").ConfigureAwait(false);
                     return;
                 case DirectRouteFailureReason.RaceModel:
+                    usageModelId = resolution.ExposedModel!.PublicModelId;
                     await _raceExecutionService.ForwardAsync(context, resolution.ExposedModel!, GetRawJson(), requirements).ConfigureAwait(false);
                     return;
                 case DirectRouteFailureReason.RoutingFailed:
@@ -235,6 +238,7 @@ public sealed class ChatCompletionProxy(
                     return;
             }
 
+            usageModelId = resolution.ExposedModel?.PublicModelId ?? publicModelId ?? usageModelId;
             var providerModel = resolution.ProviderModel!;
             var provider = resolution.Provider!;
             providerId = provider.Id;
@@ -348,7 +352,7 @@ public sealed class ChatCompletionProxy(
         }
         catch (AntigravityTransportException exception) when (CanWriteError(context))
         {
-            WriteDiagnostics("chat.completions.antigravity_transport_failed", exception);
+            WriteDiagnostics(exception);
             var attempts = antigravityExecutionCapture?.Attempts.Attempts ?? exception.Attempts;
             var usageAttempts = routedProviderModel is null || providerId is null || providerModelId is null || upstreamModelId is null
                 ? Array.Empty<UsageAttempt>()
@@ -358,7 +362,7 @@ public sealed class ChatCompletionProxy(
                     null, stopwatch.ElapsedMilliseconds, routedProviderModel.Pricing, attempts,
                     exception.Code, antigravityExecutionCapture?.OAuthAccountScopeKey);
             await RecordUsageAsync(context, new UsageRecord(
-                requestId, startedAt, publicModelId ?? "unknown_model", requestWasStreaming,
+                requestId, startedAt, usageModelId, requestWasStreaming,
                 StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, usageAttempts, LogicalRequestStatus.Failed),
                 CancellationToken.None).ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId,
@@ -368,7 +372,7 @@ public sealed class ChatCompletionProxy(
         }
         catch (ProviderCredentialDispatchException exception)
         {
-            WriteDiagnostics("chat.completions.credential_missing", exception);
+            WriteDiagnostics(exception);
             var status = exception.Code == "native_credential_unavailable"
                 ? StatusCodes.Status409Conflict
                 : StatusCodes.Status503ServiceUnavailable;
@@ -380,7 +384,7 @@ public sealed class ChatCompletionProxy(
         }
         catch (JsonException exception) when (HasUpstreamExecutionStarted() && CanWriteError(context))
         {
-            WriteDiagnostics("chat.completions.upstream_invalid_response", exception);
+            WriteDiagnostics(exception);
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false,
                 onlyIfUpstreamAttempted: true, failureReason: "upstream_invalid_response").ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -395,7 +399,7 @@ public sealed class ChatCompletionProxy(
                 if (codexExecutionCapture.Attempts.Attempts.Count == 0)
                     foreach (var attempt in exception.Attempts) codexExecutionCapture.Attempts.Add(attempt);
             }
-            WriteDiagnostics("chat.completions.codex_transport_failed", exception);
+            WriteDiagnostics(exception);
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false,
                 onlyIfUpstreamAttempted: true).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -404,7 +408,7 @@ public sealed class ChatCompletionProxy(
         catch (Exception exception) when (HasUpstreamExecutionStarted() && CanWriteError(context) &&
             exception is HttpRequestException or IOException or DecoderFallbackException)
         {
-            WriteDiagnostics("chat.completions.upstream_transport_failed", exception);
+            WriteDiagnostics(exception);
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false,
                 onlyIfUpstreamAttempted: true, failureReason: "upstream_request_failed").ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId,
@@ -422,7 +426,7 @@ public sealed class ChatCompletionProxy(
         }
         catch (Exception exception) when (CanWriteError(context))
         {
-            WriteDiagnostics("chat.completions.internal_failed", exception);
+            WriteDiagnostics(exception);
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status500InternalServerError, wasCancelled: false,
                 onlyIfUpstreamAttempted: true, failureReason: "gateway_internal_error").ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId, requestId,
@@ -446,20 +450,12 @@ public sealed class ChatCompletionProxy(
                antigravityExecutionCapture?.Attempts.Attempts.Count > 0 ||
                acpExecutionCapture?.PromptSent == true;
 
-        void WriteDiagnostics(string tag, Exception exception)
+        void WriteDiagnostics(Exception exception)
         {
-            try
-            {
-                RollingFileLogger.AppendLine(
-                    _dataDirectories ?? GatewayDataDirectories.Default,
-                    "LLMGateway-app.log",
-                    DateTimeOffset.UtcNow.ToString("O") + " " + tag + " -> " + exception,
-                    maxFileBytes: 8 * 1024 * 1024);
-            }
-            catch
-            {
-                // 诊断失败不影响 API 错误响应。
-            }
+            context.RequestServices?.GetService<GatewaySafeLogStore>()?.Write(new(
+                DateTimeOffset.UtcNow, "request_exception", "warning", "upstream_failure",
+                GatewayLogPrivacy.ExceptionType(exception), GatewayRequestLog.RequestId,
+                ElapsedMs: stopwatch.ElapsedMilliseconds, Component: "gateway"));
         }
 
         async Task<ChatDispatchResult?> DispatchProviderAsync(
@@ -782,7 +778,7 @@ public sealed class ChatCompletionProxy(
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,
-                publicModelId!,
+                usageModelId,
                 requestWasStreaming,
                 result.StatusCode,
                 elapsedMilliseconds,
@@ -810,7 +806,7 @@ public sealed class ChatCompletionProxy(
             bool onlyIfUpstreamAttempted = false,
             string? failureReason = null)
         {
-            if (providerId is null || providerModelId is null || upstreamModelId is null || publicModelId is null)
+            if (providerId is null || providerModelId is null || upstreamModelId is null)
             {
                 return;
             }
@@ -826,7 +822,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId,
+                    usageModelId,
                     requestWasStreaming,
                     statusCode,
                     stopwatch.ElapsedMilliseconds,
@@ -863,7 +859,7 @@ public sealed class ChatCompletionProxy(
             await RecordUsageAsync(context, new UsageRecord(
                 requestId,
                 startedAt,
-                publicModelId,
+                usageModelId,
                 IsStreaming: requestWasStreaming,
                 statusCode,
                 elapsedMilliseconds,
@@ -878,7 +874,7 @@ public sealed class ChatCompletionProxy(
                 await RecordUsageAsync(context, new UsageRecord(
                     requestId,
                     startedAt,
-                    publicModelId ?? "unknown_model",
+                    usageModelId,
                     IsStreaming: false,
                     statusCode,
                     stopwatch.ElapsedMilliseconds,

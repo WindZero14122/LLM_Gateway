@@ -1,3 +1,4 @@
+using LLMGateway.Core.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 
@@ -183,7 +184,10 @@ public sealed class InMemoryUsageLedger : IUsageLedger
         {
             _records.Add(record with
             {
-                Attempts = record.Attempts.ToArray(),
+                Attempts = record.Attempts.Select(static attempt => attempt with
+                {
+                    FailureReason = SafeLogFields.ErrorCode(attempt.FailureReason)
+                }).ToArray(),
                 FinishedAt = record.FinishedAt ?? DateTimeOffset.UtcNow
             });
             if (_records.Count > MaximumRecords)

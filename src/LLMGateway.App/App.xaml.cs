@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Windowing;
 using LLMGateway.Server;
+using LLMGateway.Server.Logging;
 
 // To learn more about WinUI, the WinUI project structure,
 // and more about our project templates, see: http://aka.ms/winui-project-info.
@@ -126,8 +127,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _configurationRepository,
             new WindowsDpapiSecretProtector(),
             MicrosoftToDoClientConfiguration.DefaultClientId);
-        UnhandledException += (_, args) => WriteDiagnosticLog("UnhandledException: " + args.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog("AppDomain unhandled: " + args.ExceptionObject);
+        UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.ExceptionObject as Exception);
     }
 
     public MicrosoftToDoAccountService MicrosoftToDoAccount { get; }
@@ -144,12 +145,10 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
         // 防止重复启动：必须最先执行，任何窗口/网关创建之前。
         // 第二个实例只负责唤醒第一个实例的主窗口，然后立即退出本进程。
-        _singleInstance = new SingleInstanceGuard(WriteDiagnosticLog);
+        _singleInstance = new SingleInstanceGuard(exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception));
         if (!_singleInstance.IsFirstInstance)
         {
             var signaled = SingleInstanceGuard.SignalFirstInstance();
-            WriteDiagnosticLog("Duplicate launch detected; existing instance " +
-                (signaled ? "notified to show its window." : "could NOT be notified."));
             if (!signaled)
             {
                 // 事件不可用（极端竞态/ACL 异常）：至少给出可见反馈，避免「双击无响应」。
@@ -174,7 +173,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             _freshInstallLocalKey = null;
             DefaultLocalKeyInitializationFailed = true;
-            WriteDiagnosticLog("Unable to prepare default local key: " + exception);
+            WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception);
         }
 
         // 允许 Win32 弹出菜单（托盘菜单）跟随系统深色主题；WinUI 3 unpackaged 标准做法。
@@ -259,7 +258,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
         catch (Exception exception)
         {
-            WriteDiagnosticLog("Tray icon creation failed: " + exception);
+            WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception);
         }
     }
 
@@ -427,7 +426,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     /// <summary>设置或清除开机自启动（HKCU Run 键）。</summary>
     public static bool SetAutoStart(bool enabled, bool silent = false)
     {
-        return AutoStartManager.SetAutoStart(enabled, silent, WriteDiagnosticLog);
+        return AutoStartManager.SetAutoStart(enabled, silent, exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception));
     }
 
     private bool _resolvingProviderChangesForExit;
@@ -457,7 +456,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
         catch (Exception exception)
         {
-            WriteDiagnosticLog("Gateway stop during exit failed: " + exception);
+            WriteDiagnosticLog(GatewayLogEvent.BackendShutdownFailure, exception);
         }
         finally
         {
@@ -478,7 +477,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         catch (Exception exception)
         {
             GatewayPort = GatewayHost.DefaultPort;
-            WriteDiagnosticLog("Gateway port setting load failed; using default: " + exception);
+            WriteDiagnosticLog(GatewayLogEvent.BackendStartupFailure, exception);
         }
     }
 
@@ -502,9 +501,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 _gatewayPortLoaded = true;
             }
 
-            WriteDiagnosticLog($"Creating gateway host on port {GatewayPort}...");
             host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories);
-            WriteDiagnosticLog("Starting gateway host...");
             // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
             // DispatcherQueueSynchronizationContext 卡住请求处理；挪到线程池执行。
             await Task.Run(async () => await host.StartAsync());
@@ -524,16 +521,14 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                     throw;
                 }
             }
-            WriteDiagnosticLog("Gateway host started.");
             _gateway = host;
             host = null;
             GatewayRunning = true;
-            WriteDiagnosticLog("GatewayRunning = true");
         }
         catch (Exception exception)
         {
             GatewayRunning = false;
-            WriteDiagnosticLog("Gateway start failed: " + exception);
+            WriteDiagnosticLog(GatewayLogEvent.BackendStartupFailure, exception);
             if (host is not null)
             {
                 try
@@ -552,7 +547,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 }
                 catch (Exception cleanupException)
                 {
-                    WriteDiagnosticLog("Gateway start cleanup failed: " + cleanupException);
+                    WriteDiagnosticLog(GatewayLogEvent.BackendShutdownFailure, cleanupException);
                 }
             }
         }
@@ -569,14 +564,14 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         _trayIcon?.UpdateTip(GatewayRunning ? "LLM Gateway — Running" : "LLM Gateway — Stopped");
     }
 
-    internal static void WriteDiagnosticLog(string message)
+    internal static void WriteDiagnosticLog(GatewayLogEvent kind, Exception? exception)
     {
         try
         {
             RollingFileLogger.AppendLine(
                 GatewayDataDirectories.Default,
                 "LLMGateway-app.log",
-                DateTimeOffset.UtcNow.ToString("O") + " " + message,
+                GatewayLogPrivacy.FormatException(kind, exception),
                 maxFileBytes: 8 * 1024 * 1024);
         }
         catch
@@ -612,7 +607,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 }
                 catch (Exception exception)
                 {
-                    WriteDiagnosticLog("Gateway stop failed: " + exception);
+                    WriteDiagnosticLog(GatewayLogEvent.BackendShutdownFailure, exception);
                 }
             }
         }
@@ -665,7 +660,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
         catch (Exception exception)
         {
-            WriteDiagnosticLog("Sidebar close during application exit failed: " + exception);
+            WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception);
         }
         finally
         {

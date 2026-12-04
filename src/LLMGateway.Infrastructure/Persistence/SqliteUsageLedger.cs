@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.Diagnostics;
 using LLMGateway.Core.Usage;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -477,7 +478,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
                 row.Currency),
             row.CostSource,
             row.PoolStage,
-            row.FailureReason,
+            SafeLogFields.ErrorCode(row.FailureReason),
             row.OAuthAccountScopeKey,
             row.ProviderCredentialId);
 
@@ -510,7 +511,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
             CalculatedCost = attempt.EstimatedCost,
             CostSource = attempt.CostSource,
             PoolStage = attempt.PoolStage,
-            FailureReason = attempt.FailureReason,
+            FailureReason = SafeLogFields.ErrorCode(attempt.FailureReason),
             OAuthAccountScopeKey = attempt.OAuthAccountScopeKey,
             ProviderCredentialId = attempt.ProviderCredentialId
         };

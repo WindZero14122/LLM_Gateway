@@ -172,6 +172,37 @@ public sealed class OAuthCredentialRepositoryTests
         }
     }
 
+    [Fact]
+    public async Task Arbitrary_oauth_errors_are_not_persisted_but_known_status_codes_are()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "LLMGateway-OAuth-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalDataDirectoryProvider(dataDirectory: root);
+        var repository = new SqliteOAuthCredentialRepository(directories);
+        const string sensitive = "synthetic_access_token";
+        var account = Account() with { LastErrorCode = sensitive };
+        try
+        {
+            await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+            await EnsureProviderAsync(directories);
+            await repository.SaveAsync(account, new OAuthCredential(account.Id, "protected-fixture", null,
+                null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null, 1));
+            await using var connection = new SqliteConnection($"Data Source={directories.GetFilePath("gateway.db")};Pooling=False");
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "SELECT LastErrorCode FROM oauth_accounts";
+            Assert.Equal("unclassified_error", await command.ExecuteScalarAsync());
+            await repository.UpdateAccountStateAsync(account.Id, OAuthAccountState.LoginRequired, "invalid_grant");
+            Assert.Equal("invalid_grant", await command.ExecuteScalarAsync());
+            await repository.UpdateAccountStateAsync(account.Id, OAuthAccountState.LoginRequired, sensitive);
+            Assert.Equal("unclassified_error", await command.ExecuteScalarAsync());
+        }
+        finally
+        {
+            ClearDatabasePool(directories);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static OAuthAccount Account()
         => new("oauth-account", "provider", OAuthProviderKind.Codex, "Codex", "user@example.test", "subject", true, OAuthAccountState.Ready,
             DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
