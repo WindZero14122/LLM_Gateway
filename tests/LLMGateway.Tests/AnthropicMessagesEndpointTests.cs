@@ -45,6 +45,101 @@ public sealed class AnthropicMessagesEndpointTests
         Assert.Equal(streaming, record.IsStreaming);
     }
 
+    [Fact]
+    public async Task Native_credential_binding_mismatch_keeps_503_code()
+    {
+        var fixture = DirectFixture(new RecordingUpstreamClient((_, _) =>
+                throw new InvalidOperationException("upstream must not be reached")),
+            credentials: new ThrowingCredentialResolver(
+                new ProviderCredentialUnavailableException("provider_credential_binding_mismatch")));
+        var context = NewContext(Request());
+
+        await fixture.Proxy.ForwardAsync(context, ReadRequest(context), "public-model");
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+        Assert.Contains("provider_credential_binding_mismatch", ReadResponse(context), StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, Assert.Single(await fixture.Ledger.GetRecentAsync()).FinalStatusCode);
+        Assert.Empty(Assert.Single(await fixture.Ledger.GetRecentAsync()).Attempts);
+    }
+
+    [Fact]
+    public async Task Native_internal_InvalidOperationException_returns_gateway_500()
+    {
+        var upstream = new RecordingUpstreamClient((_, _) => throw new InvalidOperationException("private implementation detail"));
+        var fixture = DirectFixture(upstream);
+        var context = NewContext(Request());
+
+        await fixture.Proxy.ForwardAsync(context, ReadRequest(context), "public-model");
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+        var body = ReadResponse(context);
+        Assert.Contains("gateway_internal_error", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("private implementation detail", body, StringComparison.Ordinal);
+        var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.Single(record.Attempts).StatusCode);
+    }
+
+    [Fact]
+    public async Task Native_client_cancellation_is_recorded_as_499_without_an_error_body()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var upstream = new RecordingUpstreamClient(async (_, cancellationToken) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        });
+        var fixture = DirectFixture(upstream, timeoutSeconds: null);
+        using var cancellation = new CancellationTokenSource();
+        var context = NewContext(Request());
+        context.RequestAborted = cancellation.Token;
+
+        var forward = fixture.Proxy.ForwardAsync(context, ReadRequest(context), "public-model");
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        await forward.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, context.Response.StatusCode);
+        Assert.Equal(string.Empty, ReadResponse(context));
+        var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(LogicalRequestStatus.Cancelled, record.FinalStatus);
+        Assert.True(Assert.Single(record.Attempts).WasCancelled);
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, record.Attempts[0].StatusCode);
+    }
+
+    [Fact]
+    public async Task Native_provider_deadline_is_recorded_as_504()
+    {
+        var upstream = new RecordingUpstreamClient(async (_, cancellationToken) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        });
+        var fixture = DirectFixture(upstream, timeoutSeconds: 1);
+        var context = NewContext(Request());
+
+        await fixture.Proxy.ForwardAsync(context, ReadRequest(context), "public-model").WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, context.Response.StatusCode);
+        Assert.Contains("upstream_timeout", ReadResponse(context), StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, Assert.Single(await fixture.Ledger.GetRecentAsync()).FinalStatusCode);
+    }
+
+    [Fact]
+    public async Task Native_transport_failure_is_recorded_as_502()
+    {
+        var fixture = DirectFixture(new RecordingUpstreamClient((_, _) => throw new HttpRequestException("private transport detail")));
+        var context = NewContext(Request());
+
+        await fixture.Proxy.ForwardAsync(context, ReadRequest(context), "public-model");
+
+        Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
+        Assert.Contains("upstream_request_failed", ReadResponse(context), StringComparison.Ordinal);
+        Assert.DoesNotContain("private transport detail", ReadResponse(context), StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status502BadGateway, Assert.Single(await fixture.Ledger.GetRecentAsync()).FinalStatusCode);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -234,22 +329,26 @@ public sealed class AnthropicMessagesEndpointTests
         try { Directory.Delete(root, recursive: true); } catch { }
     }
 
-    private static (AnthropicMessagesProxy Proxy, InMemoryUsageLedger Ledger) DirectFixture(IUpstreamClient upstream)
+    private static (AnthropicMessagesProxy Proxy, InMemoryUsageLedger Ledger) DirectFixture(
+        IUpstreamClient upstream,
+        IProviderCredentialResolver? credentials = null,
+        int? timeoutSeconds = 30)
     {
         var catalog = new GatewayCatalog();
-        var provider = new Provider("native", "Native", "https://native.example/v1", protocol: UpstreamProtocol.AnthropicMessages);
+        var provider = new Provider("native", "Native", "https://native.example/v1", timeoutSeconds: timeoutSeconds,
+            protocol: UpstreamProtocol.AnthropicMessages);
         catalog.UpsertProvider(provider);
         catalog.UpsertProviderModel(new ProviderModel("native-model", provider.Id, "upstream-model"));
         catalog.UpsertExposedModel(ExposedModel.Direct("public-model", "Public", new DirectModelMapping("native-model")));
         var ledger = new InMemoryUsageLedger();
         var raceService = new RaceExecutionService(catalog, new TestCredentialResolver(), upstream,
             new MeaningfulOutputDetector(), new TestAuditSink(), ledger, new TestConcurrencyGate());
-        return (Proxy(catalog, upstream, ledger, new AnthropicRaceMessagesRelay(raceService), chatProxy: null), ledger);
+        return (Proxy(catalog, upstream, ledger, new AnthropicRaceMessagesRelay(raceService), chatProxy: null, credentials), ledger);
     }
 
     private static AnthropicMessagesProxy Proxy(GatewayCatalog catalog, IUpstreamClient upstream, InMemoryUsageLedger ledger,
-        AnthropicRaceMessagesRelay relay, ChatCompletionProxy? chatProxy)
-        => new(catalog, new FixedModelRouter(catalog), new TestCredentialResolver(), upstream, ledger,
+        AnthropicRaceMessagesRelay relay, ChatCompletionProxy? chatProxy, IProviderCredentialResolver? credentials = null)
+        => new(catalog, new FixedModelRouter(catalog), credentials ?? new TestCredentialResolver(), upstream, ledger,
             new TestAuditSink(), chatProxy, relay);
 
     private static DefaultHttpContext NewContext(string body)
@@ -315,6 +414,11 @@ public sealed class AnthropicMessagesEndpointTests
     private sealed class TestCredentialResolver : IProviderCredentialResolver
     {
         public string GetProviderApiKey(string providerId) => "provider-key";
+    }
+
+    private sealed class ThrowingCredentialResolver(Exception exception) : IProviderCredentialResolver
+    {
+        public string GetProviderApiKey(string providerId) => throw exception;
     }
 
     private sealed class TestAuditSink : IAuditSink

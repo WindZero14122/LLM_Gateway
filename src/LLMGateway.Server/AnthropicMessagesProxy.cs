@@ -82,6 +82,7 @@ public sealed class AnthropicMessagesProxy(
             return;
         }
 
+        var upstreamExecutionStarted = false;
         try
         {
             if (ContainsNonPortableThinkingSignature(rawJson))
@@ -92,8 +93,14 @@ public sealed class AnthropicMessagesProxy(
             {
                 await using var bridge = new ChatToAnthropicMessagesStream(context, exposed.PublicModelId);
                 synthetic.Response.Body = bridge;
+                upstreamExecutionStarted = true;
                 await (_chatProxy ?? throw new InvalidOperationException("Chat proxy is required for cross-protocol Messages routing."))
                     .ForwardAsync(synthetic).ConfigureAwait(false);
+                if (context.RequestAborted.IsCancellationRequested)
+                {
+                    context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+                    return;
+                }
                 await bridge.CompleteAsync(context.RequestAborted).ConfigureAwait(false);
                 if (synthetic.Response.StatusCode is >= 200 and < 300 && !bridge.HasTerminal && !bridge.HasError)
                 {
@@ -115,8 +122,14 @@ public sealed class AnthropicMessagesProxy(
             {
                 await using var body = new MemoryStream();
                 synthetic.Response.Body = body;
+                upstreamExecutionStarted = true;
                 await (_chatProxy ?? throw new InvalidOperationException("Chat proxy is required for cross-protocol Messages routing."))
                     .ForwardAsync(synthetic).ConfigureAwait(false);
+                if (context.RequestAborted.IsCancellationRequested)
+                {
+                    context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+                    return;
+                }
                 context.Response.StatusCode = synthetic.Response.StatusCode;
                 var response = Encoding.UTF8.GetString(body.ToArray());
                 if (synthetic.Response.StatusCode is < 200 or >= 300)
@@ -124,7 +137,15 @@ public sealed class AnthropicMessagesProxy(
                     await WriteRawAsync(context, AnthropicMessagesProtocolAdapter.OpenAiErrorToAnthropicError(response), context.RequestAborted).ConfigureAwait(false);
                     return;
                 }
-                await WriteRawAsync(context, ChatResponseToMessages(response, exposed.PublicModelId), context.RequestAborted).ConfigureAwait(false);
+                try
+                {
+                    await WriteRawAsync(context, ChatResponseToMessages(response, exposed.PublicModelId), context.RequestAborted).ConfigureAwait(false);
+                }
+                catch (JsonException)
+                {
+                    await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                        "The upstream provider returned an invalid response.", "invalid_upstream_response").ConfigureAwait(false);
+                }
             }
         }
         catch (ProtocolAdapterException exception)
@@ -135,7 +156,21 @@ public sealed class AnthropicMessagesProxy(
         catch (JsonException)
         {
             if (context.Response.HasStarted) throw;
-            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "Invalid Messages request body.", "invalid_request_error").ConfigureAwait(false);
+            var status = upstreamExecutionStarted ? StatusCodes.Status502BadGateway : StatusCodes.Status400BadRequest;
+            await WriteErrorAsync(context, status,
+                upstreamExecutionStarted ? "The upstream provider returned an invalid response." : "Invalid Messages request body.",
+                upstreamExecutionStarted ? "invalid_upstream_response" : "invalid_request_error").ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+            return;
+        }
+        catch (Exception exception) when (!context.Response.HasStarted)
+        {
+            _ = exception;
+            await WriteErrorAsync(context, StatusCodes.Status500InternalServerError,
+                "The gateway could not complete the request.", "gateway_internal_error").ConfigureAwait(false);
         }
     }
 
@@ -155,6 +190,8 @@ public sealed class AnthropicMessagesProxy(
         var cancellationToken = timeout?.Token ?? context.RequestAborted;
         string? credentialId = null;
         var attemptCollector = new UpstreamAttemptCollector();
+        var upstreamRequestStarted = false;
+        string? failureReason = null;
         try
         {
             var requestJson = ReplaceModel(rawJson, upstreamModelId);
@@ -180,8 +217,20 @@ public sealed class AnthropicMessagesProxy(
             }
             else
             {
-                apiKey = _credentials.GetProviderApiKey(provider.Id);
+                try
+                {
+                    apiKey = _credentials.GetProviderApiKey(provider.Id);
+                }
+                catch (ProviderCredentialUnavailableException)
+                {
+                    throw;
+                }
+                catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
+                {
+                    throw new ProviderCredentialUnavailableException("provider_credential_missing", exception);
+                }
             }
+            upstreamRequestStarted = true;
             await using var response = await _upstreamClient.SendAsync(new UpstreamRequest(
                 ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider),
                 apiKey,
@@ -236,32 +285,91 @@ public sealed class AnthropicMessagesProxy(
         }
         catch (ProviderCredentialUnavailableException exception)
         {
+            status = exception.Code == "native_credential_unavailable"
+                ? StatusCodes.Status409Conflict
+                : StatusCodes.Status503ServiceUnavailable;
+            if (!context.Response.HasStarted)
+                await WriteErrorAsync(context, status,
+                    exception.Code == "native_credential_unavailable"
+                        ? "The provider credential bound to this conversation is unavailable."
+                        : "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
+        {
             status = StatusCodes.Status503ServiceUnavailable;
             if (!context.Response.HasStarted)
-                await WriteErrorAsync(context, status, "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
+                await WriteErrorAsync(context, status,
+                    "The provider credential is not configured or could not be decrypted.", "provider_credential_missing").ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { status = StatusCodes.Status499ClientClosedRequest; throw; }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            status = StatusCodes.Status499ClientClosedRequest;
+            failureReason = "client_cancelled";
+            context.Response.StatusCode = status;
+        }
         catch (OperationCanceledException) when (timeout?.IsCancellationRequested == true)
         {
             status = StatusCodes.Status504GatewayTimeout;
-            if (!context.Response.HasStarted) await WriteErrorAsync(context, status, "The upstream provider request timed out.", "api_error").ConfigureAwait(false);
+            failureReason = "upstream_timeout";
+            if (!context.Response.HasStarted) await WriteErrorAsync(context, status, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or DecoderFallbackException or UpstreamResponseTooLargeException)
         {
             status = StatusCodes.Status502BadGateway;
+            failureReason = exception is UpstreamResponseTooLargeException
+                ? "upstream_response_too_large"
+                : exception is DecoderFallbackException ? "upstream_invalid_response" : "upstream_request_failed";
             if (context.Response.HasStarted) context.Abort();
-            else await WriteErrorAsync(context, status, "The upstream provider stream ended unexpectedly.", "api_error").ConfigureAwait(false);
+            else await WriteErrorAsync(context, status, "The upstream provider stream ended unexpectedly.", "upstream_request_failed").ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            status = StatusCodes.Status502BadGateway;
+            failureReason = "upstream_request_failed";
+            if (context.Response.HasStarted) context.Abort();
+            else await WriteErrorAsync(context, status, "The upstream provider request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+        }
+        catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+        {
+            status = StatusCodes.Status504GatewayTimeout;
+            failureReason = "upstream_timeout";
+            if (!context.Response.HasStarted)
+                await WriteErrorAsync(context, status, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
+        }
+        catch (JsonException) when (upstreamRequestStarted)
+        {
+            status = StatusCodes.Status502BadGateway;
+            failureReason = "upstream_invalid_response";
+            if (context.Response.HasStarted) context.Abort();
+            else await WriteErrorAsync(context, status, "The upstream provider returned an invalid response.", "invalid_upstream_response").ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            status = StatusCodes.Status500InternalServerError;
+            failureReason = "gateway_internal_error";
+            if (context.Response.HasStarted) context.Abort();
+            else await WriteErrorAsync(context, status, "The gateway could not complete the request.", "gateway_internal_error").ConfigureAwait(false);
         }
         finally
         {
             var pricing = providerModel.Pricing;
-            await _usageLedger.RecordAsync(new UsageRecord(requestId, started, publicModelId, isStreaming, status,
-                stopwatch.ElapsedMilliseconds,
-                CodexUsageAttemptMapper.Map(provider.Id, providerModel.Id, upstreamModelId, status,
+            var attempts = attemptCollector.Attempts.Count > 0
+                ? CodexUsageAttemptMapper.Map(provider.Id, providerModel.Id, upstreamModelId, status,
                     wasCancelled: status == StatusCodes.Status499ClientClosedRequest, tokens, ttft,
                     stopwatch.ElapsedMilliseconds, pricing, attemptCollector.Attempts,
-                    failureReason: null, oauthAccountScopeKey: null),
-                status is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed), CancellationToken.None).ConfigureAwait(false);
+                    failureReason, oauthAccountScopeKey: null)
+                : upstreamRequestStarted
+                    ? [new UsageAttempt(provider.Id, providerModel.Id, upstreamModelId, status,
+                        IsWinner: false, status == StatusCodes.Status499ClientClosedRequest, tokens, ttft,
+                        stopwatch.ElapsedMilliseconds, FailureReason: failureReason,
+                        ProviderCredentialId: credentialId)]
+                    : Array.Empty<UsageAttempt>();
+            var finalStatus = status == StatusCodes.Status499ClientClosedRequest ? LogicalRequestStatus.Cancelled
+                : status == StatusCodes.Status503ServiceUnavailable || status == StatusCodes.Status409Conflict && attempts.Count == 0
+                    ? LogicalRequestStatus.Rejected
+                    : status is >= 200 and < 300 ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed;
+            await _usageLedger.RecordAsync(new UsageRecord(requestId, started, publicModelId, isStreaming, status,
+                stopwatch.ElapsedMilliseconds, attempts, finalStatus), CancellationToken.None).ConfigureAwait(false);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, status is >= 200 and < 300 ? "anthropic.messages" : "anthropic.messages.failed",
                 provider.Id, requestId, status, stopwatch.ElapsedMilliseconds));
         }

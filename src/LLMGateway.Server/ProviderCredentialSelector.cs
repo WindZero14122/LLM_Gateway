@@ -11,8 +11,8 @@ public sealed record ProviderCredentialSelection(
     bool AllowsAuthenticationFailover,
     bool IsManagedKeySet);
 
-public sealed class ProviderCredentialUnavailableException(string code)
-    : InvalidOperationException("No enabled provider credential is available for this request.")
+public sealed class ProviderCredentialUnavailableException(string code, Exception? innerException = null)
+    : InvalidOperationException("No enabled provider credential is available for this request.", innerException)
 {
     public string Code { get; } = code;
 }

@@ -139,7 +139,7 @@ public sealed class SystemOneDecisionService(
                     var systemOneRequest = BailianSystemOneProtocol.BuildRequest(json, upstreamModelId);
                     payload = InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(systemOneRequest, upstreamModelId);
                 }
-                catch (Exception exception) when (exception is NotSupportedException or ArgumentException)
+                catch (NotSupportedException)
                 {
                     return result = new(422, "decision_question_type_unsupported");
                 }
@@ -188,12 +188,20 @@ public sealed class SystemOneDecisionService(
                         return send = new((int)response.StatusCode, code);
                     }
                     var body = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, linked.Token).ConfigureAwait(false);
-                    tokens = protocol == UpstreamProtocol.OpenAiDecisions
-                        ? ParseOpenAiDecisionUsage(body)
-                        : BailianSystemOneProtocol.ReadUsage(body);
-                    var valid = protocol == UpstreamProtocol.OpenAiDecisions
-                        ? InspirationPriorityDecisionRequestBuilder.IsValidOpenAiDecisionsResponse(payload, body)
-                        : BailianSystemOneProtocol.IsValidResponse(payload, body);
+                    bool valid;
+                    try
+                    {
+                        tokens = protocol == UpstreamProtocol.OpenAiDecisions
+                            ? ParseOpenAiDecisionUsage(body)
+                            : BailianSystemOneProtocol.ReadUsage(body);
+                        valid = protocol == UpstreamProtocol.OpenAiDecisions
+                            ? InspirationPriorityDecisionRequestBuilder.IsValidOpenAiDecisionsResponse(payload, body)
+                            : BailianSystemOneProtocol.IsValidResponse(payload, body);
+                    }
+                    catch (JsonException)
+                    {
+                        return send = new(502, "systemone_invalid_response");
+                    }
                     return send = valid
                         ? new((int)response.StatusCode, Body: body) : new(502, "systemone_invalid_response");
                 }
@@ -219,16 +227,21 @@ public sealed class SystemOneDecisionService(
         catch (OperationCanceledException) when (linked.IsCancellationRequested) { return result = CancellationResult(cancellationToken); }
         catch (ProviderCredentialUnavailableException exception) { return result = new(503, exception.Code); }
         catch (CryptographicException) { return result = new(503, "provider_credential_unavailable"); }
-        catch (Exception exception) when (exception is JsonException or ArgumentException)
-        { return result = new(400, "systemone_invalid_request"); }
+        catch (Exception exception)
+        {
+            logger.LogError(exception, "System One request failed inside the gateway request={RequestId}", requestId);
+            return result = new(500, "gateway_internal_error");
+        }
         finally
         {
             var status = result.IsSuccess ? LogicalRequestStatus.Succeeded : result.StatusCode == 499 ? LogicalRequestStatus.Cancelled :
+                result.StatusCode == 500 ? LogicalRequestStatus.Failed :
                 attempts.Count == 0 ? LogicalRequestStatus.Rejected : LogicalRequestStatus.Failed;
+            IReadOnlyList<UsageAttempt> usageAttempts = attempts;
             try
             {
                 await ledger.RecordAsync(new UsageRecord(requestId, startedAt, publicId, false, result.StatusCode,
-                    watch.ElapsedMilliseconds, attempts, status, DateTimeOffset.UtcNow), CancellationToken.None).ConfigureAwait(false);
+                    watch.ElapsedMilliseconds, usageAttempts, status, DateTimeOffset.UtcNow), CancellationToken.None).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
@@ -238,7 +251,7 @@ public sealed class SystemOneDecisionService(
     }
 
     private static SystemOneDecisionResult CancellationResult(CancellationToken caller) => caller.IsCancellationRequested
-        ? new(499, "request_cancelled") : new(504, "systemone_timeout");
+        ? new(499, "request_cancelled") : new(504, "upstream_timeout");
 
     private static UsageTokens ParseOpenAiDecisionUsage(string body)
     {

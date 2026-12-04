@@ -39,6 +39,12 @@ public static class AnthropicMessagesEndpoints
                 "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
             return;
         }
+        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        {
+            await AnthropicMessagesProxy.WriteErrorAsync(context, StatusCodes.Status413PayloadTooLarge,
+                "Request body exceeds the 20 MiB gateway limit.", "request_too_large").ConfigureAwait(false);
+            return;
+        }
         catch (UnsupportedRequestBodyEncodingException)
         {
             await AnthropicMessagesProxy.WriteErrorAsync(context, StatusCodes.Status415UnsupportedMediaType,
