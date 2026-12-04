@@ -8297,7 +8297,6 @@ private void UpdateGatewayStatus()
                 // Keep the event tag aligned with the card's new state so a second
                 // user toggle is not mistaken for an idempotent binding update.
                 toggle.Tag = provider with { Enabled = enabled };
-                RequestGatewayReload();
             }
             catch (Exception exception)
             {
@@ -9473,8 +9472,7 @@ private void UpdateGatewayStatus()
             };
             await _repository.UpsertProviderModelAsync(updated);
             await ReloadAsync();
-            var gatewayReloadToken = RequestGatewayReload();
-            await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
+            await RefreshCodexCatalogAfterModelSaveAsync();
         }
         catch (Exception exception)
         {
@@ -9533,7 +9531,6 @@ private void UpdateGatewayStatus()
 
                 ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
                 toggle.Tag = updatedModel;
-                RequestGatewayReload();
             }
             catch (Exception exception)
             {
@@ -9584,7 +9581,6 @@ private void UpdateGatewayStatus()
 
                 ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyUseFastMode(enabled);
                 toggle.Tag = updatedModel;
-                RequestGatewayReload();
             }
             catch (Exception exception)
             {
@@ -10113,8 +10109,7 @@ private void UpdateGatewayStatus()
         {
             _snapshot = await _racePoolMutations.SetPoolEnabledAsync(e.ExposedModelId, e.IsEnabled);
             card.ApplyEnabled(e.IsEnabled);
-            var gatewayReloadToken = RequestGatewayReload();
-            await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
+            await RefreshCodexCatalogAfterModelSaveAsync();
         }
         catch (Exception exception)
         {
@@ -10132,10 +10127,9 @@ private void UpdateGatewayStatus()
             var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
             if (card is not null && GetPool(_snapshot, card.Source.RacePoolId) is { } updated)
                 card.ApplyPool(updated);
-            var gatewayReloadToken = RequestGatewayReload();
             await RefreshVisionModelComboAsync();
             await RefreshInspirationReviewModelComboAsync();
-            await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
+            await RefreshCodexCatalogAfterModelSaveAsync();
         }
         catch (Exception exception)
         {
@@ -10167,7 +10161,6 @@ private void UpdateGatewayStatus()
                     var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Pool.Id, order[index], StringComparison.OrdinalIgnoreCase));
                     card?.UpdateSortOrder(index * 10);
                 }
-                RequestGatewayReload();
                 saved = true;
             }
             else
@@ -10185,7 +10178,6 @@ private void UpdateGatewayStatus()
                 var stage = e.SourceGroup == RacePoolMemberGroup.Fallback ? RaceMemberStage.Fallback : RaceMemberStage.Competition;
                 _snapshot = await _racePoolMutations.ReorderMembersAsync(card.Source.Id, stage, order);
                 updatedPool = GetPool(_snapshot, card.Source.RacePoolId);
-                RequestGatewayReload();
                 saved = true;
             }
         }
@@ -10338,7 +10330,6 @@ private void UpdateGatewayStatus()
                 }
 
                 card.ApplyEnabled(enabled);
-                RequestGatewayReload();
             }
             catch (Exception exception)
             {
@@ -11374,7 +11365,6 @@ private void UpdateGatewayStatus()
         {
             var enabled = SearchProxySwitch.IsOn;
             await _repository.SetAppSettingAsync("Search.Enabled", enabled ? "true" : "false");
-            RequestGatewayReload();
         }
         catch (Exception ex)
         {
@@ -11393,7 +11383,6 @@ private void UpdateGatewayStatus()
         {
             var tag = (SearchStrategyComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "PriorityFailover";
             await _repository.SetAppSettingAsync("Search.Strategy", tag);
-            RequestGatewayReload();
         }
         catch (Exception ex)
         {
@@ -11426,7 +11415,6 @@ private void UpdateGatewayStatus()
                 var updated = card.Source with { Enabled = enabled };
                 await _repository.UpsertSearchProviderAsync(updated);
                 card.ApplyEnabled(enabled);
-                RequestGatewayReload();
             }
             catch (Exception ex)
             {
@@ -11479,7 +11467,6 @@ private void UpdateGatewayStatus()
                 {
                     _searchProviderCards.Remove(card);
                 }
-                RequestGatewayReload();
             }
             catch (Exception ex)
             {
@@ -11888,7 +11875,6 @@ private void UpdateGatewayStatus()
             {
                 await _repository.UpsertSearchProviderAsync(provider);
                 await ReloadAsync();
-                RequestGatewayReload();
             }
             catch (Exception ex)
             {
@@ -12214,31 +12200,12 @@ private void UpdateGatewayStatus()
     private async Task AfterSaveAsync()
     {
         await ReloadAsync();
-        RequestGatewayReload();
     }
 
     private async Task AfterRacePoolSaveAsync()
     {
         await ReloadAsync();
-        var gatewayReloadToken = RequestGatewayReload();
-        await RefreshCodexCatalogAfterModelSaveAsync(gatewayReloadToken);
-    }
-
-    private string? RequestGatewayReload()
-    {
-        // 通知运行中的网关热重载（同进程信号文件机制）。
-        try
-        {
-            var dataDirectories = _dataDirectories;
-            var token = DateTimeOffset.UtcNow.ToString("O");
-            File.WriteAllText(dataDirectories.GetFilePath("reload.requested"), token);
-            return token;
-        }
-        catch
-        {
-            // 信号失败不阻塞保存；下次启动会重新加载。
-            return null;
-        }
+        await RefreshCodexCatalogAfterModelSaveAsync();
     }
 
     private async Task<bool> ConfirmDeleteAsync(string title, string detail)

@@ -70,8 +70,12 @@ public sealed class GatewayRuntimeConfiguration(
     public VideoAnalysisSettings VideoAnalysisSettings => CurrentSnapshot.VideoAnalysisSettings;
     public string? VideoAnalysisSettingsError => CurrentSnapshot.VideoAnalysisSettingsError;
 
-    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    public Task InitializeAsync(CancellationToken cancellationToken = default)
+        => InitializeAsync(ReloadAsync, cancellationToken);
+
+    internal async Task InitializeAsync(Func<CancellationToken, Task> initialReload, CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(initialReload);
         await _repository.InitializeAsync(cancellationToken).ConfigureAwait(false);
         var snapshot = await _repository.LoadAsync(cancellationToken).ConfigureAwait(false);
         if (snapshot.Providers.Count == 0 && snapshot.LocalApiKeys.Count == 0)
@@ -79,7 +83,7 @@ public sealed class GatewayRuntimeConfiguration(
             await ImportLegacyDevelopmentConfigurationAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await ReloadAsync(cancellationToken).ConfigureAwait(false);
+        await initialReload(cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Reloads settings atomically after an App-side save.</summary>
