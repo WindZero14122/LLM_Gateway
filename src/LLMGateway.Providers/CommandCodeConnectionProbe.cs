@@ -13,7 +13,8 @@ public sealed class CommandCodeConnectionProbe(IProviderHttpClientResolver resol
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
-            using var response = await resolver.GetClient(options, ProviderHttpPurpose.Catalog).SendAsync(request, cancellationToken).ConfigureAwait(false);
+            using var clientLease = resolver.AcquireClient(options, ProviderHttpPurpose.Catalog);
+            using var response = await clientLease.Client.SendAsync(request, cancellationToken).ConfigureAwait(false);
             var status = (int)response.StatusCode;
             if (!response.IsSuccessStatusCode)
                 return new(status, false, null, $"连接已建立，收到 HTTP {status}；未取得有效模型目录。");

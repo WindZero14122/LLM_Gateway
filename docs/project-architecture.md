@@ -66,6 +66,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - 技能库的绝对路径、入口所有权和迁移恢复记录属于该设备，存于 `IDataDirectoryProvider` 根下的版本化 `skills-mappings.json`，不进入 SQLite、同步、HTTP 或 IPC。自定义库的技能文件是普通目录；Codex 与 DSH 使用逐技能目录联接，Antigravity 使用个人 `skills.json` 的逐技能路径。回退只处理有所有权证据的入口和仍匹配文件清单的迁移副本。
 - SQLite 数据库位于用户本地数据目录。数据库结构只通过 EF Migrations 演进，禁止在生产代码回退到 `EnsureCreated`。SQLite 不支持直接 DROP COLUMN，删列必须按现有迁移先例重建表并保留迁移验证。
 - Provider API Key、OAuth refresh token、`client_secret` 和需要恢复的敏感设置使用现有 `WindowsDpapiSecretProtector` / DPAPI CurrentUser 保护与 `dpapi:v1:` 密文前缀，禁止明文落库。密钥解密后只在提供服务所需的进程内存和调用期间存在。
+- 上游 HTTP 传输按用途和既有代理策略隔离。`ProviderHttpClientResolver` 使用规范化代理设置与请求用途作为缓存键，LRU 缓存最多保留 64 个客户端；缓存淘汰先摘除旧客户端，调用方租约在响应结束后释放，因此在途推理和 SSE 流不被淘汰打断。共享 sockets handler 使用 15 分钟连接寿命、2 分钟空闲连接期限和 15 秒连接建立超时；连接在归还池后过期，后续请求可重新解析 DNS。客户端仍按目录 30 秒、模型测试 120 秒、推理无限超时；推理期限和取消继续由调用策略负责。命名上游客户端复用相同连接参数，并保留各注册点原有代理和解压配置。
 - 通用 OpenAI 兼容供应商可管理多把 API Key，凭据拥有稳定 ID，并绑定供应商端点与协议。默认主备、轮询显式启用；仅明确上游 401 可在同供应商内切换一次，403、429、超时和断连不触发凭据切换。新导入凭据默认停用。
 - 多 Key 集合仅留在本机配置库；WebDAV 快照和导入不得发布、覆盖或清除本地多 Key。账本记录每次实际发送使用的凭据 ID，不记录密钥。Responses 原生续聊固定成功回答所用凭据；凭据不可用时返回明确冲突，不以其他 Key 续聊。
 - Local API Key 使用 `sk-local-` 前缀和 SHA-256 哈希鉴权；固定时间比较保持。为展示/复制而保存的原始 Key 只能使用当前 Windows 用户 DPAPI 密文，明文只在 App 明确操作期间进入内存。

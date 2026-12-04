@@ -42,9 +42,10 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         var commandCode = execution is not null &&
                           (execution.Kind == ProviderKind.CommandCodeApiKey || IsCommandCodeBaseUrl(execution.BaseUrl));
         var networkOptions = execution?.NetworkOptions ?? ProviderNetworkOptions.Direct;
-        var sendClient = commandCode && networkOptions.Mode != ProviderProxyMode.Direct
-            ? _httpClientResolver.GetClient(networkOptions, ProviderHttpPurpose.Inference)
-            : _httpClient;
+        using var clientLease = commandCode && networkOptions.Mode != ProviderProxyMode.Direct
+            ? _httpClientResolver.AcquireClient(networkOptions, ProviderHttpPurpose.Inference)
+            : null;
+        var sendClient = clientLease?.Client ?? _httpClient;
         var modelMatchesRetryPolicy = CommandCodeRequestPolicy.IsDeepSeekV41Flash(execution?.UpstreamModelId);
         var rawJson = request.Utf8Body is null ? request.RawJson : string.Empty;
         if (rawJson.Length == 0 && request.Utf8Body is null)
@@ -146,7 +147,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
                     ProviderCredentialId: credentialId));
-                return new UpstreamResponse(response);
+                return new UpstreamResponse(response, clientLease?.Transfer());
             }
 
             if (response.StatusCode == HttpStatusCode.Unauthorized &&
@@ -233,7 +234,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
                     ProviderCredentialId: credentialId));
-                return new UpstreamResponse(response);
+                return new UpstreamResponse(response, clientLease?.Transfer());
             }
 
             var originalContent = response.Content;
@@ -274,7 +275,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
 
             if (!shouldRetry)
             {
-                return new UpstreamResponse(response);
+                return new UpstreamResponse(response, clientLease?.Transfer());
             }
 
             response.Dispose();

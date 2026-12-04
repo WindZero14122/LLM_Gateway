@@ -91,9 +91,12 @@ public sealed record UpstreamRequest(
 /// </summary>
 public sealed class UpstreamResponse : IAsyncDisposable, IDisposable
 {
-    public UpstreamResponse(HttpResponseMessage message)
+    private IDisposable? _lifetime;
+
+    public UpstreamResponse(HttpResponseMessage message, IDisposable? lifetime = null)
     {
         Message = message ?? throw new ArgumentNullException(nameof(message));
+        _lifetime = lifetime;
     }
 
     public HttpResponseMessage Message { get; }
@@ -107,11 +110,21 @@ public sealed class UpstreamResponse : IAsyncDisposable, IDisposable
     public Task<Stream> OpenStreamAsync(CancellationToken cancellationToken = default)
         => Message.Content.ReadAsStreamAsync(cancellationToken);
 
-    public void Dispose() => Message.Dispose();
+    public void Dispose()
+    {
+        try
+        {
+            Message.Dispose();
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _lifetime, null)?.Dispose();
+        }
+    }
 
     public ValueTask DisposeAsync()
     {
-        Message.Dispose();
+        Dispose();
         return ValueTask.CompletedTask;
     }
 }

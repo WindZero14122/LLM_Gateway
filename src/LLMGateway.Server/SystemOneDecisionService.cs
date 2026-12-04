@@ -153,7 +153,8 @@ public sealed class SystemOneDecisionService(
             var credential = credentials.Select(provider, requiredCredentialId);
             if (!ProviderCredentialEndpoint.Matches(provider.BaseUrl, credential.EndpointBinding))
                 return result = new(503, "provider_credential_binding_mismatch");
-            var client = clients.GetClient(provider.NetworkOptions, ProviderHttpPurpose.Inference);
+            using var clientLease = clients.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.Inference);
+            var client = clientLease.Client;
             var endpoint = protocol == UpstreamProtocol.OpenAiDecisions
                 ? ProviderUpstreamRequestFactory.DecisionsEndpoint(provider)
                 : provider.EndpointUri;

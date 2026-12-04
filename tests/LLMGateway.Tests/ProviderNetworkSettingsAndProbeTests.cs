@@ -127,11 +127,11 @@ public sealed class ProviderNetworkSettingsAndProbeTests
         public ProviderNetworkOptions? LastOptions { get; private set; }
         public ProviderHttpPurpose? LastPurpose { get; private set; }
 
-        public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose)
+        public ProviderHttpClientLease AcquireClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose)
         {
             LastOptions = options;
             LastPurpose = purpose;
-            return _client;
+            return new ProviderHttpClientLease(_client);
         }
 
         public void Dispose() => _client.Dispose();
