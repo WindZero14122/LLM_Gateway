@@ -69,6 +69,18 @@ public sealed class DetailedBodyLoggerTests
     }
 
     [Fact]
+    public void Explicit_opt_in_preserves_ordinary_fields_but_redacts_structured_credentials()
+    {
+        const string json = """{"data":[{"authoriZation":"secret_A","API_KEY":"secret_B","cookie":["secret_C"],"refresh-token":"secret_D","clientSecret":{"value":"secret_E"}}],"model":"sample"}""";
+        var result = DetailedBodyLogger.RedactVideoDataUrls(json);
+
+        Assert.DoesNotContain("secret_", result, StringComparison.Ordinal);
+        using var parsed = JsonDocument.Parse(result);
+        Assert.Equal("sample", parsed.RootElement.GetProperty("model").GetString());
+        Assert.Equal("[redacted credential field]", parsed.RootElement.GetProperty("data")[0].GetProperty("API_KEY").GetString());
+    }
+
+    [Fact]
     public async Task Detailed_body_log_uses_the_injected_gateway_data_directory()
     {
         var temporaryRoot = Path.Combine(Path.GetTempPath(), "llmgw-body-log-tests", Guid.NewGuid().ToString("N"));

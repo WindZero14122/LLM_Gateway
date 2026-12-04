@@ -251,7 +251,7 @@ internal static class CodexCompaction
         {
             var cleaned = request.ToJsonString();
             Console.WriteLine(
-                $"[compaction-probe] upstream len={cleaned.Length} triggerLeft={cleaned.Contains("\"compaction_trigger\"", StringComparison.Ordinal)} kinds={(request["input"] is JsonArray probeInput ? string.Join(",", probeInput.Select(node => node?["type"]?.GetValue<string>() ?? node?["role"]?.GetValue<string>() ?? "?")) : "not-array")}");
+                $"[compaction-probe] upstream len={cleaned.Length} triggerLeft={cleaned.Contains("\"compaction_trigger\"", StringComparison.Ordinal)} inputCount={(request["input"] is JsonArray probeInput ? probeInput.Count : 0)}");
             return cleaned;
         }
 

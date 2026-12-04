@@ -101,16 +101,17 @@ public sealed class DiagnosticEndpointTests : IAsyncLifetime
         Assert.Equal(TimeSpan.FromSeconds(3), response.Headers.RetryAfter?.Delta);
         var record = await _store.FindAsync(code);
         Assert.NotNull(record);
-        Assert.Equal("17", record.Configuration["route.pm.timeout_seconds"]);
+        Assert.Equal("17", record.Configuration[$"route.{DiagnosticMetadata.Identifier("pm")}.timeout_seconds"]);
         Assert.Equal("high", record.Configuration["downstream.reasoning.effort"]);
-        Assert.Contains(record.Attempts, a => a.Configuration.GetValueOrDefault("model") == "upstream-model");
+        Assert.Contains(record.Attempts, a => a.Configuration.GetValueOrDefault("model") == DiagnosticMetadata.Identifier("upstream-model"));
         var storedText = JsonSerializer.Serialize(record);
         Assert.DoesNotContain("PRIVATE_", storedText);
         Assert.DoesNotContain("sk-diag-test", storedText);
-        Assert.Contains("upstream-original-id", storedText);
+        Assert.DoesNotContain("upstream-original-id", storedText);
+        Assert.Contains(DiagnosticMetadata.Identifier("upstream-original-id"), storedText);
         // Subsequent configuration changes must not rewrite the saved incident snapshot.
         await Enabled("false");
-        Assert.Equal("17", (await _store.FindAsync(code))!.Configuration["route.pm.timeout_seconds"]);
+        Assert.Equal("17", (await _store.FindAsync(code))!.Configuration[$"route.{DiagnosticMetadata.Identifier("pm")}.timeout_seconds"]);
     }
 
     [Fact]
@@ -236,7 +237,7 @@ public sealed class DiagnosticEndpointTests : IAsyncLifetime
         var code = Assert.Single(response.Headers.GetValues(DiagnosticMiddleware.HeaderName));
         var record = await _store.FindAsync(code);
         Assert.NotNull(record);
-        Assert.Equal("17", record.Configuration["route.pm.timeout_seconds"]);
+        Assert.Equal("17", record.Configuration[$"route.{DiagnosticMetadata.Identifier("pm")}.timeout_seconds"]);
         Assert.DoesNotContain("CHANGED_PRIVATE_KEY", JsonSerializer.Serialize(record));
     }
 

@@ -103,9 +103,47 @@ public sealed class DiagnosticResponseTests
         Assert.DoesNotContain("OPAQUE_SECRET", text);
         Assert.DoesNotContain("password", text);
         Assert.DoesNotContain("private-key-path", text);
-        Assert.Contains("upstream-trace", text);
+        Assert.DoesNotContain("upstream-trace", text);
+        Assert.Contains(DiagnosticMetadata.Identifier("upstream-trace"), text);
         Assert.Contains("high", text);
         Assert.Contains("0.8", text);
+    }
+
+    [Fact]
+    public async Task Diagnostic_failure_projects_only_known_fields_and_never_saves_freeform_metadata()
+    {
+        var (ctx, store, session, output) = Fixture("/v1/responses", 502, "application/json");
+        ctx.TraceIdentifier = "TRACE_SECRET123";
+        ctx.Request.Method = "SECRET_METHOD999";
+        session.Set("workbuddy.upstream_request_id", "ID_SECRET123");
+        session.Set("race.member.ROUTEKEY_SECRET123", "VALUE_SECRET123");
+        session.Set("FREEFORM_SECRET123", new FormatterThatMustNotRun());
+        session.CaptureRequest("""
+            {"model":"MODEL_SECRET123","temperature":"TEMPERATURE_SECRET123",
+             "reasoning":{"effort":"EFFORT_SECRET123","summary":"SUMMARY_SECRET123"},
+             "tools":[{"name":"TOOL_SECRET123","arguments":{"authorization":"BEARER_SECRET123"}}],"stream":true}
+            """, "downstream");
+        var completion = session.BeginAttempt("KIND_SECRET123", "https://HOST_SECRET123.example/api/PATH_SECRET123",
+            "UPSTREAM_SECRET123", "PROTOCOL_SECRET123", "{}");
+        completion!(502, 42, "REASON_SECRET123", "CORRELATION_SECRET123");
+
+        await using var stream = new DiagnosticResponseStream(output, ctx, session);
+        await stream.WriteAsync(Encoding.UTF8.GetBytes(
+            """{"error":{"code":"CODE_SECRET123","message":"BODY_SECRET123"}}"""));
+        await stream.CompleteAsync();
+        var record = Assert.Single(store.Records);
+        Assert.Equal("upstream_error", record.ErrorCode);
+        Assert.Equal("other", record.Method);
+        Assert.Equal("True", record.Configuration["downstream.stream"]);
+        Assert.Equal("unrecognized", record.Configuration["downstream.reasoning.effort"]);
+        Assert.DoesNotContain("SECRET123", JsonSerializer.Serialize(record));
+        // Persistence rules do not change the configured API response protocol.
+        Assert.Contains("CODE_SECRET123", Encoding.UTF8.GetString(output.ToArray()));
+    }
+
+    private sealed class FormatterThatMustNotRun
+    {
+        public override string ToString() => throw new InvalidOperationException("This must not be formatted.");
     }
 
     [Fact]
@@ -173,7 +211,7 @@ public sealed class DiagnosticResponseTests
         session.Fail(502, "all_candidates_failed");
         await session.SaveAsync();
         var record = Assert.Single(store.Records);
-        Assert.Equal("public", record.Configuration["downstream.model"]);
+        Assert.Equal(DiagnosticMetadata.Identifier("public"), record.Configuration["downstream.model"]);
         Assert.Equal("high", record.Configuration["downstream.reasoning.effort"]);
         Assert.Equal(24, record.Attempts.Count);
         Assert.Equal(24, record.Attempts.Select(a => a.AttemptId).Distinct().Count());

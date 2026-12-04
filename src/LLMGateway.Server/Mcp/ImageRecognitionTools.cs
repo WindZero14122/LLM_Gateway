@@ -3,6 +3,7 @@ using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
+using LLMGateway.Server.Logging;
 using LLMGateway.Providers;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Testing;
@@ -39,13 +40,10 @@ public sealed class ImageRecognitionTools(
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(image);
-        WriteMcpDebug($"describe_image start input={DescribeInput(image)}");
 
         try
         {
             var (exposed, model, provider, publicModelId, upstreamModelId) = ResolveVisionModel();
-            // 记录实际使用的识图模型（v0.8.6：验证 Mcp.VisionModel 配置是否生效）。
-            WriteMcpDebug($"vision model resolved: {publicModelId} (upstream={upstreamModelId}, configured={configuration.McpVisionModelPublicId ?? "(auto)"})");
             // 与 Direct 路径同口径：Vision 未知（没测过）不代表不支持，放行交给上游裁决；
             // 只有显式 Unsupported 才在网关侧拒绝。
             if (exposed.IsDirect)
@@ -59,7 +57,6 @@ public sealed class ImageRecognitionTools(
 
             using var httpClient = httpClientFactory.CreateClient("McpMediaDownload");
             var (mime, bytes) = await MediaInput.ResolveAsync(image, httpClient, cancellationToken).ConfigureAwait(false);
-            WriteMcpDebug($"image resolved bytes={bytes.Length} mime={mime} input={DescribeInput(image)}");
             var template = VisionPromptTemplate.Template.Replace("{message}", prompt ?? string.Empty, StringComparison.Ordinal);
             var payload = JsonSerializer.Serialize(new
             {
@@ -89,7 +86,6 @@ public sealed class ImageRecognitionTools(
                 }
 
                 var raceOutput = ExtractJsonOutput(result.Body);
-                WriteMcpDebug($"describe_image race ok model={publicModelId}");
                 return raceOutput;
             }
 
@@ -187,41 +183,19 @@ public sealed class ImageRecognitionTools(
 
         if (statusCode is < 200 or >= 300)
         {
-            WriteMcpDebug($"describe_image upstream http {statusCode} after {stopwatch.ElapsedMilliseconds}ms");
+            WriteMcpDiagnostic(statusCode, stopwatch.ElapsedMilliseconds);
             throw new InvalidOperationException(responseFailure ?? "upstream_http_" + statusCode);
         }
 
-        WriteMcpDebug($"describe_image upstream ok {durationMs}ms tokens={tokens.TotalTokens}");
+        WriteMcpDiagnostic(statusCode, durationMs, tokens.TotalTokens);
         var output = ExtractJsonOutput(body);
-        WriteMcpDebug($"describe_image done outputLen={output.Length}");
         return output;
         }
         catch (Exception exception)
         {
-            WriteMcpDebug($"describe_image FAILED code={DescribeError(exception)} type={exception.GetType().Name}");
+            WriteMcpDiagnostic(exception: exception);
             throw;
         }
-    }
-
-    private static string DescribeInput(string image)
-    {
-        if (image.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-        {
-            return "data-url";
-        }
-
-        if (Uri.TryCreate(image, UriKind.Absolute, out var uri) &&
-            (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
-        {
-            return "remote-url";
-        }
-
-        if (Path.IsPathRooted(image))
-        {
-            return "local-file";
-        }
-
-        return "other";
     }
 
     internal static string DescribeError(Exception exception)
@@ -286,14 +260,23 @@ public sealed class ImageRecognitionTools(
     }
 
     /// <summary>写 MCP 诊断日志，排查识图调用慢/失败用。</summary>
-    private void WriteMcpDebug(string message)
+    private void WriteMcpDiagnostic(int? statusCode = null, long? elapsedMilliseconds = null,
+        long? totalTokens = null, Exception? exception = null)
     {
         try
         {
             RollingFileLogger.AppendLine(
                 _dataDirectories ?? GatewayDataDirectories.Default,
                 "mcp-debug.log",
-                DateTimeOffset.UtcNow.ToString("O") + " " + message,
+                JsonSerializer.Serialize(new
+                {
+                    timestampUtc = DateTimeOffset.UtcNow,
+                    @event = "mcp_image_inference",
+                    statusCode,
+                    elapsedMs = elapsedMilliseconds,
+                    totalTokens,
+                    exceptionType = GatewayLogPrivacy.ExceptionType(exception)
+                }),
                 maxFileBytes: 8 * 1024 * 1024);
         }
         catch

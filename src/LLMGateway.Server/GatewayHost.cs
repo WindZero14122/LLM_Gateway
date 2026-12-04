@@ -10,6 +10,7 @@ using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Server.Mcp;
+using LLMGateway.Server.Logging;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
 
@@ -293,34 +294,10 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
         var app = builder.Build();
-        var logDirectories = app.Services.GetRequiredService<IDataDirectoryProvider>();
+        var safeLog = app.Services.GetRequiredService<GatewaySafeLogStore>();
+        app.Use((HttpContext context, RequestDelegate next) => GatewayRequestLog.InvokeAsync(context, next, safeLog));
         app.UseMiddleware<GatewayRuntimeSnapshotMiddleware>();
         app.UseMiddleware<LLMGateway.Server.Diagnostics.DiagnosticMiddleware>();
-        // 请求级异常写文件，便于在 WinUI 进程内定位 500 根因。
-        app.Use(async (context, next) =>
-        {
-            try
-            {
-                await next();
-            }
-            catch (Exception exception)
-            {
-                try
-                {
-                    RollingFileLogger.AppendLine(
-                        logDirectories,
-                        "LLMGateway-app.log",
-                        DateTimeOffset.UtcNow.ToString("O") + " HTTP " + context.Request.Method + " " + context.Request.Path + " -> " + exception,
-                        maxFileBytes: 8 * 1024 * 1024);
-                }
-                catch
-                {
-                    // 诊断失败不影响请求。
-                }
-
-                throw;
-            }
-        });
         app.MapGatewayMetadataEndpoints();
         app.MapOpenAiGatewayEndpoints();
         app.MapSystemOneEndpoints();
