@@ -899,7 +899,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogWarning(exception, "Responses upstream returned invalid protocol data request={RequestId}", requestId);
-            if (await TryDeliverLocalCompactionAsync(502, "summary_protocol_error").ConfigureAwait(false)) return;
+            if (await compactionCoordinator.TryDeliverLocalAsync(502, "summary_protocol_error").ConfigureAwait(false)) return;
             compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -911,7 +911,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogWarning(exception, "Responses upstream returned invalid text request={RequestId}", requestId);
-            if (await TryDeliverLocalCompactionAsync(502, "summary_protocol_error").ConfigureAwait(false)) return;
+            if (await compactionCoordinator.TryDeliverLocalAsync(502, "summary_protocol_error").ConfigureAwait(false)) return;
             compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
@@ -932,7 +932,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogWarning(exception, "Responses upstream stream failed request={RequestId}", requestId);
-            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
+            if (await compactionCoordinator.TryDeliverLocalAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
             compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested && usageCapture.Delivery?.Completed != true)
             {

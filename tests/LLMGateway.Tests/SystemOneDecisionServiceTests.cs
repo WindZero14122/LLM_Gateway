@@ -328,7 +328,7 @@ public sealed class SystemOneDecisionServiceTests
 
     private sealed class ThrowingResolver : IProviderHttpClientResolver
     {
-        public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose)
+        public ProviderHttpClientLease AcquireClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose)
             => throw new InvalidOperationException("private implementation detail");
     }
 

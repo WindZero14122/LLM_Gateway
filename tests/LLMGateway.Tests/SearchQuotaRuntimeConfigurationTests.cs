@@ -6,6 +6,7 @@ using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace LLMGateway.Tests;
@@ -30,25 +31,21 @@ public sealed class SearchQuotaRuntimeConfigurationTests
                 "search-provider", 3, 8, 25, today.ToString("yyyy-MM-dd"), 0, null));
 
             var quotaManager = new SearchQuotaManager();
-            var searchService = new SearchExecutionService(
-                quotaManager,
-                new StubHttpClientFactory(),
-                NullLogger<SearchExecutionService>.Instance,
-                configurationRepository: repository);
+            var snapshots = new GatewayRuntimeSnapshotStore(new HttpContextAccessor());
             var runtime = new GatewayRuntimeConfiguration(
                 repository,
-                new GatewayCatalog(),
                 new LocalApiKeyService(),
                 protector,
                 NullLogger<GatewayRuntimeConfiguration>.Instance,
                 new JsonFileDevelopmentConfigurationStore(Path.Combine(root, "legacy.json"), protector),
-                searchService,
                 quotaManager,
                 new CodexOAuthRuntimeConfiguration(
                     new ConfigurationBuilder().Build(),
                     repository,
                     protector,
-                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance));
+                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance,
+                    snapshots),
+                snapshots);
 
             await runtime.InitializeAsync();
             quotaManager.RecordSuccess("search-provider", today);

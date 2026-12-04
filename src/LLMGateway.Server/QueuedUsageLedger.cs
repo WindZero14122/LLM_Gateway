@@ -236,8 +236,8 @@ public sealed class QueuedUsageLedger : IUsageLedger, IHostedService
     {
         foreach (var pending in batch)
         {
-            pending.Completion.TrySetResult();
             Interlocked.Decrement(ref _pendingRecords);
+            pending.Completion.TrySetResult();
         }
     }
 
