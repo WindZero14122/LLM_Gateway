@@ -148,8 +148,7 @@ public sealed partial class MainPage
             await _repository.SetAppSettingAsync(CodexModelSelectorOrder.SettingKey, requested).ConfigureAwait(true);
             saved = true;
             _savedCodexModelOrder = requested;
-            var reloadToken = RequestGatewayReload();
-            var outcome = await RefreshCodexCatalogAfterModelSaveAsync(reloadToken).ConfigureAwait(true);
+            var outcome = await RefreshCodexCatalogAfterModelSaveAsync().ConfigureAwait(true);
             statusMessage = outcome switch
             {
                 CodexCatalogSyncOutcome.NotConnected => "顺序已保存，将在下次连接 Codex 时生效。",

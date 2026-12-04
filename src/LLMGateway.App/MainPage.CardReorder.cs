@@ -245,7 +245,6 @@ public sealed partial class MainPage
                 foreach (var (card, index) in ProviderModels.Select(static (card, index) => (card, index))) card.ApplySortOrder(index * 10);
             }
             _snapshot = await _repository.LoadAsync();
-            RequestGatewayReload();
         }
         catch (Exception exception)
         {

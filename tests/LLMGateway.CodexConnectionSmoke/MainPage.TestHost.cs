@@ -29,7 +29,7 @@ public sealed partial class MainPage
     public CodexContextWindowSettings SavedSettings => _savedCodexUnifiedContext;
     public bool IsSaving => _savingCodexUnifiedContext;
     public int ReloadCount { get; private set; }
-    public int ReloadRequestCount { get; private set; }
+    public int CatalogSyncRequestCount { get; private set; }
     public int CatalogSyncCount { get; private set; }
     public Exception? NextCatalogSyncError { get; set; }
     public ContextSettingsFixtureGate? NextCatalogSyncGate { get; set; }
@@ -64,12 +64,10 @@ public sealed partial class MainPage
         return LoadCodexUnifiedContextSettingAsync();
     }
 
-    private string? RequestGatewayReload() => "fixture-reload-" + ++ReloadRequestCount;
-
-    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(string? token)
+    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync()
     {
+        CatalogSyncRequestCount++;
         if (!_codexIntegrationManager.IsApplied) return CodexCatalogSyncOutcome.NotConnected;
-        if (token is null) return CodexCatalogSyncOutcome.ReloadPending;
         CatalogSyncCount++;
         if (NextCatalogSyncGate is { } gate)
         {

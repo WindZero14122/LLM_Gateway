@@ -69,8 +69,7 @@ public sealed partial class MainPage
             CodexUnifiedContextStatusText.Visibility = Visibility.Visible;
             CodexUnifiedContextStatusText.Text = "设置已保存，正在同步模型目录…";
             await ReloadAsync();
-            var reloadToken = RequestGatewayReload();
-            var syncOutcome = await RefreshCodexCatalogAfterModelSaveAsync(reloadToken);
+            var syncOutcome = await RefreshCodexCatalogAfterModelSaveAsync();
             CodexUnifiedContextStatusText.Text = syncOutcome switch
             {
                 CodexCatalogSyncOutcome.NotConnected => "设置已保存；连接 Codex 时会应用到模型目录。",

@@ -247,8 +247,9 @@ public static class GatewayHost
         builder.Services.AddSingleton<ISearchProviderCredentialDispatchValidator>(static services => services.GetRequiredService<StoredProviderCredentialDispatchValidator>());
         builder.Services.AddSingleton<IProviderHttpClientResolver, ProviderHttpClientResolver>();
         builder.Services.AddSingleton<CommandCodeConnectionProbe>();
-        builder.Services.AddHostedService<GatewayRuntimeInitializer>();
-        builder.Services.AddHostedService<GatewayReloadWatcher>();
+        builder.Services.AddSingleton<GatewayConfigurationRevisionStore>();
+        builder.Services.AddSingleton<GatewayReloadWatcher>();
+        builder.Services.AddHostedService<GatewayReloadWatcher>(static services => services.GetRequiredService<GatewayReloadWatcher>());
         builder.Services.AddSingleton<IExposedModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
         builder.Services.AddSingleton<IProviderModelRegistry>(static services => services.GetRequiredService<GatewayCatalog>());
         builder.Services.AddSingleton<IModelRouter, FixedModelRouter>();
