@@ -60,7 +60,7 @@ public sealed partial class MainPage
                 var ledger = app.GetEmbeddedGatewayServices()?.GetService<IUsageLedger>();
                 if (ledger is null)
                 {
-                    App.WriteDiagnosticLog("ACP usage persistence skipped because the embedded gateway stopped before the ledger was available.");
+                    App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, null);
                     continue;
                 }
 
@@ -70,7 +70,7 @@ public sealed partial class MainPage
             }
             catch (Exception exception)
             {
-                App.WriteDiagnosticLog($"ACP usage persistence failed ({exception.GetType().Name}).");
+                App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             }
         }
         return results;

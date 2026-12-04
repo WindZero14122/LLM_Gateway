@@ -65,7 +65,7 @@ public sealed partial class MainPage
         catch
         {
             _webDavAutoSyncTimer.Stop();
-            App.WriteDiagnosticLog("WebDAV automatic sync schedule could not be loaded.");
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, null);
         }
     }
 
@@ -129,12 +129,12 @@ public sealed partial class MainPage
             }
             else
             {
-                App.WriteDiagnosticLog("WebDAV automatic sync failed.");
+                App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, null);
             }
         }
         catch (Exception exception)
         {
-            App.WriteDiagnosticLog("WebDAV automatic sync failed: " + exception.GetType().Name);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
         finally
         {
