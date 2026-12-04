@@ -45,6 +45,9 @@
     <Compile Include="..\..\src\LLMGateway.App\SkillPagePresentation.cs" Link="Skills\SkillPagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserAddress.cs" Link="Sidebar\SidebarBrowserAddress.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserToolbarState.cs" Link="Sidebar\SidebarBrowserToolbarState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserSettings.cs" Link="Sidebar\SidebarBrowserSettings.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserTabStore.cs" Link="Sidebar\SidebarBrowserTabStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPowerShellSession.cs" Link="Sidebar\SidebarPowerShellSession.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowLayout.cs" Link="Sidebar\SidebarWindowLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowGeometryGuard.cs" Link="Sidebar\SidebarWindowGeometryGuard.cs" />

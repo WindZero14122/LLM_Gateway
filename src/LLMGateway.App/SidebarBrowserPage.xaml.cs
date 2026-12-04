@@ -1,167 +1,1632 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Numerics;
+using System.Text.Json;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.Web.WebView2.Core;
 using Windows.System;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace LLMGateway.App;
 
 public sealed partial class SidebarBrowserPage : UserControl
 {
+    private const string DesktopUserAgent = "";
+    private const string MobileUserAgentFormat = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{0}.0.0.0 Mobile Safari/537.36";
+    private static readonly TimeSpan ToolbarAnimationDuration = TimeSpan.FromMilliseconds(220);
+
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly SidebarBrowserToolbarState _toolbarState = new();
+    private SidebarBrowserTabStore _tabs = new();
+    private readonly Dictionary<string, WebView2> _webViews = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Task> _webViewInitializations = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _loadingTabs = new(StringComparer.Ordinal);
+    private readonly DispatcherQueueTimer _toolbarCollapseTimer;
+    private readonly DispatcherQueueTimer _statusDismissTimer;
+    private readonly CoreWebView2EnvironmentOptions _environmentOptions = new();
+    private MenuFlyout _tabsFlyout = new();
+    private MenuFlyout _moreFlyout = new();
     private string? _profilePath;
-    private WebView2? _browser;
-    private bool _initializing;
+    private string? _currentProjectId;
+    private string? _startupTargetProjectId;
+    private Func<Task<string?>>? _loadSettings;
+    private Func<string, Task>? _saveSettings;
+    private SidebarBrowserSettings _settings = new();
+    private Task<CoreWebView2Environment>? _environmentTask;
+    private bool _settingsLoaded;
+    private bool _settingsLoadInFlight;
+    private bool _settingsSaveInFlight;
+    private bool _settingsSavePending;
+    private bool _settingsSaveFailed;
+    private bool _initialActivationHandled;
     private bool _closed;
-    private string _displayedAddress = string.Empty;
+    private bool _addressBoxFocused;
+    private bool _pointerInHotZoneOrToolbar;
+    private bool _statusIsError;
 
-    public SidebarBrowserPage() => InitializeComponent();
-
-    internal void Initialize(string profilePath) => _profilePath = profilePath;
-
-    internal void Shutdown()
+    public SidebarBrowserPage()
     {
-        _closed = true;
-        ReleaseBrowser();
-    }
+        InitializeComponent();
 
-    private void ReleaseBrowser()
-    {
-        if (_browser is not { } browser) return;
-        _browser = null;
-        BrowserHost.Children.Remove(browser);
-        browser.Close();
-        BackButton.IsEnabled = ForwardButton.IsEnabled = ReloadButton.IsEnabled = false;
-    }
+        _toolbarCollapseTimer = DispatcherQueue.CreateTimer();
+        _toolbarCollapseTimer.Interval = SidebarBrowserToolbarState.DefaultCollapseDelay;
+        _toolbarCollapseTimer.IsRepeating = false;
+        _toolbarCollapseTimer.Tick += ToolbarCollapseTimer_Tick;
+        _statusDismissTimer = DispatcherQueue.CreateTimer();
+        _statusDismissTimer.Interval = TimeSpan.FromSeconds(4);
+        _statusDismissTimer.IsRepeating = false;
+        _statusDismissTimer.Tick += StatusDismissTimer_Tick;
 
-    private async void Go_Click(object sender, RoutedEventArgs e) => await NavigateAsync();
-
-    private async void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e)
-    {
-        if (e.Key != VirtualKey.Enter) return;
-        e.Handled = true;
-        await NavigateAsync();
-    }
-
-    private async Task NavigateAsync()
-    {
-        if (_initializing || _closed) return;
-        if (!SidebarBrowserAddress.TryParse(AddressBox.Text, out var address))
+        TopBarOverlay.TranslationTransition = new Vector3Transition
         {
-            ShowStatus("请输入有效的 HTTP 或 HTTPS 网址。");
+            Components = Vector3TransitionComponents.Y,
+            Duration = ToolbarAnimationDuration
+        };
+        TopBarOverlay.SizeChanged += (_, _) => ApplyToolbarTranslation();
+        GlobalBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
+        ProjectBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
+        AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);
+        AddKeyboardAccelerator(VirtualKey.F, OpenFindBar);
+        InitializeFlyouts();
+        UpdateToolbarState();
+    }
+
+    private void BrowserLayer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        BrowserLayer.Clip = new Microsoft.UI.Xaml.Media.RectangleGeometry
+        {
+            Rect = new Windows.Foundation.Rect(0, 0, e.NewSize.Width, e.NewSize.Height)
+        };
+    }
+
+    internal void Initialize(
+        string profilePath,
+        Func<Task<string?>> loadSettings,
+        Func<string, Task> saveSettings)
+    {
+        _profilePath = profilePath;
+        _loadSettings = loadSettings;
+        _saveSettings = saveSettings;
+    }
+
+    internal void SetProjectContext(string? projectId)
+    {
+        _currentProjectId = string.IsNullOrWhiteSpace(projectId) ? null : projectId.Trim();
+        UpdateHomeButton();
+        RenderQuickStartCards();
+    }
+
+    internal async void OnActivated(string? currentProjectId)
+    {
+        SetProjectContext(currentProjectId);
+        if (_closed) return;
+        if (_initialActivationHandled)
+        {
+            if (!_settingsLoaded) return;
+            if (string.Equals(_startupTargetProjectId, _currentProjectId, StringComparison.Ordinal)) return;
+            if (_tabs.ActiveTab is { } active &&
+                (!string.IsNullOrWhiteSpace(active.Url) || _loadingTabs.Contains(active.Id)))
+            {
+                _startupTargetProjectId = _currentProjectId;
+                return;
+            }
+
+            await ApplyStartupTargetForCurrentProjectAsync();
             return;
         }
 
-        _displayedAddress = AddressBox.Text;
+        _initialActivationHandled = true;
+        await LoadSettingsAsync();
+        if (_closed) return;
+
+        PinButton.IsChecked = _settings.ToolbarPinnedByDefault;
+        UpdateHomeButton();
+        RenderQuickStartCards();
+
+        await ApplyStartupTargetForCurrentProjectAsync();
+        UpdateToolbarState();
+    }
+
+    private async Task ApplyStartupTargetForCurrentProjectAsync()
+    {
+        _startupTargetProjectId = _currentProjectId;
+        var startup = SidebarBrowserSettings.ResolveStartupTarget(_settings, _currentProjectId);
+        if (startup.Mode == SidebarBrowserStartupMode.RestoreLastSession && startup.Tabs.Count > 0)
+        {
+            RestoreTabs(startup.Tabs, startup.ActiveTabId);
+            var active = _tabs.ActiveTab;
+            if (active is not null && !string.IsNullOrWhiteSpace(active.Url))
+                await NavigateTabAsync(active.Id, active.Url);
+        }
+        else if (startup.TargetUri is not null)
+        {
+            await NavigateCurrentAsync(startup.TargetUri.AbsoluteUri);
+        }
+        else
+        {
+            EnsureQuickStartVisible();
+        }
+    }
+
+    internal void Shutdown()
+    {
+        if (_closed) return;
+        _closed = true;
+        _toolbarCollapseTimer.Stop();
+        _toolbarCollapseTimer.Tick -= ToolbarCollapseTimer_Tick;
+        _statusDismissTimer.Stop();
+        _statusDismissTimer.Tick -= StatusDismissTimer_Tick;
+        _moreFlyout.Hide();
+        _tabsFlyout.Hide();
+
+        foreach (var webView in _webViews.Values.ToArray())
+        {
+            BrowserHost.Children.Remove(webView);
+            webView.Close();
+        }
+        _webViews.Clear();
+        _webViewInitializations.Clear();
+        _loadingTabs.Clear();
+    }
+
+    private void InitializeFlyouts()
+    {
+        _tabsFlyout = new MenuFlyout();
+        _tabsFlyout.Opened += (_, _) => OnFlyoutStateChanged(true);
+        _tabsFlyout.Closed += (_, _) => OnFlyoutStateChanged(false);
+
+        _moreFlyout = new MenuFlyout();
+        _moreFlyout.Opened += (_, _) => OnFlyoutStateChanged(true);
+        _moreFlyout.Closed += (_, _) => OnFlyoutStateChanged(false);
+
+        AddMoreItem("新建标签页", (_, _) => CreateTab());
+        AddMoreItem("将当前页设为默认主页", (_, _) => SetCurrentPageAsHomePage());
+        AddMoreItem("默认页设置…", (_, _) => _ = ShowBrowserSettingsAsync());
+        AddMoreItem("复制当前网址", (_, _) => CopyCurrentAddress());
+        AddMoreItem("在默认浏览器打开", (_, _) => _ = OpenInDefaultBrowserAsync());
+
+        var zoomMenu = new MenuFlyoutSubItem { Text = "页面缩放" };
+        zoomMenu.Items.Add(CreateMenuItem("缩小", (_, _) => ChangeZoom(-0.1)));
+        zoomMenu.Items.Add(CreateMenuItem("100%", (_, _) => ResetZoom()));
+        zoomMenu.Items.Add(CreateMenuItem("放大", (_, _) => ChangeZoom(0.1)));
+        _moreFlyout.Items.Add(zoomMenu);
+
+        var userAgentMenu = new MenuFlyoutSubItem { Text = "网页视图" };
+        userAgentMenu.Items.Add(CreateMenuItem("桌面版", (_, _) => SetUserAgent(false)));
+        userAgentMenu.Items.Add(CreateMenuItem("移动版", (_, _) => SetUserAgent(true)));
+        _moreFlyout.Items.Add(userAgentMenu);
+
+        AddMoreItem("查找网页内容…     Ctrl+F", (_, _) => OpenFindBar());
+        AddMoreItem("清除当前站点 Cookie 与缓存…", (_, _) => _ = ClearCurrentSiteDataAsync());
+        AddMoreItem("打开开发者工具", (_, _) => OpenDevTools());
+    }
+
+    private void AddKeyboardAccelerator(VirtualKey key, Action action)
+        => AddKeyboardAccelerator(RootGrid, key, action);
+
+    private static void AddKeyboardAccelerator(
+        UIElement element,
+        VirtualKey key,
+        Action action,
+        VirtualKeyModifiers modifiers = VirtualKeyModifiers.Control)
+    {
+        var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
+        accelerator.Invoked += (_, args) =>
+        {
+            args.Handled = true;
+            action();
+        };
+        element.KeyboardAccelerators.Add(accelerator);
+    }
+
+    private void AddMoreItem(string title, RoutedEventHandler handler)
+        => _moreFlyout.Items.Add(CreateMenuItem(title, handler));
+
+    private static MenuFlyoutItem CreateMenuItem(string title, RoutedEventHandler handler)
+    {
+        var item = new MenuFlyoutItem { Text = title };
+        item.Click += handler;
+        return item;
+    }
+
+    private void ToolbarCollapseTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        _toolbarCollapseTimer.Stop();
+        if (_closed) return;
+        UpdateToolbarState();
+    }
+
+    private void StatusDismissTimer_Tick(DispatcherQueueTimer sender, object args)
+    {
+        _statusDismissTimer.Stop();
+        if (!_closed && !_statusIsError) ShowStatus(null);
+    }
+
+    private void UpdateToolbarState(bool collapseImmediately = false)
+    {
+        if (_closed) return;
+        var active = _tabs.ActiveTab;
+        var hasActivePage = active is not null && (!string.IsNullOrWhiteSpace(active.Url) || _loadingTabs.Contains(active.Id));
+        var signals = new SidebarBrowserToolbarSignals(
+            PinButton.IsChecked == true,
+            hasActivePage,
+            StatusBanner.Visibility == Visibility.Visible,
+            _pointerInHotZoneOrToolbar,
+            _addressBoxFocused,
+            _moreFlyout.IsOpen || _tabsFlyout.IsOpen,
+            FindBar.Visibility == Visibility.Visible);
+        var now = _clock.Elapsed;
+        var expanded = _toolbarState.Update(signals, now);
+        if (collapseImmediately)
+            expanded = _toolbarState.Update(signals, now + SidebarBrowserToolbarState.DefaultCollapseDelay);
+        ApplyToolbarTranslation(expanded);
+
+        if (signals.RequiresExpandedToolbar || signals.IsPointerInHotZoneOrToolbar)
+            _toolbarCollapseTimer.Stop();
+        else if (expanded)
+        {
+            _toolbarCollapseTimer.Stop();
+            _toolbarCollapseTimer.Start();
+        }
+        else _toolbarCollapseTimer.Stop();
+    }
+
+    private void ApplyToolbarTranslation(bool? expanded = null)
+    {
+        if (TopBarOverlay is null) return;
+        var isExpanded = expanded ?? _toolbarState.IsExpanded;
+        var height = (float)Math.Max(TopBarOverlay.ActualHeight, TopBarOverlay.DesiredSize.Height);
+        TopBarOverlay.Translation = new Vector3(0, isExpanded ? 0 : -height, 8);
+        HotZoneHint.Visibility = isExpanded ? Visibility.Collapsed : Visibility.Visible;
+        LoadProgress.Translation = new Vector3(0, 0, 12);
+    }
+
+    private void TopHotZone_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerInHotZoneOrToolbar = true;
+        UpdateToolbarState();
+    }
+
+    private void TopHotZone_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerInHotZoneOrToolbar = false;
+        UpdateToolbarState();
+    }
+
+    private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerInHotZoneOrToolbar = true;
+        UpdateToolbarState();
+    }
+
+    private void TopBarOverlay_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _pointerInHotZoneOrToolbar = false;
+        UpdateToolbarState();
+    }
+
+    private void OnFlyoutStateChanged(bool isOpen)
+    {
+        if (isOpen) _toolbarCollapseTimer.Stop();
+        UpdateToolbarState();
+    }
+
+    private void AddressBox_GotFocus(object sender, RoutedEventArgs e)
+    {
+        _addressBoxFocused = true;
+        UpdateToolbarState();
+    }
+
+    private void AddressBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        _addressBoxFocused = false;
+        DispatcherQueue.TryEnqueue(() => UpdateToolbarState());
+    }
+
+    private void PinButton_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.ToolbarPinnedByDefault = PinButton.IsChecked == true;
+        PersistSettings();
+        UpdateToolbarState();
+    }
+
+    private void MoreButton_Click(object sender, RoutedEventArgs e)
+        => _moreFlyout.ShowAt(MoreButton);
+
+    private void TabsButton_Click(object sender, RoutedEventArgs e)
+    {
+        RebuildTabsFlyout();
+        _tabsFlyout.ShowAt(TabsButton);
+    }
+
+    private void RebuildTabsFlyout()
+    {
+        _tabsFlyout.Items.Clear();
+        var newTab = CreateMenuItem("＋  新建标签页", (_, _) => CreateTab());
+        newTab.IsEnabled = _tabs.Tabs.Count < SidebarBrowserTabStore.MaxTabs;
+        _tabsFlyout.Items.Add(newTab);
+        _tabsFlyout.Items.Add(new MenuFlyoutSeparator());
+
+        foreach (var tab in _tabs.Tabs)
+        {
+            var row = new MenuFlyoutSubItem
+            {
+                Text = string.Equals(tab.Id, _tabs.ActiveTabId, StringComparison.Ordinal)
+                    ? "●  " + tab.Title
+                    : tab.Title
+            };
+            var activate = CreateMenuItem(string.IsNullOrWhiteSpace(tab.Url) ? "快捷起始页" : tab.Url,
+                (_, _) => ActivateTab(tab.Id));
+            row.Items.Add(activate);
+            row.Items.Add(CreateMenuItem("关闭标签", (_, _) => CloseTab(tab.Id)));
+            _tabsFlyout.Items.Add(row);
+        }
+    }
+
+    private void CreateTab(string? url = null, string? title = null)
+    {
+        if (!_tabs.TryCreateTab(out var tab, url, title))
+        {
+            ShowStatus($"最多可同时打开 {SidebarBrowserTabStore.MaxTabs} 个标签页。", isError: true);
+            return;
+        }
+
+        SwitchToTab(tab!.Id);
+        PersistSession();
+        if (!string.IsNullOrWhiteSpace(url)) _ = NavigateTabAsync(tab.Id, url);
+    }
+
+    private void ActivateTab(string tabId)
+    {
+        if (!_tabs.TryActivate(tabId)) return;
+        SwitchToTab(tabId);
+        PersistSession();
+        var tab = _tabs.ActiveTab;
+        if (tab is not null && !string.IsNullOrWhiteSpace(tab.Url))
+            _ = NavigateTabAsync(tab.Id, tab.Url);
+    }
+
+    private void SwitchToTab(string tabId)
+    {
+        foreach (var (id, webView) in _webViews)
+            webView.Visibility = string.Equals(id, tabId, StringComparison.Ordinal)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+        var active = _tabs.ActiveTab;
+        if (active is null) return;
+        AddressBox.Text = active.Url;
+        TabsButton.Content = $"{_tabs.Tabs.Count} ▾";
+        TabsButton.AutomationPropertiesNameFallback($"浏览器标签，共 {_tabs.Tabs.Count} 个");
+        UpdateNavigationButtons(active.Id);
+        UpdateFavoriteButton(active.Url);
+        UpdateHomeButton();
+        UpdateQuickStartVisibility(active);
+        UpdateLoadProgress();
+        UpdateToolbarState();
+        RebuildTabsFlyout();
+    }
+
+    private void CloseTab(string tabId)
+    {
+        if (!_tabs.TryClose(tabId, out _)) return;
+        if (_webViews.Remove(tabId, out var webView))
+        {
+            BrowserHost.Children.Remove(webView);
+            webView.Close();
+        }
+        _webViewInitializations.Remove(tabId);
+        _loadingTabs.Remove(tabId);
+
+        if (_tabs.Tabs.Count == 0) _tabs.TryCreateTab(out _);
+        if (_tabs.ActiveTab is { } active) SwitchToTab(active.Id);
+        PersistSession();
+    }
+
+    private void RestoreTabs(IEnumerable<SidebarBrowserTab> tabs, string? activeTabId)
+    {
+        foreach (var webView in _webViews.Values.ToArray())
+        {
+            BrowserHost.Children.Remove(webView);
+            webView.Close();
+        }
+        _webViews.Clear();
+        _webViewInitializations.Clear();
+        _loadingTabs.Clear();
+
+        var restored = SidebarBrowserTabStore.Restore(tabs, activeTabId);
+        var restoredActive = restored.Tabs.FirstOrDefault(tab => tab.Id == restored.ActiveTabId);
+        _tabs = SidebarBrowserTabStore.Restore(Array.Empty<SidebarBrowserTab>(), null);
+        string? newActiveTabId = null;
+        foreach (var tab in restored.Tabs)
+        {
+            if (!_tabs.TryCreateTab(out var created, tab.Url, tab.Title, activate: false) || created is null) break;
+            _tabs.TryUpdateTab(created.Id, isPinned: tab.IsPinned);
+            if (tab.Id == restoredActive?.Id) newActiveTabId = created.Id;
+        }
+        if (newActiveTabId is not null) _tabs.TryActivate(newActiveTabId);
+        if (_tabs.ActiveTab is null) _tabs.TryCreateTab(out _);
+        if (_tabs.ActiveTab is { } current) SwitchToTab(current.Id);
+    }
+
+    private async Task LoadSettingsAsync()
+    {
+        if (_settingsLoaded || _settingsLoadInFlight || _closed) return;
+        _settingsLoadInFlight = true;
         try
         {
-            if (_browser is null)
-            {
-                _initializing = true;
-                GoButton.IsEnabled = false;
-                ShowStatus("正在启动浏览器…");
-                var environment = await CoreWebView2Environment.CreateWithOptionsAsync(
-                    null, _profilePath, new CoreWebView2EnvironmentOptions());
-                if (_closed) return;
-                var browser = new WebView2();
-                AutomationProperties.SetName(browser, "网页内容");
-                AutomationProperties.SetAutomationId(browser, "SidebarBrowserWebView");
-                _browser = browser;
-                BrowserHost.Children.Add(browser);
-                await browser.EnsureCoreWebView2Async(environment);
-                if (_closed) return;
-
-                var core = browser.CoreWebView2;
-                core.Settings.AreHostObjectsAllowed = false;
-                core.Settings.IsWebMessageEnabled = false;
-                core.Settings.AreDevToolsEnabled = false;
-                core.NavigationStarting += NavigationStarting;
-                core.FrameNavigationStarting += (_, args) =>
-                {
-                    if (args.Uri is not ("about:blank" or "about:srcdoc") &&
-                        !SidebarBrowserAddress.IsWebAddress(args.Uri)) args.Cancel = true;
-                };
-                core.NavigationCompleted += NavigationCompleted;
-                core.SourceChanged += (_, _) => UpdateAddressAndHistory();
-                core.HistoryChanged += (_, _) => UpdateAddressAndHistory();
-                core.NewWindowRequested += NewWindowRequested;
-                core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-                core.ProcessFailed += (_, args) =>
-                {
-                    if (args.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited) return;
-                    DispatcherQueue.TryEnqueue(() =>
-                    {
-                        if (_browser != browser || _closed) return;
-                        ReleaseBrowser();
-                        ShowStatus("浏览器已退出。点击打开以重试。");
-                    });
-                };
-            }
-
-            _browser.CoreWebView2.Navigate(address.AbsoluteUri);
+            if (_loadSettings is not null)
+                _settings = SidebarBrowserSettings.FromJson(await _loadSettings());
+            _settingsLoaded = true;
         }
-        catch (Exception) when (!_closed)
+        catch (Exception)
         {
-            ReleaseBrowser();
-            ShowStatus("无法打开网页。请确认已安装 Microsoft Edge WebView2 Runtime，然后重试。");
-        }
-        catch (Exception) when (_closed)
-        {
-            // Closing the window can cancel WebView2 initialization.
+            ShowStatus("未能读取浏览器设置。当前会话将使用默认浏览器设置。", isError: true);
+            _settingsLoaded = true;
         }
         finally
         {
-            _initializing = false;
-            if (!_closed) GoButton.IsEnabled = true;
+            _settingsLoadInFlight = false;
         }
     }
 
-    private void NavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+    private async void PersistSettings()
     {
-        if (!SidebarBrowserAddress.IsWebAddress(args.Uri)) args.Cancel = true;
+        if (_closed || _saveSettings is null) return;
+        _settingsSavePending = true;
+        if (_settingsSaveInFlight) return;
+
+        _settingsSaveInFlight = true;
+        try
+        {
+            while (_settingsSavePending && !_closed)
+            {
+                _settingsSavePending = false;
+                await _saveSettings(_settings.ToJson());
+            }
+            if (_settingsSaveFailed && !_closed)
+            {
+                _settingsSaveFailed = false;
+                StatusRetryButton.Visibility = Visibility.Collapsed;
+                if (StatusText.Text == "浏览器设置未能保存。当前页面设置仍保留在本次会话中，请重试。")
+                    ShowStatus("浏览器设置已保存。", isError: false);
+            }
+        }
+        catch (Exception)
+        {
+            _settingsSavePending = false;
+            _settingsSaveFailed = true;
+            StatusRetryButton.Visibility = Visibility.Visible;
+            ShowStatus("浏览器设置未能保存。当前页面设置仍保留在本次会话中，请重试。", isError: true);
+        }
+        finally
+        {
+            _settingsSaveInFlight = false;
+        }
     }
 
-    private void NavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
+    private void PersistSession()
     {
-        if (sender != _browser?.CoreWebView2) return;
-        UpdateAddressAndHistory();
-        if (args.IsSuccess) ShowStatus(null);
-        else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)
-            ShowStatus("网页加载失败。请检查网址或网络连接后重试。");
+        _settings.RecentTabs = _tabs.Tabs.ToList();
+        _settings.RecentActiveTabId = _tabs.ActiveTabId;
+        PersistSettings();
     }
 
-    private void NewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
+    private async Task NavigateCurrentAsync(string input)
     {
-        args.Handled = true;
-        if (args.IsUserInitiated && SidebarBrowserAddress.IsWebAddress(args.Uri))
-            RunBrowserAction(core => core.Navigate(args.Uri));
+        var tab = _tabs.ActiveTab;
+        if (tab is null)
+        {
+            if (!_tabs.TryCreateTab(out tab) || tab is null) return;
+            SwitchToTab(tab.Id);
+        }
+        await NavigateTabAsync(tab.Id, input);
     }
 
-    private void UpdateAddressAndHistory()
+    private async Task NavigateTabAsync(string tabId, string input)
     {
-        if (_browser?.CoreWebView2 is not { } core || !SidebarBrowserAddress.IsWebAddress(core.Source)) return;
-        if (AddressBox.Text == _displayedAddress || AddressBox.FocusState == FocusState.Unfocused)
-            AddressBox.Text = core.Source;
-        _displayedAddress = core.Source;
-        BackButton.IsEnabled = core.CanGoBack;
-        ForwardButton.IsEnabled = core.CanGoForward;
-        ReloadButton.IsEnabled = true;
+        if (!SidebarBrowserAddress.TryResolveUserInput(input, _settings.SearchUrlTemplate, out var target) || target is null)
+        {
+            ShowStatus("请输入 HTTP 或 HTTPS 网址，或输入要搜索的关键词。危险协议、带凭据的网址和反斜杠地址不会被搜索。", isError: true);
+            UpdateToolbarState();
+            return;
+        }
+
+        if (!_tabs.TryUpdateTab(tabId, url: target.AbsoluteUri)) return;
+        if (string.Equals(tabId, _tabs.ActiveTabId, StringComparison.Ordinal))
+        {
+            AddressBox.Text = target.AbsoluteUri;
+            UpdateQuickStartVisibility(_tabs.ActiveTab);
+        }
+        ShowStatus(null);
+
+        var webView = await EnsureWebViewAsync(tabId);
+        if (webView?.CoreWebView2 is not { } core || _closed) return;
+        try
+        {
+            if (!string.Equals(core.Source, target.AbsoluteUri, StringComparison.Ordinal))
+                core.Navigate(target.AbsoluteUri);
+            if (string.Equals(tabId, _tabs.ActiveTabId, StringComparison.Ordinal))
+            {
+                AddressBox.IsSuggestionListOpen = false;
+                RootGrid.Focus(FocusState.Programmatic);
+                _addressBoxFocused = false;
+                webView.Focus(FocusState.Programmatic);
+            }
+            PersistSession();
+        }
+        catch (Exception)
+        {
+            ShowStatus("浏览器暂时无法打开此网页，请重试。", isError: true);
+        }
     }
 
-    private void Back_Click(object sender, RoutedEventArgs e) => RunBrowserAction(core => core.GoBack());
-    private void Forward_Click(object sender, RoutedEventArgs e) => RunBrowserAction(core => core.GoForward());
-    private void Reload_Click(object sender, RoutedEventArgs e) => RunBrowserAction(core => core.Reload());
+    private Task<WebView2?> EnsureWebViewAsync(string tabId)
+    {
+        if (_webViews.TryGetValue(tabId, out var existing) && existing.CoreWebView2 is not null)
+            return Task.FromResult<WebView2?>(existing);
+        if (_webViewInitializations.TryGetValue(tabId, out var pending))
+            return AwaitInitializationAsync(pending, tabId);
+
+        var initialization = CreateWebViewAsync(tabId);
+        _webViewInitializations[tabId] = initialization;
+        return AwaitInitializationAsync(initialization, tabId);
+    }
+
+    private async Task<WebView2?> AwaitInitializationAsync(Task initialization, string tabId)
+    {
+        await initialization;
+        return _webViews.TryGetValue(tabId, out var webView) ? webView : null;
+    }
+
+    private async Task CreateWebViewAsync(string tabId)
+    {
+        if (_closed || _profilePath is null) return;
+        WebView2? webView = null;
+        try
+        {
+            var environment = await GetEnvironmentAsync();
+            if (_closed || !_tabs.Tabs.Any(tab => tab.Id == tabId)) return;
+
+            webView = new WebView2
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Visibility = string.Equals(tabId, _tabs.ActiveTabId, StringComparison.Ordinal)
+                    ? Visibility.Visible
+                    : Visibility.Collapsed
+            };
+            AutomationProperties.SetName(webView, "网页内容");
+            AutomationProperties.SetAutomationId(webView, "SidebarBrowserWebView_" + tabId);
+            webView.KeyDown += WebView_KeyDown;
+            webView.PreviewKeyDown += WebView_KeyDown;
+            AddKeyboardAccelerator(webView, VirtualKey.L, FocusAddressBox);
+            AddKeyboardAccelerator(webView, VirtualKey.F, OpenFindBar);
+            AddKeyboardAccelerator(webView, VirtualKey.Escape, CollapseFromEscape, VirtualKeyModifiers.None);
+            _webViews[tabId] = webView;
+            BrowserHost.Children.Add(webView);
+
+            await webView.EnsureCoreWebView2Async(environment);
+            if (_closed || !_tabs.Tabs.Any(tab => tab.Id == tabId))
+            {
+                if (_webViews.TryGetValue(tabId, out var stale) && stale == webView)
+                {
+                    _webViews.Remove(tabId);
+                    BrowserHost.Children.Remove(webView);
+                    webView.Close();
+                }
+                return;
+            }
+            if (!_webViews.TryGetValue(tabId, out var current) || current != webView) return;
+
+            var core = webView.CoreWebView2;
+            core.Settings.AreHostObjectsAllowed = false;
+            core.Settings.IsWebMessageEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.UserAgent = _settings.UseMobileUserAgent
+                ? CreateMobileUserAgent(environment.BrowserVersionString)
+                : DesktopUserAgent;
+
+            core.NavigationStarting += (_, args) => OnNavigationStarting(tabId, args);
+            core.FrameNavigationStarting += (_, args) =>
+            {
+                if (args.Uri is not ("about:blank" or "about:srcdoc") &&
+                    !SidebarBrowserAddress.IsWebAddress(args.Uri)) args.Cancel = true;
+            };
+            core.NavigationCompleted += (_, args) => OnNavigationCompleted(tabId, core, args);
+            core.SourceChanged += (_, _) => OnSourceChanged(tabId, core);
+            core.HistoryChanged += (_, _) => OnHistoryChanged(tabId, core);
+            core.DocumentTitleChanged += (_, _) => OnTitleChanged(tabId, core);
+            core.Find.MatchCountChanged += (_, _) => DispatcherQueue.TryEnqueue(() => UpdateFindMatchText(core));
+            core.Find.ActiveMatchIndexChanged += (_, _) => DispatcherQueue.TryEnqueue(() => UpdateFindMatchText(core));
+            core.NewWindowRequested += (_, args) => OnNewWindowRequested(tabId, args);
+            core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
+            core.ProcessFailed += (_, args) => OnProcessFailed(tabId, webView, args);
+        }
+        catch (Exception)
+        {
+            if (_environmentTask?.IsFaulted == true || _environmentTask?.IsCanceled == true)
+                _environmentTask = null;
+            if (webView is not null && _webViews.Remove(tabId))
+            {
+                BrowserHost.Children.Remove(webView);
+                webView.Close();
+            }
+            if (!_closed) ShowStatus("无法启动网页浏览器。请确认 Microsoft Edge WebView2 Runtime 已安装，然后重试。", isError: true);
+        }
+        finally
+        {
+            _webViewInitializations.Remove(tabId);
+        }
+    }
+
+    private Task<CoreWebView2Environment> GetEnvironmentAsync()
+    {
+        if (_environmentTask is not null) return _environmentTask;
+        if (string.IsNullOrWhiteSpace(_profilePath))
+            throw new InvalidOperationException("The browser profile path has not been initialized.");
+        _environmentTask = CreateEnvironmentAsync();
+        return _environmentTask;
+    }
+
+    private async Task<CoreWebView2Environment> CreateEnvironmentAsync()
+    {
+        return await CoreWebView2Environment.CreateWithOptionsAsync(
+            null, _profilePath, _environmentOptions);
+    }
+
+    private void OnNavigationStarting(string tabId, CoreWebView2NavigationStartingEventArgs args)
+    {
+        if (!SidebarBrowserAddress.IsWebAddress(args.Uri))
+        {
+            args.Cancel = true;
+            return;
+        }
+
+        _loadingTabs.Add(tabId);
+        _tabs.TryUpdateTab(tabId, url: args.Uri);
+        UpdateLoadProgress();
+        if (tabId == _tabs.ActiveTabId)
+        {
+            AddressBox.Text = args.Uri;
+            ShowStatus(null);
+            UpdateQuickStartVisibility(_tabs.ActiveTab);
+        }
+        UpdateToolbarState();
+    }
+
+    private void OnNavigationCompleted(
+        string tabId,
+        CoreWebView2 core,
+        CoreWebView2NavigationCompletedEventArgs args)
+    {
+        _loadingTabs.Remove(tabId);
+        UpdateLoadProgress();
+        if (!SidebarBrowserAddress.IsWebAddress(core.Source))
+        {
+            UpdateToolbarState();
+            return;
+        }
+
+        var title = string.IsNullOrWhiteSpace(core.DocumentTitle) ? core.Source : core.DocumentTitle;
+        _tabs.TryUpdateTab(tabId, title, core.Source);
+        if (args.IsSuccess)
+        {
+            _settings.RecordHistory(core.Source, core.DocumentTitle, DateTimeOffset.UtcNow);
+            ApplyZoom(core, core.Source);
+            PersistSession();
+            PersistSettings();
+            if (tabId == _tabs.ActiveTabId)
+            {
+                ShowStatus(null);
+                UpdateAddressAndButtons(core);
+            }
+        }
+        else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && tabId == _tabs.ActiveTabId)
+        {
+            ShowStatus("网页加载失败。请检查网址或网络连接后重试。", isError: true);
+        }
+
+        if (tabId == _tabs.ActiveTabId) SwitchToTab(tabId);
+        UpdateToolbarState();
+    }
+
+    private void OnSourceChanged(string tabId, CoreWebView2 core)
+    {
+        if (!SidebarBrowserAddress.IsWebAddress(core.Source)) return;
+        _tabs.TryUpdateTab(tabId, url: core.Source);
+        if (tabId == _tabs.ActiveTabId)
+        {
+            if (!_addressBoxFocused) AddressBox.Text = core.Source;
+            UpdateAddressAndButtons(core);
+            UpdateFavoriteButton(core.Source);
+            UpdateQuickStartVisibility(_tabs.ActiveTab);
+        }
+        PersistSession();
+    }
+
+    private void OnHistoryChanged(string tabId, CoreWebView2 core)
+    {
+        if (tabId == _tabs.ActiveTabId) UpdateNavigationButtons(tabId);
+    }
+
+    private void OnTitleChanged(string tabId, CoreWebView2 core)
+    {
+        if (!string.IsNullOrWhiteSpace(core.DocumentTitle))
+        {
+            _tabs.TryUpdateTab(tabId, title: core.DocumentTitle);
+            if (tabId == _tabs.ActiveTabId) RebuildTabsFlyout();
+            PersistSession();
+        }
+    }
+
+    private void OnProcessFailed(string tabId, WebView2 webView, CoreWebView2ProcessFailedEventArgs args)
+    {
+        if (args.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed || !_webViews.TryGetValue(tabId, out var current) || current != webView) return;
+            _webViews.Remove(tabId);
+            _webViewInitializations.Remove(tabId);
+            BrowserHost.Children.Remove(webView);
+            webView.Close();
+            if (tabId == _tabs.ActiveTabId) ShowStatus("浏览器已退出。点击刷新以重试。", isError: true);
+        });
+    }
+
+    private void OnWebViewAccelerator(CoreWebView2AcceleratorKeyPressedEventArgs args)
+    {
+        if (args.KeyEventKind != CoreWebView2KeyEventKind.KeyDown) return;
+        var virtualKey = (VirtualKey)args.VirtualKey;
+        var control = (args.KeyEventLParam & (1L << 24)) != 0;
+
+        if (control && virtualKey == VirtualKey.L)
+        {
+            args.Handled = true;
+            DispatcherQueue.TryEnqueue(FocusAddressBox);
+        }
+        else if (control && virtualKey == VirtualKey.F)
+        {
+            args.Handled = true;
+            DispatcherQueue.TryEnqueue(OpenFindBar);
+        }
+        else if (virtualKey == VirtualKey.Escape && FindBar.Visibility == Visibility.Visible)
+        {
+            args.Handled = true;
+            DispatcherQueue.TryEnqueue(CloseFindBar);
+        }
+        else if (virtualKey == VirtualKey.Escape)
+        {
+            args.Handled = true;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                RootGrid.Focus(FocusState.Programmatic);
+                _addressBoxFocused = false;
+                UpdateToolbarState(collapseImmediately: true);
+            });
+        }
+    }
+
+    private void WebView_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var controlDown = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) &
+                           Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+        if (controlDown && e.Key == VirtualKey.L)
+        {
+            e.Handled = true;
+            FocusAddressBox();
+        }
+        else if (controlDown && e.Key == VirtualKey.F)
+        {
+            e.Handled = true;
+            OpenFindBar();
+        }
+        else if (e.Key == VirtualKey.Escape && FindBar.Visibility == Visibility.Visible)
+        {
+            e.Handled = true;
+            CloseFindBar();
+        }
+    }
+
+    private void OnNewWindowRequested(
+        string sourceTabId,
+        CoreWebView2NewWindowRequestedEventArgs args)
+    {
+        if (!args.IsUserInitiated || !SidebarBrowserAddress.IsWebAddress(args.Uri))
+        {
+            args.Handled = true;
+            return;
+        }
+        if (!_tabs.TryCreateTab(out var tab, args.Uri, "新标签页") || tab is null)
+        {
+            args.Handled = true;
+            if (sourceTabId == _tabs.ActiveTabId) ShowStatus("标签页已达上限，请先关闭一个标签。", isError: true);
+            return;
+        }
+
+        SwitchToTab(tab.Id);
+        PersistSession();
+        var deferral = args.GetDeferral();
+        _ = AttachNewWindowAsync(tab.Id, args, deferral);
+    }
+
+    private async Task AttachNewWindowAsync(
+        string tabId,
+        CoreWebView2NewWindowRequestedEventArgs args,
+        Windows.Foundation.Deferral deferral)
+    {
+        try
+        {
+            var webView = await EnsureWebViewAsync(tabId);
+            if (_closed || webView?.CoreWebView2 is not { } core)
+            {
+                args.Handled = true;
+                return;
+            }
+            args.NewWindow = core;
+        }
+        catch (Exception)
+        {
+            args.Handled = true;
+            ShowStatus("无法在新标签中打开此网页。", isError: true);
+        }
+        finally
+        {
+            deferral.Complete();
+        }
+    }
+
+    private void AddressBox_QuerySubmitted(AutoSuggestBox sender, AutoSuggestBoxQuerySubmittedEventArgs args)
+    {
+        var value = args.ChosenSuggestion as string ?? sender.Text;
+        sender.IsSuggestionListOpen = false;
+        _addressBoxFocused = false;
+        _ = NavigateCurrentAsync(value);
+    }
+
+    private async void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            await NavigateCurrentAsync(AddressBox.Text);
+            AddressBox.IsSuggestionListOpen = false;
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            RootGrid.Focus(FocusState.Programmatic);
+            _addressBoxFocused = false;
+            UpdateToolbarState(collapseImmediately: true);
+        }
+    }
+
+    private void AddressBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
+    {
+        if (args.SelectedItem is string value) sender.Text = value;
+    }
+
+    private void AddressBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
+    {
+        if (args.Reason is not AutoSuggestionBoxTextChangeReason.UserInput and
+            not AutoSuggestionBoxTextChangeReason.ProgrammaticChange) return;
+        var query = sender.Text.Trim();
+        sender.ItemsSource = string.IsNullOrEmpty(query)
+            ? _settings.History.Take(10).Select(entry => entry.Url).ToArray()
+            : _settings.History.Where(entry => entry.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                                                entry.Url.Contains(query, StringComparison.OrdinalIgnoreCase))
+                .Take(10).Select(entry => entry.Url).ToArray();
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e)
+        => RunBrowserAction(core => core.GoBack());
+
+    private void Forward_Click(object sender, RoutedEventArgs e)
+        => RunBrowserAction(core => core.GoForward());
+
+    private void Reload_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) || webView.CoreWebView2 is not { } core)
+        {
+            if (_tabs.ActiveTab is { Url.Length: > 0 } current) _ = NavigateTabAsync(current.Id, current.Url);
+            return;
+        }
+
+        if (_loadingTabs.Contains(tab.Id)) core.Stop();
+        else core.Reload();
+    }
 
     private void RunBrowserAction(Action<CoreWebView2> action)
     {
-        if (_browser?.CoreWebView2 is not { } core) return;
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) || webView.CoreWebView2 is not { } core)
+            return;
         try { action(core); }
-        catch (Exception) { ShowStatus("浏览器暂时无法完成操作，请重试。"); }
+        catch (Exception) { ShowStatus("浏览器暂时无法完成操作，请重试。", isError: true); }
     }
 
-    private void ShowStatus(string? message)
+    private void UpdateAddressAndButtons(CoreWebView2 core)
     {
-        StatusText.Text = message ?? string.Empty;
-        StatusText.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
+        if (!_addressBoxFocused && SidebarBrowserAddress.IsWebAddress(core.Source)) AddressBox.Text = core.Source;
+        BackButton.IsEnabled = core.CanGoBack;
+        ForwardButton.IsEnabled = core.CanGoForward;
+        ReloadButton.IsEnabled = true;
+        UpdateReloadGlyph();
     }
+
+    private void UpdateNavigationButtons(string tabId)
+    {
+        if (_webViews.TryGetValue(tabId, out var webView) && webView.CoreWebView2 is { } core && tabId == _tabs.ActiveTabId)
+        {
+            BackButton.IsEnabled = core.CanGoBack;
+            ForwardButton.IsEnabled = core.CanGoForward;
+            ReloadButton.IsEnabled = true;
+            UpdateReloadGlyph();
+        }
+        else if (tabId == _tabs.ActiveTabId)
+        {
+            BackButton.IsEnabled = false;
+            ForwardButton.IsEnabled = false;
+            ReloadButton.IsEnabled = !string.IsNullOrWhiteSpace(_tabs.ActiveTab?.Url);
+            UpdateReloadGlyph();
+        }
+    }
+
+    private void UpdateReloadGlyph()
+    {
+        var isLoading = _tabs.ActiveTab is { } tab && _loadingTabs.Contains(tab.Id);
+        ReloadIcon.Visibility = isLoading ? Visibility.Collapsed : Visibility.Visible;
+        StopIcon.Visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateLoadProgress()
+    {
+        var isLoading = _tabs.ActiveTab is { } tab && _loadingTabs.Contains(tab.Id);
+        LoadProgress.Visibility = isLoading ? Visibility.Visible : Visibility.Collapsed;
+        ReloadButton.AutomationPropertiesNameFallback(isLoading ? "停止加载" : "刷新网页");
+        UpdateReloadGlyph();
+    }
+
+    private void ShowStatus(string? message, bool isError = false)
+    {
+        _statusDismissTimer.Stop();
+        _statusIsError = isError;
+        StatusText.Text = message ?? string.Empty;
+        ToolTipService.SetToolTip(StatusText, message);
+        StatusBanner.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
+        StatusText.Opacity = isError ? 1.0 : 0.8;
+        if (!string.IsNullOrWhiteSpace(message) && !isError) _statusDismissTimer.Start();
+        UpdateToolbarState();
+    }
+
+    private void StatusRetryButton_Click(object sender, RoutedEventArgs e)
+        => PersistSettings();
+
+    private void EnsureQuickStartVisible()
+    {
+        if (_tabs.ActiveTab is null) _tabs.TryCreateTab(out _);
+        UpdateQuickStartVisibility(_tabs.ActiveTab);
+        UpdateFavoriteButton(string.Empty);
+        UpdateToolbarState();
+    }
+
+    private void UpdateQuickStartVisibility(SidebarBrowserTab? tab)
+    {
+        var hasPage = tab is not null && !string.IsNullOrWhiteSpace(tab.Url);
+        QuickStartOverlay.Visibility = hasPage ? Visibility.Collapsed : Visibility.Visible;
+        UpdateToolbarState();
+    }
+
+    private void RenderQuickStartCards()
+    {
+        if (GlobalBookmarkCards is null || _settings is null) return;
+        var global = _settings.Bookmarks.Where(bookmark => bookmark.Scope == SidebarBrowserBookmarkScope.Global).ToArray();
+        var project = _settings.Bookmarks.Where(bookmark => bookmark.Scope == SidebarBrowserBookmarkScope.Project &&
+                                                             string.Equals(bookmark.ProjectId, _currentProjectId, StringComparison.Ordinal)).ToArray();
+        RenderBookmarkGroup(GlobalBookmarkCards, global);
+        RenderBookmarkGroup(ProjectBookmarkCards, project);
+        GlobalBookmarksHeader.Visibility = global.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ProjectBookmarksHeader.Visibility = _currentProjectId is not null && project.Length > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ProjectBookmarkCards.Visibility = _currentProjectId is not null && project.Length > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        QuickStartEmptyText.Visibility = global.Length + project.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RenderBookmarkGroup(Grid target, IReadOnlyList<SidebarBrowserBookmark> bookmarks)
+    {
+        target.Children.Clear();
+        target.RowDefinitions.Clear();
+        for (var index = 0; index < bookmarks.Count; index++)
+        {
+            if (index % 2 == 0) target.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var bookmark = bookmarks[index];
+            var button = new Button
+            {
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(12, 10, 12, 10)
+            };
+            AutomationProperties.SetName(button, bookmark.Title);
+            var content = new StackPanel { Spacing = 3 };
+            content.Children.Add(new TextBlock
+            {
+                Text = bookmark.Title,
+                FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            content.Children.Add(new TextBlock
+            {
+                Text = bookmark.Url,
+                FontSize = 11,
+                Opacity = 0.7,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            button.Content = content;
+            button.Click += (_, _) => _ = NavigateCurrentAsync(bookmark.Url);
+            button.ContextFlyout = CreateBookmarkContextFlyout(bookmark);
+            Grid.SetRow(button, index / 2);
+            Grid.SetColumn(button, index % 2);
+            target.Children.Add(button);
+        }
+    }
+
+    private MenuFlyout CreateBookmarkContextFlyout(SidebarBrowserBookmark bookmark)
+    {
+        var flyout = new MenuFlyout();
+        flyout.Opened += (_, _) => OnFlyoutStateChanged(true);
+        flyout.Closed += (_, _) => OnFlyoutStateChanged(false);
+        flyout.Items.Add(CreateMenuItem("编辑收藏", (_, _) => _ = EditBookmarkAsync(bookmark)));
+        flyout.Items.Add(CreateMenuItem("删除收藏", (_, _) => RemoveBookmark(bookmark)));
+        return flyout;
+    }
+
+    private void UpdateFavoriteButton(string? url)
+    {
+        var current = NormalizeWebUrl(url);
+        var favorite = current.Length > 0 && _settings.Bookmarks.Any(bookmark =>
+            string.Equals(NormalizeWebUrl(bookmark.Url), current, StringComparison.OrdinalIgnoreCase) &&
+            (bookmark.Scope == SidebarBrowserBookmarkScope.Global ||
+             string.Equals(bookmark.ProjectId, _currentProjectId, StringComparison.Ordinal)));
+        FavoriteButton.IsChecked = favorite;
+        FavoriteButton.AutomationPropertiesNameFallback(favorite ? "取消收藏当前网页" : "收藏当前网页");
+    }
+
+    private void FavoriteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tabs.ActiveTab is not { } tab || !SidebarBrowserAddress.TryParseWebAddressInput(tab.Url, out var address) || address is null)
+        {
+            FavoriteButton.IsChecked = false;
+            ShowStatus("请先打开一个网页，再添加收藏。", isError: true);
+            return;
+        }
+
+        var existing = _settings.Bookmarks.FirstOrDefault(bookmark =>
+            string.Equals(NormalizeWebUrl(bookmark.Url), address.AbsoluteUri, StringComparison.OrdinalIgnoreCase) &&
+            (bookmark.Scope == SidebarBrowserBookmarkScope.Global ||
+             string.Equals(bookmark.ProjectId, _currentProjectId, StringComparison.Ordinal)));
+        if (existing is not null)
+        {
+            _settings.Bookmarks.Remove(existing);
+            ShowStatus("已取消收藏。", isError: false);
+        }
+        else
+        {
+            _settings.Bookmarks.Add(new SidebarBrowserBookmark(
+                string.IsNullOrWhiteSpace(tab.Title) ? address.Host : tab.Title,
+                address.AbsoluteUri,
+                _currentProjectId is null ? SidebarBrowserBookmarkScope.Global : SidebarBrowserBookmarkScope.Project,
+                _currentProjectId));
+            ShowStatus("已添加到收藏夹。", isError: false);
+        }
+        UpdateFavoriteButton(address.AbsoluteUri);
+        RenderQuickStartCards();
+        PersistSettings();
+    }
+
+    private async Task EditBookmarkAsync(SidebarBrowserBookmark bookmark)
+    {
+        var title = new TextBox { Header = "名称", Text = bookmark.Title };
+        var url = new TextBox { Header = "网址", Text = bookmark.Url };
+        var scope = new ComboBox { Header = "收藏分组", SelectedIndex = bookmark.Scope == SidebarBrowserBookmarkScope.Project ? 1 : 0 };
+        scope.Items.Add("全局");
+        scope.Items.Add("当前项目");
+        scope.IsEnabled = _currentProjectId is not null;
+        var stack = new StackPanel { Spacing = 8, Children = { title, url, scope } };
+        var dialog = new ContentDialog
+        {
+            Title = "编辑收藏",
+            Content = stack,
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            XamlRoot = XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (!SidebarBrowserAddress.TryParseWebAddressInput(url.Text, out var parsed) || parsed is null)
+        {
+            ShowStatus("收藏网址必须是有效的 HTTP 或 HTTPS 地址。", isError: true);
+            return;
+        }
+
+        var index = _settings.Bookmarks.IndexOf(bookmark);
+        if (index < 0) return;
+        var scopeValue = scope.SelectedIndex == 1 && _currentProjectId is not null
+            ? SidebarBrowserBookmarkScope.Project
+            : SidebarBrowserBookmarkScope.Global;
+        _settings.Bookmarks[index] = bookmark with
+        {
+            Title = string.IsNullOrWhiteSpace(title.Text) ? parsed.Host : title.Text.Trim(),
+            Url = parsed.AbsoluteUri,
+            Scope = scopeValue,
+            ProjectId = scopeValue == SidebarBrowserBookmarkScope.Project ? _currentProjectId : null
+        };
+        RenderQuickStartCards();
+        UpdateFavoriteButton(_tabs.ActiveTab?.Url);
+        PersistSettings();
+    }
+
+    private void RemoveBookmark(SidebarBrowserBookmark bookmark)
+    {
+        _settings.Bookmarks.Remove(bookmark);
+        RenderQuickStartCards();
+        UpdateFavoriteButton(_tabs.ActiveTab?.Url);
+        PersistSettings();
+    }
+
+    private void SetCurrentPageAsHomePage()
+    {
+        var uri = CurrentPageUri();
+        if (uri is null)
+        {
+            ShowStatus("请先打开有效网页，再设置默认主页。", isError: true);
+            return;
+        }
+
+        if (_currentProjectId is null)
+        {
+            _settings.HomePageUrl = uri.AbsoluteUri;
+            _settings.StartupMode = SidebarBrowserStartupMode.HomePage;
+        }
+        else
+        {
+            _settings.ProjectHomePages[_currentProjectId] = uri.AbsoluteUri;
+            _settings.ProjectStartupModes[_currentProjectId] = SidebarBrowserStartupMode.HomePage;
+        }
+        PersistSettings();
+        UpdateHomeButton();
+        ShowStatus(_currentProjectId is null ? "已将当前网页设为全局默认主页。" : "已将当前网页设为当前项目主页。", isError: false);
+    }
+
+    private async Task ShowBrowserSettingsAsync()
+    {
+        await LoadSettingsAsync();
+        var projectMode = false;
+        var selectedMode = _settings.StartupMode;
+        if (_currentProjectId is not null &&
+            _settings.ProjectStartupModes.TryGetValue(_currentProjectId, out var storedProjectMode))
+        {
+            projectMode = true;
+            selectedMode = storedProjectMode;
+        }
+        var mode = new ComboBox { Header = "启动时打开", MinWidth = 240, SelectedIndex = (int)selectedMode };
+        mode.Items.Add("快捷起始页");
+        mode.Items.Add("指定主页");
+        mode.Items.Add("恢复上次浏览");
+
+        var projectHomePage = _currentProjectId is not null
+            ? _settings.ProjectHomePages.GetValueOrDefault(_currentProjectId, string.Empty)
+            : string.Empty;
+        var homePage = new TextBox
+        {
+            Header = "主页网址",
+            Text = projectMode && selectedMode == SidebarBrowserStartupMode.HomePage
+                ? projectHomePage
+                : _settings.HomePageUrl,
+            PlaceholderText = "https://example.com"
+        };
+        var searchTemplate = new TextBox
+        {
+            Header = "搜索网址模板（必须包含 {0}）",
+            Text = _settings.SearchUrlTemplate
+        };
+        var scope = new ComboBox { Header = "设置范围", MinWidth = 240, SelectedIndex = projectMode ? 1 : 0 };
+        scope.Items.Add("全局生效");
+        scope.Items.Add(_currentProjectId is null ? "仅当前项目生效（未绑定）" : "仅当前项目生效");
+        scope.IsEnabled = _currentProjectId is not null;
+        var pinByDefault = new ToggleSwitch { Header = "默认固定工具栏", IsOn = _settings.ToolbarPinnedByDefault };
+        var stack = new StackPanel { Spacing = 10, Children = { mode, homePage, searchTemplate, scope, pinByDefault } };
+        var dialog = new ContentDialog
+        {
+            Title = "浏览器默认页设置",
+            Content = stack,
+            PrimaryButtonText = "保存",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+
+        var applyToProject = scope.SelectedIndex == 1 && _currentProjectId is not null;
+        var requestedMode = (SidebarBrowserStartupMode)Math.Clamp(mode.SelectedIndex, 0, 2);
+        Uri? parsedHomePage = null;
+        if (requestedMode == SidebarBrowserStartupMode.HomePage &&
+            !SidebarBrowserAddress.TryParseWebAddressInput(homePage.Text, out parsedHomePage))
+        {
+            ShowStatus("主页网址无效。请使用 HTTP 或 HTTPS 地址；原有设置已保留。", isError: true);
+            return;
+        }
+        if (!SidebarBrowserAddress.IsValidSearchUrlTemplate(searchTemplate.Text))
+        {
+            ShowStatus("搜索网址模板无效。请填写合法的 HTTP 或 HTTPS 模板，并且只包含一个 {0}。原设置已保留。", isError: true);
+            return;
+        }
+        if (applyToProject)
+        {
+            _settings.ProjectStartupModes[_currentProjectId!] = requestedMode;
+            if (requestedMode == SidebarBrowserStartupMode.HomePage)
+                _settings.ProjectHomePages[_currentProjectId!] = parsedHomePage!.AbsoluteUri;
+            else _settings.ProjectHomePages.Remove(_currentProjectId!);
+        }
+        else
+        {
+            _settings.StartupMode = requestedMode;
+            if (requestedMode == SidebarBrowserStartupMode.HomePage)
+                _settings.HomePageUrl = parsedHomePage!.AbsoluteUri;
+        }
+
+        _settings.SearchUrlTemplate = searchTemplate.Text.Trim();
+        _settings.ToolbarPinnedByDefault = pinByDefault.IsOn;
+        PinButton.IsChecked = pinByDefault.IsOn;
+        UpdateHomeButton();
+        PersistSettings();
+        ShowStatus("浏览器默认页设置已保存。", isError: false);
+        UpdateToolbarState();
+    }
+
+    private void Home_Click(object sender, RoutedEventArgs e)
+    {
+        var resolution = SidebarBrowserSettings.ResolveStartupTarget(_settings, _currentProjectId);
+        if (resolution.TargetUri is not null)
+        {
+            _ = NavigateCurrentAsync(resolution.TargetUri.AbsoluteUri);
+            return;
+        }
+        if (resolution.Mode == SidebarBrowserStartupMode.RestoreLastSession && resolution.Tabs.Count > 0)
+        {
+            RestoreTabs(resolution.Tabs, resolution.ActiveTabId);
+            if (_tabs.ActiveTab is { Url.Length: > 0 } tab) _ = NavigateTabAsync(tab.Id, tab.Url);
+            return;
+        }
+
+        if (_tabs.ActiveTab is { } active) _tabs.TryUpdateTab(active.Id, title: "快捷起始页", url: string.Empty);
+        if (_tabs.ActiveTab is { } current) SwitchToTab(current.Id);
+        EnsureQuickStartVisible();
+        PersistSession();
+    }
+
+    private void UpdateHomeButton()
+    {
+        var resolution = SidebarBrowserSettings.ResolveStartupTarget(_settings, _currentProjectId);
+        HomeButton.IsEnabled = true;
+        ToolTipService.SetToolTip(HomeButton, resolution.TargetUri is not null
+            ? "打开默认主页"
+            : resolution.Mode == SidebarBrowserStartupMode.RestoreLastSession ? "恢复上次浏览" : "快捷起始页");
+    }
+
+    private void CopyCurrentAddress()
+    {
+        var uri = CurrentPageUri();
+        if (uri is null) return;
+        var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+        package.SetText(uri.AbsoluteUri);
+        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+        ShowStatus("已复制当前网址。", isError: false);
+    }
+
+    private async Task OpenInDefaultBrowserAsync()
+    {
+        var uri = CurrentPageUri();
+        if (uri is null || !SidebarBrowserAddress.IsWebAddress(uri.AbsoluteUri))
+        {
+            ShowStatus("只能在默认浏览器中打开有效的 HTTP 或 HTTPS 地址。", isError: true);
+            return;
+        }
+
+        try
+        {
+            if (!await Windows.System.Launcher.LaunchUriAsync(uri))
+                ShowStatus("未能打开系统默认浏览器。", isError: true);
+        }
+        catch (Exception)
+        {
+            ShowStatus("未能打开系统默认浏览器。", isError: true);
+        }
+    }
+
+    private async Task ClearCurrentSiteDataAsync()
+    {
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) ||
+            webView.CoreWebView2 is not { } core || !Uri.TryCreate(core.Source, UriKind.Absolute, out var uri) ||
+            !SidebarBrowserAddress.IsWebAddress(core.Source))
+        {
+            ShowStatus("请先打开要清理的网页。", isError: true);
+            return;
+        }
+
+        var origin = new UriBuilder(uri.Scheme, uri.Host, uri.IsDefaultPort ? -1 : uri.Port).Uri.AbsoluteUri.TrimEnd('/');
+        try
+        {
+            var cookies = await core.CookieManager.GetCookiesAsync(origin);
+            foreach (var cookie in cookies) core.CookieManager.DeleteCookie(cookie);
+            await core.CallDevToolsProtocolMethodAsync("Storage.clearDataForOrigin", JsonSerializer.Serialize(new
+            {
+                origin,
+                storageTypes = "cache_storage"
+            }));
+            ShowStatus("已清除当前源的 Cookie 和站点缓存；为保留其他网站状态，没有清除整个浏览器的共享 HTTP 缓存。", isError: false);
+        }
+        catch (Exception)
+        {
+            ShowStatus("未能清除当前源数据。其他网站的登录状态保持不变。", isError: true);
+        }
+    }
+
+    private void OpenDevTools()
+    {
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) || webView.CoreWebView2 is not { } core)
+        {
+            ShowStatus("请先打开网页，再启动开发者工具。", isError: true);
+            return;
+        }
+
+        try
+        {
+            core.Settings.AreDevToolsEnabled = true;
+            core.OpenDevToolsWindow();
+        }
+        catch (Exception)
+        {
+            ShowStatus("未能打开开发者工具。", isError: true);
+        }
+        finally
+        {
+            core.Settings.AreDevToolsEnabled = false;
+        }
+    }
+
+    private void ChangeZoom(double delta)
+    {
+        var url = _tabs.ActiveTab?.Url;
+        SetZoom(_settings.GetZoomFactor(url) + delta, saveDomain: true);
+    }
+
+    private void SetZoom(double zoom, bool saveDomain)
+    {
+        var normalized = Math.Clamp(zoom, SidebarBrowserSettings.MinimumZoomFactor, SidebarBrowserSettings.MaximumZoomFactor);
+        var url = _tabs.ActiveTab?.Url;
+        if (saveDomain && SidebarBrowserAddress.TryParseWebAddressInput(url ?? string.Empty, out var address) && address is not null)
+            _settings.DomainZoomFactors[address.IdnHost] = normalized;
+        else if (!saveDomain) _settings.DefaultZoomFactor = normalized;
+
+        if (_tabs.ActiveTab is { } tab && _webViews.TryGetValue(tab.Id, out var webView) && webView.CoreWebView2 is { } core)
+            ApplyZoom(core, url);
+        PersistSettings();
+        ShowStatus($"页面缩放：{normalized.ToString("P0", CultureInfo.InvariantCulture)}", isError: false);
+    }
+
+    private void ResetZoom()
+    {
+        if (_tabs.ActiveTab is { } tab &&
+            SidebarBrowserAddress.TryParseWebAddressInput(tab.Url, out var address) && address is not null)
+            _settings.DomainZoomFactors.Remove(address.IdnHost);
+        _settings.DefaultZoomFactor = 1.0;
+        if (_tabs.ActiveTab is { } active && _webViews.TryGetValue(active.Id, out var webView) && webView.CoreWebView2 is { } core)
+            ApplyZoom(core, active.Url);
+        PersistSettings();
+        ShowStatus("页面缩放：100%", isError: false);
+    }
+
+    private void ApplyZoom(CoreWebView2 core, string? url)
+    {
+        var zoom = _settings.GetZoomFactor(url);
+        var zoomLiteral = zoom.ToString(CultureInfo.InvariantCulture);
+        _ = core.ExecuteScriptAsync($"document.documentElement.style.zoom = '{zoomLiteral}';");
+    }
+
+    private void SetUserAgent(bool mobile)
+    {
+        _settings.UseMobileUserAgent = mobile;
+        foreach (var (tabId, webView) in _webViews)
+        {
+            if (webView.CoreWebView2 is not { } core) continue;
+            var browserVersion = core.Environment.BrowserVersionString;
+            core.Settings.UserAgent = mobile ? CreateMobileUserAgent(browserVersion) : DesktopUserAgent;
+            if (!string.IsNullOrWhiteSpace(core.Source) && SidebarBrowserAddress.IsWebAddress(core.Source)) core.Reload();
+        }
+        PersistSettings();
+        ShowStatus(mobile ? "已切换到移动版网页视图并刷新页面。" : "已切换到桌面版网页视图并刷新页面。", isError: false);
+    }
+
+    private static string CreateMobileUserAgent(string browserVersion)
+    {
+        var majorVersion = browserVersion.Split('.', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        if (string.IsNullOrWhiteSpace(majorVersion) || !majorVersion.All(char.IsAsciiDigit)) majorVersion = "120";
+        return string.Format(CultureInfo.InvariantCulture, MobileUserAgentFormat, majorVersion);
+    }
+
+    private void OpenFindBar()
+    {
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) || webView.CoreWebView2 is not { } core)
+        {
+            ShowStatus("请先打开网页，再查找页面内容。", isError: true);
+            return;
+        }
+
+        FindBar.Visibility = Visibility.Visible;
+        FindBox.Text = string.Empty;
+        FindBox.Focus(FocusState.Programmatic);
+        _toolbarCollapseTimer.Stop();
+        UpdateToolbarState();
+    }
+
+    private async void FindBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Enter)
+        {
+            e.Handled = true;
+            if ((Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+                RunBrowserAction(core => core.Find.FindPrevious());
+            else RunBrowserAction(core => core.Find.FindNext());
+        }
+        else if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            CloseFindBar();
+        }
+        await UpdateFindAsync();
+    }
+
+    private void FindPrevious_Click(object sender, RoutedEventArgs e)
+        => RunBrowserAction(core => core.Find.FindPrevious());
+
+    private void FindNext_Click(object sender, RoutedEventArgs e)
+        => RunBrowserAction(core => core.Find.FindNext());
+
+    private async void FindBox_TextChanged(object sender, TextChangedEventArgs e)
+        => await UpdateFindAsync();
+
+    private async Task UpdateFindAsync()
+    {
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) || webView.CoreWebView2 is not { } core)
+            return;
+
+        try
+        {
+            var options = core.Environment.CreateFindOptions();
+            options.FindTerm = FindBox.Text;
+            options.SuppressDefaultFindDialog = true;
+            options.ShouldHighlightAllMatches = true;
+            if (string.IsNullOrEmpty(FindBox.Text)) core.Find.Stop();
+            else await core.Find.StartAsync(options);
+            UpdateFindMatchText(core);
+        }
+        catch (Exception)
+        {
+            FindMatchText.Text = "—";
+        }
+    }
+
+    private void UpdateFindMatchText(CoreWebView2? currentCore = null)
+    {
+        if (currentCore is null && _tabs.ActiveTab is { } tab &&
+            _webViews.TryGetValue(tab.Id, out var webView)) currentCore = webView.CoreWebView2;
+        if (currentCore is null) return;
+        FindMatchText.Text = currentCore.Find.MatchCount == 0
+            ? "0/0"
+            : $"{currentCore.Find.ActiveMatchIndex + 1}/{currentCore.Find.MatchCount}";
+    }
+
+    private void CloseFind_Click(object sender, RoutedEventArgs e)
+        => CloseFindBar();
+
+    private void CloseFindBar()
+    {
+        RunBrowserAction(core => core.Find.Stop());
+        FindBar.Visibility = Visibility.Collapsed;
+        FindBox.Text = string.Empty;
+        RootGrid.Focus(FocusState.Programmatic);
+        UpdateToolbarState(collapseImmediately: true);
+    }
+
+    private void FocusAddressBox()
+    {
+        UpdateToolbarState();
+        AddressBox.Focus(FocusState.Programmatic);
+        AddressBox.UpdateLayout();
+        FindVisualChild<TextBox>(AddressBox)?.SelectAll();
+    }
+
+    private void CollapseFromEscape()
+    {
+        if (FindBar.Visibility == Visibility.Visible)
+        {
+            CloseFindBar();
+            return;
+        }
+
+        RootGrid.Focus(FocusState.Programmatic);
+        _addressBoxFocused = false;
+        UpdateToolbarState(collapseImmediately: true);
+    }
+
+    private void Page_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape)
+        {
+            if (FindBar.Visibility == Visibility.Visible)
+            {
+                e.Handled = true;
+                CloseFindBar();
+            }
+            else if (AddressBox.FocusState != FocusState.Unfocused)
+            {
+                e.Handled = true;
+                RootGrid.Focus(FocusState.Programmatic);
+                _addressBoxFocused = false;
+                UpdateToolbarState(collapseImmediately: true);
+            }
+        }
+        else if (e.Key == VirtualKey.F &&
+                 (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+        {
+            e.Handled = true;
+            OpenFindBar();
+        }
+        else if (e.Key == VirtualKey.L &&
+                 (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+        {
+            e.Handled = true;
+            FocusAddressBox();
+        }
+    }
+
+    private void UpdateHomeButtonForProject() => UpdateHomeButton();
+
+    private Uri? CurrentPageUri()
+    {
+        if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) ||
+            webView.CoreWebView2 is not { } core || !Uri.TryCreate(core.Source, UriKind.Absolute, out var uri) ||
+            !SidebarBrowserAddress.IsWebAddress(core.Source)) return null;
+        return uri;
+    }
+
+    private static string NormalizeWebUrl(string? url)
+        => SidebarBrowserAddress.TryParseWebAddressInput(url ?? string.Empty, out var address) && address is not null
+            ? address.AbsoluteUri
+            : string.Empty;
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        var count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent);
+        for (var index = 0; index < count; index++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(parent, index);
+            if (child is T result) return result;
+            var nested = FindVisualChild<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+}
+
+internal static class SidebarBrowserControlExtensions
+{
+    public static void AutomationPropertiesNameFallback(this FrameworkElement element, string name)
+        => AutomationProperties.SetName(element, name);
 }

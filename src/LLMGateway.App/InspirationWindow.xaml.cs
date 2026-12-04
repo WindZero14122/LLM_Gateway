@@ -25,6 +25,7 @@ public sealed partial class InspirationWindow : Window
     internal const string BoundsSettingKey = "Inspiration.WindowBounds";
     private const string PinSettingKey = "Inspiration.AlwaysOnTop";
     private const string SelectedProjectSettingKey = "Inspiration.SelectedProjectId";
+    private const string BrowserSettingsSettingKey = "Inspiration.BrowserSettings";
     private SqliteGatewayConfigurationRepository? _settingsRepository;
     private SqliteInspirationProjectRepository? _projectRepository;
     private ProjectCatalogSynchronizer? _catalogSynchronizer;
@@ -37,6 +38,7 @@ public sealed partial class InspirationWindow : Window
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
     private SidebarTab _selectedTab = SidebarTab.Inspiration;
+    private string? _selectedProjectId;
     private bool _projectChangeInFlight;
     private Task _initializationTask = Task.CompletedTask;
     private long _projectMenuRequestVersion;
@@ -113,8 +115,11 @@ public sealed partial class InspirationWindow : Window
         AppWindow.Closing += OnClosing;
 
         var directories = GatewayDataDirectories.Default;
-        BrowserPageContent.Initialize(directories.GetFilePath("sidebar-browser"));
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
+        BrowserPageContent.Initialize(
+            directories.GetFilePath("sidebar-browser"),
+            LoadBrowserSettingsAsync,
+            SaveBrowserSettingsAsync);
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
@@ -309,7 +314,23 @@ public sealed partial class InspirationWindow : Window
         };
         OnPageLevelChanged(_navigationPage?.PageLevel ?? SidebarPageLevel.Primary);
         UpdatePageActivation();
+        if (tab == SidebarTab.Browser) _ = ActivateBrowserPageWhenReadyAsync();
         if (tab == SidebarTab.Inspiration) PageContent.Refresh();
+    }
+
+    private async Task ActivateBrowserPageWhenReadyAsync()
+    {
+        try
+        {
+            await _initializationTask;
+        }
+        catch
+        {
+            // A failed sidebar restore still permits the explicitly selected browser page.
+        }
+
+        if (!_windowClosed && _selectedTab == SidebarTab.Browser)
+            BrowserPageContent.OnActivated(_selectedProjectId);
     }
 
     private void UpdatePageActivation()
@@ -354,6 +375,20 @@ public sealed partial class InspirationWindow : Window
             _initialWindowSettingsRestored = true;
             _restoringWindowSettings = false;
         }
+    }
+
+    private async Task<string?> LoadBrowserSettingsAsync()
+    {
+        if (_settingsRepository is null) return null;
+        await _settingsRepository.InitializeAsync();
+        return await _settingsRepository.GetAppSettingAsync(BrowserSettingsSettingKey);
+    }
+
+    private async Task SaveBrowserSettingsAsync(string json)
+    {
+        if (_settingsRepository is null) throw new InvalidOperationException("侧栏设置仓库尚未初始化。");
+        await _settingsRepository.InitializeAsync();
+        await _settingsRepository.SetAppSettingAsync(BrowserSettingsSettingKey, json);
     }
 
     private async Task RestoreQuotaVisibilityAsync()
@@ -1096,6 +1131,10 @@ public sealed partial class InspirationWindow : Window
 
             FilesPageContent.SetProject(project);
             TerminalPageContent.SetProject(project);
+            _selectedProjectId = project?.Id;
+            BrowserPageContent.SetProjectContext(_selectedProjectId);
+            if (_selectedTab == SidebarTab.Browser)
+                BrowserPageContent.OnActivated(_selectedProjectId);
             UpdateProjectIdentity(project?.Name);
             HideProjectPicker();
 

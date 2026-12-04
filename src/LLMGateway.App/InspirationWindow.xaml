@@ -19,23 +19,23 @@
                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                           IsHorizontalRailEnabled="True" BringIntoViewOnFocusChange="True"
                           AutomationProperties.Name="侧边栏标签页">
-                <StackPanel Orientation="Horizontal" Spacing="4">
+                <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="2">
                     <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
-                                  Click="InspirationTabButton_Click" MinWidth="0" Padding="10,5" />
-                    <ToggleButton x:Name="FilesTabButton" Content="文件" IsChecked="False"
-                                  Click="FilesTabButton_Click" MinWidth="0" Padding="10,5"
+                                  Click="InspirationTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch" />
+                    <ToggleButton x:Name="FilesTabButton" Grid.Column="1" Content="文件" IsChecked="False"
+                                  Click="FilesTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
                                   AutomationProperties.Name="文件（当前项目）" />
-                    <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
-                                  Click="CostTabButton_Click" MinWidth="0" Padding="10,5"
+                    <ToggleButton x:Name="CostTabButton" Grid.Column="2" Content="成本" IsChecked="False"
+                                  Click="CostTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
                                   AutomationProperties.AutomationId="SidebarCostTabButton"
                                   AutomationProperties.Name="成本（全网关）" />
-                    <ToggleButton x:Name="BrowserTabButton" Content="浏览器" IsChecked="False"
-                                  Click="BrowserTabButton_Click" MinWidth="0" Padding="10,5"
+                    <ToggleButton x:Name="BrowserTabButton" Grid.Column="3" Content="浏览器" IsChecked="False"
+                                  Click="BrowserTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
                                   AutomationProperties.AutomationId="SidebarBrowserTabButton" />
-                    <ToggleButton x:Name="TerminalTabButton" Content="终端" IsChecked="False"
-                                  Click="TerminalTabButton_Click" MinWidth="0" Padding="10,5"
+                    <ToggleButton x:Name="TerminalTabButton" Grid.Column="4" Content="终端" IsChecked="False"
+                                  Click="TerminalTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
                                   AutomationProperties.AutomationId="SidebarTerminalTabButton" />
-                </StackPanel>
+                </Grid>
             </ScrollViewer>
             <Button x:Name="PageNavigationButton" Grid.Column="1"
                     Click="PageNavigationButton_Click"
