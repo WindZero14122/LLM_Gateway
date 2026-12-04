@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -55,14 +56,17 @@ public static class GatewayAuthenticationPartitionAccessor
 public sealed class GatewayAuthenticator(
     GatewayRuntimeConfiguration configuration,
     OAuth.CodexClientTokenValidator codexClientTokenValidator,
-    ILogger<GatewayAuthenticator>? logger = null)
+    LocalApiKeyUsageTelemetryService usageTelemetry)
 {
     // 高频请求下每个请求都写 LastUsedAt 会造成 SQLite 写放大；内存节流为每 Key 至多 60s 落库一次。
     private static readonly TimeSpan UsageFlushInterval = TimeSpan.FromSeconds(60);
-    private readonly ConcurrentDictionary<string, DateTimeOffset> _lastUsageFlushById = new(StringComparer.Ordinal);
+    private static readonly long UsageFlushIntervalTimestampTicks = (long)(UsageFlushInterval.TotalSeconds * Stopwatch.Frequency);
+    private static readonly long UsageRetryCooldownTimestampTicks = Stopwatch.Frequency;
+    private readonly ConcurrentDictionary<string, UsageFlushState> _usageFlushById = new(StringComparer.Ordinal);
 
     private readonly GatewayRuntimeConfiguration _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-    private readonly ILogger<GatewayAuthenticator>? _logger = logger;
+    private readonly LocalApiKeyUsageTelemetryService _usageTelemetry = usageTelemetry ?? throw new ArgumentNullException(nameof(usageTelemetry));
+    private long _lastUsageCacheCleanupTimestamp;
 
     public Task<GatewayAuthenticationResult> AuthenticateAsync(HttpRequest request, CancellationToken cancellationToken = default)
         => AuthenticateCoreAsync(request, allowApiKeyHeader: false, allowCodexClientToken: true, cancellationToken);
@@ -89,6 +93,7 @@ public sealed class GatewayAuthenticator(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        PruneExpiredUsageReservations(Stopwatch.GetTimestamp());
         request.HttpContext.Items.Remove(typeof(OAuth.CodexClientToken));
         request.HttpContext.Items.Remove(typeof(GatewayAuthenticationPartition));
         var bearerHeader = request.Headers.Authorization.ToString();
@@ -116,18 +121,14 @@ public sealed class GatewayAuthenticator(
                 GatewayAuthenticationPartition.ForLocalApiKey(matchedKey.Id);
             Diagnostics.DiagnosticSession.Current?.Set("auth.kind", "local_api_key");
             Diagnostics.DiagnosticSession.Current?.Set("auth.partition.sha256", Diagnostics.DiagnosticSession.Fingerprint(GatewayAuthenticationPartition.ForLocalApiKey(matchedKey.Id).Key));
-            if (ShouldFlushUsage(matchedKey.Id))
+            if (ShouldFlushUsage(matchedKey.Id, out var reservation))
             {
-                try
+                if (!_usageTelemetry.TryQueue(
+                        matchedKey.Id,
+                        DateTime.UtcNow,
+                        result => CompleteUsageFlush(matchedKey.Id, reservation, result)))
                 {
-                    // Updating LastUsedAt is telemetry. A transient SQLite/DPAPI
-                    // failure must not turn an otherwise valid request into a
-                    // gateway failure.
-                    await _configuration.RecordLocalApiKeyUseAsync(matchedKey.Id, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    _logger?.LogWarning(exception, "Could not update Local API key LastUsedAt; continuing authenticated request.");
+                    CompleteUsageFlush(matchedKey.Id, reservation, LocalApiKeyUsageWriteResult.Failed);
                 }
             }
 
@@ -151,16 +152,83 @@ public sealed class GatewayAuthenticator(
                 : GatewayAuthenticationStatus.NotInitialized);
     }
 
-    private bool ShouldFlushUsage(string keyId)
+    private bool ShouldFlushUsage(string keyId, out UsageFlushState reservation)
     {
-        var now = DateTimeOffset.UtcNow;
-        var last = _lastUsageFlushById.GetValueOrDefault(keyId);
-        if (now - last < UsageFlushInterval)
+        var now = Stopwatch.GetTimestamp();
+        reservation = new UsageFlushState(now, isPending: true, isRetryCooldown: false);
+
+        while (true)
         {
-            return false;
+            if (_usageFlushById.TryGetValue(keyId, out var state))
+            {
+                var interval = state.IsRetryCooldown ? UsageRetryCooldownTimestampTicks : UsageFlushIntervalTimestampTicks;
+                if (state.IsPending || now - state.Timestamp < interval)
+                {
+                    return false;
+                }
+
+                if (_usageFlushById.TryUpdate(keyId, reservation, state))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (_usageFlushById.TryAdd(keyId, reservation))
+            {
+                return true;
+            }
+        }
+    }
+
+    private void CompleteUsageFlush(string keyId, UsageFlushState reservation, LocalApiKeyUsageWriteResult result)
+    {
+        if (result == LocalApiKeyUsageWriteResult.Recorded)
+        {
+            _usageFlushById.TryUpdate(keyId, new UsageFlushState(Stopwatch.GetTimestamp(), isPending: false, isRetryCooldown: false), reservation);
+        }
+        else if (result == LocalApiKeyUsageWriteResult.KeyMissing)
+        {
+            RemoveUsageReservation(keyId, reservation);
+        }
+        else
+        {
+            _usageFlushById.TryUpdate(keyId, new UsageFlushState(Stopwatch.GetTimestamp(), isPending: false, isRetryCooldown: true), reservation);
+        }
+    }
+
+    private void RemoveUsageReservation(string keyId, UsageFlushState reservation)
+        => ((ICollection<KeyValuePair<string, UsageFlushState>>)_usageFlushById)
+            .Remove(new KeyValuePair<string, UsageFlushState>(keyId, reservation));
+
+    private void PruneExpiredUsageReservations(long now)
+    {
+        var previousCleanup = Volatile.Read(ref _lastUsageCacheCleanupTimestamp);
+        if (previousCleanup != 0 && now - previousCleanup < UsageFlushIntervalTimestampTicks)
+        {
+            return;
         }
 
-        _lastUsageFlushById[keyId] = now;
-        return true;
+        if (Interlocked.CompareExchange(ref _lastUsageCacheCleanupTimestamp, now, previousCleanup) != previousCleanup)
+        {
+            return;
+        }
+
+        foreach (var pair in _usageFlushById)
+        {
+            var interval = pair.Value.IsRetryCooldown ? UsageRetryCooldownTimestampTicks : UsageFlushIntervalTimestampTicks;
+            if (!pair.Value.IsPending && now - pair.Value.Timestamp >= interval)
+            {
+                RemoveUsageReservation(pair.Key, pair.Value);
+            }
+        }
+    }
+
+    private sealed class UsageFlushState(long timestamp, bool isPending, bool isRetryCooldown)
+    {
+        public long Timestamp { get; } = timestamp;
+        public bool IsPending { get; } = isPending;
+        public bool IsRetryCooldown { get; } = isRetryCooldown;
     }
 }

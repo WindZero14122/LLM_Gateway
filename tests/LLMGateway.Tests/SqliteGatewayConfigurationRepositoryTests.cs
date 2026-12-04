@@ -336,7 +336,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         Assert.Equal(512_000, snapshot.ProviderModels.Single().ContextWindowTokens);
         Assert.Equal("fast-model", Assert.Single(GatewayConfigurationJson.DeserializeRace(snapshot.ExposedModels.Single().RaceConfigJson!).Members).ProviderModelId);
 
-        await repository.RecordLocalApiKeyUseAsync("key-1", DateTime.UtcNow);
+        Assert.True(await repository.RecordLocalApiKeyUseAsync("key-1", DateTime.UtcNow));
+        Assert.False(await repository.RecordLocalApiKeyUseAsync("deleted-key", DateTime.UtcNow));
         Assert.NotNull((await repository.LoadAsync()).LocalApiKeys.Single().LastUsedAtUtc);
     }
 
