@@ -116,7 +116,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         var claudeModel = upstreamModelId.Contains("claude", StringComparison.OrdinalIgnoreCase);
         var argonModel = AntigravityRequestAdapter.IsArgonModel(upstreamModelId);
         var upstreamStreaming = streaming || claudeModel || argonModel;
-        var sendBudget = new AntigravitySendBudget(MaxSendAttempts);
+        var sendBudget = new UpstreamSendBudget(MaxSendAttempts);
         var sendResult = await SendAsync(provider, lease, projectId, rawJson, upstreamModelId, upstreamStreaming,
             accountScopeKey, sendBudget, cancellationToken, allowTransportRetry: allowTransportRetry,
             executionCapture: executionCapture).ConfigureAwait(false);
@@ -233,7 +233,7 @@ public sealed class AntigravityChatCompletionsAdapter(
         string upstreamModelId,
         bool streaming,
         string? accountScopeKey,
-        AntigravitySendBudget sendBudget,
+        UpstreamSendBudget sendBudget,
         CancellationToken cancellationToken,
         bool allowUnauthorizedRetry = true,
         bool allowTransportRetry = true,
@@ -292,16 +292,18 @@ public sealed class AntigravityChatCompletionsAdapter(
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {
                 observe?.Invoke(0, stopwatch.ElapsedMilliseconds, exception.GetType().Name, null);
-                var responseEnded = IsResponseEnded(exception);
+                var responseEnded = UpstreamTransportRetryHelper.IsResponseEnded(exception);
+                var reason = responseEnded
+                    ? HttpRequestError.ResponseEnded.ToString()
+                    : UpstreamTransportRetryHelper.GetHttpRequestFailureReason(exception);
                 executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
                     attemptIndex, 0, stopwatch.ElapsedMilliseconds,
-                    responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception),
+                    reason,
                     OAuthAccountScopeKey: accountScopeKey));
-                var reason = responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception);
                 executionCapture?.FailureReason = reason;
                 if (allowTransportRetry && responseEnded && sendBudget.HasRemaining)
                 {
-                    var delay = TimeSpan.FromSeconds(Math.Clamp(attemptIndex, 1, 2));
+                    var delay = UpstreamTransportRetryHelper.GetResponseEndedRetryDelay(attemptIndex);
                     _logger?.LogWarning(exception,
                         "Antigravity upstream response ended before headers; retrying provider={ProviderId} model={ModelId} attempt={Attempt}/{MaxAttempts} delayMs={DelayMs}",
                         provider.Id, upstreamModelId, attemptIndex, MaxSendAttempts, delay.TotalMilliseconds);
@@ -355,47 +357,6 @@ public sealed class AntigravityChatCompletionsAdapter(
             unauthorizedRetryUsed = true;
         }
     }
-
-    private sealed class AntigravitySendBudget(int maximumAttempts)
-    {
-        public int Attempts { get; private set; }
-        public bool HasRemaining => Attempts < maximumAttempts;
-
-        public bool TryBegin(out int attemptIndex)
-        {
-            if (!HasRemaining)
-            {
-                attemptIndex = Attempts;
-                return false;
-            }
-
-            attemptIndex = ++Attempts;
-            return true;
-        }
-    }
-
-    private static bool IsResponseEnded(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is HttpRequestException requestException && requestException.HttpRequestError == HttpRequestError.ResponseEnded)
-            {
-                return true;
-            }
-
-            if (current is HttpIOException ioException && ioException.HttpRequestError == HttpRequestError.ResponseEnded)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static string GetTransportFailureReason(Exception exception)
-        => exception is HttpRequestException requestException
-            ? requestException.HttpRequestError.ToString()
-            : exception.GetType().Name;
 
     private static bool IsRateLimited(HttpResponseMessage response)
         => response.StatusCode == HttpStatusCode.TooManyRequests;
@@ -516,7 +477,7 @@ public sealed class AntigravityChatCompletionsAdapter(
                 try
                 {
                     var chunk = AntigravityResponseAdapter.AntigravitySseEventToChatCompletionsChunk(upstreamEvent.Data, model);
-                    if (IsMeaningfulChunk(chunk)) ttft = stopwatch.ElapsedMilliseconds;
+                    if (OpenAiStreamSignals.IsMeaningfulChatDelta(chunk)) ttft = stopwatch.ElapsedMilliseconds;
                 }
                 catch (AntigravityProtocolException exception)
                 {
@@ -636,7 +597,7 @@ public sealed class AntigravityChatCompletionsAdapter(
             }
 
             _thoughtSignatureStore.Remember(providerId, model, accountScopeKey, chunk);
-            if (ttft is null && IsMeaningfulChunk(chunk))
+            if (ttft is null && OpenAiStreamSignals.IsMeaningfulChatDelta(chunk))
             {
                 ttft = stopwatch.ElapsedMilliseconds;
                 executionCapture?.UpdateTimeToFirstMeaningfulOutput(ttft.Value);
@@ -743,20 +704,12 @@ public sealed class AntigravityChatCompletionsAdapter(
         return new AntigravityChatCompletionResult(StatusCodes.Status502BadGateway, false, UsageTokens.Unknown, null, body);
     }
 
-    private static async Task WriteSseDataAsync(
+    private static Task WriteSseDataAsync(
         StreamWriter writer,
         string data,
         StringBuilder bodyLog,
         CancellationToken cancellationToken)
-    {
-        await writer.WriteLineAsync($"data: {data}".AsMemory(), cancellationToken).ConfigureAwait(false);
-        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-        if (bodyLog.Length < 1_000_000)
-        {
-            bodyLog.Append("data: ").Append(data).Append("\n\n");
-        }
-    }
+        => SseResponseWriter.WriteDataAsync(writer, data, bodyLog, cancellationToken);
 
     private static async Task WriteAdapterStreamErrorAsync(
         StreamWriter writer,
@@ -801,23 +754,6 @@ public sealed class AntigravityChatCompletionsAdapter(
         catch (Exception exception) when (exception is JsonException or InvalidOperationException)
         {
             return 0;
-        }
-    }
-
-    private static bool IsMeaningfulChunk(string json)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(json);
-            var choices = document.RootElement.GetProperty("choices");
-            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) return false;
-            var delta = choices[0].GetProperty("delta");
-            return (delta.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(content.GetString())) ||
-                   (delta.TryGetProperty("tool_calls", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0);
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
-        {
-            return false;
         }
     }
 

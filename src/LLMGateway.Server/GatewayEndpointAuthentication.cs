@@ -14,6 +14,30 @@ internal static class GatewayEndpointAuthentication
     public static async Task<bool> TryAuthenticateLocalApiKeyAsync(HttpContext context, GatewayAuthenticator authenticator)
         => await TryAuthenticateAsync(context, authenticator, strictLocalApiKeyOnly: true).ConfigureAwait(false);
 
+    /// <summary>
+    /// Authenticates Anthropic Messages endpoints (supporting both Bearer and x-api-key)
+    /// and writes an Anthropic-shaped error envelope on failure.
+    /// </summary>
+    /// <returns><see langword="true"/> when an error response was written.</returns>
+    public static async Task<bool> TryAuthenticateAnthropicMessagesAsync(HttpContext context, GatewayAuthenticator authenticator)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(authenticator);
+        var authentication = await authenticator.AuthenticateAnthropicMessagesAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+        if (authentication.IsAuthenticated)
+        {
+            return false;
+        }
+
+        var notInitialized = authentication.Status == GatewayAuthenticationStatus.NotInitialized;
+        await AnthropicMessagesProxy.WriteErrorAsync(
+            context,
+            notInitialized ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized,
+            notInitialized ? "The gateway has not been initialized with a Local API Key." : "The Local API Key is missing or invalid.",
+            notInitialized ? "api_error" : "authentication_error").ConfigureAwait(false);
+        return true;
+    }
+
     private static async Task<bool> TryAuthenticateAsync(
         HttpContext context,
         GatewayAuthenticator authenticator,

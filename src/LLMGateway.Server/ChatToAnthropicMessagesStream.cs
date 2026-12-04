@@ -9,7 +9,7 @@ internal sealed class ChatToAnthropicMessagesStream(HttpContext downstream, stri
 {
     private readonly HttpContext _downstream = downstream;
     private readonly ChatCompletionsAnthropicMessagesStreamAdapter _adapter = new(model);
-    private readonly MemoryStream _pending = new();
+    private readonly SseFrameBuffer _frames = new();
     private readonly MemoryStream _captured = new();
     private bool _sawDone;
     private bool _hasOutput;
@@ -22,8 +22,8 @@ internal sealed class ChatToAnthropicMessagesStream(HttpContext downstream, stri
     public override bool CanRead => false;
     public override bool CanSeek => false;
     public override bool CanWrite => true;
-    public override long Length => _pending.Length;
-    public override long Position { get => _pending.Position; set => throw new NotSupportedException(); }
+    public override long Length => _frames.Length;
+    public override long Position { get => _frames.Length; set => throw new NotSupportedException(); }
     public override void Flush() { }
     public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
@@ -39,8 +39,7 @@ internal sealed class ChatToAnthropicMessagesStream(HttpContext downstream, stri
         if (_captured.Length + buffer.Length > UpstreamResponseReader.MaxResponseBodyBytes)
             throw new UpstreamResponseTooLargeException();
         _captured.Write(buffer.Span);
-        _pending.Position = _pending.Length;
-        _pending.Write(buffer.Span);
+        _frames.Append(buffer.Span);
         await ProcessFramesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -55,7 +54,7 @@ internal sealed class ChatToAnthropicMessagesStream(HttpContext downstream, stri
                 _downstream.Response.ContentType = "text/event-stream";
                 _downstream.Response.Headers.CacheControl = "no-cache";
                 _writer ??= new StreamWriter(_downstream.Response.Body, new UTF8Encoding(false), leaveOpen: true);
-                await AnthropicMessagesProxy.WriteSseAsync(_writer, item, _log, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(_writer, item, _log, cancellationToken).ConfigureAwait(false);
                 _hasOutput = true;
             }
         }
@@ -69,59 +68,36 @@ internal sealed class ChatToAnthropicMessagesStream(HttpContext downstream, stri
 
     private async Task ProcessFramesAsync(CancellationToken cancellationToken, bool flushRemainder = false)
     {
-        var bytes = _pending.ToArray();
-        var consumed = 0;
-        for (var i = 0; i + 1 < bytes.Length; i++)
+        while (_frames.TryTakeFrame(out var frame))
         {
-            var end = bytes[i] == (byte)'\n' && bytes[i + 1] == (byte)'\n' ? i + 2
-                : i + 3 < bytes.Length && bytes[i] == (byte)'\r' && bytes[i + 1] == (byte)'\n' && bytes[i + 2] == (byte)'\r' && bytes[i + 3] == (byte)'\n' ? i + 4
-                : -1;
-            if (end < 0) continue;
-            await ConvertFrameAsync(bytes.AsMemory(consumed, end - consumed), cancellationToken).ConfigureAwait(false);
-            consumed = end;
-            i = end - 1;
+            await ConvertFrameAsync(frame, cancellationToken).ConfigureAwait(false);
         }
-        if (flushRemainder && consumed < bytes.Length)
-            await ConvertFrameAsync(bytes.AsMemory(consumed), cancellationToken).ConfigureAwait(false);
-        if (consumed > 0 || flushRemainder) ReplacePending(bytes.AsSpan(flushRemainder ? bytes.Length : consumed));
+
+        if (flushRemainder)
+        {
+            var remainder = _frames.DrainRemaining();
+            if (remainder.Length > 0)
+            {
+                await ConvertFrameAsync(remainder, cancellationToken).ConfigureAwait(false);
+            }
+        }
     }
 
     private async Task ConvertFrameAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
     {
         var frame = Encoding.UTF8.GetString(bytes.Span);
-        string? eventName = null;
-        var data = new StringBuilder();
-        foreach (var line in frame.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n'))
-        {
-            if (line.StartsWith("event:", StringComparison.Ordinal)) eventName = line[6..].TrimStart();
-            else if (line.StartsWith("data:", StringComparison.Ordinal))
-            {
-                if (data.Length > 0) data.Append('\n');
-                data.Append(line[5..].TrimStart());
-            }
-        }
-        if (data.Length == 0) return;
-        var payload = data.ToString();
-        var isDone = payload == "[DONE]";
-        _sawDone |= isDone;
-        var sse = new ServerSentEvent(payload, eventName);
+        var sse = SseFrameBuffer.TryParseEvent(frame, stripAllLeadingSpaces: true, includeId: false);
+        if (sse is null) return;
+        _sawDone |= sse.Data == "[DONE]";
         foreach (var item in _adapter.Convert(sse))
         {
             _downstream.Response.StatusCode = StatusCodes.Status200OK;
             _downstream.Response.ContentType = "text/event-stream";
             _downstream.Response.Headers.CacheControl = "no-cache";
             _writer ??= new StreamWriter(_downstream.Response.Body, new UTF8Encoding(false), leaveOpen: true);
-            await AnthropicMessagesProxy.WriteSseAsync(_writer, item, _log, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(_writer, item, _log, cancellationToken).ConfigureAwait(false);
             _hasOutput = true;
         }
-    }
-
-    private void ReplacePending(ReadOnlySpan<byte> remaining)
-    {
-        _pending.SetLength(0);
-        _pending.Position = 0;
-        _pending.Write(remaining);
-        _pending.Position = _pending.Length;
     }
 
     private StreamWriter? _writer;
@@ -132,7 +108,7 @@ internal sealed class ChatToAnthropicMessagesStream(HttpContext downstream, stri
         if (_disposed) return;
         _disposed = true;
         if (_writer is not null) await _writer.DisposeAsync().ConfigureAwait(false);
-        await _pending.DisposeAsync().ConfigureAwait(false);
+        _frames.Dispose();
         await _captured.DisposeAsync().ConfigureAwait(false);
         GC.SuppressFinalize(this);
     }

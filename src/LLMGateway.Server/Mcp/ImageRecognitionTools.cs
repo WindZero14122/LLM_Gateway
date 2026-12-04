@@ -99,24 +99,12 @@ public sealed class ImageRecognitionTools(
             payload = ProviderUpstreamRequestFactory.AdaptChatRequest(directProvider, payload);
 
         var stopwatch = Stopwatch.StartNew();
-        var credentialSelection = configuration.SelectProviderCredential(directProvider.Id, expectedRoute: directProvider);
-        var apiKey = credentialSelection.ApiKey;
+        var resolvedCredential = ProviderCredentialSelector.ResolveForExecution(configuration, null, directProvider);
         var attemptCollector = new UpstreamAttemptCollector();
-        var providerCredentialId = credentialSelection.CredentialId;
-        Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
-        if (credentialSelection.AllowsAuthenticationFailover)
-        {
-            authenticationFailoverResolver = excluded =>
-            {
-                var alternative = configuration.SelectAlternativeProviderCredential(directProvider, excluded, providerCredentialId);
-                if (alternative is not null) providerCredentialId = alternative.CredentialId;
-                return alternative;
-            };
-        }
         var requestSessionId = "mcp-" + Guid.NewGuid().ToString("N");
         var upstreamRequest = new UpstreamRequest(
             ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(directProvider),
-            apiKey,
+            resolvedCredential.ApiKey,
             payload,
             IsStreaming: false,
             ProviderUpstreamRequestFactory.OpenCodeHeaders(
@@ -131,9 +119,9 @@ public sealed class ImageRecognitionTools(
                 directUpstreamModelId,
                 UpstreamProtocol.ChatCompletions,
                 AllowRetry: false,
-                ProviderCredentialId: providerCredentialId,
+                ProviderCredentialId: resolvedCredential.CredentialId,
                 AttemptCollector: attemptCollector,
-                AuthenticationFailoverResolver: authenticationFailoverResolver));
+                AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver));
 
         string body;
         int statusCode;
@@ -146,11 +134,12 @@ public sealed class ImageRecognitionTools(
                 ? null
                 : CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
             IDisposable? gateLease = null;
-            if (credentialSelection.IsManagedKeySet)
+            if (resolvedCredential.IsManagedKeySet)
             {
-                var acquisition = _concurrencyGate.TryAcquireAsync(directProvider.Id, directProvider.TestConcurrency, 8, linked?.Token ?? cancellationToken);
-                if (acquisition is null) throw new InvalidOperationException("provider_queue_full");
-                gateLease = await acquisition.ConfigureAwait(false);
+                var (lease, queueFull) = await ProviderAdmissionGate.TryAcquireAsync(
+                    directProvider, _concurrencyGate, linked?.Token ?? cancellationToken).ConfigureAwait(false);
+                if (queueFull) throw new InvalidOperationException("provider_queue_full");
+                gateLease = lease;
             }
             using (gateLease)
             {

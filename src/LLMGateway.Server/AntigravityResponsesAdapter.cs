@@ -97,27 +97,6 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
             chatResult.OAuthAccountScopeKey);
     }
 
-    private static async Task WriteEventAsync(
-        StreamWriter writer,
-        ServerSentEvent @event,
-        StringBuilder bodyLog,
-        CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrEmpty(@event.Event))
-        {
-            await writer.WriteLineAsync($"event: {@event.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (bodyLog.Length < 1_000_000) bodyLog.Append("event: ").Append(@event.Event).Append('\n');
-        }
-        foreach (var line in @event.Data.Split('\n'))
-        {
-            await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (bodyLog.Length < 1_000_000) bodyLog.Append("data: ").Append(line).Append('\n');
-        }
-        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
-        if (bodyLog.Length < 1_000_000) bodyLog.Append('\n');
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
-
     private static async Task<string> ReadBufferAsync(Stream buffer, CancellationToken cancellationToken)
     {
         buffer.Position = 0;
@@ -142,7 +121,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
             _writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
             foreach (var @event in _adapter.Start())
             {
-                await WriteEventAsync(_writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(_writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -151,7 +130,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
             var writer = _writer ?? throw new InvalidOperationException("The Responses stream has not started.");
             foreach (var @event in _adapter.Convert(new ServerSentEvent(chunk)))
             {
-                await WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -169,7 +148,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
             });
             foreach (var @event in _adapter.Convert(new ServerSentEvent(errorChunk)))
             {
-                await WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
             }
         }
 
@@ -179,7 +158,7 @@ public sealed class AntigravityResponsesAdapter(AntigravityChatCompletionsAdapte
             if (writer is null) return;
             foreach (var @event in _adapter.Complete())
             {
-                await WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(writer, @event, _bodyLog, cancellationToken).ConfigureAwait(false);
             }
             await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
             await writer.DisposeAsync().ConfigureAwait(false);

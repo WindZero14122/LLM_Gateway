@@ -78,21 +78,15 @@ public sealed class InternalModelExecutionService(GatewayCatalog catalog, IServi
             return Error(StatusCodes.Status400BadRequest, "streaming_not_supported", "Internal model execution accepts non-streaming requests only.");
         }
 
-        using var body = new MemoryStream(requestBytes);
-        await using var responseBody = new BoundedResponseStream(MaximumBodyBytes);
-        await body.WriteAsync(Encoding.UTF8.GetBytes(rawJson), cancellationToken).ConfigureAwait(false);
-        body.Position = 0;
-        var context = new DefaultHttpContext
-        {
-            RequestServices = _services,
-            RequestAborted = cancellationToken,
-            TraceIdentifier = requestId,
-            Response = { Body = responseBody }
-        };
-        context.Request.Method = HttpMethods.Post;
-        context.Request.ContentType = "application/json";
-        context.Request.ContentLength = requestBytes;
-        context.Request.Body = body;
+        await using var responseBody = new BoundedWriteMemoryStream(
+            MaximumBodyBytes,
+            static () => new ResponseTooLargeException());
+        var context = SyntheticHttpContextFactory.CreateJsonPost(
+            _services,
+            cancellationToken,
+            requestId,
+            jsonBody: rawJson,
+            responseBody: responseBody);
 
         try
         {
@@ -110,47 +104,6 @@ public sealed class InternalModelExecutionService(GatewayCatalog catalog, IServi
 
     private static InternalModelExecutionResult Error(int status, string code, string message)
         => new(status, JsonSerializer.Serialize(new { error = new { message, type = "gateway_error", code } }));
-
-    private sealed class BoundedResponseStream(long maximumBytes) : MemoryStream
-    {
-        private void CheckLength(int count)
-        {
-            if (count < 0 || Position + count > maximumBytes)
-            {
-                throw new ResponseTooLargeException();
-            }
-        }
-
-        public override void Write(byte[] buffer, int offset, int count)
-        {
-            CheckLength(count);
-            base.Write(buffer, offset, count);
-        }
-
-        public override void Write(ReadOnlySpan<byte> buffer)
-        {
-            CheckLength(buffer.Length);
-            base.Write(buffer);
-        }
-
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        {
-            CheckLength(count);
-            return base.WriteAsync(buffer, offset, count, cancellationToken);
-        }
-
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        {
-            CheckLength(buffer.Length);
-            return base.WriteAsync(buffer, cancellationToken);
-        }
-
-        public override void SetLength(long value)
-        {
-            if (value > maximumBytes) throw new ResponseTooLargeException();
-            base.SetLength(value);
-        }
-    }
 
     private sealed class ResponseTooLargeException : Exception { }
 }

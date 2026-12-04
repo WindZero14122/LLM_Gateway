@@ -50,24 +50,14 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
             pauseWriterThreshold: PipePauseWriterThreshold,
             resumeWriterThreshold: PipePauseWriterThreshold / 2,
             useSynchronizationContext: false));
-        var context = new DefaultHttpContext
-        {
-            RequestServices = _services,
-            TraceIdentifier = requestId
-        };
-        context.RequestAborted = lifetime.Token;
-        GatewayAuthenticationPartitionAccessor.Set(context, caller);
+        var context = SyntheticHttpContextFactory.CreateJsonPost(
+            _services,
+            lifetime.Token,
+            requestId,
+            caller);
         var turnBoundary = new RaceResponsesTurnBoundary();
         context.Features.Set(turnBoundary);
-        context.Request.Method = HttpMethods.Post;
-        context.Request.ContentType = "application/json";
-        foreach (var headerName in ForwardedHeaders)
-        {
-            if (headers.TryGetValue(headerName, out var value))
-            {
-                context.Request.Headers[headerName] = value;
-            }
-        }
+        SyntheticHttpContextFactory.CopyHeaders(headers, context, ForwardedHeaders);
 
         var firstOutputOrComplete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var responseBody = new CandidateResponseStream(
@@ -375,7 +365,7 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
                 if (line.StartsWith("event:", StringComparison.Ordinal))
                 {
                     var eventName = line[6..].Trim();
-                    if (eventName is "response.completed" or "response.done" or "response.failed" or "response.incomplete")
+                    if (OpenAiStreamSignals.IsResponsesTerminalType(eventName))
                     {
                         _terminal = true;
                     }
@@ -411,7 +401,7 @@ public sealed class RaceCandidateTransport(IServiceProvider services)
                         }
 
                         var type = root["type"]?.GetValue<string>();
-                        if (type is "response.completed" or "response.done" or "response.failed" or "response.incomplete")
+                        if (OpenAiStreamSignals.IsResponsesTerminalType(type))
                         {
                             _terminal = true;
                         }

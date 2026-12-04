@@ -74,7 +74,7 @@ public sealed class ChatCompletionsAnthropicMessagesAdapter(IUpstreamClient upst
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(converted, cancellationToken).ConfigureAwait(false);
-        return new(response.StatusCode, true, ParseUsage(body), null, converted);
+        return new(response.StatusCode, true, OpenAiStreamSignals.ParseAnthropicUsage(body), null, converted);
     }
 
     private static async Task<ChatCompletionsAnthropicMessagesResult> ForwardStreamingAsync(HttpContext context, UpstreamResponse response, string model, CancellationToken cancellationToken)
@@ -92,50 +92,24 @@ public sealed class ChatCompletionsAnthropicMessagesAdapter(IUpstreamClient upst
         await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
         await foreach (var item in ServerSentEvents.ReadAsync(limited, cancellationToken).ConfigureAwait(false))
         {
-            tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, ReadUsage(item.Data));
+            tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, OpenAiStreamSignals.ReadAnthropicStreamUsage(item.Data));
             if (AnthropicMessagesProxy.ContainsNonPortableThinkingSignature(item.Data))
             {
                 var error = AnthropicMessagesProtocolAdapter.OpenAiErrorToAnthropicError("", "The Anthropic stream contains a thinking signature that Chat Completions cannot preserve.");
                 foreach (var converted in converter.Convert(new ServerSentEvent(error, "error")))
-                    await AnthropicMessagesProxy.WriteSseAsync(writer, converted, output, cancellationToken).ConfigureAwait(false);
+                    await SseResponseWriter.WriteEventAsync(writer, converted, output, cancellationToken).ConfigureAwait(false);
                 break;
             }
             foreach (var converted in converter.Convert(item))
             {
-                if (ttft is null && AnthropicMessagesProxy.IsMeaningfulChatEvent(converted.Data)) ttft = stopwatch.ElapsedMilliseconds;
-                await AnthropicMessagesProxy.WriteSseAsync(writer, converted, output, cancellationToken).ConfigureAwait(false);
+                if (ttft is null && OpenAiStreamSignals.IsMeaningfulChatDelta(converted.Data)) ttft = stopwatch.ElapsedMilliseconds;
+                await SseResponseWriter.WriteEventAsync(writer, converted, output, cancellationToken).ConfigureAwait(false);
             }
         }
 
         foreach (var item in converter.Complete())
-            await AnthropicMessagesProxy.WriteSseAsync(writer, item, output, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, item, output, cancellationToken).ConfigureAwait(false);
         return new(converter.HasError ? StatusCodes.Status502BadGateway : response.StatusCode, !converter.HasError,
             AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, converter.Tokens), ttft, output.ToString());
     }
-
-    private static UsageTokens ParseUsage(string body)
-    {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(body);
-            return document.RootElement.TryGetProperty("usage", out var usage)
-                ? AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage)
-                : UsageTokens.Unknown;
-        }
-        catch (System.Text.Json.JsonException) { return UsageTokens.Unknown; }
-    }
-
-    private static UsageTokens ReadUsage(string json)
-    {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.TryGetProperty("usage", out var usage)) return AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage);
-            if (root.TryGetProperty("message", out var message) && message.TryGetProperty("usage", out usage)) return AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage);
-        }
-        catch (System.Text.Json.JsonException) { }
-        return UsageTokens.Unknown;
-    }
-
 }

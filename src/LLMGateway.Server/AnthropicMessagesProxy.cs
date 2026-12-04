@@ -39,44 +39,33 @@ public sealed class AnthropicMessagesProxy(
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(publicModelId);
         Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
-        var exposed = _catalog.FindEnabledByPublicModelId(publicModelId);
-        if (exposed is null)
+        var resolution = DirectRouteResolver.ResolveViaRouter(_catalog, _router, publicModelId);
+        switch (resolution.FailureReason)
         {
-            await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{publicModelId}'.", "not_found_error").ConfigureAwait(false);
-            return;
+            case DirectRouteFailureReason.ModelNotFound:
+                await WriteErrorAsync(context, StatusCodes.Status404NotFound, $"No enabled exposed model exists for '{publicModelId}'.", "not_found_error").ConfigureAwait(false);
+                return;
+            case DirectRouteFailureReason.RaceModel:
+                await _raceRelay.ForwardAsync(context, resolution.ExposedModel!, rawJson).ConfigureAwait(false);
+                return;
+            case DirectRouteFailureReason.RoutingFailed:
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, resolution.RoutingDecision!.Message ?? "The model route is unavailable.", "invalid_request_error").ConfigureAwait(false);
+                return;
+            case DirectRouteFailureReason.ProviderModelUnavailable:
+            case DirectRouteFailureReason.ProviderUnavailable:
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "api_error").ConfigureAwait(false);
+                return;
+            case DirectRouteFailureReason.SystemOneWrongEndpoint:
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "invalid_request_error").ConfigureAwait(false);
+                return;
         }
 
-        if (exposed.IsRace)
-        {
-            await _raceRelay.ForwardAsync(context, exposed, rawJson).ConfigureAwait(false);
-            return;
-        }
-
-        var route = _router.Resolve(new RouteRequest(publicModelId));
-        if (!route.IsResolved || route.Target is null)
-        {
-            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, route.Message ?? "The model route is unavailable.", "invalid_request_error").ConfigureAwait(false);
-            return;
-        }
-
-        var providerModel = _catalog.FindById(route.Target.ProviderModelId);
-        var provider = providerModel is null ? null : _catalog.FindProviderById(providerModel.ProviderId);
-        if (providerModel is null || !providerModel.IsEnabled || provider is null || !provider.IsEnabled)
-        {
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "api_error").ConfigureAwait(false);
-            return;
-        }
-
-        if (BailianSystemOneProtocol.IsRoute(provider, providerModel))
-        {
-            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "invalid_request_error").ConfigureAwait(false);
-            return;
-        }
-
-        var upstreamModel = route.Target.Mapping.ResolveModelId(providerModel);
+        var exposed = resolution.ExposedModel!;
+        var providerModel = resolution.ProviderModel!;
+        var provider = resolution.Provider!;
+        var upstreamModel = resolution.UpstreamModelId!;
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModel);
-        var protocol = providerModel.ProtocolOverride ?? provider.Protocol;
-        if (protocol == UpstreamProtocol.AnthropicMessages)
+        if (resolution.EffectiveProtocol == UpstreamProtocol.AnthropicMessages)
         {
             await ForwardNativeAsync(context, rawJson, exposed.PublicModelId, provider, providerModel, upstreamModel).ConfigureAwait(false);
             return;
@@ -148,50 +137,29 @@ public sealed class AnthropicMessagesProxy(
         UsageTokens tokens = UsageTokens.Unknown;
         long? ttft = null;
         var status = StatusCodes.Status502BadGateway;
-        using var timeout = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider) is int seconds
-            ? CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted)
-            : null;
-        if (timeout is not null) timeout.CancelAfter(TimeSpan.FromSeconds(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider)!.Value));
-        var cancellationToken = timeout?.Token ?? context.RequestAborted;
-        string? credentialId = null;
+        using var timeout = UpstreamRequestTimeoutPolicy.BeginScope(provider, context.RequestAborted);
+        var cancellationToken = timeout.Token;
+        ResolvedProviderCredential? resolvedCredential = null;
         var attemptCollector = new UpstreamAttemptCollector();
         try
         {
             var requestJson = ReplaceModel(rawJson, upstreamModelId);
             var headers = ProviderUpstreamRequestFactory.AnthropicHeaders(
                 provider, context.Request.Headers, requestId, preserveDownstreamVersion: true, streaming: isStreaming)!;
-            string apiKey;
-            Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
-            if (_runtimeConfiguration is not null)
-            {
-                var selector = new ProviderCredentialSelector(_runtimeConfiguration);
-                var selected = selector.Select(provider);
-                apiKey = selected.ApiKey;
-                credentialId = selected.CredentialId;
-                if (selected.AllowsAuthenticationFailover)
-                {
-                    authenticationFailoverResolver = excluded =>
-                    {
-                        var alternative = selector.SelectAlternative(provider, excluded, credentialId);
-                        if (alternative is not null) credentialId = alternative.CredentialId;
-                        return alternative;
-                    };
-                }
-            }
-            else
-            {
-                apiKey = _credentials.GetProviderApiKey(provider.Id);
-            }
+            resolvedCredential = ProviderCredentialSelector.ResolveForExecution(
+                _runtimeConfiguration,
+                _runtimeConfiguration is null ? _credentials : null,
+                provider);
             await using var response = await _upstreamClient.SendAsync(new UpstreamRequest(
                 ProviderUpstreamRequestFactory.AnthropicMessagesEndpoint(provider),
-                apiKey,
+                resolvedCredential.ApiKey,
                 requestJson,
                 isStreaming,
                 headers,
                 UpstreamAuthentication.ApiKeyHeader,
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.AnthropicMessages,
-                    AllowRetry: true, ProviderCredentialId: credentialId,
-                    AuthenticationFailoverResolver: authenticationFailoverResolver,
+                    AllowRetry: true, ProviderCredentialId: resolvedCredential.CredentialId,
+                    AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver,
                     AttemptCollector: attemptCollector)), cancellationToken).ConfigureAwait(false);
             status = response.StatusCode;
             context.Response.StatusCode = status;
@@ -241,7 +209,7 @@ public sealed class AnthropicMessagesProxy(
                 await WriteErrorAsync(context, status, "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { status = StatusCodes.Status499ClientClosedRequest; throw; }
-        catch (OperationCanceledException) when (timeout?.IsCancellationRequested == true)
+        catch (OperationCanceledException) when (timeout.IsTimedOut)
         {
             status = StatusCodes.Status504GatewayTimeout;
             if (!context.Response.HasStarted) await WriteErrorAsync(context, status, "The upstream provider request timed out.", "api_error").ConfigureAwait(false);
@@ -285,29 +253,14 @@ public sealed class AnthropicMessagesProxy(
         await context.Response.WriteAsync(json, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async Task WriteSseAsync(StreamWriter writer, ServerSentEvent item, StringBuilder log, CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrEmpty(item.Event)) await writer.WriteLineAsync($"event: {item.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
-        foreach (var line in item.Data.Split('\n')) await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
-        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
-        if (log.Length < 1_000_000) log.Append("event: ").Append(item.Event).Append("\ndata: ").Append(item.Data).Append("\n\n");
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
+    internal static Task WriteSseAsync(StreamWriter writer, ServerSentEvent item, StringBuilder log, CancellationToken cancellationToken)
+        => SseResponseWriter.WriteEventAsync(writer, item, log, cancellationToken);
 
     internal static bool IsMeaningfulChatEvent(string json)
-    {
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            var delta = doc.RootElement.GetProperty("choices")[0].GetProperty("delta");
-            return delta.TryGetProperty("content", out var text) && text.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(text.GetString()) ||
-                   delta.TryGetProperty("tool_calls", out var calls) && calls.ValueKind == JsonValueKind.Array && calls.GetArrayLength() > 0;
-        }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or IndexOutOfRangeException) { return false; }
-    }
+        => OpenAiStreamSignals.IsMeaningfulChatDelta(json);
 
     internal static bool IsMeaningfulResponseEvent(string json)
-        => json.Contains("response.output_text.delta", StringComparison.Ordinal) || json.Contains("response.function_call_arguments.delta", StringComparison.Ordinal);
+        => OpenAiStreamSignals.IsMeaningfulResponsesEvent(json);
 
     internal static bool ContainsNonPortableThinkingSignature(string json)
     {
@@ -344,13 +297,7 @@ public sealed class AnthropicMessagesProxy(
     }
 
     internal static string SerializeSse(ServerSentEvent item)
-    {
-        var frame = new StringBuilder();
-        if (!string.IsNullOrEmpty(item.Event)) frame.Append("event: ").Append(item.Event).Append('\n');
-        foreach (var line in item.Data.Split('\n')) frame.Append("data: ").Append(line).Append('\n');
-        frame.Append('\n');
-        return frame.ToString();
-    }
+        => SseResponseWriter.SerializeEvent(item);
 
     private static bool IsMeaningfulAnthropicEvent(string json)
     {
@@ -396,29 +343,13 @@ public sealed class AnthropicMessagesProxy(
         foreach (var frame in normalized.Split("\n\n", StringSplitOptions.RemoveEmptyEntries))
         {
             var data = string.Join('\n', frame.Split('\n').Where(static line => line.StartsWith("data:", StringComparison.Ordinal)).Select(static line => line[5..].TrimStart()));
-            try
-            {
-                using var doc = JsonDocument.Parse(data);
-                if (doc.RootElement.TryGetProperty("usage", out var usage)) tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage));
-                if (doc.RootElement.TryGetProperty("message", out var message) && message.TryGetProperty("usage", out usage))
-                    tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage));
-            }
-            catch (JsonException) { }
+            tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, OpenAiStreamSignals.ReadAnthropicStreamUsage(data));
         }
         return tokens;
     }
 
     private static UsageTokens ParseUsage(string body)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(body);
-            return document.RootElement.TryGetProperty("usage", out var usage)
-                ? AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage)
-                : UsageTokens.Unknown;
-        }
-        catch (JsonException) { return UsageTokens.Unknown; }
-    }
+        => OpenAiStreamSignals.ParseAnthropicUsage(body);
 
     internal static string ChatResponseToMessages(string chatJson, string model)
     {
@@ -499,23 +430,6 @@ public sealed class AnthropicMessagesProxy(
     }
 
     private static DefaultHttpContext CreateChatContext(HttpContext source, string chatJson, string model)
-    {
-        var context = new DefaultHttpContext
-        {
-            RequestServices = source.RequestServices,
-            RequestAborted = source.RequestAborted,
-            TraceIdentifier = source.TraceIdentifier
-        };
-        context.Request.Method = HttpMethods.Post;
-        context.Request.ContentType = "application/json";
-        context.Request.Headers.Authorization = source.Request.Headers.Authorization;
-        GatewayAuthenticationPartitionAccessor.Set(context, GatewayAuthenticationPartitionAccessor.Get(source));
-        context.Request.Headers["x-api-key"] = source.Request.Headers["x-api-key"];
-        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(chatJson), writable: false);
-        context.Request.ContentLength = Encoding.UTF8.GetByteCount(chatJson);
-        foreach (var header in new[] { "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request", "x-session-affinity", "x-session-id", "x-conversation-id" })
-            if (source.Request.Headers.TryGetValue(header, out var value)) context.Request.Headers[header] = value;
-        return context;
-    }
+        => SyntheticHttpContextFactory.CreateForwardedChatContext(source, chatJson, includeApiKey: true);
 
 }

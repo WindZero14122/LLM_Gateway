@@ -24,7 +24,7 @@ public sealed class AnthropicRaceMessagesRelay(RaceExecutionService raceService)
             if (AnthropicMessagesProxy.ContainsNonPortableThinkingSignature(rawMessagesJson))
                 throw new ProtocolAdapterException("non_portable_thinking_signature", "A thinking signature cannot be preserved by the race Chat Completions path.", "messages");
             var chatJson = AnthropicMessagesProtocolAdapter.AnthropicMessagesToChatCompletions(rawMessagesJson, pool.PublicModelId);
-            var requirements = Requirements(chatJson);
+            var requirements = OpenAiCapabilityDetector.DetectFromChatRequest(chatJson);
             var synthetic = NewChatContext(context, chatJson, pool.PublicModelId);
             if (AnthropicMessagesProxy.IsStreaming(rawMessagesJson))
             {
@@ -68,33 +68,5 @@ public sealed class AnthropicRaceMessagesRelay(RaceExecutionService raceService)
     }
 
     private static DefaultHttpContext NewChatContext(HttpContext source, string rawChatJson, string model)
-    {
-        var synthetic = new DefaultHttpContext
-        {
-            RequestServices = source.RequestServices,
-            RequestAborted = source.RequestAborted,
-            TraceIdentifier = source.TraceIdentifier
-        };
-        GatewayAuthenticationPartitionAccessor.Set(synthetic, GatewayAuthenticationPartitionAccessor.Get(source));
-        synthetic.Request.Method = HttpMethods.Post;
-        synthetic.Request.ContentType = "application/json";
-        synthetic.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(rawChatJson), writable: false);
-        synthetic.Request.ContentLength = Encoding.UTF8.GetByteCount(rawChatJson);
-        synthetic.Request.Headers.Authorization = source.Request.Headers.Authorization;
-        foreach (var header in new[] { "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request", "x-session-affinity", "x-session-id", "x-conversation-id" })
-            if (source.Request.Headers.TryGetValue(header, out var value)) synthetic.Request.Headers[header] = value;
-        return synthetic;
-    }
-
-    private static CapabilityRequirements Requirements(string chatJson)
-    {
-        using var document = JsonDocument.Parse(chatJson);
-        var required = new HashSet<Capability>();
-        var root = document.RootElement;
-        if (root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
-            required.Add(Capability.ToolCalling);
-        if (root.TryGetProperty("messages", out var messages) && messages.ToString().Contains("image_url", StringComparison.Ordinal))
-            required.Add(Capability.Vision);
-        return new CapabilityRequirements(required);
-    }
+        => SyntheticHttpContextFactory.CreateForwardedChatContext(source, rawChatJson);
 }

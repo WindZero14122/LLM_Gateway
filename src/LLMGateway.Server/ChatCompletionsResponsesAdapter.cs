@@ -26,61 +26,52 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
         UpstreamAttemptCollector? attemptCollector = null)
     {
         var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawChatJson, upstreamModelId);
-        var primary = ProviderUpstreamRequestFactory.ResponsesEndpoint(provider);
-        var candidates = provider.BaseUrl.TrimEnd('/').EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-            ? new[] { primary }
-            : new[] { primary, new Uri(provider.BaseUrl.TrimEnd('/') + "/v1/responses", UriKind.Absolute) };
+        var headers = ProviderUpstreamRequestFactory.UpstreamHeaders(
+            provider, context.Request.Headers, context.TraceIdentifier, responsesJson);
+        await using var response = await UpstreamResponsesTransport.SendWithEndpointFallbackAsync(
+            _upstreamClient,
+            provider,
+            apiKey,
+            responsesJson,
+            streaming,
+            headers,
+            new UpstreamExecutionContext(
+                provider.Kind,
+                provider.BaseUrl,
+                upstreamModelId,
+                UpstreamProtocol.Responses,
+                AllowRetry: true,
+                NetworkOptions: provider.NetworkOptions,
+                ProviderCredentialId: providerCredentialId,
+                AuthenticationFailoverResolver: authenticationFailoverResolver,
+                AttemptCollector: attemptCollector),
+            cancellationToken).ConfigureAwait(false);
 
-        foreach (var endpoint in candidates)
+        if (!response.IsSuccessStatusCode)
         {
-            var headers = ProviderUpstreamRequestFactory.UpstreamHeaders(
-                provider, context.Request.Headers, context.TraceIdentifier, responsesJson);
-            await using var response = await _upstreamClient.SendAsync(
-                new UpstreamRequest(
-                    endpoint,
-                    apiKey,
-                    responsesJson,
-                    streaming,
-                    headers,
-                    UpstreamAuthentication.Bearer,
-                    new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.Responses,
-                        AllowRetry: true, ProviderCredentialId: providerCredentialId,
-                        AuthenticationFailoverResolver: authenticationFailoverResolver,
-                        AttemptCollector: attemptCollector)),
-                cancellationToken).ConfigureAwait(false);
-            if (response.StatusCode is 404 or 405 && endpoint != candidates[^1])
-            {
-                continue;
-            }
-
-            if (!response.IsSuccessStatusCode)
-            {
-                context.Response.StatusCode = response.StatusCode;
-                context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
-                var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
-                await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
-                return new CodexChatCompletionResult(response.StatusCode, false, UsageTokens.Unknown, null, errorBody);
-            }
-
-            return streaming
-                ? await CodexChatCompletionsAdapter.ForwardStreamingAsync(
-                    context,
-                    response,
-                    downstreamModelId,
-                    oauthAccountScopeKey: null,
-                    transportAttempts: null,
-                    failureReason: null,
-                    cancellationToken).ConfigureAwait(false)
-                : await CodexChatCompletionsAdapter.ForwardJsonAsync(
-                    context,
-                    response,
-                    rawChatJson,
-                    oauthAccountScopeKey: null,
-                    transportAttempts: null,
-                    failureReason: null,
-                    cancellationToken).ConfigureAwait(false);
+            context.Response.StatusCode = response.StatusCode;
+            context.Response.ContentType = response.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
+            var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(response.Content, cancellationToken).ConfigureAwait(false);
+            await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
+            return new CodexChatCompletionResult(response.StatusCode, false, UsageTokens.Unknown, null, errorBody);
         }
 
-        throw new InvalidOperationException("No Responses upstream endpoint was available.");
+        return streaming
+            ? await CodexChatCompletionsAdapter.ForwardStreamingAsync(
+                context,
+                response,
+                downstreamModelId,
+                oauthAccountScopeKey: null,
+                transportAttempts: null,
+                failureReason: null,
+                cancellationToken).ConfigureAwait(false)
+            : await CodexChatCompletionsAdapter.ForwardJsonAsync(
+                context,
+                response,
+                rawChatJson,
+                oauthAccountScopeKey: null,
+                transportAttempts: null,
+                failureReason: null,
+                cancellationToken).ConfigureAwait(false);
     }
 }

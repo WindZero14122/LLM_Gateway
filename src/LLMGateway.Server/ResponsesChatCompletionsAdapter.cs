@@ -127,7 +127,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
 
         foreach (var @event in adapter.Start())
         {
-            await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
         }
 
         try
@@ -140,12 +140,12 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
                 };
                 foreach (var @event in adapter.Convert(normalizedEvent))
                 {
-                    if (ttft is null && IsMeaningfulEvent(@event.Data))
+                    if (ttft is null && OpenAiStreamSignals.IsMeaningfulResponsesEvent(@event.Data))
                     {
                         ttft = stopwatch.ElapsedMilliseconds;
                     }
 
-                    await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                    await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
                 }
                 if (adapter.IsFinished) break;
             }
@@ -168,13 +168,13 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
                     : "The upstream Chat Completions connection closed before completing.",
                 timedOut ? "upstream_timeout" : "upstream_stream_incomplete"))
             {
-                await WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
             }
         }
 
         foreach (var @event in adapter.Complete())
         {
-            await WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
         }
 
         return new ResponsesChatCompletionsResult(
@@ -183,44 +183,6 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             adapter.Tokens,
             ttft,
             bodyLog.ToString());
-    }
-
-    private static async Task WriteEventAsync(StreamWriter writer, ServerSentEvent @event, StringBuilder bodyLog, CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrEmpty(@event.Event))
-        {
-            await writer.WriteLineAsync($"event: {@event.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            AppendLog(bodyLog, "event: ", @event.Event);
-        }
-
-        if (!string.IsNullOrEmpty(@event.Id))
-        {
-            await writer.WriteLineAsync($"id: {@event.Id}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            AppendLog(bodyLog, "id: ", @event.Id);
-        }
-
-        foreach (var line in @event.Data.Split('\n'))
-        {
-            await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            AppendLog(bodyLog, "data: ", line);
-        }
-
-        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
-        if (bodyLog.Length < 1_000_000) bodyLog.Append('\n');
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private static bool IsMeaningfulEvent(string data)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(data);
-            return ReadString(document.RootElement, "type") is "response.output_text.delta" or "response.function_call_arguments.delta";
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
     }
 
     private static string? ReadString(JsonElement root, string propertyName)
@@ -254,10 +216,5 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         {
             return false;
         }
-    }
-
-    private static void AppendLog(StringBuilder log, string prefix, string value)
-    {
-        if (log.Length < 1_000_000) log.Append(prefix).Append(value).Append('\n');
     }
 }
