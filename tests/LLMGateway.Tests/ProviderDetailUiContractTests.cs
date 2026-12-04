@@ -118,7 +118,7 @@ public sealed class ProviderDetailUiContractTests
         var quotaTimerStop = navigation.IndexOf("_quotaAutoSaveTimer.Stop();", StringComparison.Ordinal);
         var skillsGuard = navigation.IndexOf("_lastNavigationItem?.Tag?.ToString() == \"skills\"", StringComparison.Ordinal);
         var skillsConfirmation = navigation.IndexOf("skillsPage.ConfirmLeaveEditorAsync()", StringComparison.Ordinal);
-        var visibilityChange = navigation.IndexOf("ApplySectionVisibility(selectedTag);", StringComparison.Ordinal);
+        var visibilityChange = navigation.LastIndexOf("ApplySectionVisibility(selectedTag);", StringComparison.Ordinal);
 
         Assert.True(providerDraftResolution >= 0 && providerDraftResolution < quotaSave);
         Assert.True(quotaSave < quotaSaveFailure && quotaSaveFailure < quotaTimerStop && quotaTimerStop < skillsConfirmation);
@@ -184,7 +184,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("BailianSystemOneProtocol.IsEndpoint(baseUrl)", add, StringComparison.Ordinal);
         Assert.Contains("Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null", add, StringComparison.Ordinal);
 
-        var reload = ExtractMethod(source, "private async Task ReloadAsync()", "private async Task LoadUsageAsync(");
+        var reload = ExtractMethod(source, "private async Task ReloadAsync()", "private async Task LoadSidebarQuotaVisibilityAsync(");
         Assert.Contains("foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))", reload, StringComparison.Ordinal);
         Assert.Contains("CreateBuiltInProviderPlaceholders(snapshot.Providers", reload, StringComparison.Ordinal);
         Assert.DoesNotContain("BuiltInProviderCatalog.IsBailianEntry", reload, StringComparison.Ordinal);
@@ -230,18 +230,26 @@ public sealed class ProviderDetailUiContractTests
     public void Model_selector_pages_refresh_their_own_model_combos()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var racePoolsStart = source.IndexOf("else if (tag == \"racepools\")", StringComparison.Ordinal);
-        Assert.True(racePoolsStart >= 0);
-        var racePoolsEnd = source.IndexOf("\n        else", racePoolsStart + 1, StringComparison.Ordinal);
-        Assert.True(racePoolsEnd > racePoolsStart);
-        var racePools = source[racePoolsStart..racePoolsEnd];
+        var racePools = ExtractMethod(
+            source,
+            "private async Task EnsureSelectedSectionInitializedAsync(",
+            "private async Task LoadSettingsControlsAsync(");
+        var racePoolsStart = racePools.IndexOf("case \"racepools\":", StringComparison.Ordinal);
+        var racePoolsEnd = racePools.IndexOf("case \"connections\":", racePoolsStart + 1, StringComparison.Ordinal);
+        Assert.True(racePoolsStart >= 0 && racePoolsEnd > racePoolsStart);
+        racePools = racePools[racePoolsStart..racePoolsEnd];
         Assert.Contains("RefreshVisionModelComboAsync()", racePools, StringComparison.Ordinal);
         Assert.Contains("RefreshInspirationReviewModelComboAsync()", racePools, StringComparison.Ordinal);
         Assert.Contains("LoadInspirationPrioritySettingsAsync()", racePools, StringComparison.Ordinal);
 
-        var settingsStart = source.IndexOf("else if (tag == \"settings\")", StringComparison.Ordinal);
-        Assert.True(settingsStart >= 0);
-        var settings = ExtractMethod(source, "else if (tag == \"settings\")", "else if (tag == \"skills\")", settingsStart);
+        var settingsSection = ExtractMethod(
+            source,
+            "private async Task EnsureSelectedSectionInitializedAsync(",
+            "private async Task LoadSettingsControlsAsync(");
+        var settingsStart = settingsSection.IndexOf("case \"settings\":", StringComparison.Ordinal);
+        var settingsEnd = settingsSection.IndexOf("case \"about\":", settingsStart + 1, StringComparison.Ordinal);
+        Assert.True(settingsStart >= 0 && settingsEnd > settingsStart);
+        var settings = settingsSection[settingsStart..settingsEnd];
         Assert.Contains("LoadSidebarQuotaVisibilityAsync()", settings, StringComparison.Ordinal);
         Assert.Contains("RefreshProjectMemoryEmbeddingModelComboAsync()", settings, StringComparison.Ordinal);
     }

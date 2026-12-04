@@ -17,6 +17,9 @@ public sealed partial class WebDavSyncPanel : UserControl
     private DispatcherTimer? _autoSyncTimer;
     private bool _initializing = true;
 
+    public bool ExternalAutoSyncManaged { get; set; }
+    public event EventHandler? AutoSyncSettingsChanged;
+
     public const string ServerUrlSettingKey = "Sync.WebDav.ServerUrl";
     public const string UserNameSettingKey = "Sync.WebDav.UserName";
     public const string ProtectedPasswordSettingKey = "Sync.WebDav.ProtectedPassword";
@@ -110,6 +113,12 @@ public sealed partial class WebDavSyncPanel : UserControl
 
     private void UpdateTimerState()
     {
+        if (ExternalAutoSyncManaged)
+        {
+            _autoSyncTimer?.Stop();
+            return;
+        }
+
         if (AutoSyncSwitch.IsOn)
         {
             if (_autoSyncTimer is null)
@@ -151,6 +160,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         var scope = GetScopeOptions();
         await _repository.SetAppSettingAsync(ScopeOptionsSettingKey, JsonSerializer.Serialize(scope));
         await _repository.SetAppSettingAsync(AutoSyncEnabledSettingKey, AutoSyncSwitch.IsOn ? "true" : "false");
+        AutoSyncSettingsChanged?.Invoke(this, EventArgs.Empty);
 
         if (showInfo)
         {
