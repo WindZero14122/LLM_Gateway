@@ -1,0 +1,409 @@
+using LLMGateway.App;
+
+namespace LLMGateway.Tests;
+
+public sealed class SidebarBrowserLogicTests
+{
+    [Theory]
+    [InlineData(" example.com/docs ", "https://example.com/docs")]
+    [InlineData("localhost:8080", "https://localhost:8080/")]
+    [InlineData("http://127.0.0.1:9090", "http://127.0.0.1:9090/")]
+    public void Legacy_address_parser_keeps_web_address_normalization(string input, string expected)
+    {
+        Assert.True(SidebarBrowserAddress.TryParse(input, out var address));
+        Assert.Equal(expected, address!.AbsoluteUri);
+        Assert.True(SidebarBrowserAddress.IsWebAddress(address.AbsoluteUri));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("search phrase")]
+    [InlineData("file:///C:/path")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("ms-settings:network")]
+    [InlineData("https://name:password@example.com")]
+    [InlineData("https://example.com\\path")]
+    public void Legacy_address_parser_keeps_rejecting_non_web_inputs(string input)
+    {
+        Assert.False(SidebarBrowserAddress.TryParse(input, out _));
+        Assert.False(SidebarBrowserAddress.IsWebAddress(input));
+    }
+
+    [Theory]
+    [InlineData("https://example.com/path?q=1", "https://example.com/path?q=1")]
+    [InlineData("example.com/docs", "https://example.com/docs")]
+    [InlineData("localhost:5173", "http://localhost:5173/")]
+    [InlineData("127.0.0.1:8080", "http://127.0.0.1:8080/")]
+    public void Smart_address_resolver_keeps_valid_web_addresses(string input, string expected)
+    {
+        Assert.True(SidebarBrowserAddress.TryResolveUserInput(
+            input, SidebarBrowserAddress.DefaultSearchUrlTemplate, out var target));
+        Assert.Equal(expected, target!.AbsoluteUri);
+    }
+
+    [Theory]
+    [InlineData("weather", "weather")]
+    [InlineData("weather forecast", "weather%20forecast")]
+    [InlineData("中文 搜索", "%E4%B8%AD%E6%96%87%20%E6%90%9C%E7%B4%A2")]
+    public void Smart_address_resolver_searches_keywords_with_url_encoding(string input, string encoded)
+    {
+        Assert.True(SidebarBrowserAddress.TryResolveUserInput(
+            input, SidebarBrowserAddress.DefaultSearchUrlTemplate, out var target));
+        Assert.Equal($"?q={encoded}", target!.Query);
+        Assert.Equal("www.bing.com", target.Host);
+    }
+
+    [Theory]
+    [InlineData("file:///C:/secret.txt")]
+    [InlineData("javascript:alert(1)")]
+    [InlineData("ms-settings:network")]
+    [InlineData("ftp://example.com/file")]
+    [InlineData("https://user:pass@example.com")]
+    [InlineData("https://example.com\\path")]
+    [InlineData("name:pass@example.com")]
+    [InlineData("localhost:not-a-port")]
+    public void Smart_address_resolver_never_searches_explicit_unsafe_or_invalid_schemes(string input)
+        => Assert.False(SidebarBrowserAddress.TryResolveUserInput(
+            input, SidebarBrowserAddress.DefaultSearchUrlTemplate, out _));
+
+    [Fact]
+    public void Smart_address_resolver_rejects_an_invalid_search_template()
+        => Assert.False(SidebarBrowserAddress.TryResolveUserInput("ordinary words", "file:///{0}", out _));
+
+    [Fact]
+    public void Toolbar_locks_override_hover_and_keep_the_toolbar_expanded()
+    {
+        var unlocked = CreateToolbarSignals();
+        var locks = new[]
+        {
+            unlocked with { IsPinned = true },
+            unlocked with { HasActivePage = false },
+            unlocked with { HasStatusBanner = true },
+            unlocked with { IsAddressBoxFocused = true },
+            unlocked with { IsFlyoutOpen = true },
+            unlocked with { IsFindBarOpen = true }
+        };
+
+        foreach (var locked in locks)
+        {
+            var state = new SidebarBrowserToolbarState();
+            Assert.True(state.Update(unlocked, TimeSpan.Zero));
+            Assert.False(state.Update(unlocked, SidebarBrowserToolbarState.DefaultCollapseDelay));
+            Assert.True(state.Update(locked, TimeSpan.FromMilliseconds(400)));
+            Assert.True(state.Update(unlocked, TimeSpan.FromMilliseconds(500)));
+            Assert.True(state.Update(unlocked, TimeSpan.FromMilliseconds(799)));
+            Assert.False(state.Update(unlocked, TimeSpan.FromMilliseconds(800)));
+        }
+    }
+
+    [Fact]
+    public void Toolbar_expands_on_hover_and_collapses_after_exact_delay()
+    {
+        var state = new SidebarBrowserToolbarState();
+        var signals = CreateToolbarSignals();
+        Assert.True(state.Update(signals, TimeSpan.Zero));
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(300)));
+
+        var hovered = signals with { IsPointerInHotZoneOrToolbar = true };
+        Assert.True(state.Update(hovered, TimeSpan.FromMilliseconds(301)));
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(400)));
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(699)));
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(700)));
+    }
+
+    [Fact]
+    public void Toolbar_reentry_cancels_pending_collapse()
+    {
+        var state = new SidebarBrowserToolbarState();
+        var signals = CreateToolbarSignals();
+        state.Update(signals, TimeSpan.Zero);
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(100)));
+
+        state.Update(signals with { IsPointerInHotZoneOrToolbar = true }, TimeSpan.FromMilliseconds(250));
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(400)));
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(700)));
+    }
+
+    [Fact]
+    public void Settings_round_trip_all_persisted_browser_preferences()
+    {
+        var settings = new SidebarBrowserSettings
+        {
+            StartupMode = SidebarBrowserStartupMode.RestoreLastSession,
+            HomePageUrl = "https://home.example.com",
+            ProjectHomePages = new Dictionary<string, string> { ["project-1"] = "https://project.example.com" },
+            ProjectStartupModes = new Dictionary<string, SidebarBrowserStartupMode>
+            {
+                ["project-1"] = SidebarBrowserStartupMode.HomePage
+            },
+            RecentTabs =
+            [
+                new SidebarBrowserTab("tab-1", "First", "https://first.example.com", true),
+                new SidebarBrowserTab("tab-2", "Second", "")
+            ],
+            RecentActiveTabId = "tab-2",
+            ToolbarPinnedByDefault = true,
+            SearchUrlTemplate = "https://www.google.com/search?q={0}",
+            Bookmarks =
+            [
+                new SidebarBrowserBookmark("Global", "https://global.example.com", SidebarBrowserBookmarkScope.Global),
+                new SidebarBrowserBookmark("Project", "https://project.example.com", SidebarBrowserBookmarkScope.Project, "project-1")
+            ],
+            History = [new SidebarBrowserHistoryEntry("Recent", "https://recent.example.com", DateTimeOffset.UnixEpoch)],
+            DefaultZoomFactor = 1.25,
+            DomainZoomFactors = new Dictionary<string, double> { ["example.com"] = 1.5 },
+            UseMobileUserAgent = true
+        };
+
+        var json = settings.ToJson();
+        var restored = SidebarBrowserSettings.FromJson(json);
+
+        Assert.Equal(SidebarBrowserStartupMode.RestoreLastSession, restored.StartupMode);
+        Assert.Equal("https://home.example.com/", restored.HomePageUrl);
+        Assert.Equal("https://project.example.com/", restored.ProjectHomePages["project-1"]);
+        Assert.Equal(SidebarBrowserStartupMode.HomePage, restored.ProjectStartupModes["project-1"]);
+        Assert.Equal("tab-2", restored.RecentActiveTabId);
+        Assert.Equal(2, restored.RecentTabs.Count);
+        Assert.True(restored.RecentTabs[0].IsPinned);
+        Assert.True(restored.ToolbarPinnedByDefault);
+        Assert.Equal("https://www.google.com/search?q={0}", restored.SearchUrlTemplate);
+        Assert.Equal(2, restored.Bookmarks.Count);
+        Assert.Equal(SidebarBrowserBookmarkScope.Project, restored.Bookmarks[1].Scope);
+        Assert.Single(restored.History);
+        Assert.Equal(1.25, restored.DefaultZoomFactor);
+        Assert.Equal(1.5, restored.GetZoomFactor("https://example.com/page"));
+        Assert.True(restored.UseMobileUserAgent);
+        Assert.DoesNotContain("cookie", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Settings_limit_history_to_50_most_recent_unique_web_addresses()
+    {
+        var settings = new SidebarBrowserSettings();
+        for (var index = 0; index < 60; index++)
+            settings.RecordHistory(
+                $"https://page{index}.example.com/", $"Page {index}", DateTimeOffset.UnixEpoch.AddMinutes(index));
+        settings.RecordHistory("javascript:alert(1)", "Unsafe", DateTimeOffset.UtcNow);
+
+        var restored = SidebarBrowserSettings.FromJson(settings.ToJson());
+
+        Assert.Equal(SidebarBrowserSettings.MaxHistoryEntries, restored.History.Count);
+        Assert.Equal("https://page59.example.com/", restored.History[0].Url);
+        Assert.DoesNotContain(restored.History, entry => entry.Url.Contains("page0.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Settings_prioritize_valid_project_home_page_over_global_mode()
+    {
+        var settings = new SidebarBrowserSettings
+        {
+            StartupMode = SidebarBrowserStartupMode.HomePage,
+            HomePageUrl = "https://global.example.com",
+            ProjectHomePages = new Dictionary<string, string>
+            {
+                ["project-a"] = "https://project.example.com"
+            }
+        };
+
+        var target = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-a");
+
+        Assert.Equal(SidebarBrowserStartupMode.HomePage, target.Mode);
+        Assert.Equal("https://project.example.com/", target.TargetUri!.AbsoluteUri);
+    }
+
+    [Fact]
+    public void Settings_fall_back_to_quick_start_for_invalid_home_page()
+    {
+        var settings = SidebarBrowserSettings.FromJson(
+            "{\"StartupMode\":\"homePage\",\"HomePageUrl\":\"javascript:alert(1)\"}");
+
+        var target = SidebarBrowserSettings.ResolveStartupTarget(settings, null);
+
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, target.Mode);
+        Assert.Null(target.TargetUri);
+    }
+
+    [Fact]
+    public void Settings_restore_last_session_and_default_to_quick_start_when_empty()
+    {
+        var settings = new SidebarBrowserSettings
+        {
+            StartupMode = SidebarBrowserStartupMode.RestoreLastSession,
+            RecentTabs = [new SidebarBrowserTab("tab-1", "Saved", "https://saved.example.com")],
+            RecentActiveTabId = "tab-1"
+        };
+
+        var restored = SidebarBrowserSettings.ResolveStartupTarget(settings, null);
+        var empty = SidebarBrowserSettings.ResolveStartupTarget(new SidebarBrowserSettings
+        {
+            StartupMode = SidebarBrowserStartupMode.RestoreLastSession
+        }, null);
+
+        Assert.Equal(SidebarBrowserStartupMode.RestoreLastSession, restored.Mode);
+        Assert.Single(restored.Tabs);
+        Assert.Equal("tab-1", restored.ActiveTabId);
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, empty.Mode);
+    }
+
+    [Fact]
+    public void Settings_project_modes_override_homepage_and_global_mode_with_safe_fallbacks()
+    {
+        var settings = SidebarBrowserSettings.FromJson(
+            "{\"StartupMode\":\"homePage\",\"HomePageUrl\":\"https://global.example.com\"," +
+            "\"ProjectHomePages\":{\"project-quick\":\"https://quick.example.com\"," +
+            "\"project-home\":\"https://project.example.com\",\"project-invalid\":\"javascript:alert(1)\"}," +
+            "\"ProjectStartupModes\":{\"project-quick\":\"quickStart\",\"project-home\":\"homePage\"," +
+            "\"project-restore\":\"restoreLastSession\",\"project-invalid\":\"homePage\"}," +
+            "\"RecentTabs\":[{\"Id\":\"saved\",\"Title\":\"Saved\",\"Url\":\"https://saved.example.com\"}]," +
+            "\"RecentActiveTabId\":\"saved\"}");
+
+        var quickStart = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-quick");
+        var homePage = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-home");
+        var restore = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-restore");
+        var invalidHomePage = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-invalid");
+
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, quickStart.Mode);
+        Assert.Null(quickStart.TargetUri);
+        Assert.Equal(SidebarBrowserStartupMode.HomePage, homePage.Mode);
+        Assert.Equal("https://project.example.com/", homePage.TargetUri!.AbsoluteUri);
+        Assert.Equal(SidebarBrowserStartupMode.RestoreLastSession, restore.Mode);
+        Assert.Single(restore.Tabs);
+        Assert.Equal("saved", restore.ActiveTabId);
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, invalidHomePage.Mode);
+        Assert.Null(invalidHomePage.TargetUri);
+    }
+
+    [Fact]
+    public void Settings_project_home_page_override_is_used_only_without_project_mode()
+    {
+        var settings = new SidebarBrowserSettings
+        {
+            StartupMode = SidebarBrowserStartupMode.RestoreLastSession,
+            ProjectHomePages = new Dictionary<string, string>
+            {
+                ["project-a"] = "https://project.example.com"
+            },
+            RecentTabs = [new SidebarBrowserTab("saved", "Saved", "https://saved.example.com")]
+        };
+
+        var projectOverride = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-a");
+        settings.ProjectStartupModes["project-a"] = SidebarBrowserStartupMode.QuickStart;
+        var explicitMode = SidebarBrowserSettings.ResolveStartupTarget(settings, "project-a");
+
+        Assert.Equal("https://project.example.com/", projectOverride.TargetUri!.AbsoluteUri);
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, explicitMode.Mode);
+        Assert.Null(explicitMode.TargetUri);
+    }
+
+    [Fact]
+    public void Settings_tolerate_malformed_json_and_bad_individual_values()
+    {
+        var malformed = SidebarBrowserSettings.FromJson("{invalid-json");
+        var partial = SidebarBrowserSettings.FromJson(
+            "{\"StartupMode\":\"future-mode\",\"ToolbarPinnedByDefault\":true,\"History\":42," +
+            "\"ProjectStartupModes\":{\"project-a\":\"future-mode\",\" project-b \":\"quickStart\"}}");
+
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, malformed.StartupMode);
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, partial.StartupMode);
+        Assert.True(partial.ToolbarPinnedByDefault);
+        Assert.Empty(partial.History);
+        Assert.Single(partial.ProjectStartupModes);
+        Assert.Equal(SidebarBrowserStartupMode.QuickStart, partial.ProjectStartupModes["project-b"]);
+    }
+
+    [Fact]
+    public void Settings_clamp_zoom_and_keep_global_and_project_bookmark_groups()
+    {
+        var settings = SidebarBrowserSettings.FromJson(
+            "{\"DefaultZoomFactor\":8,\"DomainZoomFactors\":{\"example.com\":0.1}," +
+            "\"Bookmarks\":[{\"Title\":\"Global\",\"Url\":\"https://global.example.com\",\"Scope\":\"global\"}," +
+            "{\"Title\":\"Bad project\",\"Url\":\"https://project.example.com\",\"Scope\":\"project\"}]}");
+
+        Assert.Equal(SidebarBrowserSettings.MaximumZoomFactor, settings.DefaultZoomFactor);
+        Assert.Equal(SidebarBrowserSettings.MinimumZoomFactor, settings.GetZoomFactor("https://example.com"));
+        Assert.Single(settings.Bookmarks);
+        Assert.Equal(SidebarBrowserBookmarkScope.Global, settings.Bookmarks[0].Scope);
+    }
+
+    [Fact]
+    public void Tab_store_enforces_capacity_and_updates_tab_metadata()
+    {
+        var store = new SidebarBrowserTabStore();
+        var created = new List<SidebarBrowserTab> { store.ActiveTab! };
+        for (var index = 1; index < SidebarBrowserTabStore.MaxTabs; index++)
+        {
+            Assert.True(store.TryCreateTab(out var tab, $"https://tab{index}.example.com", $"Tab {index}"));
+            created.Add(tab!);
+        }
+
+        Assert.Equal(SidebarBrowserTabStore.MaxTabs, store.Tabs.Count);
+        Assert.False(store.TryCreateTab(out _));
+        Assert.True(store.TryUpdateTab(created[0].Id, "Updated", "https://updated.example.com", isPinned: true));
+        Assert.Equal("Updated", store.Tabs[0].Title);
+        Assert.Equal("https://updated.example.com/", store.Tabs[0].Url);
+        Assert.True(store.Tabs[0].IsPinned);
+    }
+
+    [Fact]
+    public void Tab_store_switches_and_selects_the_neighbor_when_active_tab_closes()
+    {
+        var store = new SidebarBrowserTabStore();
+        var first = store.ActiveTab!;
+        Assert.True(store.TryCreateTab(out var second, "https://second.example.com"));
+        Assert.True(store.TryCreateTab(out var third, "https://third.example.com"));
+        Assert.True(store.TryActivate(second!.Id));
+
+        Assert.True(store.TryClose(second.Id, out var closed));
+        Assert.Equal(second.Id, closed!.Id);
+        Assert.Equal(third!.Id, store.ActiveTabId);
+        Assert.True(store.TryClose(third.Id, out _));
+        Assert.Equal(first.Id, store.ActiveTabId);
+    }
+
+    [Fact]
+    public void Tab_store_serializes_and_restores_active_tab_and_pinned_state()
+    {
+        var store = new SidebarBrowserTabStore();
+        Assert.True(store.TryCreateTab(out var second, "https://saved.example.com", "Saved"));
+        Assert.True(store.TryUpdateTab(second!.Id, isPinned: true));
+
+        var restored = SidebarBrowserTabStore.FromJson(store.ToJson());
+
+        Assert.Equal(store.ActiveTabId, restored.ActiveTabId);
+        Assert.Equal(store.Tabs, restored.Tabs);
+        Assert.True(restored.ActiveTab!.IsPinned);
+    }
+
+    [Fact]
+    public void Tab_store_restore_caps_capacity_skips_unsafe_and_selects_valid_fallback()
+    {
+        var tabs = Enumerable.Range(0, 10)
+            .Select(index => new SidebarBrowserTab($"tab-{index}", $"Tab {index}", $"https://tab{index}.example.com"))
+            .Append(new SidebarBrowserTab("unsafe", "Unsafe", "file:///C:/secret"));
+
+        var store = SidebarBrowserTabStore.Restore(tabs, "missing-id");
+
+        Assert.Equal(SidebarBrowserTabStore.MaxTabs, store.Tabs.Count);
+        Assert.Equal("tab-0", store.ActiveTabId);
+        Assert.DoesNotContain(store.Tabs, tab => tab.Id == "unsafe");
+    }
+
+    [Fact]
+    public void Tab_store_rejects_unsafe_urls_for_new_tabs_and_updates()
+    {
+        var store = new SidebarBrowserTabStore();
+        Assert.False(store.TryCreateTab(out _, "javascript:alert(1)"));
+        Assert.False(store.TryUpdateTab(store.ActiveTabId, url: "https://user:pass@example.com"));
+        Assert.Equal(string.Empty, store.ActiveTab!.Url);
+    }
+
+    private static SidebarBrowserToolbarSignals CreateToolbarSignals()
+        => new(
+            IsPinned: false,
+            HasActivePage: true,
+            HasStatusBanner: false,
+            IsPointerInHotZoneOrToolbar: false,
+            IsAddressBoxFocused: false,
+            IsFlyoutOpen: false,
+            IsFindBarOpen: false);
+}
