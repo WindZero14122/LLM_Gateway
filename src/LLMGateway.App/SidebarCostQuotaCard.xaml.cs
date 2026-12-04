@@ -9,7 +9,18 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     private SidebarQuotaSnapshot? _snapshot;
     private OAuthQuotaReferencePresentation? _presentation;
     private SidebarQuotaProvider? _provider;
+    private SidebarCodexConnectionQuickState _connectionState = new(false, false, false);
+    private bool _quotaProtectionEnabled = true;
+    private bool _updatingCodexConnection;
+    private bool _updatingQuotaProtection;
+    private bool _codexConnectionBusy;
+    private bool _quotaProtectionBusy;
+    private string? _actionStatusMessage;
+
     internal bool HasSnapshot => _snapshot is not null;
+
+    internal event Func<bool, Task<CodexConnectionOperationResult>>? CodexConnectionRequested;
+    internal event Func<bool, Task<CodexQuotaProtectionOperationResult>>? QuotaProtectionRequested;
 
     public SidebarCostQuotaCard()
     {
@@ -23,7 +34,9 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         {
             _snapshot = null;
             _presentation = null;
+            _actionStatusMessage = null;
         }
+
         _provider = provider;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(
             this,
@@ -31,8 +44,37 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(
             this,
             "SidebarQuotaCard-" + provider.Kind);
+        CodexQuickControlsPanel.Visibility = SidebarCodexQuickControlRules.IsVisible(provider.Kind)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        ApplyQuickControlState();
+
         if (!HasSnapshot)
             QuotaReference.Apply(OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showGroupDescription: false);
+    }
+
+    internal void SetCodexQuickControlState(
+        SidebarCodexConnectionQuickState connectionState,
+        bool quotaProtectionEnabled)
+    {
+        _connectionState = connectionState;
+        _quotaProtectionEnabled = quotaProtectionEnabled;
+        ApplyQuickControlState();
+        SetInlineStatus(FormatStatusMessage(connectionState.StatusMessage ?? _actionStatusMessage));
+    }
+
+    internal void SetCodexConnectionQuickState(SidebarCodexConnectionQuickState connectionState)
+    {
+        _connectionState = connectionState;
+        ApplyQuickControlState();
+        SetInlineStatus(FormatStatusMessage(connectionState.StatusMessage ?? _actionStatusMessage));
+    }
+
+    internal void SetCodexQuotaProtectionState(bool enabled, bool busy)
+    {
+        _quotaProtectionEnabled = enabled;
+        _quotaProtectionBusy = busy;
+        ApplyQuickControlState();
     }
 
     internal void ApplySnapshot(SidebarQuotaSnapshot snapshot, DateTimeOffset now)
@@ -59,4 +101,134 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             : OAuthQuotaReferencePresentation.Empty(title, status);
         QuotaReference.Apply(_presentation, attemptedAt, showGroupDescription: false);
     }
+
+    private async void CodexConnectionSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingCodexConnection || sender is not ToggleSwitch toggle ||
+            !SidebarCodexQuickControlRules.IsVisible(_provider?.Kind))
+            return;
+
+        var requested = toggle.IsOn;
+        var previous = !requested;
+        _actionStatusMessage = null;
+        SetInlineStatus(null);
+        _codexConnectionBusy = true;
+        ApplyQuickControlState();
+        try
+        {
+            var result = CodexConnectionRequested is { } requestedHandler
+                ? await requestedHandler(requested)
+                : new CodexConnectionOperationResult(false, previous, "主窗口尚未就绪，请稍后重试。");
+            var value = SidebarCodexQuickControlRules.ResolveToggleValue(
+                result.Succeeded,
+                previous,
+                result.IsConnected);
+            _connectionState = _connectionState with { IsConnected = value };
+            SetConnectionSwitch(value);
+            _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(
+                result.Succeeded,
+                result.StatusMessage);
+            SetInlineStatus(FormatStatusMessage(_actionStatusMessage));
+        }
+        catch
+        {
+            _connectionState = _connectionState with { IsConnected = previous };
+            SetConnectionSwitch(previous);
+            _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(
+                succeeded: false,
+                "连接 Codex 失败，请检查主窗口状态后重试。");
+            SetInlineStatus(FormatStatusMessage(_actionStatusMessage));
+        }
+        finally
+        {
+            _codexConnectionBusy = false;
+            ApplyQuickControlState();
+        }
+    }
+
+    private async void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingQuotaProtection || sender is not ToggleSwitch toggle ||
+            !SidebarCodexQuickControlRules.IsVisible(_provider?.Kind))
+            return;
+
+        var requested = toggle.IsOn;
+        var previous = !requested;
+        _actionStatusMessage = null;
+        SetInlineStatus(null);
+        _quotaProtectionBusy = true;
+        ApplyQuickControlState();
+        try
+        {
+            var result = QuotaProtectionRequested is { } requestedHandler
+                ? await requestedHandler(requested)
+                : new CodexQuotaProtectionOperationResult(false, previous, "无法保存额度保护设置，请重试。");
+            var value = SidebarCodexQuickControlRules.ResolveToggleValue(
+                result.Succeeded,
+                previous,
+                result.Enabled);
+            _quotaProtectionEnabled = value;
+            SetQuotaProtectionSwitch(value);
+            _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(
+                result.Succeeded,
+                result.StatusMessage);
+            SetInlineStatus(FormatStatusMessage(_actionStatusMessage));
+        }
+        catch
+        {
+            _quotaProtectionEnabled = previous;
+            SetQuotaProtectionSwitch(previous);
+            _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(
+                succeeded: false,
+                "保存额度保护设置失败，请重试。");
+            SetInlineStatus(FormatStatusMessage(_actionStatusMessage));
+        }
+        finally
+        {
+            _quotaProtectionBusy = false;
+            ApplyQuickControlState();
+        }
+    }
+
+    private void ApplyQuickControlState()
+    {
+        if (CodexConnectionSwitch is null || CodexQuotaProtectionSwitch is null) return;
+        if (!_codexConnectionBusy) SetConnectionSwitch(_connectionState.IsConnected);
+        if (!_quotaProtectionBusy) SetQuotaProtectionSwitch(_quotaProtectionEnabled);
+        CodexConnectionSwitch.IsEnabled = SidebarCodexQuickControlRules.CanToggleConnection(_connectionState) && !_codexConnectionBusy;
+        CodexQuotaProtectionSwitch.IsEnabled = SidebarCodexQuickControlRules.CanToggleQuotaProtection(
+            SidebarCodexQuickControlRules.IsVisible(_provider?.Kind),
+            _quotaProtectionBusy);
+    }
+
+    private void SetConnectionSwitch(bool value)
+    {
+        _updatingCodexConnection = true;
+        try { CodexConnectionSwitch.IsOn = value; }
+        finally { _updatingCodexConnection = false; }
+    }
+
+    private void SetQuotaProtectionSwitch(bool value)
+    {
+        _updatingQuotaProtection = true;
+        try { CodexQuotaProtectionSwitch.IsOn = value; }
+        finally { _updatingQuotaProtection = false; }
+    }
+
+    private void SetInlineStatus(string? message)
+    {
+        CodexQuickControlsStatusText.Text = string.IsNullOrWhiteSpace(message) ? string.Empty : message.Trim();
+        CodexQuickControlsStatusText.Visibility = string.IsNullOrWhiteSpace(message)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
+    }
+
+    private static string? FormatStatusMessage(string? message) => message switch
+    {
+        "config_conflict" => "config.toml 存在冲突，请在主窗口检查后再连接或恢复。",
+        "main_not_ready" => "主窗口尚未就绪，请稍后重试。",
+        "main_unavailable" => "主窗口暂时不可用，请稍后重试。",
+        "operation_failed" => "操作失败，请重试。",
+        _ => message
+    };
 }

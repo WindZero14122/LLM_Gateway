@@ -94,8 +94,8 @@ public sealed partial class MainPage
         _updatingCodexQuotaProtection = true;
         try
         {
-            var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.QuotaProtectionSettingKey).ConfigureAwait(true);
-            CodexQuotaProtectionSwitch.IsOn = !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+            CodexQuotaProtectionSwitch.IsOn = await ((App)Application.Current)
+                .LoadCodexQuotaProtectionAsync().ConfigureAwait(true);
             CodexQuotaProtectionFiveHourThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
                 GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey).ConfigureAwait(true);
             CodexQuotaProtectionWeeklyThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
@@ -117,10 +117,12 @@ public sealed partial class MainPage
 
     private async void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_updatingCodexQuotaProtection || sender is not ToggleSwitch)
+        if (_updatingCodexQuotaProtection || sender is not ToggleSwitch toggle)
         {
             return;
         }
+
+        ((App)Application.Current).SetCodexQuotaProtectionIntent(toggle.IsOn);
 
         if (_savingCodexQuotaProtection)
         {
@@ -175,13 +177,11 @@ public sealed partial class MainPage
                 _codexQuotaProtectionSavePending = false;
                 var fiveHourThreshold = ReadCodexQuotaProtectionThreshold(CodexQuotaProtectionFiveHourThresholdBox);
                 var weeklyThreshold = ReadCodexQuotaProtectionThreshold(CodexQuotaProtectionWeeklyThresholdBox);
-                await _repository.SetAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
-                {
-                    [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = CodexQuotaProtectionSwitch.IsOn ? "true" : "false",
-                    [GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey] = CodexQuotaProtectionSettings.FormatThreshold(fiveHourThreshold),
-                    [GatewayRuntimeConfiguration.QuotaProtectionWeeklyThresholdSettingKey] = CodexQuotaProtectionSettings.FormatThreshold(weeklyThreshold)
-                }).ConfigureAwait(true);
-                await AfterSaveAsync();
+                await ((App)Application.Current).SaveAllCodexQuotaProtectionAsync(
+                    fiveHourThreshold,
+                    weeklyThreshold).ConfigureAwait(true);
+                await ReloadAsync();
+                await ((App)Application.Current).RefreshSidebarCodexQuickControlsAsync().ConfigureAwait(true);
             }
             while (_codexQuotaProtectionSavePending);
         }
@@ -205,7 +205,7 @@ public sealed partial class MainPage
         return decimal.Round((decimal)Math.Clamp(box.Value, 0, 100), 2, MidpointRounding.AwayFromZero);
     }
 
-    private void RefreshCodexIntegrationStatus()
+    internal void RefreshCodexIntegrationStatus()
     {
         var status = _codexIntegrationManager.GetStatus();
         RefreshCodexConnectionBadge();
@@ -219,7 +219,124 @@ public sealed partial class MainPage
         };
         ApplyApprovalDiagnostic(status.ApprovalConfiguration);
         SetCodexIntegrationBusy(_codexIntegrationBusy);
+        ((App)Application.Current).PublishCodexConnectionState(this);
     }
+
+    internal void ApplyCodexQuotaProtectionState(bool enabled)
+    {
+        if (CodexQuotaProtectionSwitch is null) return;
+        _updatingCodexQuotaProtection = true;
+        try { CodexQuotaProtectionSwitch.IsOn = enabled; }
+        finally { _updatingCodexQuotaProtection = false; }
+    }
+
+    internal SidebarCodexConnectionQuickState GetCodexConnectionQuickState()
+    {
+        var status = _codexIntegrationManager.GetStatus();
+        var isBusy = _codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext;
+        var isReady = _isLoaded && _sectionsReady && _codexConnectionControlsInitialized && _codexSubagentSettingsInitialized;
+        return SidebarCodexQuickControlRules.CreateConnectionState(status.ConfigStatus, isReady, isBusy);
+    }
+
+    internal async Task<SidebarCodexConnectionQuickState> RefreshCodexConnectionQuickStateAsync()
+    {
+        if (!_isLoaded || !_sectionsReady)
+            return GetCodexConnectionQuickState();
+
+        await EnsureCodexConnectionControlsInitializedAsync();
+        RefreshCodexIntegrationStatus();
+        return GetCodexConnectionQuickState();
+    }
+
+    internal async Task<CodexConnectionOperationResult> SetCodexConnectionAsync(bool connect, bool interactiveDialogs)
+    {
+        if (!_isLoaded || !_sectionsReady)
+            return new(false, _codexIntegrationManager.GetStatus().IsApplied, "主窗口尚未就绪，请稍后重试。");
+
+        await EnsureCodexConnectionControlsInitializedAsync();
+        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext)
+            return new(false, _codexIntegrationManager.GetStatus().IsApplied, "Codex 配置正在保存或同步，请稍后重试。");
+
+        if (connect)
+        {
+            var outcome = await SynchronizeCodexIntegrationAsync(
+                applyConfiguration: true,
+                useCurrentSubagentSelection: true,
+                interactiveDialogs: interactiveDialogs);
+            var connected = _codexIntegrationManager.GetStatus().IsApplied;
+            return outcome == CodexCatalogSyncOutcome.SynchronizedAwaitingRestart && connected
+                ? new(true, true, "已连接，重启 Codex 生效。")
+                : new(false, connected, CodexConnectionFailureMessage(outcome));
+        }
+
+        var status = _codexIntegrationManager.GetStatus();
+        if (status.ConfigStatus == CodexUserConfigStatus.Invalid)
+            return new(false, false, "config.toml 存在冲突，请在主窗口检查后再恢复。");
+        if (status.ConfigStatus == CodexUserConfigStatus.NotApplied)
+            return new(true, false, interactiveDialogs ? "Codex 已断开。" : "已断开，重启 Codex 生效。");
+
+        SetCodexIntegrationBusy(true);
+        try
+        {
+            if (interactiveDialogs)
+            {
+                var confirm = new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "恢复 Codex 原配置？",
+                    Content = new TextBlock
+                    {
+                        Text = "将还原连接前的模型、上下文容量和子代理设置，并恢复 Codex 默认的自动压缩规则。网关中保存的子代理偏好和配置备份会保留。",
+                        TextWrapping = TextWrapping.Wrap
+                    },
+                    PrimaryButtonText = "恢复配置",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+                    return new(false, true, "已取消断开 Codex。");
+            }
+
+            await SubagentConfiguration.RestoreAsync();
+            RefreshCodexIntegrationStatus();
+            await LoadCodexNativeContextAsync();
+            await RefreshCodexSubagentStatusAsync();
+            CodexIntegrationStatusText.Text = "已恢复 Codex 原配置和子代理设置，重启 Codex 后生效。";
+            return new(true, false, "已断开，重启 Codex 生效。");
+        }
+        catch (CodexSubagentPreferenceSaveException exception)
+        {
+            RefreshCodexIntegrationStatus();
+            await RefreshCodexSubagentStatusAsync();
+            CodexIntegrationStatusText.Text = "已恢复 Codex 原配置，但网关中的偏好设置未能保存。";
+            if (interactiveDialogs)
+                await ShowMessageAsync("已恢复配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
+            return new(false, _codexIntegrationManager.GetStatus().IsApplied, CodexIntegrationStatusText.Text);
+        }
+        catch (Exception exception)
+        {
+            if (interactiveDialogs)
+                await ShowMessageAsync("未能恢复 Codex 配置", "无法恢复 Codex 配置。请检查 config.toml 是否存在冲突后重试。", exception);
+            RefreshCodexIntegrationStatus();
+            await RefreshCodexSubagentStatusAsync();
+            return new(false, _codexIntegrationManager.GetStatus().IsApplied,
+                "无法恢复 Codex 原配置，请检查 config.toml 是否存在冲突。");
+        }
+        finally
+        {
+            SetCodexIntegrationBusy(false);
+        }
+    }
+
+    private static string CodexConnectionFailureMessage(CodexCatalogSyncOutcome outcome)
+        => outcome switch
+        {
+            CodexCatalogSyncOutcome.Busy => "Codex 配置正在保存或同步，请稍后重试。",
+            CodexCatalogSyncOutcome.ConfigurationInvalid => "config.toml 存在冲突或子代理设置无效，请在主窗口检查。",
+            CodexCatalogSyncOutcome.GatewayUnavailable => "网关未运行，请先启动网关后再连接 Codex。",
+            CodexCatalogSyncOutcome.CredentialsUnavailable => "没有有效的 Local API Key，请在主窗口创建并启用密钥。",
+            _ => "连接或同步 Codex 模型目录失败，请检查配置后重试。"
+        };
 
     private void ApplyApprovalDiagnostic(CodexApprovalConfigurationDiagnostic diagnostic)
     {
@@ -317,49 +434,15 @@ public sealed partial class MainPage
 
     private async void CodexIntegrationRestoreButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_codexIntegrationBusy || _savingCodexUnifiedContext) return;
-        SetCodexIntegrationBusy(true);
-        try
-        {
-            var confirm = new ContentDialog
-            {
-                XamlRoot = XamlRoot,
-                Title = "恢复 Codex 原配置？",
-                Content = new TextBlock
-                {
-                    Text = "将还原连接前的模型、上下文容量和子代理设置，并恢复 Codex 默认的自动压缩规则。网关中保存的子代理偏好和配置备份会保留。",
-                    TextWrapping = TextWrapping.Wrap
-                },
-                PrimaryButtonText = "恢复配置",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-            await SubagentConfiguration.RestoreAsync();
-            RefreshCodexIntegrationStatus();
-            await LoadCodexNativeContextAsync();
-            await RefreshCodexSubagentStatusAsync();
-            CodexIntegrationStatusText.Text = "已恢复 Codex 原配置和子代理设置，重启 Codex 后生效。";
-        }
-        catch (CodexSubagentPreferenceSaveException exception)
-        {
-            RefreshCodexIntegrationStatus();
-            await RefreshCodexSubagentStatusAsync();
-            CodexIntegrationStatusText.Text = "已恢复 Codex 原配置，但网关中的偏好设置未能保存。";
-            await ShowMessageAsync("已恢复配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能恢复 Codex 配置", "无法恢复 Codex 配置。请检查 config.toml 是否存在冲突后重试。", exception);
-            RefreshCodexIntegrationStatus();
-            await RefreshCodexSubagentStatusAsync();
-        }
-        finally { SetCodexIntegrationBusy(false); }
+        await SetCodexConnectionAsync(connect: false, interactiveDialogs: true);
     }
 
-    private async Task<CodexCatalogSyncOutcome> SynchronizeCodexIntegrationAsync(bool applyConfiguration, bool useCurrentSubagentSelection = false)
+    private async Task<CodexCatalogSyncOutcome> SynchronizeCodexIntegrationAsync(
+        bool applyConfiguration,
+        bool useCurrentSubagentSelection = false,
+        bool interactiveDialogs = true)
     {
-        if (_codexIntegrationBusy)
+        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext)
         {
             return CodexCatalogSyncOutcome.Busy;
         }
@@ -380,7 +463,8 @@ public sealed partial class MainPage
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            await ShowMessageAsync("网关未运行", "请先启动网关，再同步模型目录。", null);
+            if (interactiveDialogs)
+                await ShowMessageAsync("网关未运行", "请先启动网关，再同步模型目录。", null);
             return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
@@ -388,7 +472,8 @@ public sealed partial class MainPage
             key.Enabled && WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey));
         if (localKey?.ProtectedRawKey is not { } protectedEnvelope)
         {
-            await ShowMessageAsync("没有可用的 Local API Key", "请先创建并启用一个在本机保存的 Local API Key。", null);
+            if (interactiveDialogs)
+                await ShowMessageAsync("没有可用的 Local API Key", "请先创建并启用一个在本机保存的 Local API Key。", null);
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
@@ -399,7 +484,8 @@ public sealed partial class MainPage
         }
         catch (Exception exception) when (exception is CryptographicException or FormatException or InvalidOperationException)
         {
-            await ShowMessageAsync("无法读取 Local API Key", "请在 API Key 页面重新生成并启用密钥。", null);
+            if (interactiveDialogs)
+                await ShowMessageAsync("无法读取 Local API Key", "请在 API Key 页面重新生成并启用密钥。", null);
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
@@ -412,9 +498,13 @@ public sealed partial class MainPage
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法同步子代理配置", "请选择有效的子代理模型和思考强度。", exception);
+            if (interactiveDialogs)
+                await ShowMessageAsync("无法同步子代理配置", "请选择有效的子代理模型和思考强度。", exception);
             return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
+
+        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext)
+            return CodexCatalogSyncOutcome.Busy;
 
         SetCodexIntegrationBusy(true);
         CodexIntegrationStatusText.Text = "正在同步 Codex 模型目录…";
@@ -455,16 +545,18 @@ public sealed partial class MainPage
         {
             CodexIntegrationStatusText.Text = "已更新 Codex 和子代理配置，但网关偏好未能保存。请重试保存子代理设置。";
             await RefreshCodexSubagentStatusAsync();
-            await ShowMessageAsync("已更新配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
+            if (interactiveDialogs)
+                await ShowMessageAsync("已更新配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
             return CodexCatalogSyncOutcome.Failed;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             CodexIntegrationStatusText.Text = "同步未完成，原配置和备份未改动。请检查后重试。";
-            await ShowMessageAsync(
-                applyConfiguration ? "未能连接 Codex" : "未能刷新模型目录",
-                "无法更新 Codex 配置（原配置和备份未受影响）。请确认网关正在运行、Local API Key 有效，且未同时手动修改 config.toml。",
-                exception);
+            if (interactiveDialogs)
+                await ShowMessageAsync(
+                    applyConfiguration ? "未能连接 Codex" : "未能刷新模型目录",
+                    "无法更新 Codex 配置（原配置和备份未受影响）。请确认网关正在运行、Local API Key 有效，且未同时手动修改 config.toml。",
+                    exception);
             return CodexCatalogSyncOutcome.Failed;
         }
         finally
