@@ -4,6 +4,7 @@ using System.Net.Http.Headers;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server.OAuth;
 using Microsoft.AspNetCore.Http;
@@ -18,7 +19,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
     private static readonly string[] ForwardedHeaders =
     [
         "x-opencode-client", "x-opencode-project", "x-opencode-session", "x-opencode-request",
-        "x-session-affinity", "x-session-id", "x-conversation-id", "session-id", "session_id", "thread-id"
+        "x-session-affinity", "x-session-id", "x-conversation-id", "session-id", "session_id",
+        .. CodexRoutingHeaders.Names
     ];
 
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
@@ -580,8 +582,14 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             GatewayAuthenticationPartitionAccessor.Get(source),
             responseBody: body);
         SyntheticHttpContextFactory.CopyHeaders(source.Request.Headers, synthetic, ForwardedHeaders);
+        foreach (var header in CodexRoutingHeaders.Names)
+        {
+            if (!source.Request.Headers.TryGetValue(header, out var value) ||
+                value.Count != 1 || !CodexRoutingHeaders.IsValidValue(value[0]))
+                synthetic.Request.Headers.Remove(header);
+        }
         if (source.Items.TryGetValue(typeof(CodexSessionAffinity), out var identity) && identity is string sessionId)
-            synthetic.Request.Headers["session_id"] = sessionId;
+            synthetic.Request.Headers["session-id"] = sessionId;
         return synthetic;
     }
 

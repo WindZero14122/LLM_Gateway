@@ -70,6 +70,20 @@ public interface ICodexResponsesExecutor
             allowTransportRetry,
             executionCapture,
             cancellationToken);
+
+    Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        bool allowTransportRetry,
+        CodexExecutionCapture? executionCapture,
+        string? sessionId,
+        IReadOnlyDictionary<string, string>? forwardedHeaders,
+        CancellationToken cancellationToken)
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry,
+            executionCapture, sessionId, cancellationToken);
 }
 
 public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
@@ -124,7 +138,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         CancellationToken cancellationToken = default)
         => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry, executionCapture, sessionId: null, cancellationToken);
 
-    public async Task<UpstreamResponse> ExecuteAsync(
+    public Task<UpstreamResponse> ExecuteAsync(
         Provider provider,
         string accountId,
         string rawJson,
@@ -134,6 +148,20 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         CodexExecutionCapture? executionCapture,
         string? sessionId,
         CancellationToken cancellationToken = default)
+        => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry,
+            executionCapture, sessionId, forwardedHeaders: null, cancellationToken);
+
+    public async Task<UpstreamResponse> ExecuteAsync(
+        Provider provider,
+        string accountId,
+        string rawJson,
+        bool streaming,
+        bool useFastMode,
+        bool allowTransportRetry,
+        CodexExecutionCapture? executionCapture,
+        string? sessionId,
+        IReadOnlyDictionary<string, string>? forwardedHeaders,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
@@ -175,8 +203,9 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         {
             executionCapture.RawRequestJson = normalizedJson;
         }
-        // Resolve once so transport/auth retries share the same affinity even for legacy callers.
-        sessionId = !string.IsNullOrWhiteSpace(sessionId) ? sessionId : CodexSessionAffinity.Resolve(rawJson) ?? Guid.NewGuid().ToString("D");
+        // Resolve and snapshot once so transport/auth retries share the same routing state.
+        var effectiveSessionId = CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId);
+        var routingHeaders = CodexRoutingHeaders.Snapshot(forwardedHeaders);
 
         OAuthAccessTokenLease? quotaLease = null;
         // Resolve the identity before reading quota history. Reuse this lease
@@ -265,7 +294,8 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                     streaming,
                     cancellationToken,
                     lease.ChatGptAccountId,
-                    sessionId).ConfigureAwait(false);
+                    effectiveSessionId,
+                    routingHeaders).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {
@@ -314,7 +344,14 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
             response.Dispose();
             await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
-            lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            var refreshedLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            if (routingHeaders?.ContainsKey("x-codex-turn-state") == true &&
+                (!string.Equals(lease.ChatGptAccountId?.Trim(), refreshedLease.ChatGptAccountId?.Trim(), StringComparison.Ordinal) ||
+                 !string.Equals(lease.AccountSubjectId?.Trim(), refreshedLease.AccountSubjectId?.Trim(), StringComparison.Ordinal)))
+            {
+                throw new OAuthTokenException("oauth_account_changed", "The Codex OAuth account changed before the request was sent. Retry with the current account.");
+            }
+            lease = refreshedLease;
             unauthorizedRetryUsed = true;
         }
     }

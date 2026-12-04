@@ -1,4 +1,13 @@
 using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.OAuth;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
@@ -97,6 +106,133 @@ public sealed class CodexPromptCacheRegressionTests
         for (var n = 0; n < 2; n++) { await using var response = await client.SendAsync("fake", Full, false); }
         Assert.Equal(new[] { "stable-thread", "stable-thread" }, handler.Sessions);
         Assert.Equal("stable-thread", CodexSessionAffinity.Resolve(Full, _ => "\r\ninvalid"));
+    }
+
+    [Fact]
+    public async Task Codex_http_responses_replays_turn_state_and_filters_untrusted_headers()
+    {
+        const string localKey = "sk-test-codex-cache";
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-codex-cache-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+            var repository = new SqliteGatewayConfigurationRepository(directories);
+            await repository.InitializeAsync();
+            await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+                "key", "Test", LocalApiKey.ComputeSecretHash(localKey), true, DateTime.UtcNow, null));
+            await repository.UpsertProviderAsync(new StoredProvider(
+                "codex", "OpenAI", "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                "model", "codex", "gpt-test", "GPT", "{}", true, 0));
+            await using var configured = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+            var services = configured.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var model = Assert.Single(catalog.GetEnabledModels()).PublicModelId;
+            var tokens = new TestTokens();
+            var handler = new RoutingHandler();
+            using var upstreamTransport = new HttpClient(handler);
+            var executor = new CodexResponsesExecutor(tokens, new CodexResponsesClient(upstreamTransport,
+                CodexCompatibilityProfile.Create(new Uri("https://codex.example.invalid/responses"), "test", "test")));
+            var accounts = new CodexAccountResolver(new TestAccounts());
+
+            // Exercise the same handler over HTTP; bridge only the local OAuth/network fakes.
+            Task Forward(HttpContext context)
+            {
+                context.RequestServices = services;
+                return ResponsesEndpoint.HandleAsync(context,
+                    services.GetRequiredService<GatewayAuthenticator>(), runtime, catalog,
+                    services.GetRequiredService<IHttpClientFactory>(), new InMemoryUsageLedger(),
+                    services.GetRequiredService<ILoggerFactory>(),
+                    services.GetRequiredService<ResponsesChatCompletionsAdapter>(), executor, accounts,
+                    services.GetRequiredService<AntigravityResponsesAdapter>());
+            }
+
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            await using var app = builder.Build();
+            app.MapPost("/v1/responses", (RequestDelegate)Forward);
+            await app.StartAsync();
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false })
+                { BaseAddress = new Uri(app.Urls.Single()) };
+
+            HttpRequestMessage Request(string input)
+            {
+                var message = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+                {
+                    Content = new StringContent(JsonSerializer.Serialize(new { model, input, stream = true }),
+                        Encoding.UTF8, "application/json")
+                };
+                message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localKey);
+                message.Headers.TryAddWithoutValidation("session-id", "sticky-session");
+                return message;
+            }
+
+            using var first = Request("first turn input");
+            using var firstReply = await http.SendAsync(first);
+            Assert.True(firstReply.IsSuccessStatusCode, await firstReply.Content.ReadAsStringAsync());
+            var turnState = firstReply.Headers.GetValues("x-codex-turn-state").Single();
+            Assert.Equal("issued-turn-state", turnState);
+
+            using var next = Request("tool result");
+            next.Headers.TryAddWithoutValidation("x-codex-turn-state", turnState);
+            next.Headers.TryAddWithoutValidation("thread-id", "my-thread");
+            next.Headers.TryAddWithoutValidation("x-client-request-id", "my-request");
+            next.Headers.TryAddWithoutValidation("x-codex-turn-metadata", """{"turn": "second"}""");
+            next.Headers.TryAddWithoutValidation("x-codex-window-id", "my-window");
+            next.Headers.TryAddWithoutValidation("x-codex-parent-thread-id", "my-parent");
+            next.Headers.TryAddWithoutValidation("x-codex-beta-features", "alpha,beta");
+            next.Headers.TryAddWithoutValidation("Cookie", "bad=not-forwarded");
+            next.Headers.TryAddWithoutValidation("X-Evil", "also-not-forwarded");
+            using var secondReply = await http.SendAsync(next);
+            Assert.True(secondReply.IsSuccessStatusCode, await secondReply.Content.ReadAsStringAsync());
+
+            // Real HTTP rejects CR/LF before endpoint dispatch; inject directly to also test
+            // sanitization of malformed/duplicate values from in-process callers.
+            var malformed = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+            malformed.Request.Method = HttpMethods.Post;
+            malformed.Request.Path = "/v1/responses";
+            malformed.Request.Headers.Authorization = "Bearer " + localKey;
+            malformed.Request.Headers["x-codex-turn-state"] = "bad\r\nvalue";
+            malformed.Request.Headers["x-codex-window-id"] = " \t ";
+            malformed.Request.Headers["x-client-request-id"] = new Microsoft.Extensions.Primitives.StringValues(["one", "two"]);
+            malformed.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(new { model, input = "test", stream = true })));
+            await Forward(malformed);
+            Assert.Equal(StatusCodes.Status200OK, malformed.Response.StatusCode);
+
+            Assert.Collection(handler.Requests,
+                sent =>
+                {
+                    Assert.Equal("sticky-session", sent["session-id"]);
+                    Assert.False(sent.ContainsKey("x-codex-turn-state"));
+                },
+                sent =>
+                {
+                    Assert.Equal("sticky-session", sent["session-id"]);
+                    Assert.Equal("issued-turn-state", sent["x-codex-turn-state"]);
+                    Assert.Equal("my-thread", sent["thread-id"]);
+                    Assert.Equal("my-request", sent["x-client-request-id"]);
+                    Assert.Equal("""{"turn": "second"}""", sent["x-codex-turn-metadata"]);
+                    Assert.Equal("my-window", sent["x-codex-window-id"]);
+                    Assert.Equal("my-parent", sent["x-codex-parent-thread-id"]);
+                    Assert.Equal("alpha,beta", sent["x-codex-beta-features"]);
+                    Assert.Equal("Bearer test-upstream-token", sent["Authorization"]);
+                    foreach (var denied in new[] { "session_id", "Cookie", "X-Evil" })
+                        Assert.False(sent.ContainsKey(denied));
+                },
+                sent =>
+                {
+                    foreach (var denied in new[] { "x-codex-turn-state", "x-codex-window-id", "x-client-request-id" })
+                        Assert.False(sent.ContainsKey(denied));
+                });
+        }
+        finally
+        {
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
     }
 
     [Theory]
@@ -262,12 +398,52 @@ public sealed class CodexPromptCacheRegressionTests
             await release.WaitAsync(cancellationToken); return 0;
         }
     }
+    private sealed class TestTokens : IOAuthTokenCoordinator
+    {
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+            => Task.FromResult(new OAuthAccessTokenLease(accountId, "test-upstream-token",
+                DateTimeOffset.UtcNow.AddHours(1), "fake-workspace", AccountSubjectId: "fake-subject"));
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+            => throw new NotSupportedException();
+    }
+
+    private sealed class TestAccounts : IOAuthCredentialRepository
+    {
+        public Task<OAuthAccount?> FindAccountAsync(string id, CancellationToken cancellationToken = default)
+            => Task.FromResult<OAuthAccount?>(new OAuthAccount("codex", "codex", OAuthProviderKind.Codex,
+                "Test", null, "fake-subject", true, OAuthAccountState.Ready,
+                DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, """{"chatgptAccountId":"fake-workspace"}"""));
+        public Task<OAuthCredential?> GetCredentialAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task UpdateAccountStateAsync(string id, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task DeleteAsync(string id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
+    private sealed class RoutingHandler : HttpMessageHandler
+    {
+        public List<Dictionary<string, string>> Requests { get; } = [];
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Requests.Add(request.Headers.ToDictionary(entry => entry.Key, entry => entry.Value.Single(),
+                StringComparer.OrdinalIgnoreCase));
+            var reply = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("data: {\"type\":\"response.completed\",\"response\":" + Reply + "}\n\n",
+                    Encoding.UTF8, "text/event-stream")
+            };
+            reply.Headers.TryAddWithoutValidation("x-codex-turn-state", "issued-turn-state");
+            return Task.FromResult(reply);
+        }
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public List<string> Sessions { get; } = [];
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Sessions.Add(request.Headers.GetValues("session_id").Single());
+            Sessions.Add(request.Headers.GetValues("session-id").Single());
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") });
         }
     }

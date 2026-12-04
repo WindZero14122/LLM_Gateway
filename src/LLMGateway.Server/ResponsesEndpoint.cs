@@ -1078,6 +1078,20 @@ public static class ResponsesEndpoint
     private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
         => CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault());
 
+    internal static IReadOnlyDictionary<string, string>? ReadCodexForwardedHeaders(IHeaderDictionary headers)
+    {
+        Dictionary<string, string>? forwarded = null;
+        foreach (var name in CodexRoutingHeaders.Names)
+        {
+            if (!headers.TryGetValue(name, out var values) || values.Count != 1 ||
+                values[0] is not { } value || !CodexRoutingHeaders.IsValidValue(value))
+                continue;
+
+            (forwarded ??= new(StringComparer.OrdinalIgnoreCase)).Add(name, value);
+        }
+        return forwarded;
+    }
+
     internal static async Task ForwardCodexAsync(
         HttpContext context,
         Provider provider,
@@ -1095,7 +1109,8 @@ public static class ResponsesEndpoint
         try
         {
             upstream = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
-                allowTransportRetry: true, executionCapture, sessionId, cancellationToken).ConfigureAwait(false);
+                allowTransportRetry: true, executionCapture, sessionId,
+                ReadCodexForwardedHeaders(context.Request.Headers), cancellationToken).ConfigureAwait(false);
         }
         catch (OAuthTokenException exception) when (exception.Code == "oauth_account_changed")
         {

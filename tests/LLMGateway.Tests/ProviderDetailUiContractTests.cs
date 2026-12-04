@@ -254,6 +254,26 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("RefreshProjectMemoryEmbeddingModelComboAsync()", settings, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Import_defaults_fast_mode_off_without_overwriting_existing_models_or_removing_manual_toggle()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private async void ProviderModelCard_Tapped(");
+        var existing = import.IndexOf("if (existingIds.Contains(model.Id))", StringComparison.Ordinal);
+        var insert = import.IndexOf("_repository.UpsertProviderModelAsync(new StoredProviderModel(", StringComparison.Ordinal);
+
+        Assert.True(existing >= 0 && insert > existing);
+        var skipExisting = import[existing..insert];
+        Assert.Contains("continue;", skipExisting, StringComparison.Ordinal);
+        Assert.DoesNotContain("UseFastMode", skipExisting, StringComparison.Ordinal);
+        Assert.Contains("UseFastMode: false,", import[insert..], StringComparison.Ordinal);
+
+        var toggle = ExtractMethod(source, "private void ProviderModelFastModeToggleSwitch_Toggled(", "private StoredProviderModel GetLatestProviderModel(");
+        Assert.Contains("var enabled = toggle.IsOn;", toggle, StringComparison.Ordinal);
+        Assert.Contains("model with { UseFastMode = enabled }", toggle, StringComparison.Ordinal);
+        Assert.Contains("_repository.UpsertProviderModelAsync(updatedModel)", toggle, StringComparison.Ordinal);
+    }
+
     private static string ExtractMethod(string source, string startMarker, string endMarker, int searchStart = 0)
     {
         var start = source.IndexOf(startMarker, searchStart, StringComparison.Ordinal);
