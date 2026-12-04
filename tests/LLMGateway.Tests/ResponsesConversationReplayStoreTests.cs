@@ -1609,5 +1609,559 @@ public sealed class ResponsesConversationReplayStoreTests
         var diffInput = diffDoc.RootElement.GetProperty("input");
         Assert.True(diffInput.GetArrayLength() > 1);
     }
+
+    [Fact]
+    public void PreparePortableRequest_AllowsSequentialClosedForeignToolRoundsSharingCallIdAndDisambiguatesUpstreamRequest()
+    {
+        var store = CreateStore();
+        var vendorRequest = JsonSerializer.Serialize(new
+        {
+            model = "vendor/model",
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = "inspect files" }
+            }
+        });
+        var vendorResponse = JsonSerializer.Serialize(new
+        {
+            id = "resp_vendor_dup_1",
+            @object = "response",
+            status = "completed",
+            output = new object[]
+            {
+                new
+                {
+                    type = "reasoning",
+                    id = "rs_vendor_1",
+                    summary = new[] { new { type = "summary_text", text = "vendor reasoning" } },
+                    encrypted_content = "enc_vendor_1"
+                },
+                new
+                {
+                    type = "function_call",
+                    id = "fc_0",
+                    call_id = "call_0",
+                    name = "read_file",
+                    arguments = "{\"path\":\"one.txt\"}"
+                }
+            }
+        });
+        Assert.True(store.TryStorePortableCompleted(
+            vendorRequest, vendorResponse, streaming: false, "vendor/model", "Bearer client-key", captureNativeToolReasoning: true));
+
+        var nativeRequest = JsonSerializer.Serialize(new
+        {
+            model = "openai/gpt-5",
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = "continue natively" }
+            }
+        });
+        var nativeResponse = JsonSerializer.Serialize(new
+        {
+            id = "resp_native_1",
+            @object = "response",
+            status = "completed",
+            output = new object[]
+            {
+                new
+                {
+                    type = "reasoning",
+                    id = "rs_native_1",
+                    summary = new[] { new { type = "summary_text", text = "native reasoning" } },
+                    encrypted_content = "enc_native_1"
+                },
+                new
+                {
+                    type = "function_call",
+                    id = "fc_native_1",
+                    call_id = "call_native_1",
+                    name = "read_file",
+                    arguments = "{\"path\":\"native.txt\"}"
+                }
+            }
+        });
+        Assert.True(store.TryStorePortableCompleted(
+            nativeRequest, nativeResponse, streaming: false, "openai/gpt-5", "Bearer client-key", captureNativeToolReasoning: true));
+
+        static string BuildContinuation(bool includeFourthTurn)
+        {
+            var items = new List<object>
+            {
+                new { type = "message", role = "user", content = "start" },
+                new
+                {
+                    type = "reasoning",
+                    id = "rs_vendor_1",
+                    summary = new[] { new { type = "summary_text", text = "vendor reasoning" } },
+                    encrypted_content = "enc_vendor_1"
+                },
+                new { type = "function_call", id = "fc_0", call_id = "call_0", name = "read_file", arguments = "{\"path\":\"one.txt\"}" },
+                new { type = "function_call_output", id = "fco_0", call_id = "call_0", output = "one" },
+                new { type = "function_call", id = "call_0", call_id = "call_0", name = "read_file", arguments = "{\"path\":\"two.txt\"}" },
+                new { type = "function_call_output", id = "call_0", call_id = "call_0", output = "two" },
+                new { type = "function_call", id = "fc_0", call_id = "call_0", name = "read_file", arguments = "{\"path\":\"three.txt\"}" },
+                new { type = "function_call_output", id = "fco_0", call_id = "call_0", output = "three" },
+                new
+                {
+                    type = "reasoning",
+                    id = "rs_native_1",
+                    summary = new[] { new { type = "summary_text", text = "native reasoning" } },
+                    encrypted_content = "enc_native_1"
+                },
+                new { type = "function_call", id = "fc_native_1", call_id = "call_native_1", name = "read_file", arguments = "{\"path\":\"native.txt\"}" },
+                new { type = "function_call_output", id = "fco_native_1", call_id = "call_native_1", output = "native" }
+            };
+            if (includeFourthTurn)
+            {
+                items.Add(new { type = "function_call", id = "fc_after", call_id = "call_after", name = "read_file", arguments = "{\"path\":\"after.txt\"}" });
+                items.Add(new { type = "function_call_output", id = "fco_after", call_id = "call_after", output = "after" });
+            }
+
+            return JsonSerializer.Serialize(new
+            {
+                model = "openai/gpt-5",
+                store = false,
+                input = items
+            });
+        }
+
+        var firstTurn = BuildContinuation(includeFourthTurn: false);
+        var prepared = store.PreparePortableRequest(
+            firstTurn,
+            "openai/gpt-5",
+            "Bearer client-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true);
+
+        Assert.True(prepared.IsPortable);
+        Assert.Equal(6, CountOccurrences(prepared.PortableRequestJson, "\"call_id\":\"call_0\""));
+
+        using var upstreamDoc = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var upstreamInput = upstreamDoc.RootElement.GetProperty("input").EnumerateArray().ToArray();
+
+        var reasonings = upstreamInput.Where(item => item.GetProperty("type").GetString() == "reasoning").ToArray();
+        Assert.Single(reasonings);
+        Assert.Equal("enc_native_1", reasonings[0].GetProperty("encrypted_content").GetString());
+
+        var functionCalls = upstreamInput.Where(item => item.GetProperty("type").GetString() == "function_call").ToArray();
+        var functionOutputs = upstreamInput.Where(item => item.GetProperty("type").GetString() == "function_call_output").ToArray();
+        Assert.Equal(4, functionCalls.Length);
+        Assert.Equal(4, functionOutputs.Length);
+
+        Assert.Equal("call_0", functionCalls[0].GetProperty("call_id").GetString());
+        Assert.Equal("call_0", functionOutputs[0].GetProperty("call_id").GetString());
+        Assert.NotEqual("call_0", functionCalls[1].GetProperty("call_id").GetString());
+        Assert.Equal(functionCalls[1].GetProperty("call_id").GetString(), functionOutputs[1].GetProperty("call_id").GetString());
+        Assert.NotEqual("call_0", functionCalls[2].GetProperty("call_id").GetString());
+        Assert.NotEqual(functionCalls[1].GetProperty("call_id").GetString(), functionCalls[2].GetProperty("call_id").GetString());
+        Assert.Equal(functionCalls[2].GetProperty("call_id").GetString(), functionOutputs[2].GetProperty("call_id").GetString());
+        Assert.Equal("call_native_1", functionCalls[3].GetProperty("call_id").GetString());
+        Assert.Equal("call_native_1", functionOutputs[3].GetProperty("call_id").GetString());
+
+        Assert.Equal(4, functionCalls.Select(x => x.GetProperty("call_id").GetString()).Distinct(StringComparer.Ordinal).Count());
+        var itemIds = upstreamInput.Where(x => x.TryGetProperty("id", out _)).Select(x => x.GetProperty("id").GetString()).ToArray();
+        Assert.Equal(itemIds.Length, itemIds.Distinct(StringComparer.Ordinal).Count());
+
+        var nextTurn = BuildContinuation(includeFourthTurn: true);
+        var preparedNext = store.PreparePortableRequest(
+            nextTurn,
+            "openai/gpt-5",
+            "Bearer client-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true);
+        Assert.True(preparedNext.IsPortable);
+        using var nextDoc = JsonDocument.Parse(preparedNext.UpstreamRequestJson);
+        var nextCalls = nextDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(item => item.GetProperty("type").GetString() == "function_call")
+            .ToArray();
+        Assert.Equal(functionCalls[0].GetProperty("call_id").GetString(), nextCalls[0].GetProperty("call_id").GetString());
+        Assert.Equal(functionCalls[1].GetProperty("call_id").GetString(), nextCalls[1].GetProperty("call_id").GetString());
+        Assert.Equal(functionCalls[2].GetProperty("call_id").GetString(), nextCalls[2].GetProperty("call_id").GetString());
+
+        var normalized = LLMGateway.Server.OAuth.CodexResponsesRequestNormalizer.Normalize(prepared.UpstreamRequestJson);
+        using var normalizedDoc = JsonDocument.Parse(normalized);
+        var normalizedFcIds = normalizedDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(item => item.GetProperty("type").GetString() == "function_call")
+            .Select(item => item.GetProperty("id").GetString())
+            .ToArray();
+        Assert.Equal(4, normalizedFcIds.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public void PreparePortableRequest_AllowsInterleavedMultiOutputSequentialForeignRoundsSharingCallId()
+    {
+        var store = CreateStore();
+        var vendorRequest = JsonSerializer.Serialize(new
+        {
+            model = "vendor/model",
+            input = new object[] { new { type = "message", role = "user", content = "start" } }
+        });
+        var vendorResponse = JsonSerializer.Serialize(new
+        {
+            id = "resp_vendor_custom_1",
+            @object = "response",
+            status = "completed",
+            output = new object[]
+            {
+                new { type = "custom_tool_call", id = "ctc_0", call_id = "call_0", name = "shell", input = "ls" }
+            }
+        });
+        Assert.True(store.TryStorePortableCompleted(
+            vendorRequest, vendorResponse, streaming: false, "vendor/model", "Bearer client-key", captureNativeToolReasoning: true));
+
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "openai/gpt-5",
+            store = false,
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = "start" },
+                new { type = "custom_tool_call", id = "ctc_0", call_id = "call_0", name = "shell", input = "ls" },
+                new { type = "function_call", id = "fc_other", call_id = "call_other", name = "echo", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_other", call_id = "call_other", output = "ok" },
+                new { type = "custom_tool_call_output", id = "ctco_1", call_id = "call_0", output = "part1" },
+                new { type = "custom_tool_call_output", id = "ctco_2", call_id = "call_0", output = "part2" },
+                new { type = "custom_tool_call", id = "ctc_0", call_id = "call_0", name = "shell", input = "pwd" },
+                new { type = "custom_tool_call_output", id = "ctco_3", call_id = "call_0", output = "/tmp" }
+            }
+        });
+
+        var prepared = store.PreparePortableRequest(
+            request,
+            "openai/gpt-5",
+            "Bearer client-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true);
+
+        Assert.True(prepared.IsPortable);
+        using var doc = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var items = doc.RootElement.GetProperty("input").EnumerateArray().ToArray();
+        var customCalls = items.Where(x => x.GetProperty("type").GetString() == "custom_tool_call").ToArray();
+        var customOutputs = items.Where(x => x.GetProperty("type").GetString() == "custom_tool_call_output").ToArray();
+        Assert.Equal(2, customCalls.Length);
+        Assert.Equal(3, customOutputs.Length);
+        Assert.Equal("call_0", customCalls[0].GetProperty("call_id").GetString());
+        Assert.Equal("call_0", customOutputs[0].GetProperty("call_id").GetString());
+        Assert.Equal("call_0", customOutputs[1].GetProperty("call_id").GetString());
+        var round2CallId = customCalls[1].GetProperty("call_id").GetString();
+        Assert.NotEqual("call_0", round2CallId);
+        Assert.Equal(round2CallId, customOutputs[2].GetProperty("call_id").GetString());
+    }
+
+    [Theory]
+    [InlineData("overlapping_unclosed")]
+    [InlineData("trailing_missing_output")]
+    [InlineData("output_before_first_call")]
+    [InlineData("mismatched_second_output")]
+    [InlineData("incomplete_second_group")]
+    public void PreparePortableRequest_RejectsMalformedSequentialForeignToolRoundsFailClosed(string scenario)
+    {
+        var store = CreateStore();
+        var vendorRequest = JsonSerializer.Serialize(new
+        {
+            model = "vendor/model",
+            input = new object[] { new { type = "message", role = "user", content = "start" } }
+        });
+        var vendorResponse = JsonSerializer.Serialize(new
+        {
+            id = "resp_vendor_bad_1",
+            @object = "response",
+            status = "completed",
+            output = new object[]
+            {
+                new { type = "function_call", id = "fc_0", call_id = "call_0", name = "read_file", arguments = "{}" }
+            }
+        });
+        Assert.True(store.TryStorePortableCompleted(
+            vendorRequest, vendorResponse, streaming: false, "vendor/model", "Bearer client-key", captureNativeToolReasoning: true));
+
+        if (scenario == "incomplete_second_group")
+        {
+            var vendorResponse2 = JsonSerializer.Serialize(new
+            {
+                id = "resp_vendor_bad_2",
+                @object = "response",
+                status = "completed",
+                output = new object[]
+                {
+                    new { type = "function_call", id = "fc_0_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                    new { type = "function_call", id = "fc_missing", call_id = "call_missing", name = "read_file", arguments = "{}" }
+                }
+            });
+            Assert.True(store.TryStorePortableCompleted(
+                vendorRequest, vendorResponse2, streaming: false, "vendor/model", "Bearer client-key", captureNativeToolReasoning: true));
+        }
+
+        object[] inputItems = scenario switch
+        {
+            "overlapping_unclosed" => new object[]
+            {
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "ok" }
+            },
+            "trailing_missing_output" => new object[]
+            {
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "ok" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" }
+            },
+            "output_before_first_call" => new object[]
+            {
+                new { type = "function_call_output", id = "fco_0", call_id = "call_0", output = "stale" },
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "ok" }
+            },
+            "mismatched_second_output" => new object[]
+            {
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "ok" },
+                new { type = "custom_tool_call", id = "ctc_2", call_id = "call_0", name = "shell", input = "ls" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_0", output = "wrong" }
+            },
+            "incomplete_second_group" => new object[]
+            {
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "ok" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_0", output = "ok2" },
+                new { type = "function_call", id = "fc_missing", call_id = "call_missing", name = "read_file", arguments = "{}" }
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+        };
+
+        var request = JsonSerializer.Serialize(new
+        {
+            model = "openai/gpt-5",
+            store = false,
+            input = inputItems
+        });
+
+        var ex = Assert.Throws<ProtocolAdapterException>(() => store.PreparePortableRequest(
+            request,
+            "openai/gpt-5",
+            "Bearer client-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true));
+        Assert.Equal("native_tool_context_unavailable", ex.Code);
+    }
+
+    [Fact]
+    public void PreparePortableRequest_RejectsDuplicateCallIdsWhenSelectedAndForeignRoutesConflictOrNativeReasoningUncached()
+    {
+        var storeWithConflict = CreateStore();
+        var dummyReq = JsonSerializer.Serialize(new { model = "m", input = new[] { new { type = "message", role = "user", content = "hi" } } });
+        Assert.True(storeWithConflict.TryStorePortableCompleted(
+            dummyReq,
+            JsonSerializer.Serialize(new
+            {
+                id = "resp_vendor_conflict",
+                @object = "response",
+                status = "completed",
+                output = new object[] { new { type = "function_call", id = "fc_v", call_id = "call_0", name = "read_file", arguments = "{}" } }
+            }),
+            streaming: false,
+            "vendor/model",
+            "Bearer client-key",
+            captureNativeToolReasoning: true));
+        Assert.True(storeWithConflict.TryStorePortableCompleted(
+            dummyReq,
+            JsonSerializer.Serialize(new
+            {
+                id = "resp_native_conflict",
+                @object = "response",
+                status = "completed",
+                output = new object[] { new { type = "function_call", id = "fc_n", call_id = "call_0", name = "read_file", arguments = "{}" } }
+            }),
+            streaming: false,
+            "openai/gpt-5",
+            "Bearer client-key",
+            captureNativeToolReasoning: true));
+
+        var conflictRequest = JsonSerializer.Serialize(new
+        {
+            model = "openai/gpt-5",
+            store = false,
+            input = new object[]
+            {
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "1" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_0", output = "2" }
+            }
+        });
+
+        var conflictEx = Assert.Throws<ProtocolAdapterException>(() => storeWithConflict.PreparePortableRequest(
+            conflictRequest,
+            "openai/gpt-5",
+            "Bearer client-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true));
+        Assert.Equal("native_tool_context_unavailable", conflictEx.Code);
+
+        var emptyStoreAfterRestart = CreateStore();
+        var uncachedNativeDup = JsonSerializer.Serialize(new
+        {
+            model = "openai/gpt-5",
+            store = false,
+            input = new object[]
+            {
+                new
+                {
+                    type = "reasoning",
+                    id = "rs_opaque",
+                    summary = Array.Empty<object>(),
+                    encrypted_content = "enc_native_lost_on_restart"
+                },
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "1" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_0", output = "2" }
+            }
+        });
+
+        var uncachedEx = Assert.Throws<ProtocolAdapterException>(() => emptyStoreAfterRestart.PreparePortableRequest(
+            uncachedNativeDup,
+            "openai/gpt-5",
+            "Bearer native-key",
+            includeNativeToolReasoning: true,
+            preserveNativeIfSameRoute: true));
+        Assert.Equal("native_tool_context_unavailable", uncachedEx.Code);
+    }
+
+    [Fact]
+    public void DisambiguatorAndPreparePaths_DisambiguateSequentialCallIdsWithoutMutatingOpaqueReasoningCalls()
+    {
+        var rawWithOpaque = JsonSerializer.Serialize(new
+        {
+            model = "openai/gpt-5",
+            input = new object[]
+            {
+                new
+                {
+                    type = "reasoning",
+                    id = "rs_first_party",
+                    summary = Array.Empty<object>(),
+                    encrypted_content = "enc_keep_intact"
+                },
+                new { type = "function_call", id = "fc_opaque_1", call_id = "call_opaque", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_opaque_1", call_id = "call_opaque", output = "1" },
+                new { type = "function_call", id = "fc_opaque_2", call_id = "call_opaque", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_opaque_2", call_id = "call_opaque", output = "2" },
+                new { type = "message", role = "user", content = "clear boundary" },
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "1" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_0", output = "2" }
+            }
+        });
+
+        var directDisambiguated = ResponsesToolRoundDisambiguator.DisambiguateRequestJson(rawWithOpaque);
+        using var directDoc = JsonDocument.Parse(directDisambiguated);
+        var directCalls = directDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "function_call")
+            .ToArray();
+        Assert.Equal("call_opaque", directCalls[0].GetProperty("call_id").GetString());
+        Assert.Equal("call_opaque", directCalls[1].GetProperty("call_id").GetString());
+        Assert.Equal("call_0", directCalls[2].GetProperty("call_id").GetString());
+        Assert.NotEqual("call_0", directCalls[3].GetProperty("call_id").GetString());
+
+        var store = CreateStore();
+        var fullInputRequest = JsonSerializer.Serialize(new
+        {
+            model = "deepseek/deepseek-v4.1",
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = "start" },
+                new { type = "function_call", id = "fc_1", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_0", output = "1" },
+                new { type = "function_call", id = "fc_2", call_id = "call_0", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_0", output = "2" }
+            }
+        });
+
+        var portableFull = store.PreparePortableRequest(
+            fullInputRequest,
+            "deepseek/deepseek-v4.1",
+            "Bearer deepseek-key",
+            includeNativeToolReasoning: false,
+            preserveNativeIfSameRoute: true);
+        Assert.True(portableFull.IsPortable);
+
+        using var portableFullDoc = JsonDocument.Parse(portableFull.UpstreamRequestJson);
+        var fullCalls = portableFullDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "function_call")
+            .ToArray();
+        Assert.Equal("call_0", fullCalls[0].GetProperty("call_id").GetString());
+        Assert.NotEqual("call_0", fullCalls[1].GetProperty("call_id").GetString());
+
+        var baseRequest = JsonSerializer.Serialize(new
+        {
+            model = "vendor/model",
+            input = new object[]
+            {
+                new { type = "message", role = "user", content = "turn 1" },
+                new { type = "function_call", id = "fc_a", call_id = "call_dup", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_a", call_id = "call_dup", output = "a" }
+            }
+        });
+        var baseResponse = JsonSerializer.Serialize(new
+        {
+            id = "resp_prev_dup",
+            @object = "response",
+            status = "completed",
+            output = new object[]
+            {
+                new { type = "message", role = "assistant", content = new[] { new { type = "output_text", text = "done" } } }
+            }
+        });
+        Assert.True(store.TryStoreCompleted(
+            baseRequest, baseResponse, streaming: false, "vendor/model", "Bearer vendor-key", allowNativeOnlyItems: true));
+
+        var expandedContinuation = JsonSerializer.Serialize(new
+        {
+            model = "vendor/model",
+            previous_response_id = "resp_prev_dup",
+            input = new object[]
+            {
+                new { type = "function_call", id = "fc_b", call_id = "call_dup", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_b", call_id = "call_dup", output = "b" }
+            }
+        });
+
+        var preparedStateless = store.PrepareRequest(
+            expandedContinuation, "vendor/model", statelessUpstream: true, conversationPartition: "Bearer vendor-key");
+        using var statelessDoc = JsonDocument.Parse(preparedStateless);
+        var statelessCalls = statelessDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "function_call")
+            .ToArray();
+        var statelessOutputs = statelessDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "function_call_output")
+            .ToArray();
+        Assert.Equal(2, statelessCalls.Length);
+        Assert.Equal("call_dup", statelessCalls[0].GetProperty("call_id").GetString());
+        Assert.NotEqual("call_dup", statelessCalls[1].GetProperty("call_id").GetString());
+        Assert.Equal(statelessCalls[1].GetProperty("call_id").GetString(), statelessOutputs[1].GetProperty("call_id").GetString());
+
+        var standaloneDup = JsonSerializer.Serialize(new
+        {
+            model = "vendor/model",
+            input = new object[]
+            {
+                new { type = "function_call", id = "fc_1", call_id = "call_dup", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_1", call_id = "call_dup", output = "1" },
+                new { type = "function_call", id = "fc_2", call_id = "call_dup", name = "read_file", arguments = "{}" },
+                new { type = "function_call_output", id = "fco_2", call_id = "call_dup", output = "2" }
+            }
+        });
+        var preparedStandalone = store.PrepareRequest(standaloneDup, "vendor/model", statelessUpstream: true);
+        using var standaloneDoc = JsonDocument.Parse(preparedStandalone);
+        var standaloneCalls = standaloneDoc.RootElement.GetProperty("input").EnumerateArray()
+            .Where(x => x.GetProperty("type").GetString() == "function_call")
+            .ToArray();
+        Assert.Equal("call_dup", standaloneCalls[0].GetProperty("call_id").GetString());
+        Assert.NotEqual("call_dup", standaloneCalls[1].GetProperty("call_id").GetString());
+    }
 }
 

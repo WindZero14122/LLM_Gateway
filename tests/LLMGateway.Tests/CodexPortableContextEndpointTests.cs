@@ -664,6 +664,206 @@ public sealed class CodexPortableContextEndpointTests
         }
     }
 
+    [Fact]
+    public async Task Vendor_sequential_tool_rounds_reusing_call_id_replay_to_codex_without_conflict_and_normalize_cleanly()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-dup-callid-endpoint-" + Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", root);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertLocalApiKeyAsync(new StoredLocalApiKey(
+            "local", "Duplicate call_id replay endpoint tests", LocalApiKey.ComputeSecretHash("sk-portable-test"), true, DateTime.UtcNow, null));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "vendor-responses",
+            "Vendor",
+            "https://vendor.example/v1",
+            new LLMGateway.Infrastructure.WindowsDpapiSecretProtector().Protect("sk-vendor-test"),
+            true,
+            0,
+            TimeoutSeconds: 10,
+            Kind: ProviderKind.OpenAiCompatibleApiKey,
+            Protocol: UpstreamProtocol.Responses));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "vendor-flash", "vendor-responses", "deepseek-v4.1-flash", "DeepSeek V4.1 Flash", "{}", true, 0));
+        await repository.UpsertProviderAsync(new StoredProvider(
+            "codex-oauth",
+            "OpenAI",
+            "",
+            "",
+            true,
+            1,
+            TimeoutSeconds: 10,
+            Kind: ProviderKind.CodexOAuth));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "codex-model", "codex-oauth", "gpt-6-luna", "GPT 6 Luna", "{}", true, 1));
+        await repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+
+        var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        try
+        {
+            var services = app.Services;
+            var runtime = services.GetRequiredService<GatewayRuntimeConfiguration>();
+            await runtime.ReloadAsync();
+            var catalog = services.GetRequiredService<GatewayCatalog>();
+            var enabledModels = catalog.GetEnabledModels();
+            var vendorModelId = enabledModels.Single(m => m.DirectMapping?.ProviderModelId == "vendor-flash").PublicModelId;
+            var codexModelId = enabledModels.Single(m => m.DirectMapping?.ProviderModelId == "codex-model").PublicModelId;
+
+            var vendorResponses = Enumerable.Range(1, 3)
+                .Select(turn => JsonSerializer.Serialize(new
+                {
+                    id = $"resp-vendor-turn-{turn}",
+                    @object = "response",
+                    status = "completed",
+                    output = new object[]
+                    {
+                        new
+                        {
+                            type = "reasoning",
+                            id = $"rs_vendor_{turn}",
+                            summary = new[] { new { type = "summary_text", text = $"vendor step {turn}" } },
+                            encrypted_content = $"enc_vendor_{turn}"
+                        },
+                        new
+                        {
+                            type = "function_call",
+                            id = "item_0",
+                            call_id = "call_0",
+                            name = "read_file",
+                            arguments = $$"""{"turn":{{turn}}}"""
+                        }
+                    }
+                }))
+                .ToArray();
+
+            var httpClientFactory = new QueuedHttpClientFactory(vendorResponses);
+            var vendorExecutor = new RecordingCodexExecutor("""{"id":"unused","object":"response","status":"completed","output":[]}""");
+            var vendorLedger = new InMemoryUsageLedger();
+
+            var history = new JsonArray
+            {
+                new JsonObject { ["type"] = "message", ["role"] = "user", ["content"] = "Inspect three steps" }
+            };
+
+            for (var turn = 1; turn <= 3; turn++)
+            {
+                var vendorReq = new JsonObject
+                {
+                    ["stream"] = false,
+                    ["input"] = history.DeepClone()
+                };
+                var vendorReply = await SendAsync(
+                    vendorReq.ToJsonString(),
+                    vendorModelId,
+                    services,
+                    runtime,
+                    catalog,
+                    vendorLedger,
+                    vendorExecutor,
+                    httpClientFactory: httpClientFactory);
+                Assert.Equal(StatusCodes.Status200OK, vendorReply.StatusCode);
+
+                history.Add(new JsonObject
+                {
+                    ["type"] = "reasoning",
+                    ["id"] = $"rs_vendor_{turn}",
+                    ["summary"] = new JsonArray(new JsonObject { ["type"] = "summary_text", ["text"] = $"vendor step {turn}" }),
+                    ["encrypted_content"] = $"enc_vendor_{turn}"
+                });
+                history.Add(new JsonObject
+                {
+                    ["type"] = "function_call",
+                    ["id"] = "item_0",
+                    ["call_id"] = "call_0",
+                    ["name"] = "read_file",
+                    ["arguments"] = $$"""{"turn":{{turn}}}"""
+                });
+                history.Add(new JsonObject
+                {
+                    ["type"] = "function_call_output",
+                    ["id"] = "item_out_0",
+                    ["call_id"] = "call_0",
+                    ["output"] = $"result {turn}"
+                });
+            }
+
+            var codexRequest = new JsonObject
+            {
+                ["stream"] = false,
+                ["store"] = false,
+                ["input"] = history.DeepClone()
+            };
+            var codexExecutor = new RecordingCodexExecutor(
+                """{"id":"resp-codex-ok","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"resumed cleanly"}]}]}""");
+            var codexLedger = new InMemoryUsageLedger();
+
+            var codexReply = await SendAsync(
+                codexRequest.ToJsonString(),
+                codexModelId,
+                services,
+                runtime,
+                catalog,
+                codexLedger,
+                codexExecutor);
+
+            Assert.Equal(StatusCodes.Status200OK, codexReply.StatusCode);
+            Assert.Single(codexExecutor.Requests);
+            var recentUsage = await codexLedger.GetRecentAsync();
+            Assert.Single(recentUsage);
+
+            using var upstreamDoc = JsonDocument.Parse(codexExecutor.Requests[0]);
+            var upstreamInput = upstreamDoc.RootElement.GetProperty("input").EnumerateArray().ToArray();
+            Assert.DoesNotContain(upstreamInput, item => item.GetProperty("type").GetString() == "reasoning");
+
+            var calls = upstreamInput.Where(item => item.GetProperty("type").GetString() == "function_call").ToArray();
+            var outputs = upstreamInput.Where(item => item.GetProperty("type").GetString() == "function_call_output").ToArray();
+            Assert.Equal(3, calls.Length);
+            Assert.Equal(3, outputs.Length);
+            Assert.Equal("call_0", calls[0].GetProperty("call_id").GetString());
+            for (var i = 0; i < 3; i++)
+            {
+                Assert.Equal(calls[i].GetProperty("call_id").GetString(), outputs[i].GetProperty("call_id").GetString());
+            }
+            Assert.Equal(3, calls.Select(c => c.GetProperty("call_id").GetString()).Distinct(StringComparer.Ordinal).Count());
+
+            var normalized = CodexResponsesRequestNormalizer.Normalize(codexExecutor.Requests[0]);
+            using var normalizedDoc = JsonDocument.Parse(normalized);
+            var normalizedIds = normalizedDoc.RootElement.GetProperty("input").EnumerateArray()
+                .Where(item => item.GetProperty("type").GetString() == "function_call")
+                .Select(item => item.GetProperty("id").GetString())
+                .ToArray();
+            Assert.Equal(3, normalizedIds.Distinct(StringComparer.Ordinal).Count());
+        }
+        finally
+        {
+            await app.DisposeAsync();
+            try { if (Directory.Exists(root)) Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+        }
+    }
+
+    private sealed class QueuedHttpClientFactory(IReadOnlyList<string> responses) : IHttpClientFactory
+    {
+        private int _index;
+
+        public HttpClient CreateClient(string name) => new(new QueuedJsonHandler(this));
+
+        private HttpResponseMessage NextResponse()
+        {
+            var body = responses[Interlocked.Increment(ref _index) - 1];
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "application/json")
+            };
+        }
+
+        private sealed class QueuedJsonHandler(QueuedHttpClientFactory owner) : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+                => Task.FromResult(owner.NextResponse());
+        }
+    }
+
     private static async Task<(int StatusCode, string Body, string? ContentType)> SendAsync(
         string requestBody,
         string modelId,
