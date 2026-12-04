@@ -58,39 +58,30 @@ public sealed class ProjectContextEmbeddingService(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
-            var credential = _configuration.SelectProviderCredential(provider.Id, expectedRoute: provider);
-            providerCredentialId = credential.CredentialId;
+            var resolvedCredential = ProviderCredentialSelector.ResolveForExecution(_configuration, null, provider);
+            providerCredentialId = resolvedCredential.CredentialId;
             IDisposable? gateLease = null;
-            if (credential.IsManagedKeySet)
+            if (resolvedCredential.IsManagedKeySet)
             {
-                var acquisition = _concurrencyGate.TryAcquireAsync(provider.Id, provider.TestConcurrency, 8, linked.Token);
-                if (acquisition is null)
+                var (lease, queueFull) = await ProviderAdmissionGate.TryAcquireAsync(
+                    provider, _concurrencyGate, linked.Token).ConfigureAwait(false);
+                if (queueFull)
                 {
                     statusCode = 429;
                     error = "provider_queue_full";
                 }
                 else
                 {
-                    gateLease = await acquisition.ConfigureAwait(false);
+                    gateLease = lease;
                 }
             }
 
             using (gateLease)
             {
                 if (error is not null) return (null, modelKey, error);
-            Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
-            if (credential.AllowsAuthenticationFailover)
-            {
-                authenticationFailoverResolver = excluded =>
-                {
-                    var alternative = _configuration.SelectAlternativeProviderCredential(provider, excluded, providerCredentialId);
-                    if (alternative is not null) providerCredentialId = alternative.CredentialId;
-                    return alternative;
-                };
-            }
             var request = new UpstreamRequest(
                 ProviderUpstreamRequestFactory.EmbeddingsEndpoint(provider),
-                credential.ApiKey,
+                resolvedCredential.ApiKey,
                 payload,
                 IsStreaming: false,
                 ExecutionContext: new UpstreamExecutionContext(
@@ -99,9 +90,9 @@ public sealed class ProjectContextEmbeddingService(
                     upstreamModelId,
                     model.ProtocolOverride ?? provider.Protocol,
                     AllowRetry: false,
-                    ProviderCredentialId: providerCredentialId,
+                    ProviderCredentialId: resolvedCredential.CredentialId,
                     AttemptCollector: attemptCollector,
-                    AuthenticationFailoverResolver: authenticationFailoverResolver));
+                    AuthenticationFailoverResolver: resolvedCredential.AuthenticationFailoverResolver));
 
             await using var response = await _upstreamClient.SendAsync(request, linked.Token).ConfigureAwait(false);
             statusCode = response.StatusCode;

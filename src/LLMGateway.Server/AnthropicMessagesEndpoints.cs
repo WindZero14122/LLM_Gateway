@@ -18,13 +18,8 @@ public static class AnthropicMessagesEndpoints
         GatewayAuthenticator authenticator,
         AnthropicMessagesProxy proxy)
     {
-        var authentication = await authenticator.AuthenticateAnthropicMessagesAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
-        if (!authentication.IsAuthenticated)
+        if (await GatewayEndpointAuthentication.TryAuthenticateAnthropicMessagesAsync(context, authenticator).ConfigureAwait(false))
         {
-            await AnthropicMessagesProxy.WriteErrorAsync(context,
-                authentication.Status == GatewayAuthenticationStatus.NotInitialized ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized,
-                authentication.Status == GatewayAuthenticationStatus.NotInitialized ? "The gateway has not been initialized with a Local API Key." : "The Local API Key is missing or invalid.",
-                authentication.Status == GatewayAuthenticationStatus.NotInitialized ? "api_error" : "authentication_error").ConfigureAwait(false);
             return;
         }
 
@@ -74,13 +69,8 @@ public static class AnthropicMessagesEndpoints
 
     private static async Task PostCountTokensAsync(HttpContext context, GatewayAuthenticator authenticator)
     {
-        var authentication = await authenticator.AuthenticateAnthropicMessagesAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
-        if (!authentication.IsAuthenticated)
+        if (await GatewayEndpointAuthentication.TryAuthenticateAnthropicMessagesAsync(context, authenticator).ConfigureAwait(false))
         {
-            await AnthropicMessagesProxy.WriteErrorAsync(context,
-                authentication.Status == GatewayAuthenticationStatus.NotInitialized ? StatusCodes.Status503ServiceUnavailable : StatusCodes.Status401Unauthorized,
-                authentication.Status == GatewayAuthenticationStatus.NotInitialized ? "The gateway has not been initialized with a Local API Key." : "The Local API Key is missing or invalid.",
-                authentication.Status == GatewayAuthenticationStatus.NotInitialized ? "api_error" : "authentication_error").ConfigureAwait(false);
             return;
         }
 

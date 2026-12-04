@@ -57,7 +57,7 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "application/json";
         await context.Response.WriteAsync(responseJson, cancellationToken).ConfigureAwait(false);
-        return new(response.StatusCode, true, ParseUsage(anthropicBody), null, responseJson);
+        return new(response.StatusCode, true, OpenAiStreamSignals.ParseAnthropicUsage(anthropicBody), null, responseJson);
     }
 
     private static async Task<ResponsesChatCompletionsResult> ForwardStreamingAsync(
@@ -76,17 +76,17 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
         await using var limited = UpstreamResponseReader.Limit(upstream);
         await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
         foreach (var item in chatToResponses.Start())
-            await AnthropicMessagesProxy.WriteSseAsync(writer, item, output, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, item, output, cancellationToken).ConfigureAwait(false);
 
         await foreach (var item in ServerSentEvents.ReadAsync(limited, cancellationToken).ConfigureAwait(false))
         {
-            tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, ReadUsage(item.Data));
+            tokens = AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, OpenAiStreamSignals.ReadAnthropicStreamUsage(item.Data));
             if (AnthropicMessagesProxy.ContainsNonPortableThinkingSignature(item.Data))
             {
                 var error = AnthropicMessagesProtocolAdapter.OpenAiErrorToAnthropicError("", "The Anthropic stream contains a thinking signature that Responses cannot preserve.");
                 foreach (var chatEvent in anthropicToChat.Convert(new ServerSentEvent(error, "error")))
                     foreach (var responseEvent in chatToResponses.Convert(chatEvent))
-                        await AnthropicMessagesProxy.WriteSseAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
+                        await SseResponseWriter.WriteEventAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
                 break;
             }
             foreach (var chatEvent in anthropicToChat.Convert(item))
@@ -94,46 +94,21 @@ public sealed class ResponsesAnthropicMessagesAdapter(IUpstreamClient upstreamCl
                 var normalized = chatEvent with { Data = ProviderUpstreamRequestFactory.AdaptChatStreamingData(provider, chatEvent.Data) };
                 foreach (var responseEvent in chatToResponses.Convert(normalized))
                 {
-                    if (ttft is null && AnthropicMessagesProxy.IsMeaningfulResponseEvent(responseEvent.Data)) ttft = stopwatch.ElapsedMilliseconds;
-                    await AnthropicMessagesProxy.WriteSseAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
+                    if (ttft is null && OpenAiStreamSignals.IsMeaningfulResponsesEvent(responseEvent.Data)) ttft = stopwatch.ElapsedMilliseconds;
+                    await SseResponseWriter.WriteEventAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
 
         foreach (var chatEvent in anthropicToChat.Complete())
             foreach (var responseEvent in chatToResponses.Convert(chatEvent))
-                await AnthropicMessagesProxy.WriteSseAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
         foreach (var responseEvent in chatToResponses.Complete())
-            await AnthropicMessagesProxy.WriteSseAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, responseEvent, output, cancellationToken).ConfigureAwait(false);
 
         return new(chatToResponses.HasError || anthropicToChat.HasError ? StatusCodes.Status502BadGateway : response.StatusCode,
             !chatToResponses.HasError && !anthropicToChat.HasError,
             AnthropicMessagesProtocolAdapter.MergeAnthropicUsage(tokens, anthropicToChat.Tokens), ttft, output.ToString());
-    }
-
-    private static UsageTokens ParseUsage(string body)
-    {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(body);
-            return document.RootElement.TryGetProperty("usage", out var usage)
-                ? AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage)
-                : UsageTokens.Unknown;
-        }
-        catch (System.Text.Json.JsonException) { return UsageTokens.Unknown; }
-    }
-
-    private static UsageTokens ReadUsage(string json)
-    {
-        try
-        {
-            using var document = System.Text.Json.JsonDocument.Parse(json);
-            var root = document.RootElement;
-            if (root.TryGetProperty("usage", out var usage)) return AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage);
-            if (root.TryGetProperty("message", out var message) && message.TryGetProperty("usage", out usage)) return AnthropicMessagesProtocolAdapter.ParseAnthropicUsage(usage);
-        }
-        catch (System.Text.Json.JsonException) { }
-        return UsageTokens.Unknown;
     }
 
     private static string ToResponsesError(string openAiError)

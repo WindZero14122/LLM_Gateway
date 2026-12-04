@@ -25,8 +25,6 @@ namespace LLMGateway.Server;
 /// </summary>
 public static class ResponsesEndpoint
 {
-    private const int MaxQueuedRequestsPerProvider = 8;
-
     private static readonly HashSet<string> HopByHopHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
         "Connection",
@@ -103,9 +101,7 @@ public static class ResponsesEndpoint
         var upstreamResponseTooLarge = false;
         var rejectedByProviderAdmission = false;
         var rejectedByToolOutputValidation = false;
-        bool compactionDelivered = false;
-        bool compactionLocalFallback = false;
-        int? compactionAttemptStatus = null;
+        ResponsesCompactionCoordinator? compactionCoordinator = null;
         long? directExecutionStarted = null;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
         Provider? selectedProvider = null;
@@ -215,23 +211,17 @@ public static class ResponsesEndpoint
                 modelId,
                 CodexClientToken.GetAuthenticated(context),
                 context.RequestAborted).ConfigureAwait(false);
-            if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
+            internalRoute = await ResolveInternalRouteOrWriteErrorAsync(
+                context,
+                resolution,
+                "The Codex automatic title route is unavailable.",
+                "gateway.session_title_route").ConfigureAwait(false);
+            if (internalRoute is null)
             {
-                var (statusCode, errorCode) = resolution.Status switch
-                {
-                    CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous"),
-                    CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch"),
-                    CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable"),
-                    _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable")
-                };
-                await WriteErrorAsync(context, statusCode,
-                    "The Codex automatic title route is unavailable.", errorCode).ConfigureAwait(false);
                 return;
             }
 
-            internalRoute = resolution.Route;
-            exposedModel = resolution.Route.ExposedModel;
-            Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_route", "native_oauth");
+            exposedModel = internalRoute.ExposedModel;
         }
 
         if (isAutoReviewRequest)
@@ -242,23 +232,17 @@ public static class ResponsesEndpoint
                 catalog,
                 CodexClientToken.GetAuthenticated(context),
                 context.RequestAborted).ConfigureAwait(false);
-            if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
+            internalRoute = await ResolveInternalRouteOrWriteErrorAsync(
+                context,
+                resolution,
+                "The Codex automatic review route is unavailable.",
+                "gateway.auto_review_route").ConfigureAwait(false);
+            if (internalRoute is null)
             {
-                var (statusCode, errorCode) = resolution.Status switch
-                {
-                    CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous"),
-                    CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch"),
-                    CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable"),
-                    _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable")
-                };
-                await WriteErrorAsync(context, statusCode,
-                    "The Codex automatic review route is unavailable.", errorCode).ConfigureAwait(false);
                 return;
             }
 
-            internalRoute = resolution.Route;
-            exposedModel = resolution.Route.ExposedModel;
-            Diagnostics.DiagnosticSession.Current?.Set("gateway.auto_review_route", "native_oauth");
+            exposedModel = internalRoute.ExposedModel;
         }
 
         if (exposedModel is null)
@@ -297,27 +281,30 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var providerModel = internalRoute?.ProviderModel ?? catalog.FindById(directMapping.ProviderModelId);
+        var routeResolution = DirectRouteResolver.ValidateProviderTarget(
+            catalog,
+            exposedModel,
+            internalRoute?.ProviderModel ?? catalog.FindById(directMapping.ProviderModelId),
+            internalRoute?.Provider,
+            directMapping.ResolveModelId(internalRoute?.ProviderModel ?? catalog.FindById(directMapping.ProviderModelId) ?? new ProviderModel("missing", "missing", "missing")));
+        var providerModel = routeResolution.ProviderModel;
+        var provider = routeResolution.Provider;
         selectedProviderModel = providerModel;
-        if (providerModel is null || !providerModel.IsEnabled)
-        {
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "provider_model_unavailable").ConfigureAwait(false);
-            return;
-        }
-
-        var provider = internalRoute?.Provider ?? catalog.FindProviderById(providerModel.ProviderId);
         selectedProvider = provider;
-        if (provider is null || !provider.IsEnabled)
+        switch (routeResolution.FailureReason)
         {
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider is unavailable.", "provider_unavailable").ConfigureAwait(false);
-            return;
+            case DirectRouteFailureReason.ProviderModelUnavailable:
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "provider_model_unavailable").ConfigureAwait(false);
+                return;
+            case DirectRouteFailureReason.ProviderUnavailable:
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider is unavailable.", "provider_unavailable").ConfigureAwait(false);
+                return;
+            case DirectRouteFailureReason.SystemOneWrongEndpoint:
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "systemone_wrong_endpoint", "model").ConfigureAwait(false);
+                return;
         }
-
-        if (BailianSystemOneProtocol.IsRoute(provider, providerModel))
-        {
-            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "systemone_wrong_endpoint", "model").ConfigureAwait(false);
-            return;
-        }
+        providerModel = routeResolution.ProviderModel!;
+        provider = routeResolution.Provider!;
 
         var routedBodyLimit = ResponsesRequestBodyBudget.GetRoutedLimit(codexClientRequest, provider.Kind);
         if (rawBodyBytes > routedBodyLimit)
@@ -380,22 +367,18 @@ public static class ResponsesEndpoint
                     strategy != ProviderCredentialStrategy.LegacySingle;
                 var requiredCredentialId = historyStore.GetRequiredProviderCredentialId(rawJson, callerPartition, provider.Id, managed);
                 var selector = context.RequestServices.GetRequiredService<ProviderCredentialSelector>();
-                credentialSelection = selector.Select(provider, requiredCredentialId);
-                apiKey = credentialSelection.ApiKey;
-                providerCredentialId = credentialSelection.CredentialId;
-                if (credentialSelection.AllowsAuthenticationFailover)
-                {
-                    authenticationFailoverResolver = excluded =>
+                var resolvedCredential = selector.ResolveForExecution(
+                    provider,
+                    requiredCredentialId,
+                    onFailover: alternative =>
                     {
-                        var alternative = selector.SelectAlternative(provider, excluded, providerCredentialId);
-                        if (alternative is not null)
-                        {
-                            providerCredentialId = alternative.CredentialId;
-                            routeKey = createRouteKey?.Invoke() ?? routeKey;
-                        }
-                        return alternative;
-                    };
-                }
+                        providerCredentialId = alternative.CredentialId;
+                        routeKey = createRouteKey?.Invoke() ?? routeKey;
+                    });
+                credentialSelection = resolvedCredential.Selection;
+                apiKey = resolvedCredential.ApiKey;
+                providerCredentialId = resolvedCredential.CredentialId;
+                authenticationFailoverResolver = resolvedCredential.AuthenticationFailoverResolver;
             }
         }
         catch (ProtocolAdapterException exception)
@@ -426,14 +409,8 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var upstreamProtocol = provider.Kind switch
-        {
-            ProviderKind.AcpAgent => UpstreamProtocol.ChatCompletions,
-            ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
-            ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
-            _ => providerModel.ProtocolOverride ?? provider.Protocol
-        };
-        var upstreamModelId = directMapping.ResolveModelId(providerModel);
+        var upstreamProtocol = routeResolution.EffectiveProtocol!.Value;
+        var upstreamModelId = routeResolution.UpstreamModelId!;
         var isFirstParty = provider.Kind == ProviderKind.CodexOAuth;
         var supportsNativeContinuation = isFirstParty ||
             (provider.Kind != ProviderKind.AntigravityOAuth && provider.Kind != ProviderKind.WorkBuddyOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
@@ -600,9 +577,6 @@ public static class ResponsesEndpoint
             }
         }
 
-        MemoryStream? compactionBuffer = null;
-        Stream? originalResponseBody = null;
-        KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>[]? originalCompactionHeaders = null;
         var compactionHistory = portableRequest?.PortableRequestJson ?? preparedJson;
         var compactionUpstreamStreaming = requestWasStreaming;
         if (isCompactionTurn)
@@ -621,12 +595,7 @@ public static class ResponsesEndpoint
             upstreamJson,
             providerModel.ContextWindowTokens,
             enforceExplicitOutputBudget: canEnforceExplicitOutputBudget);
-        Diagnostics.DiagnosticSession.Current?.Set("context_budget.context_window_tokens", contextBudget.ContextWindowTokens);
-        Diagnostics.DiagnosticSession.Current?.Set("context_budget.input_utf8_bytes_observed", contextBudget.InputUtf8Bytes);
-        Diagnostics.DiagnosticSession.Current?.Set("context_budget.prepared_request_utf8_bytes_observed", contextBudget.PreparedRequestUtf8Bytes);
-        Diagnostics.DiagnosticSession.Current?.Set("context_budget.explicit_max_output_tokens", contextBudget.ExplicitMaxOutputTokens);
-        Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_enforced", canEnforceExplicitOutputBudget);
-        Diagnostics.DiagnosticSession.Current?.Set("context_budget.tokenizer_estimate", "unavailable");
+        ResponsesContextBudgetDiagnostics.RecordDirect(contextBudget, canEnforceExplicitOutputBudget);
         if (contextBudget.IsProvablyOverBudget)
         {
             await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
@@ -635,54 +604,62 @@ public static class ResponsesEndpoint
             return;
         }
 
-        CancellationTokenSource? providerTimeout = null;
-
-        void RestoreResponseBuffers()
-        {
-            // A compaction turn buffers the summarizer answer; every error path
-            // has to put the real response stream back before writing anything.
-            if (originalResponseBody is not null)
+        UpstreamTimeoutScope providerTimeout = default;
+        compactionCoordinator = new ResponsesCompactionCoordinator(
+            context,
+            modelId,
+            requestWasStreaming,
+            compactionHistory,
+            priorCompactionEnvelope,
+            (payload, streaming) =>
             {
-                context.Response.Body = originalResponseBody;
-                originalResponseBody = null;
-            }
-        }
+                if (isThreadTitleRequest)
+                {
+                    return;
+                }
 
-        async Task DeliverCompactionAsync(CodexCompactionRelay.ResumePayload compact, int upstreamStatus)
-        {
-            RestoreResponseBuffers();
-            context.RequestAborted.ThrowIfCancellationRequested();
-            compactionAttemptStatus = upstreamStatus;
-            compactionLocalFallback = compact.IsLocal;
-            context.Response.StatusCode = StatusCodes.Status200OK;
-            context.Response.Headers.Clear();
-            foreach (var header in originalCompactionHeaders ?? []) context.Response.Headers[header.Key] = header.Value;
-            context.Response.ContentType = compact.Payload.Streaming ? "text/event-stream" : "application/json";
-            if (compact.Payload.Streaming) context.Response.Headers.CacheControl = "no-cache";
-            await context.Response.WriteAsync(compact.Payload.ResponsePayload, context.RequestAborted).ConfigureAwait(false);
-            compactionDelivered = true;
-            if (!isThreadTitleRequest && !context.RequestAborted.IsCancellationRequested)
-            {
                 if (portableRequest is not null)
-                    _ = StorePortableReplay(compact.Payload.ResponsePayload, requestWasStreaming);
+                {
+                    _ = StorePortableReplay(payload, streaming);
+                }
                 else
-                    _ = replayStore.TryStoreCompleted(rawJson, compact.Payload.ResponsePayload, requestWasStreaming,
-                        routeKey, conversationPartition, disablesNativeContinuation: true,
-                        providerId: provider.Id, providerCredentialId: providerCredentialId);
-            }
-        }
+                {
+                    _ = replayStore.TryStoreCompleted(
+                        rawJson,
+                        payload,
+                        streaming,
+                        routeKey,
+                        conversationPartition,
+                        disablesNativeContinuation: true,
+                        providerId: provider.Id,
+                        providerCredentialId: providerCredentialId);
+                }
+            });
 
-        async Task<bool> TryDeliverLocalCompactionAsync(int status, string reason)
+        async Task HandleRecoverableFailureAsync(
+            int statusCode,
+            string compactionReason,
+            string errorCode,
+            string errorMessage,
+            bool requireActiveClient = false)
         {
-            if (originalResponseBody is null || context.Response.HasStarted || context.RequestAborted.IsCancellationRequested ||
-                !CodexCompactionRelay.TryBuildResume(compactionHistory, priorCompactionEnvelope, null, false,
-                    requestWasStreaming, modelId, reason, out var compact)) return false;
-            await DeliverCompactionAsync(compact, status).ConfigureAwait(false);
-            return true;
+            usageCapture.TransportFailureCode = statusCode;
+            if (await compactionCoordinator.TryDeliverLocalAsync(statusCode, compactionReason).ConfigureAwait(false))
+            {
+                return;
+            }
+
+            compactionCoordinator.RestoreResponseBuffers();
+            if (!context.Response.HasStarted &&
+                (!requireActiveClient || !context.RequestAborted.IsCancellationRequested) &&
+                usageCapture.Delivery?.Completed != true)
+            {
+                await WriteErrorAsync(context, statusCode, errorMessage, errorCode).ConfigureAwait(false);
+            }
         }
         try
         {
-            using var gateLease = await AcquireProviderSlotAsync(context, provider,
+            using var gateLease = await ProviderAdmissionGate.AcquireOrRejectOpenAiAsync(context, provider,
                 context.RequestServices.GetRequiredService<TestConcurrencyGate>()).ConfigureAwait(false);
             if (gateLease is null)
             {
@@ -692,22 +669,13 @@ public static class ResponsesEndpoint
 
             if (isCompactionTurn)
             {
-                originalResponseBody = context.Response.Body;
-                originalCompactionHeaders = context.Response.Headers.ToArray();
-                compactionBuffer = new MemoryStream();
-                context.Response.Body = compactionBuffer;
+                compactionCoordinator.BeginCapture();
             }
 
             directExecutionStarted = Stopwatch.GetTimestamp();
-            var upstreamCancellationToken = context.RequestAborted;
-            var timeoutSeconds = UpstreamRequestTimeoutPolicy.ResolveSeconds(provider, isCompactionTurn);
-            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
-            if (timeoutSeconds is int seconds)
-            {
-                providerTimeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-                providerTimeout.CancelAfter(TimeSpan.FromSeconds(seconds));
-                upstreamCancellationToken = providerTimeout.Token;
-            }
+            providerTimeout = UpstreamRequestTimeoutPolicy.BeginScope(
+                provider, context.RequestAborted, isCompactionTurn, recordDiagnostic: true);
+            var upstreamCancellationToken = providerTimeout.Token;
 
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
@@ -839,30 +807,11 @@ public static class ResponsesEndpoint
                     authenticationFailoverResolver: authenticationFailoverResolver).ConfigureAwait(false);
             }
 
-            if (isCompactionTurn && compactionBuffer is not null && originalResponseBody is not null)
+            if (isCompactionTurn &&
+                await compactionCoordinator.CompleteBufferedTurnAsync(
+                    usageCapture,
+                    (status, message, code) => WriteErrorAsync(context, status, message, code)).ConfigureAwait(false))
             {
-                var upstreamPayload = usageCapture.ResponsePayload ?? Encoding.UTF8.GetString(compactionBuffer.ToArray());
-                var upstreamStreaming = usageCapture.ResponseStreaming ?? false;
-                var upstreamStatusCode = context.Response.StatusCode;
-                if (upstreamStatusCode is >= 200 and < 300)
-                {
-                    if (CodexCompactionRelay.TryBuildResume(compactionHistory, priorCompactionEnvelope,
-                        upstreamPayload, upstreamStreaming, requestWasStreaming, modelId, null, out var compact))
-                    {
-                        await DeliverCompactionAsync(compact, usageCapture.TransportFailureCode ?? upstreamStatusCode).ConfigureAwait(false);
-                        return;
-                    }
-                    RestoreResponseBuffers();
-                    await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                        "No readable context was available to finish compaction.", "compaction_summary_unavailable").ConfigureAwait(false);
-                    return;
-                }
-                if (!CodexCompactionRelay.IsNonRecoverableAttempt(upstreamStatusCode, usageCapture.FailureReason) &&
-                    CodexCompactionRelay.IsRecoverableSummaryFailure(upstreamStatusCode, upstreamPayload) &&
-                    await TryDeliverLocalCompactionAsync(upstreamStatusCode, "summary_upstream_error").ConfigureAwait(false)) return;
-                RestoreResponseBuffers();
-                compactionBuffer.Position = 0;
-                await compactionBuffer.CopyToAsync(context.Response.Body, context.RequestAborted).ConfigureAwait(false);
                 return;
             }
 
@@ -886,87 +835,72 @@ public static class ResponsesEndpoint
         {
             // The client closed the connection; there is no response to write.
         }
-        catch (OperationCanceledException) when (providerTimeout?.IsCancellationRequested == true)
+        catch (OperationCanceledException) when (providerTimeout.IsTimedOut)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
-            if (await TryDeliverLocalCompactionAsync(504, "summary_timeout").ConfigureAwait(false)) return;
-            RestoreResponseBuffers();
-            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
-            {
-                await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
-                    "The upstream Responses request timed out.", "upstream_timeout").ConfigureAwait(false);
-            }
+            await HandleRecoverableFailureAsync(
+                StatusCodes.Status504GatewayTimeout,
+                "summary_timeout",
+                "upstream_timeout",
+                "The upstream Responses request timed out.").ConfigureAwait(false);
         }
         catch (CodexTransportException exception)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             usageCapture.FailureReason = exception.Code;
             logger.LogWarning(exception,
                 "Codex Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
                 requestId, exception.SendAttempts, exception.Code);
-            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
-            RestoreResponseBuffers();
-            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
-            {
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    "The upstream Responses request could not be completed.", exception.Code).ConfigureAwait(false);
-            }
+            await HandleRecoverableFailureAsync(
+                StatusCodes.Status502BadGateway,
+                "summary_transport_error",
+                exception.Code,
+                "The upstream Responses request could not be completed.").ConfigureAwait(false);
         }
         catch (AntigravityTransportException exception)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             usageCapture.FailureReason = exception.Code;
             logger.LogWarning(exception,
                 "Antigravity Responses upstream send failed request={RequestId} attempts={Attempts} code={Code}",
                 requestId, exception.SendAttempts, exception.Code);
-            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
-            RestoreResponseBuffers();
-            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
-            {
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    "The Antigravity upstream request could not be completed.", exception.Code).ConfigureAwait(false);
-            }
+            await HandleRecoverableFailureAsync(
+                StatusCodes.Status502BadGateway,
+                "summary_transport_error",
+                exception.Code,
+                "The Antigravity upstream request could not be completed.").ConfigureAwait(false);
         }
         catch (HttpRequestException exception)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogWarning(exception, "Responses upstream transport failed request={RequestId}", requestId);
-            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
-            RestoreResponseBuffers();
-            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
-            {
-                var message = usageCapture.DirectResponsesTlsRetryEnabled &&
-                    ProviderTransportFailureClassifier.DescribeDirectResponsesFailure(exception) == "tls_socket_reset"
-                    ? "The upstream Responses connection was reset during TLS negotiation; the bounded retry did not recover."
-                    : "The upstream Responses request could not be completed.";
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    message, "upstream_request_failed").ConfigureAwait(false);
-            }
+            var message = usageCapture.DirectResponsesTlsRetryEnabled &&
+                ProviderTransportFailureClassifier.DescribeDirectResponsesFailure(exception) == "tls_socket_reset"
+                ? "The upstream Responses connection was reset during TLS negotiation; the bounded retry did not recover."
+                : "The upstream Responses request could not be completed.";
+            await HandleRecoverableFailureAsync(
+                StatusCodes.Status502BadGateway,
+                "summary_transport_error",
+                "upstream_request_failed",
+                message).ConfigureAwait(false);
         }
-        catch (IOException) when (originalResponseBody is not null)
+        catch (IOException) when (compactionCoordinator.IsBuffering)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
-            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
-            RestoreResponseBuffers();
-            if (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+            await HandleRecoverableFailureAsync(
+                StatusCodes.Status502BadGateway,
+                "summary_transport_error",
+                "upstream_request_failed",
+                "The upstream Responses request could not be completed.",
+                requireActiveClient: true).ConfigureAwait(false);
         }
         catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status504GatewayTimeout;
-            if (await TryDeliverLocalCompactionAsync(504, "summary_timeout").ConfigureAwait(false)) return;
-            RestoreResponseBuffers();
-            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
-            {
-                await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
-                    "The upstream Responses request timed out.", "upstream_timeout").ConfigureAwait(false);
-            }
+            await HandleRecoverableFailureAsync(
+                StatusCodes.Status504GatewayTimeout,
+                "summary_timeout",
+                "upstream_timeout",
+                "The upstream Responses request timed out.").ConfigureAwait(false);
         }
         catch (UpstreamResponseTooLargeException)
         {
             upstreamResponseTooLarge = true;
-            RestoreResponseBuffers();
+            compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
@@ -975,7 +909,7 @@ public static class ResponsesEndpoint
         }
         catch (OAuthTokenException exception)
         {
-            RestoreResponseBuffers();
+            compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
@@ -984,7 +918,7 @@ public static class ResponsesEndpoint
         }
         catch (ProtocolAdapterException exception)
         {
-            RestoreResponseBuffers();
+            compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
@@ -993,7 +927,7 @@ public static class ResponsesEndpoint
         }
         catch (AntigravityProtocolException exception)
         {
-            RestoreResponseBuffers();
+            compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
                 var isClientError = exception.Code == "invalid_request_error";
@@ -1006,7 +940,7 @@ public static class ResponsesEndpoint
         {
             usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
             logger.LogError(exception, "Responses request failed unexpectedly request={RequestId}", requestId);
-            RestoreResponseBuffers();
+            compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
                 // Normalize transport/client implementation failures to the
@@ -1019,174 +953,59 @@ public static class ResponsesEndpoint
         {
             if (usageCapture.AttemptCollector is { } attemptCollector)
                 usageCapture.Attempts = attemptCollector.Attempts;
-            providerTimeout?.Dispose();
-            if (originalResponseBody is not null)
-            {
-                context.Response.Body = originalResponseBody;
-            }
-
-            compactionBuffer?.Dispose();
+            providerTimeout.Dispose();
+            compactionCoordinator.Dispose();
         }
         }
         finally
         {
-            if (context.Items.TryGetValue(typeof(RaceResponsesRelay.NativeRaceExecution), out var nativeResult)
-                && nativeResult is RaceResponsesRelay.NativeRaceExecution native)
-            {
-                selectedProvider = native.Provider;
-                selectedProviderModel = native.Model;
-                usageCapture = native.Usage;
-                codexExecutionCapture = native.Capture;
-            }
-            if (codexExecutionCapture is not null)
-            {
-                if (usageCapture.Tokens == UsageTokens.Unknown && codexExecutionCapture.Tokens != UsageTokens.Unknown)
-                {
-                    usageCapture.Tokens = codexExecutionCapture.Tokens;
-                }
-                usageCapture.OAuthAccountScopeKey ??= codexExecutionCapture.OAuthAccountScopeKey;
-                if (codexExecutionCapture.ProtocolFailed)
-                {
-                    usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
-                }
-                usageCapture.Attempts = codexExecutionCapture.Attempts.Attempts;
-                usageCapture.FailureReason ??= codexExecutionCapture.FailureReason;
-                usageCapture.TimeToFirstMeaningfulOutputMilliseconds ??=
-                    codexExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
-            }
-            else if (antigravityExecutionCapture is not null)
-            {
-                if (usageCapture.Tokens == UsageTokens.Unknown && antigravityExecutionCapture.Tokens != UsageTokens.Unknown)
-                {
-                    usageCapture.Tokens = antigravityExecutionCapture.Tokens;
-                }
-                usageCapture.OAuthAccountScopeKey ??= antigravityExecutionCapture.OAuthAccountScopeKey;
-                if (antigravityExecutionCapture.ProtocolFailed)
-                {
-                    usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
-                }
-                usageCapture.Attempts = antigravityExecutionCapture.Attempts.Attempts;
-                usageCapture.FailureReason ??= antigravityExecutionCapture.FailureReason;
-                usageCapture.TimeToFirstMeaningfulOutputMilliseconds ??=
-                    antigravityExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
-            }
-
-            if (acpExecutionCapture is not null)
-            {
-                usageCapture.Tokens = acpExecutionCapture.Tokens;
-                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = acpExecutionCapture.TimeToFirstMeaningfulOutputMilliseconds;
-                usageCapture.FailureReason ??= acpExecutionCapture.FailureCode;
-            }
-            var acpBeforePrompt = selectedProvider?.Kind == ProviderKind.AcpAgent && acpExecutionCapture?.PromptSent != true;
-            var statusCode = compactionDelivered || acpExecutionCapture is { Completed: true } ? StatusCodes.Status200OK : upstreamResponseTooLarge
-                ? StatusCodes.Status502BadGateway
-                : usageCapture.Delivery is { } delivery
-                ? delivery.ResolveStatus(context.Response.StatusCode, context.RequestAborted.IsCancellationRequested, usageCapture.TransportFailureCode)
-                : usageCapture.TransportFailureCode is { } transportFailure
-                ? transportFailure
-                : context.RequestAborted.IsCancellationRequested && context.Response.StatusCode is < 400
-                ? StatusCodes.Status499ClientClosedRequest
-                : context.Response.StatusCode == 0 ? StatusCodes.Status500InternalServerError : context.Response.StatusCode;
-            var attemptStatus = compactionAttemptStatus ?? statusCode;
-            try
-            {
-                var cost = selectedProviderModel is null
-                    ? null
-                    : CostCalculator.Calculate(usageCapture.Tokens, selectedProviderModel.Pricing);
-                var attemptDuration = directExecutionStarted is long timestamp
-                    ? (long)Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds
-                    : stopwatch.ElapsedMilliseconds;
-                IReadOnlyList<UsageAttempt> attempts;
-                if (rejectedByProviderAdmission || rejectedByToolOutputValidation || acpBeforePrompt || selectedProvider is null || selectedProviderModel is null ||
-                    context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
-                    (codexExecutionCapture is { UpstreamRequestSent: false } &&
-                     usageCapture.Attempts is not { Count: > 0 }))
-                {
-                    attempts = Array.Empty<UsageAttempt>();
-                }
-                else if (codexExecutionCapture is { UpstreamRequestSent: true })
-                {
-                    attempts = CodexUsageAttemptMapper.Map(
-                        selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
-                        attemptStatus, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, attemptDuration,
-                        selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
-                        usageCapture.OAuthAccountScopeKey);
-                }
-                else if (antigravityExecutionCapture is not null)
-                {
-                    attempts = AntigravityUsageAttemptMapper.Map(
-                        selectedProvider.Id, selectedProviderModel.Id, selectedProviderModel.ModelId,
-                        attemptStatus, statusCode == StatusCodes.Status499ClientClosedRequest, usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds, attemptDuration,
-                        selectedProviderModel.Pricing, usageCapture.Attempts ?? [], usageCapture.FailureReason,
-                        usageCapture.OAuthAccountScopeKey);
-                }
-                else
-                {
-                    attempts = CodexUsageAttemptMapper.Map(
-                        selectedProvider.Id,
-                        selectedProviderModel.Id,
-                        selectedProviderModel.ModelId,
-                        attemptStatus,
-                        statusCode == StatusCodes.Status499ClientClosedRequest,
-                        usageCapture.Tokens,
-                        usageCapture.TimeToFirstMeaningfulOutputMilliseconds,
-                        attemptDuration,
-                        selectedProviderModel.Pricing,
-                        usageCapture.Attempts ?? [],
-                        usageCapture.FailureReason,
-                        usageCapture.OAuthAccountScopeKey);
-                }
-                if (compactionLocalFallback)
-                    attempts = attempts.Select(static attempt => attempt with { IsWinner = false }).ToArray();
-                var finalStatus = statusCode == StatusCodes.Status499ClientClosedRequest
-                    ? LogicalRequestStatus.Cancelled
-                    : statusCode is >= 200 and < 300
-                        ? LogicalRequestStatus.Succeeded
-                        : rejectedByProviderAdmission || acpBeforePrompt || selectedProvider is null
-                            ? LogicalRequestStatus.Rejected
-                            : LogicalRequestStatus.Failed;
-                // Race responses are already accounted for by RaceExecutionService.
-                // Its synthetic request shares this TraceIdentifier; writing this
-                // fallback record would erase the real attempts in SQLite.
-                if (!context.Items.ContainsKey(RaceExecutionService.UsageRecordedItemKey))
-                {
-                    Diagnostics.DiagnosticSession.Current?.CaptureUsage(attempts);
-                    await usageLedger.RecordAsync(new UsageRecord(
-                        requestId,
-                        startedAt,
-                        publicModelId,
-                        requestWasStreaming,
-                        statusCode,
-                        stopwatch.ElapsedMilliseconds,
-                        attempts,
-                        finalStatus), CancellationToken.None).ConfigureAwait(false);
-                }
-            }
-            catch (Exception exception)
-            {
-                // Usage persistence must never replace the API response, but it must remain observable.
-                logger.LogWarning(
-                    exception,
-                    "Failed to persist Responses usage for request {RequestId}, provider {ProviderId}, model {ModelId}, status {StatusCode}.",
-                    requestId,
-                    selectedProvider?.Id ?? "unknown",
-                    selectedProviderModel?.Id ?? "unknown",
-                    statusCode);
-            }
+            await ResponsesUsageSettler.SettleAsync(
+                context,
+                logger,
+                usageLedger,
+                requestId,
+                startedAt,
+                stopwatch,
+                directExecutionStarted,
+                publicModelId,
+                requestWasStreaming,
+                selectedProvider,
+                selectedProviderModel,
+                usageCapture,
+                codexExecutionCapture,
+                antigravityExecutionCapture,
+                acpExecutionCapture,
+                compactionCoordinator?.AttemptStatus,
+                compactionCoordinator?.LocalFallback ?? false,
+                compactionCoordinator?.Delivered ?? false,
+                upstreamResponseTooLarge,
+                rejectedByProviderAdmission,
+                rejectedByToolOutputValidation).ConfigureAwait(false);
         }
     }
 
-    private static UsagePriceSnapshot? ToPriceSnapshot(ProviderModelPricing? pricing)
-        => pricing is null
-            ? null
-            : new UsagePriceSnapshot(
-                pricing.InputPerMillionTokens,
-                pricing.CachedReadPerMillionTokens,
-                pricing.CacheWritePerMillionTokens,
-                pricing.OutputPerMillionTokens,
-                pricing.Currency);
+    private static async Task<CodexInternalModelRoute?> ResolveInternalRouteOrWriteErrorAsync(
+        HttpContext context,
+        (CodexInternalRouteStatus Status, CodexInternalModelRoute? Route) resolution,
+        string unavailableMessage,
+        string diagnosticTag)
+    {
+        if (resolution.Status != CodexInternalRouteStatus.Available || resolution.Route is null)
+        {
+            var (statusCode, errorCode) = resolution.Status switch
+            {
+                CodexInternalRouteStatus.Ambiguous => (StatusCodes.Status409Conflict, "internal_model_route_ambiguous"),
+                CodexInternalRouteStatus.ClientIdentityMismatch => (StatusCodes.Status403Forbidden, "oauth_account_mismatch"),
+                CodexInternalRouteStatus.AccountUnavailable => (StatusCodes.Status503ServiceUnavailable, "oauth_account_unavailable"),
+                _ => (StatusCodes.Status503ServiceUnavailable, "internal_model_route_unavailable")
+            };
+            await WriteErrorAsync(context, statusCode, unavailableMessage, errorCode).ConfigureAwait(false);
+            return null;
+        }
+
+        Diagnostics.DiagnosticSession.Current?.Set(diagnosticTag, "native_oauth");
+        return resolution.Route;
+    }
 
     private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
         => CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault());
@@ -1256,19 +1075,7 @@ public static class ResponsesEndpoint
         string? providerCredentialId = null,
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null)
     {
-        if (provider.Kind == ProviderKind.SenseNovaResponsesApiKey)
-        {
-            upstreamJson = LLMGateway.Server.Compatibility.SenseNovaResponsesRequestNormalizer.Normalize(upstreamJson);
-        }
-        else if (CommandCodeProviderIdentity.IsCommandCode(provider))
-        {
-            upstreamJson = CommandCodeRequestPolicy.NormalizeResponsesRequest(upstreamJson, upstreamModelId);
-        }
-        var baseUrl = provider.BaseUrl.TrimEnd('/');
-        var candidates = baseUrl.EndsWith("/v1", StringComparison.OrdinalIgnoreCase)
-            ? new[] { baseUrl + "/responses" }
-            : new[] { baseUrl + "/responses", baseUrl + "/v1/responses" };
-
+        upstreamJson = UpstreamResponsesTransport.NormalizeProviderRequest(provider, upstreamJson, upstreamModelId);
         var attemptCollector = new UpstreamAttemptCollector();
         var execution = new UpstreamExecutionContext(
             provider.Kind,
@@ -1292,35 +1099,15 @@ public static class ResponsesEndpoint
         UpstreamResponse? upstreamResponse = null;
         try
         {
-            foreach (var candidate in candidates)
-            {
-                var request = new UpstreamRequest(
-                    new Uri(candidate),
-                    apiKey,
-                    upstreamJson,
-                    IsStreaming: true,
-                    providerHeaders,
-                    UpstreamAuthentication.Bearer,
-                    execution);
-
-                upstreamResponse = await upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
-                // Only probe the alternate base-path form for the conventional
-                // route-not-found responses. An authentication, quota, or server
-                // error must be returned as-is instead of being masked by a second
-                // request.
-                if (upstreamResponse.IsSuccessStatusCode ||
-                    ((int)upstreamResponse.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
-                    attemptCollector.Attempts.Any(attempt => attempt.FailureReason == "provider_key_auth_rejected" && attempt.RetryScheduled) ||
-                    ((allowCompactionRateLimitRetry || allowInferenceRateLimitRetry) &&
-                        attemptCollector.Attempts.Any(attempt => attempt.StatusCode == StatusCodes.Status429TooManyRequests)) ||
-                    candidate == candidates[^1])
-                {
-                    break;
-                }
-
-                upstreamResponse.Dispose();
-                upstreamResponse = null;
-            }
+            upstreamResponse = await UpstreamResponsesTransport.SendWithEndpointFallbackAsync(
+                upstreamClient,
+                provider,
+                apiKey,
+                upstreamJson,
+                isStreaming: true,
+                providerHeaders,
+                execution,
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -1688,41 +1475,6 @@ public static class ResponsesEndpoint
                 "identity" or "gzip" or "zstd" => contentEncoding.Trim().ToLowerInvariant(),
                 _ => "other"
             };
-
-    internal static async Task<IDisposable?> AcquireProviderSlotAsync(
-        HttpContext context, Provider provider, TestConcurrencyGate gate)
-    {
-        var cancellationToken = context.RequestAborted;
-        var queueStarted = Stopwatch.GetTimestamp();
-        try
-        {
-            var acquisition = gate.TryAcquireAsync(provider.Id, provider.TestConcurrency,
-                MaxQueuedRequestsPerProvider, cancellationToken);
-            if (acquisition is null)
-            {
-                await WriteErrorAsync(context, StatusCodes.Status429TooManyRequests,
-                    "The provider request queue is full. Try again after an active request finishes.",
-                    "provider_queue_full").ConfigureAwait(false);
-                return null;
-            }
-
-            var lease = await acquisition.ConfigureAwait(false);
-            if (!cancellationToken.IsCancellationRequested)
-                return lease;
-
-            lease.Dispose();
-            return null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            return null;
-        }
-        finally
-        {
-            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_queue_ms",
-                (long)Stopwatch.GetElapsedTime(queueStarted).TotalMilliseconds);
-        }
-    }
 
     private static async Task WriteErrorAsync(
         HttpContext context,

@@ -254,22 +254,7 @@ public static class CommandCodeRequestPolicy
     }
 
     public static bool IsResponseEnded(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is HttpRequestException requestException && requestException.HttpRequestError == HttpRequestError.ResponseEnded)
-            {
-                return true;
-            }
-
-            if (current is HttpIOException ioException && ioException.HttpRequestError == HttpRequestError.ResponseEnded)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
+        => UpstreamTransportRetryHelper.IsResponseEnded(exception);
 
     // Only used for failures from SendAsync before any response headers are returned.
     // Unknown send failures get one recovery attempt; known transient failures use

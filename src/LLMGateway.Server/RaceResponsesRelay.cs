@@ -130,7 +130,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             // separately for the synthetic request and every candidate transport.
             context.Items[typeof(CodexSessionAffinity)] = CodexSessionAffinity.Resolve(
                 rawResponsesJson, name => context.Request.Headers[name].FirstOrDefault());
-            var requirements = DetectRequirements(chatJson);
+            var requirements = OpenAiCapabilityDetector.DetectFromChatRequest(chatJson);
             var selection = new RaceCandidateSelector().Select(pool.RaceConfig, requirements, _catalog);
             var eligibleModels = selection.Candidates
                 .Select(static candidate => candidate.ProviderModel)
@@ -150,17 +150,12 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 preparedJson, smallestWindow, enforceExplicitOutputBudget: false);
             var enforceableBudget = ResponsesContextBudgetAssessment.Assess(
                 preparedJson, largestWindow, enforceExplicitOutputBudget: canEnforceOutputLimit);
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.context_window_tokens", contextBudget.ContextWindowTokens);
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.max_eligible_context_window_tokens", largestWindow);
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.input_utf8_bytes_observed", contextBudget.InputUtf8Bytes);
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.prepared_request_utf8_bytes_observed", contextBudget.PreparedRequestUtf8Bytes);
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.explicit_max_output_tokens", contextBudget.ExplicitMaxOutputTokens);
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.tokenizer_estimate", "unavailable");
-            Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_enforced", canEnforceOutputLimit);
-            if (hasCodexOAuthCandidate)
-                Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_skip_reason", "codex_oauth_candidate_strips_max_output_tokens");
-            else if (largestWindow is not > 0)
-                Diagnostics.DiagnosticSession.Current?.Set("context_budget.output_limit_skip_reason", "eligible_context_window_unavailable");
+            var skipReason = hasCodexOAuthCandidate
+                ? "codex_oauth_candidate_strips_max_output_tokens"
+                : largestWindow is not > 0
+                    ? "eligible_context_window_unavailable"
+                    : null;
+            ResponsesContextBudgetDiagnostics.RecordRace(contextBudget, largestWindow, canEnforceOutputLimit, skipReason);
             if (enforceableBudget.IsProvablyOverBudget)
             {
                 await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
@@ -314,7 +309,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.first_party_candidates", 1);
         Diagnostics.DiagnosticSession.Current?.Set("replay.recovery.account_sha256",
             Diagnostics.DiagnosticSession.Fingerprint(CodexClientToken.GetAuthenticated(context)!.AccountId));
-        using var gateLease = await ResponsesEndpoint.AcquireProviderSlotAsync(context, selected.Provider,
+        using var gateLease = await ProviderAdmissionGate.AcquireOrRejectOpenAiAsync(context, selected.Provider,
             _raceService.ConcurrencyGate).ConfigureAwait(false);
         if (gateLease is null)
         {
@@ -364,7 +359,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         PreparedResponsesContext? portableRequest,
         bool storeCompletedReplay)
     {
-        await using var body = new BoundedMemoryStream(MaxBodyBytes);
+        await using var body = new BoundedWriteMemoryStream(
+            MaxBodyBytes,
+            static () => new InvalidDataException("The race response exceeds the 20 MiB gateway limit."));
         var synthetic = CreateRaceContext(context, body);
         if (compactionTurn)
         {
@@ -576,21 +573,13 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
 
     private static DefaultHttpContext CreateRaceContext(HttpContext source, Stream body)
     {
-        var synthetic = new DefaultHttpContext
-        {
-            RequestServices = source.RequestServices,
-            RequestAborted = source.RequestAborted,
-            TraceIdentifier = source.TraceIdentifier
-        };
-        GatewayAuthenticationPartitionAccessor.Set(synthetic, GatewayAuthenticationPartitionAccessor.Get(source));
-        synthetic.Request.Method = HttpMethods.Post;
-        synthetic.Request.ContentType = "application/json";
-        foreach (var header in ForwardedHeaders)
-        {
-            if (source.Request.Headers.TryGetValue(header, out var value))
-                synthetic.Request.Headers[header] = value;
-        }
-        synthetic.Response.Body = body;
+        var synthetic = SyntheticHttpContextFactory.CreateJsonPost(
+            source.RequestServices,
+            source.RequestAborted,
+            source.TraceIdentifier,
+            GatewayAuthenticationPartitionAccessor.Get(source),
+            responseBody: body);
+        SyntheticHttpContextFactory.CopyHeaders(source.Request.Headers, synthetic, ForwardedHeaders);
         if (source.Items.TryGetValue(typeof(CodexSessionAffinity), out var identity) && identity is string sessionId)
             synthetic.Request.Headers["session_id"] = sessionId;
         return synthetic;
@@ -600,40 +589,6 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
     {
         if (raceContext.Items.ContainsKey(RaceExecutionService.UsageRecordedItemKey))
             downstreamContext.Items[RaceExecutionService.UsageRecordedItemKey] = true;
-    }
-
-    private static CapabilityRequirements DetectRequirements(string chatJson)
-    {
-        using var document = JsonDocument.Parse(chatJson);
-        var root = document.RootElement;
-        var required = new HashSet<Capability>();
-        if (root.TryGetProperty("tools", out var tools) && tools.ValueKind == JsonValueKind.Array && tools.GetArrayLength() > 0)
-            required.Add(Capability.ToolCalling);
-        if (root.TryGetProperty("response_format", out var format) && format.ValueKind == JsonValueKind.Object &&
-            format.TryGetProperty("type", out var type) && type.GetString() == "json_schema")
-            required.Add(Capability.StructuredOutput);
-        if (root.TryGetProperty("messages", out var messages) && ContainsMediaContent(messages, "image_url", "input_image"))
-            required.Add(Capability.Vision);
-        if (root.TryGetProperty("messages", out messages) && ContainsMediaContent(messages, "video_url", "input_video"))
-            required.Add(Capability.Video);
-        return new CapabilityRequirements(required);
-    }
-
-    private static bool ContainsMediaContent(JsonElement messages, string chatType, string responsesType)
-    {
-        if (messages.ValueKind != JsonValueKind.Array) return false;
-        foreach (var message in messages.EnumerateArray())
-        {
-            if (!message.TryGetProperty("content", out var content) || content.ValueKind != JsonValueKind.Array) continue;
-            foreach (var part in content.EnumerateArray())
-            {
-                if (part.ValueKind == JsonValueKind.Object && part.TryGetProperty("type", out var type) &&
-                    type.ValueKind == JsonValueKind.String &&
-                    (type.GetString() == chatType || type.GetString() == responsesType))
-                    return true;
-            }
-        }
-        return false;
     }
 
     private static bool IsStreaming(string rawJson)
@@ -660,34 +615,12 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         await destination.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class BoundedMemoryStream(long maximumBytes) : MemoryStream
-    {
-        private void Check(int count)
-        {
-            if (count < 0 || Position + count > maximumBytes)
-                throw new InvalidDataException("The race response exceeds the 20 MiB gateway limit.");
-        }
-
-        public override void Write(byte[] buffer, int offset, int count) { Check(count); base.Write(buffer, offset, count); }
-        public override void Write(ReadOnlySpan<byte> buffer) { Check(buffer.Length); base.Write(buffer); }
-        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        { Check(count); return base.WriteAsync(buffer, offset, count, cancellationToken); }
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
-        { Check(buffer.Length); return base.WriteAsync(buffer, cancellationToken); }
-        public override void SetLength(long value)
-        {
-            if (value > maximumBytes) throw new InvalidDataException("The race response exceeds the 20 MiB gateway limit.");
-            base.SetLength(value);
-        }
-    }
-
     internal sealed class ChatToResponsesStream : Stream, IRaceStreamDeliveryFeature
     {
         private readonly HttpContext _downstream;
         private readonly HttpContext _raceContext;
         private readonly ChatCompletionsResponsesStreamAdapter _adapter;
-        private readonly MemoryStream _frame = new();
-        private int _scanned;
+        private readonly SseFrameBuffer _frames = new();
         private long _inputBytes;
         private long _outputBytes;
         private bool _started;
@@ -750,7 +683,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 // observes a real server response start. Its error writer can
                 // therefore append JSON after this bridge already emitted SSE.
                 _discardAfterOutput = true;
-                _frame.SetLength(0);
+                _frames.Reset();
                 return;
             }
 
@@ -760,38 +693,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
                 return;
             }
 
-            _frame.Position = _frame.Length;
-            await _frame.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-            while (TryTakeFrame(out var frame))
+            await _frames.AppendAsync(bytes, cancellationToken).ConfigureAwait(false);
+            while (_frames.TryTakeFrame(out var frame))
                 await ProcessFrameAsync(frame, cancellationToken).ConfigureAwait(false);
-        }
-
-        private bool TryTakeFrame(out byte[] frame)
-        {
-            var buffer = _frame.GetBuffer();
-            var length = (int)_frame.Length;
-            for (var index = _scanned; index < length; index++)
-            {
-                var delimiterStart = -1;
-                if (buffer[index] == (byte)'\n' && index > 0 && buffer[index - 1] == (byte)'\n')
-                    delimiterStart = index - 1;
-                else if (buffer[index] == (byte)'\n' && index >= 3 &&
-                         buffer[index - 1] == (byte)'\r' && buffer[index - 2] == (byte)'\n' && buffer[index - 3] == (byte)'\r')
-                    delimiterStart = index - 3;
-                if (delimiterStart < 0) continue;
-                var remainingStart = index + 1;
-                frame = buffer.AsSpan(0, delimiterStart).ToArray();
-                var remaining = buffer.AsSpan(remainingStart, length - remainingStart).ToArray();
-                _frame.SetLength(0);
-                _frame.Position = 0;
-                _frame.Write(remaining);
-                _scanned = 0;
-                return true;
-            }
-
-            _scanned = Math.Max(0, length - 1);
-            frame = [];
-            return false;
         }
 
         private async Task ProcessFrameAsync(byte[] bytes, CancellationToken cancellationToken)
@@ -839,7 +743,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             var isIncomplete = item.Event == "response.incomplete";
             if (isComplete && _raceContext.Features.Get<RaceResponsesTurnBoundary>() is { } turnBoundary)
                 item = item with { Data = turnBoundary.Apply(item.Data, streaming: true) };
-            var serialized = SerializeEvent(item);
+            var serialized = SseResponseWriter.SerializeEvent(item);
             var data = Encoding.UTF8.GetBytes(serialized);
             await WriteDownstreamAsync(data, cancellationToken).ConfigureAwait(false);
             _hasForwardedConvertedOutput |= data.Length > 0;
@@ -859,39 +763,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             }
         }
 
-        private static string SerializeEvent(ServerSentEvent item)
-        {
-            var builder = new StringBuilder(item.Data.Length + 64);
-            if (!string.IsNullOrEmpty(item.Event)) builder.Append("event: ").Append(item.Event).Append('\n');
-            if (!string.IsNullOrEmpty(item.Id)) builder.Append("id: ").Append(item.Id).Append('\n');
-            foreach (var line in item.Data.Split('\n')) builder.Append("data: ").Append(line).Append('\n');
-            return builder.Append('\n').ToString();
-        }
-
         private static ServerSentEvent? ParseEvent(string raw)
-        {
-            string? eventName = null;
-            string? id = null;
-            var data = new StringBuilder();
-            using var reader = new StringReader(raw);
-            while (reader.ReadLine() is { } line)
-            {
-                if (line.EndsWith('\r')) line = line[..^1];
-                if (line.Length == 0 || line[0] == ':') continue;
-                var separator = line.IndexOf(':');
-                var field = separator < 0 ? line : line[..separator];
-                var value = separator < 0 ? string.Empty : line[(separator + 1)..];
-                if (value.StartsWith(' ')) value = value[1..];
-                if (field == "data")
-                {
-                    if (data.Length > 0) data.Append('\n');
-                    data.Append(value);
-                }
-                else if (field == "event") eventName = value;
-                else if (field == "id") id = value;
-            }
-            return data.Length == 0 ? null : new ServerSentEvent(data.ToString(), eventName, id);
-        }
+            => SseFrameBuffer.TryParseEvent(raw, stripAllLeadingSpaces: false, includeId: true);
 
         private async Task WriteDownstreamAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellationToken)
         {
@@ -930,10 +803,9 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             if (_completed) return;
             _completed = true;
             if (_passThrough || _discardAfterOutput) return;
-            if (_frame.Length > 0)
+            if (_frames.Length > 0)
             {
-                var final = _frame.ToArray();
-                _frame.SetLength(0);
+                var final = _frames.DrainRemaining();
                 if (_hasForwardedOutput && !_passThrough && !IsEventStream(_raceContext.Response.ContentType))
                 {
                     _discardAfterOutput = true;
@@ -952,7 +824,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             if (disposing && !_disposed)
             {
                 _disposed = true;
-                _frame.Dispose();
+                _frames.Dispose();
             }
             base.Dispose(disposing);
         }

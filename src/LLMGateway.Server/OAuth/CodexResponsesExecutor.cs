@@ -227,7 +227,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             }
         }
 
-        var sendBudget = new CodexSendBudget(MaxSendAttempts);
+        var sendBudget = new UpstreamSendBudget(MaxSendAttempts);
         var lease = quotaLease ?? await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
         var unauthorizedRetryUsed = false;
 
@@ -269,8 +269,10 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {
-                var responseEnded = IsResponseEnded(exception);
-                var reason = responseEnded ? HttpRequestError.ResponseEnded.ToString() : GetTransportFailureReason(exception);
+                var responseEnded = UpstreamTransportRetryHelper.IsResponseEnded(exception);
+                var reason = responseEnded
+                    ? HttpRequestError.ResponseEnded.ToString()
+                    : UpstreamTransportRetryHelper.GetHttpRequestFailureReason(exception);
                 executionCapture?.Attempts.Add(new UpstreamTransportAttempt(
                     attemptIndex, 0, stopwatch.ElapsedMilliseconds, reason,
                     OAuthAccountScopeKey: GetAccountScopeKey(lease)));
@@ -281,7 +283,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
                 if (allowTransportRetry && responseEnded && sendBudget.HasRemaining)
                 {
-                    var delay = TimeSpan.FromSeconds(Math.Clamp(attemptIndex, 1, 2));
+                    var delay = UpstreamTransportRetryHelper.GetResponseEndedRetryDelay(attemptIndex);
                     _logger?.LogWarning(exception,
                         "Codex upstream response ended before headers; retrying provider={ProviderId} account={AccountId} attempt={Attempt}/{MaxAttempts} delayMs={DelayMs}",
                         provider.Id, accountId, attemptIndex, MaxSendAttempts, delay.TotalMilliseconds);
@@ -317,47 +319,6 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         }
     }
 
-    private sealed class CodexSendBudget(int maximumAttempts)
-    {
-        public int Attempts { get; private set; }
-        public bool HasRemaining => Attempts < maximumAttempts;
-
-        public bool TryBegin(out int attemptIndex)
-        {
-            if (!HasRemaining)
-            {
-                attemptIndex = Attempts;
-                return false;
-            }
-
-            attemptIndex = ++Attempts;
-            return true;
-        }
-    }
-
-    private static bool IsResponseEnded(Exception exception)
-    {
-        for (Exception? current = exception; current is not null; current = current.InnerException)
-        {
-            if (current is HttpRequestException requestException && requestException.HttpRequestError == HttpRequestError.ResponseEnded)
-            {
-                return true;
-            }
-
-            if (current is HttpIOException ioException && ioException.HttpRequestError == HttpRequestError.ResponseEnded)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    private static string GetTransportFailureReason(Exception exception)
-        => exception is HttpRequestException requestException
-            ? requestException.HttpRequestError.ToString()
-            : exception.GetType().Name;
     private static string? GetAccountScopeKey(OAuthAccessTokenLease lease)
         => OAuthAccountScopeKey.FromCodexIdentity(lease.ChatGptAccountId, lease.AccountSubjectId);
-
 }

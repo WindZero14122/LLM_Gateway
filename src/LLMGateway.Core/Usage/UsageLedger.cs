@@ -14,6 +14,31 @@ public sealed record UsageTokens(
 {
     public static UsageTokens Unknown { get; } = new(null, null, null, null, null, null);
 
+    public bool HasAnyValue =>
+        InputTokens is not null ||
+        CachedReadTokens is not null ||
+        CacheWriteTokens is not null ||
+        OutputTokens is not null ||
+        ReasoningTokens is not null ||
+        TotalTokens is not null;
+
+    public UsageTokens MergeWith(UsageTokens latest)
+    {
+        ArgumentNullException.ThrowIfNull(latest);
+        if (latest.TotalTokens is null && latest.InputTokens is null && latest.OutputTokens is null)
+        {
+            return this;
+        }
+
+        return new UsageTokens(
+            latest.InputTokens ?? InputTokens,
+            latest.CachedReadTokens ?? CachedReadTokens,
+            latest.CacheWriteTokens ?? CacheWriteTokens,
+            latest.OutputTokens ?? OutputTokens,
+            latest.ReasoningTokens ?? ReasoningTokens,
+            latest.TotalTokens ?? TotalTokens);
+    }
+
     public decimal? CacheHitRate => InputTokens is > 0 && CachedReadTokens is not null
         ? decimal.Round((decimal)CachedReadTokens.Value / InputTokens.Value, 4)
         : null;
@@ -25,7 +50,18 @@ public sealed record UsagePriceSnapshot(
     decimal? CachedReadPerMillionTokens,
     decimal? CacheWritePerMillionTokens,
     decimal? OutputPerMillionTokens,
-    string? Currency);
+    string? Currency)
+{
+    public static UsagePriceSnapshot? FromPricing(ProviderModelPricing? pricing)
+        => pricing is null
+            ? null
+            : new UsagePriceSnapshot(
+                pricing.InputPerMillionTokens,
+                pricing.CachedReadPerMillionTokens,
+                pricing.CacheWritePerMillionTokens,
+                pricing.OutputPerMillionTokens,
+                pricing.Currency);
+}
 
 /// <summary>Calculated cost with its provenance. Unknown cost stays null, never zero.</summary>
 public sealed record UsageCost(decimal? CalculatedCost, string? Currency, string? CostSource);

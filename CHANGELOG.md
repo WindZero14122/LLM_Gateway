@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.95.0（2026-12-04）
+
+- 对后端请求执行管线进行渐进式重构，抽出职责明确的共享内部组件，消除 `ResponsesEndpoint`、`ChatCompletionProxy`、`AnthropicMessagesProxy`、`RaceExecutionService` 与协议适配器之间的真实重复逻辑与耦合：
+  - 协议识别、鉴权与流式基础设施：`GatewayEndpointAuthentication.TryAuthenticateAnthropicMessagesAsync`、`OpenAiCapabilityDetector`、`SseResponseWriter`、`SseFrameBuffer`、`OpenAiStreamSignals`、`SyntheticHttpContextFactory`、`BoundedWriteMemoryStream`。
+  - 路由、凭据、并发与传输预算：`UpstreamProtocolResolver`、`DirectRouteResolver`、`ProviderCredentialSelector.ResolveForExecution`、`ProviderAdmissionGate`、`UpstreamRequestTimeoutPolicy.BeginScope`、`UpstreamSendBudget`、`UpstreamTransportRetryHelper`、`UpstreamResponsesTransport`。
+  - 捕获合并、压缩恢复与用量结算：`UsageTokens.MergeWith`、`UsageAttemptMapper`、`IOAuthExecutionCapture`、`ResponsesContextBudgetDiagnostics`、`ResponsesCompactionCoordinator`、`ResponsesUsageSettler`，并收敛 `ChatCompletionProxy` 分支调度与结算逻辑。
+- 保留 `/v1/responses`、`/v1/chat/completions`、`/v1/messages` 原生透传、供应商特定转换、Direct/Race 路由、凭据与认证分区、回放边界以及既有数据兼容性，不强制统一不可等义表达的协议行为。
+- 验证：完整 Release 解决方案非增量构建 0 错误、保留 4 条既有警告（`MainPage.xaml` WMC1506 与 3 条 `CodexCompactionTests.cs` CS8602）；全量 Release 测试 3308/3308 通过（0 失败、0 跳过；相对 `main` 基线 3299/3299 新增 9 项共享组件单元测试）；`eng/Validate-Project.ps1` 通过 `0.95.0 (0.95.0.0)`；x64（65.2 MiB）与原生 ARM64（60.5 MiB）自包含安装器均通过版本、自包含运行时、XBF/PRI 资源及 PE 架构门禁。安装器仅编译，未运行或安装；未进行真实上游端到端、桌面安装后或宿主 UI 验收。
+
 ## 0.94.2（2026-12-03）
 
 - 供应商额度参考自动保存增加并发写入协调；保存失败时保留编辑内容并提示重试，离开页面、删除供应商或退出应用时保存失败会阻止离开，避免静默丢失。

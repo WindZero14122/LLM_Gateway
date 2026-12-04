@@ -30,4 +30,35 @@ internal static class UpstreamRequestTimeoutPolicy
             ? Math.Max(resolvedSeconds, CompactionMinimumSeconds)
             : resolved;
     }
+
+    internal static UpstreamTimeoutScope BeginScope(
+        Provider provider,
+        CancellationToken callerCancellationToken,
+        bool isCompactionTurn = false,
+        bool recordDiagnostic = false)
+    {
+        var timeoutSeconds = ResolveSeconds(provider, isCompactionTurn);
+        if (recordDiagnostic)
+        {
+            Diagnostics.DiagnosticSession.Current?.Set("gateway.provider_timeout_seconds", timeoutSeconds);
+        }
+
+        if (timeoutSeconds is not int seconds)
+        {
+            return new UpstreamTimeoutScope(callerCancellationToken, null);
+        }
+
+        var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(callerCancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(seconds));
+        return new UpstreamTimeoutScope(timeoutCts.Token, timeoutCts);
+    }
+}
+
+internal readonly struct UpstreamTimeoutScope(CancellationToken token, CancellationTokenSource? source) : IDisposable
+{
+    public CancellationToken Token { get; } = token;
+
+    public bool IsTimedOut => source?.IsCancellationRequested == true;
+
+    public void Dispose() => source?.Dispose();
 }

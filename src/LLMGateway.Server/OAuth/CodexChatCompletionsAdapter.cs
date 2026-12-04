@@ -151,7 +151,7 @@ public sealed class CodexChatCompletionsAdapter(
 
         foreach (var @event in adapter.Start())
         {
-            await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
         }
 
         await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limitedStream, cancellationToken))
@@ -160,18 +160,18 @@ public sealed class CodexChatCompletionsAdapter(
             {
                 if (turnBoundary is not null && adapter.EndTurn is { } endTurn)
                     turnBoundary.EndTurn = endTurn;
-                if (ttft is null && IsMeaningfulChunk(@event.Data))
+                if (ttft is null && OpenAiStreamSignals.IsMeaningfulChatDelta(@event.Data))
                 {
                     ttft = stopwatch.ElapsedMilliseconds;
                 }
 
-                await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
             }
         }
 
         foreach (var @event in adapter.Complete())
         {
-            await WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+            await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
         }
 
         return new CodexChatCompletionResult(
@@ -183,72 +183,6 @@ public sealed class CodexChatCompletionsAdapter(
             oauthAccountScopeKey,
             transportAttempts,
             failureReason);
-    }
-
-    private static async Task WriteEventAsync(
-        StreamWriter writer,
-        ServerSentEvent @event,
-        StringBuilder bodyLog,
-        CancellationToken cancellationToken)
-    {
-        if (!string.IsNullOrEmpty(@event.Event))
-        {
-            await writer.WriteLineAsync($"event: {@event.Event}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (bodyLog.Length < 1_000_000)
-            {
-                bodyLog.Append("event: ").Append(@event.Event).Append('\n');
-            }
-        }
-
-        if (!string.IsNullOrEmpty(@event.Id))
-        {
-            await writer.WriteLineAsync($"id: {@event.Id}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (bodyLog.Length < 1_000_000)
-            {
-                bodyLog.Append("id: ").Append(@event.Id).Append('\n');
-            }
-        }
-
-        foreach (var line in @event.Data.Split('\n'))
-        {
-            await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
-            if (bodyLog.Length < 1_000_000)
-            {
-                bodyLog.Append("data: ").Append(line).Append('\n');
-            }
-        }
-
-        await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);
-        if (bodyLog.Length < 1_000_000)
-        {
-            bodyLog.Append('\n');
-        }
-
-        await writer.FlushAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private static bool IsMeaningfulChunk(string data)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(data);
-            var choices = document.RootElement.TryGetProperty("choices", out var value) && value.ValueKind == JsonValueKind.Array
-                ? value
-                : default;
-            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
-            {
-                return false;
-            }
-
-            var delta = choices[0].TryGetProperty("delta", out var deltaElement) ? deltaElement : default;
-            return delta.ValueKind == JsonValueKind.Object &&
-                   ((delta.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(content.GetString())) ||
-                    (delta.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array && toolCalls.GetArrayLength() > 0));
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
     }
 
     private static string? TryReadModel(string rawJson)
