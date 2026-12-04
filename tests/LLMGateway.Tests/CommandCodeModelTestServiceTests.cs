@@ -227,7 +227,7 @@ public sealed class CommandCodeModelTestServiceTests
             }));
         }
 
-        public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose) => _client;
+        public ProviderHttpClientLease AcquireClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose) => new(_client);
     }
 
     private sealed class CallbackHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> callback) : HttpMessageHandler

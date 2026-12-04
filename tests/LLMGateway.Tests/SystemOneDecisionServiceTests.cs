@@ -231,7 +231,7 @@ public sealed class SystemOneDecisionServiceTests
 
     private sealed class Resolver(HttpClient client) : IProviderHttpClientResolver
     {
-        public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose) => client;
+        public ProviderHttpClientLease AcquireClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose) => new(client);
     }
 
     private sealed class CountingHandler : HttpMessageHandler

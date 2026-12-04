@@ -637,7 +637,8 @@ public sealed class ModelTestService(
             {
                 payloadCapture.Request = outboundPayload;
             }
-            var response = await _httpClientResolver.GetClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest).SendAsync(request, requestCancellationToken).ConfigureAwait(false);
+            using var clientLease = _httpClientResolver.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest);
+            using var response = await clientLease.Client.SendAsync(request, requestCancellationToken).ConfigureAwait(false);
             var body = await response.Content.ReadAsStringAsync(requestCancellationToken).ConfigureAwait(false);
             if (_currentPayloadCapture.Value is { } responseCapture)
             {
@@ -645,7 +646,6 @@ public sealed class ModelTestService(
             }
             var statusCode = (int)response.StatusCode;
             var success = response.IsSuccessStatusCode;
-            response.Dispose();
             if (success || candidate == candidates[^1])
             {
                 if (success && useResponses)
@@ -710,8 +710,8 @@ public sealed class ModelTestService(
         ApplyProviderHeaders(request, provider, payload);
         request.Content = new StringContent(payload, Encoding.UTF8, "application/json");
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
-        using var response = await _httpClientResolver.GetClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest)
-            .SendAsync(request, providerTimeout?.Token ?? cancellationToken).ConfigureAwait(false);
+        using var clientLease = _httpClientResolver.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest);
+        using var response = await clientLease.Client.SendAsync(request, providerTimeout?.Token ?? cancellationToken).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         return ((int)response.StatusCode, body);
     }
@@ -1284,6 +1284,7 @@ public sealed class ModelTestService(
                 };
             using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
             var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
+            using var clientLease = _httpClientResolver.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest);
             HttpResponseMessage? response = null;
             foreach (var endpoint in endpoints)
             {
@@ -1304,7 +1305,7 @@ public sealed class ModelTestService(
                 {
                     payloadCapture.Request = payload;
                 }
-                response = await _httpClientResolver.GetClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
+                response = await clientLease.Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, requestCancellationToken).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode ||
                     ((int)response.StatusCode is not (StatusCodes.Status404NotFound or StatusCodes.Status405MethodNotAllowed)) ||
                     endpoint == endpoints[^1])

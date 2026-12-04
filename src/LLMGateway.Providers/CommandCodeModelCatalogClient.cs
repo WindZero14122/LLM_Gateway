@@ -30,9 +30,10 @@ public sealed class CommandCodeModelCatalogClient(HttpClient httpClient, IProvid
 
         using var request = new HttpRequestMessage(HttpMethod.Get, BuildModelsEndpoint(baseUri));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
-        var client = networkOptions is null
-            ? _httpClient
-            : _httpClientResolver.GetClient(networkOptions, ProviderHttpPurpose.Catalog);
+        using var clientLease = networkOptions is null
+            ? null
+            : _httpClientResolver.AcquireClient(networkOptions, ProviderHttpPurpose.Catalog);
+        var client = clientLease?.Client ?? _httpClient;
         using var response = await client.SendAsync(request, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {

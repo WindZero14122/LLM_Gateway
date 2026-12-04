@@ -38,7 +38,9 @@ public sealed class SearchQuotaManager
     {
         foreach (var usage in usages)
         {
-            _usages[usage.ProviderId] = EnsureReset(usage, today);
+            // A persisted snapshot seeds a provider only once. Configuration
+            // reloads and delayed initialization must not replace live counters.
+            _usages.TryAdd(usage.ProviderId, EnsureReset(usage, today));
         }
     }
 
@@ -85,19 +87,21 @@ public sealed class SearchQuotaManager
             id => new SearchQuotaUsage(id, 1, 1, 1, today),
             (id, existing) =>
             {
-                var refreshed = EnsureReset(existing, today);
-                return refreshed with
+                var incremented = IncrementUsage(existing, today);
+                if (today < existing.LastResetDate)
                 {
-                    UsedToday = refreshed.UsedToday + 1,
-                    UsedThisMonth = refreshed.UsedThisMonth + 1,
-                    TotalUsed = refreshed.TotalUsed + 1,
+                    return incremented;
+                }
+
+                return incremented with
+                {
                     ConsecutiveFailures = 0,
                     CircuitBreakerUntilUtc = null
                 };
             });
     }
 
-    /// <summary>失败调用后记录失败并判断是否需要熔断冷却。</summary>
+    /// <summary>已发起的失败调用消耗配额，并推进连续失败与熔断判断。</summary>
     public SearchQuotaUsage RecordFailure(
         string providerId,
         DateOnly today,
@@ -109,10 +113,15 @@ public sealed class SearchQuotaManager
 
         return _usages.AddOrUpdate(
             providerId,
-            id => new SearchQuotaUsage(id, 0, 0, 0, today, ConsecutiveFailures: 1),
+            id => new SearchQuotaUsage(id, 1, 1, 1, today, ConsecutiveFailures: 1),
             (id, existing) =>
             {
-                var refreshed = EnsureReset(existing, today);
+                var refreshed = IncrementUsage(existing, today);
+                if (today < existing.LastResetDate)
+                {
+                    return refreshed;
+                }
+
                 var newFailures = refreshed.ConsecutiveFailures + 1;
                 DateTimeOffset? brokenUntil = refreshed.CircuitBreakerUntilUtc;
 
@@ -129,9 +138,33 @@ public sealed class SearchQuotaManager
             });
     }
 
+    /// <summary>已发起但被取消的上游调用仍消耗配额，不计作供应商失败。</summary>
+    public SearchQuotaUsage RecordCancellation(string providerId, DateOnly today)
+    {
+        return _usages.AddOrUpdate(
+            providerId,
+            id => new SearchQuotaUsage(id, 1, 1, 1, today),
+            (_, existing) => IncrementUsage(existing, today));
+    }
+
+    private static SearchQuotaUsage IncrementUsage(SearchQuotaUsage existing, DateOnly occurredOn)
+    {
+        var current = occurredOn > existing.LastResetDate
+            ? EnsureReset(existing, occurredOn)
+            : existing;
+        var sameDay = occurredOn == current.LastResetDate;
+        var sameMonth = occurredOn.Year == current.LastResetDate.Year && occurredOn.Month == current.LastResetDate.Month;
+        return current with
+        {
+            UsedToday = current.UsedToday + (sameDay ? 1 : 0),
+            UsedThisMonth = current.UsedThisMonth + (sameMonth ? 1 : 0),
+            TotalUsed = current.TotalUsed + 1
+        };
+    }
+
     private static SearchQuotaUsage EnsureReset(SearchQuotaUsage usage, DateOnly today)
     {
-        if (usage.LastResetDate == today)
+        if (today <= usage.LastResetDate)
         {
             return usage;
         }

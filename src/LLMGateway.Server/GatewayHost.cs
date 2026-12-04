@@ -113,12 +113,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexOAuthBrowserLoginSessionStore>();
         builder.Services.AddSingleton<CodexOAuthDeviceCodeSessionStore>();
         builder.Services.AddHttpClient("CodexSiwcCatalogClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = true,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<CodexSiwcCatalogClient>(services => new CodexSiwcCatalogClient(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexSiwcCatalogClient")));
         builder.Services.AddSingleton<CodexSiwcCatalogCredentialStore>();
@@ -128,24 +124,16 @@ public static class GatewayHost
             services.GetRequiredService<IOAuthCredentialRepository>(),
             services.GetRequiredService<IOAuthBrowserLauncher>()));
         builder.Services.AddHttpClient("CodexOAuthClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = true,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<CodexOAuthClient>(services => new CodexOAuthClient(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexOAuthClient"),
             services.GetRequiredService<ICodexConfigurationAccessor>()));
         // The provider policy owns inference deadlines, including unlimited.
         // HttpClient's separate header timeout must not override that policy.
         builder.Services.AddHttpClient("CodexResponsesClient", static client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = true,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<CodexResponsesClient>(services => new CodexResponsesClient(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("CodexResponsesClient"),
             services.GetRequiredService<ICodexConfigurationAccessor>()));
@@ -155,19 +143,11 @@ public static class GatewayHost
         builder.Services.AddSingleton(static services => new AntigravityClientVersionProvider(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("AntigravityCatalogVersion")));
         builder.Services.AddHttpClient("AntigravityCatalogVersion", static client => client.Timeout = TimeSpan.FromSeconds(10))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = true,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddHttpClient("AntigravityOAuthClient", static client => client.Timeout = TimeSpan.FromSeconds(30))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = true,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<AntigravityOAuthClient>(services => new AntigravityOAuthClient(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("AntigravityOAuthClient"),
             services.GetRequiredService<AntigravityOAuthOptions>(),
@@ -193,16 +173,13 @@ public static class GatewayHost
         builder.Services.AddSingleton<WorkBuddyOAuthAccountResolver>();
         builder.Services.AddSingleton<AntigravityThoughtSignatureStore>();
         builder.Services.AddHttpClient("AntigravityApi", static client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = true,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<AntigravityChatCompletionsAdapter>();
         builder.Services.AddSingleton(_ => LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions.CreateDefault());
         builder.Services.AddHttpClient("WorkBuddyClient", static client => client.Timeout = TimeSpan.FromSeconds(60))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, AutomaticDecompression = System.Net.DecompressionMethods.All });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: true, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthClient>(services => new(
             services.GetRequiredService<IHttpClientFactory>().CreateClient("WorkBuddyClient"),
             services.GetRequiredService<LLMGateway.Providers.WorkBuddy.WorkBuddyOAuthOptions>()));
@@ -216,7 +193,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexOAuthModelTestService>();
         builder.Services.AddSingleton<CodexOAuthQuotaEstimateService>();
         builder.Services.AddHttpClient<AntigravityOAuthProbe>(static client => client.Timeout = TimeSpan.FromSeconds(10))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         builder.Services.AddSingleton<IStoredGatewayConfigurationRepository>(static services => services.GetRequiredService<SqliteGatewayConfigurationRepository>());
         builder.Services.AddSingleton<AntigravityOAuthQuotaEstimateService>();
         builder.Services.AddSingleton<AntigravityOAuthQuotaService>();
@@ -225,18 +202,10 @@ public static class GatewayHost
             services.GetRequiredService<CodexOAuthRuntimeConfiguration>());
         // 搜索工具中转：上游客户端（60s 超时、禁用代理）。
         builder.Services.AddHttpClient("SearchUpstreamClient", static client => client.Timeout = TimeSpan.FromSeconds(60))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = false
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         builder.Services.AddHttpClient("InspirationPriorityDecisionClient", static client => client.Timeout = Timeout.InfiniteTimeSpan)
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = false,
-                AutomaticDecompression = System.Net.DecompressionMethods.All
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
+                useProxy: false, automaticDecompression: System.Net.DecompressionMethods.All));
         builder.Services.AddSingleton<LLMGateway.Server.IInspirationPriorityDecisionService>(services =>
             new LLMGateway.Server.InspirationPriorityDecisionService(
                 services.GetRequiredService<IHttpClientFactory>().CreateClient("InspirationPriorityDecisionClient"),
@@ -284,36 +253,17 @@ public static class GatewayHost
         builder.Services.AddSingleton<IModelRouter, FixedModelRouter>();
         builder.Services.AddHttpClient<IUpstreamClient, OpenAiCompatibleUpstreamClient>(static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .AddHttpMessageHandler<Diagnostics.DiagnosticDecompressionHandler>()
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                // The gateway talks directly to configured providers. Do not
-                // let an inherited machine/sandbox proxy rewrite these calls.
-                UseProxy = false
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         builder.Services.AddHttpClient<ProviderBalanceClient>(static client => client.Timeout = TimeSpan.FromSeconds(20))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = false
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         // ResponsesEndpoint owns the provider deadline, including an explicit
         // unlimited timeout. A second header timeout would truncate thinking.
         builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .AddHttpMessageHandler<Diagnostics.DiagnosticDecompressionHandler>()
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                // 本地网关直连上游：不信任环境注入的代理（沙箱/后台环境下代理解析会失败）。
-                UseProxy = false
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         // MCP 识图：下载 http(s) 图片输入用（30s 超时、禁代理）。
         builder.Services.AddHttpClient("McpMediaDownload", static client => client.Timeout = TimeSpan.FromSeconds(30))
-            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false,
-                UseProxy = false
-            });
+            .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         builder.Services.AddSingleton<IMeaningfulOutputDetector, MeaningfulOutputDetector>();
         builder.Services.AddSingleton<IUsageLedger, SqliteUsageLedger>();
         builder.Services.AddSingleton<ISearchUsageStore, SqliteSearchUsageStore>();
