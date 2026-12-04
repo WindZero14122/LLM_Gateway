@@ -25,7 +25,7 @@ public partial class App
 
         await host.SaveSettingsForTestAsync(true, 400_000);
         AssertContextBatch(repository.CommittedWrites.Last(), true, 400_000, "真实Save批量保存开启及400k");
-        Check(host.ReloadCount == 1 && host.ReloadRequestCount == 1 && host.CatalogSyncCount == 0,
+        Check(host.ReloadCount == 1 && host.CatalogSyncRequestCount == 1 && host.CatalogSyncCount == 0,
             "真实Save调用Reload及目录同步端口");
         Check(panel.CodexUnifiedContextStatusText.Text.Contains("连接 Codex 时", StringComparison.Ordinal), "未连接保存提示来自真实实现");
         host.SetIntegrationAppliedForTest(true);
@@ -60,6 +60,12 @@ public partial class App
         Check(host.Messages.Last().Title == "目录同步未完成" && panel.CodexUnifiedContextStatusText.Visibility == Visibility.Visible &&
             panel.CodexUnifiedContextStatusText.Text == "设置已保存，目录同步未完成；请稍后手动同步模型目录。",
             "真实Save同步失败提示明确保存已完成");
+
+        host.NextCatalogSyncOutcome = CodexCatalogSyncOutcome.ReloadPending;
+        await host.SaveSettingsForTestAsync(false, 400_000);
+        Check(repository.PersistedSettings == new CodexContextWindowSettings(false, 400_000) &&
+            !panel.CodexUnifiedContextStatusText.Text.Contains("重启", StringComparison.Ordinal),
+            "网关未确认应用时保留已保存设置，不误报同步完成");
 
         host.NextCatalogSyncOutcome = CodexCatalogSyncOutcome.Failed;
         await host.SaveSettingsForTestAsync(true, 512_000);

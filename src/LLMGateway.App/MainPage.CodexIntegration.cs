@@ -256,7 +256,7 @@ public sealed partial class MainPage
         await SynchronizeCodexIntegrationAsync(applyConfiguration: !status.IsApplied, useCurrentSubagentSelection: !status.IsApplied);
     }
 
-    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(string? gatewayReloadToken)
+    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync()
     {
         var status = _codexIntegrationManager.GetStatus();
         if (!status.IsApplied)
@@ -275,7 +275,7 @@ public sealed partial class MainPage
             return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
-        if (gatewayReloadToken is null || !await WaitForGatewayReloadAsync())
+        if (!await WaitForGatewayReloadAsync(app))
         {
             CodexIntegrationStatusText.Text = "模型设置已保存，但网关尚未自动生效。请稍后手动同步模型目录。";
             return CodexCatalogSyncOutcome.ReloadPending;
@@ -291,28 +291,43 @@ public sealed partial class MainPage
         return await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
     }
 
-    private async Task<bool> WaitForGatewayReloadAsync()
+    private async Task<bool> WaitForGatewayReloadAsync(App app, CancellationToken cancellationToken = default)
     {
-        var signalPath = _dataDirectories.GetFilePath("reload.requested");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
-        while (!timeout.IsCancellationRequested)
+        var watcher = app.GetRunningGatewayReloadWatcher();
+        if (watcher is null)
         {
-            if (!File.Exists(signalPath))
-            {
-                return true;
-            }
-
-            try
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                break;
-            }
+            return false;
         }
 
-        return !File.Exists(signalPath);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(8));
+        try
+        {
+            var token = timeout.Token;
+            var revisions = new GatewayConfigurationRevisionStore(_dataDirectories);
+            // Microsoft.Data.Sqlite may perform I/O synchronously even through its async API.
+            var target = await Task.Run(() => revisions.ReadSavedRevisionAsync(token), token).WaitAsync(token);
+            while (!timeout.IsCancellationRequested && ReferenceEquals(watcher, app.GetRunningGatewayReloadWatcher()))
+            {
+                if (watcher.AppliedRevision >= target)
+                {
+                    return true;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(100), timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            return false;
+        }
+        catch (Exception exception)
+        {
+            // A failed confirmation does not undo a successful save.
+            System.Diagnostics.Debug.WriteLine("Gateway configuration revision confirmation failed: " + exception.GetType().Name);
+        }
+
+        return false;
     }
 
     private async void CodexIntegrationRestoreButton_Click(object sender, RoutedEventArgs e)
@@ -423,15 +438,22 @@ public sealed partial class MainPage
             // Codex keeps its own ChatGPT login and sends that token instead of
             // a Local API Key, so the gateway has to accept it before the new
             // configuration is written.
-            await _repository
-                .SetAppSettingAsync(CodexClientTokenSettingKey, "true")
-                .ConfigureAwait(true);
-            RequestGatewayReload();
+            var acceptsClientToken = await _repository
+                .GetAppSettingAsync(CodexClientTokenSettingKey).ConfigureAwait(true);
+            if (!bool.TryParse(acceptsClientToken, out var accepts) || !accepts)
+            {
+                await _repository.SetAppSettingAsync(CodexClientTokenSettingKey, "true").ConfigureAwait(true);
+            }
+            if (!await WaitForGatewayReloadAsync(app))
+            {
+                CodexIntegrationStatusText.Text = "网关尚未确认应用设置。请稍后重试同步模型目录。";
+                return CodexCatalogSyncOutcome.ReloadPending;
+            }
 
-            var syncService = new CodexModelCatalogSyncService(_dataDirectories, SharedHttpClient);
             var modelSelectorOrder = await _repository
                 .GetAppSettingAsync(CodexModelSelectorOrder.SettingKey)
                 .ConfigureAwait(true);
+            var syncService = new CodexModelCatalogSyncService(_dataDirectories, SharedHttpClient);
             var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey, modelSelectorOrder: modelSelectorOrder);
             var catalogJson = await File.ReadAllTextAsync(result.CatalogPath);
 
