@@ -5,5 +5,39 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App"
     AutomationProperties.Name="OAuth 额度卡片">
-    <local:OAuthQuotaReferenceView x:Name="QuotaReference" ShowGroupDescription="False" />
+    <StackPanel Spacing="8">
+        <local:OAuthQuotaReferenceView x:Name="QuotaReference" ShowGroupDescription="False" />
+        <StackPanel x:Name="CodexQuickControlsPanel" Spacing="8" Visibility="Collapsed">
+            <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
+                <Border Padding="10,8" CornerRadius="8" BorderThickness="1"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <TextBlock Text="连接 Codex" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <ToggleSwitch x:Name="CodexConnectionSwitch" Grid.Column="1" MinWidth="0"
+                                      OnContent="" OffContent="" VerticalAlignment="Center"
+                                      AutomationProperties.AutomationId="SidebarCodexConnectionSwitch"
+                                      AutomationProperties.Name="连接 Codex"
+                                      Toggled="CodexConnectionSwitch_Toggled" />
+                    </Grid>
+                </Border>
+                <Border Grid.Column="1" Padding="10,8" CornerRadius="8" BorderThickness="1"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <TextBlock Text="额度保护" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        <ToggleSwitch x:Name="CodexQuotaProtectionSwitch" Grid.Column="1" MinWidth="0"
+                                      OnContent="" OffContent="" VerticalAlignment="Center"
+                                      AutomationProperties.AutomationId="SidebarCodexQuotaProtectionSwitch"
+                                      AutomationProperties.Name="OpenAI OAuth 额度保护"
+                                      Toggled="CodexQuotaProtectionSwitch_Toggled" />
+                    </Grid>
+                </Border>
+            </Grid>
+            <TextBlock x:Name="CodexQuickControlsStatusText" FontSize="12"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       TextWrapping="Wrap" Visibility="Collapsed"
+                       AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+    </StackPanel>
 </UserControl>

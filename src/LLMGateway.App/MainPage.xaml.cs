@@ -96,6 +96,9 @@ public sealed partial class MainPage : Page
     private bool _sectionsReady;
     private bool _providerReorderingInitialized;
     private bool _codexConnectionControlsInitialized;
+    private bool _codexSubagentSettingsInitialized;
+    private Task? _codexConnectionControlsInitializationTask;
+    private bool _codexConnectionSectionSettingsInitialized;
     private bool _racePoolSectionInitialized;
     private bool _settingsSectionInitialized;
     private bool _aboutSectionInitialized;
@@ -408,6 +411,7 @@ public sealed partial class MainPage : Page
             ApplySectionVisibility((RootNavView.SelectedItem as NavigationViewItem)?.Tag?.ToString());
             _sectionsReady = true;
             await EnsureSelectedSectionInitializedAsync(_currentSectionTag);
+            ((App)Application.Current).PublishCodexConnectionState(this);
             return;
         }
         ((App)Application.Current).GatewayStatusChanged += OnGatewayStatusChanged;
@@ -441,6 +445,7 @@ public sealed partial class MainPage : Page
             }
         }
         StartHomeRefreshTimerIfVisible();
+        ((App)Application.Current).PublishCodexConnectionState(this);
     }
 
     private async void Page_Unloaded(object sender, RoutedEventArgs e)
@@ -1000,13 +1005,10 @@ private void UpdateGatewayStatus()
                 _ = LoadInspirationPrioritySettingsAsync();
                 break;
             case "connections":
-                if (!_codexConnectionControlsInitialized)
+                await EnsureCodexConnectionControlsInitializedAsync();
+                if (!_codexConnectionSectionSettingsInitialized)
                 {
-                    InitializeCodexConnectionControls();
-                    _codexQuotaProtectionSaveTimer.Tick += CodexQuotaProtectionSaveTimer_Tick;
-                    _codexConnectionControlsInitialized = true;
                     await LoadCodexNativeContextAsync();
-                    await InitializeCodexSubagentSettingsAsync();
                     await InitializeDshIntegrationAsync();
                     await LoadCodexPortableContextSettingAsync();
                     await LoadCodexQuotaProtectionSettingAsync();
@@ -1021,6 +1023,7 @@ private void UpdateGatewayStatus()
                         _updatingMcpEnabled = false;
                     }
                     await LoadMicrosoftToDoSettingsAsync();
+                    _codexConnectionSectionSettingsInitialized = true;
                 }
                 UpdateGatewayUrls();
                 RefreshCodexIntegrationStatus();
@@ -1078,6 +1081,38 @@ private void UpdateGatewayStatus()
                 else
                     _ = ((ProjectMemoryPage)ProjectMemoryFrame.Content).RefreshAsync();
                 break;
+        }
+    }
+
+    private async Task EnsureCodexConnectionControlsInitializedAsync()
+    {
+        if (_codexConnectionControlsInitializationTask is null)
+            _codexConnectionControlsInitializationTask = InitializeCodexConnectionControlsAsync();
+
+        try
+        {
+            await _codexConnectionControlsInitializationTask;
+        }
+        catch
+        {
+            _codexConnectionControlsInitializationTask = null;
+            throw;
+        }
+    }
+
+    private async Task InitializeCodexConnectionControlsAsync()
+    {
+        if (!_codexConnectionControlsInitialized)
+        {
+            InitializeCodexConnectionControls();
+            _codexQuotaProtectionSaveTimer.Tick += CodexQuotaProtectionSaveTimer_Tick;
+            _codexConnectionControlsInitialized = true;
+        }
+
+        if (!_codexSubagentSettingsInitialized)
+        {
+            await InitializeCodexSubagentSettingsAsync();
+            _codexSubagentSettingsInitialized = true;
         }
     }
 

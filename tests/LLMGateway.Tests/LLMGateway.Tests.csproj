@@ -34,6 +34,8 @@
     <Compile Include="..\..\src\LLMGateway.App\CodexModelCatalogSyncService.cs" Link="Codex\CodexModelCatalogSyncService.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSubagentModelCatalog.cs" Link="Codex\CodexSubagentModelCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSubagentConfigurationCoordinator.cs" Link="Codex\CodexSubagentConfigurationCoordinator.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CodexQuotaProtectionCoordinator.cs" Link="Codex\CodexQuotaProtectionCoordinator.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarCodexQuickControlRules.cs" Link="Sidebar\SidebarCodexQuickControlRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexSkillConfigFileStore.cs" Link="Skills\CodexSkillConfigFileStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AntigravitySkillConfigFileStore.cs" Link="Skills\AntigravitySkillConfigFileStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\DshSkillConfigFileStore.cs" Link="Skills\DshSkillConfigFileStore.cs" />

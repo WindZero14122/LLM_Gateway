@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using Microsoft.UI.Xaml;
 
 namespace LLMGateway.App;
 
@@ -26,6 +27,7 @@ public sealed partial class MainPage
             (!status.IsApplied || status.SupportFilesPresent);
         UpdateCodexModelOrderButtons();
         UpdateCodexSubagentAvailability();
+        ((App)Application.Current).PublishCodexConnectionState(this);
     }
 
     private void RefreshCodexConnectionBadge()

@@ -35,6 +35,10 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private readonly IDataDirectoryProvider _dataDirectories = GatewayDataDirectories.Default;
     private readonly SqliteGatewayConfigurationRepository _configurationRepository =
         new(GatewayDataDirectories.Default);
+    private readonly CodexQuotaProtectionCoordinator _codexQuotaProtectionCoordinator;
+    private volatile bool _codexQuotaProtectionEnabled = true;
+    private long _codexQuotaProtectionIntentRevision;
+    private int _codexQuotaProtectionWritesInFlight;
     private FreshInstallLocalKeyBootstrap? _freshInstallLocalKey;
     private bool _gatewayPortLoaded;
 
@@ -130,6 +134,10 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _configurationRepository,
             new WindowsDpapiSecretProtector(),
             MicrosoftToDoClientConfiguration.DefaultClientId);
+        _codexQuotaProtectionCoordinator = new CodexQuotaProtectionCoordinator(
+            (key, cancellationToken) => _configurationRepository.GetAppSettingAsync(key, cancellationToken),
+            (key, value, cancellationToken) => _configurationRepository.SetAppSettingAsync(key, value, cancellationToken),
+            (settings, cancellationToken) => _configurationRepository.SetAppSettingsAsync(settings, cancellationToken));
         UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.ExceptionObject as Exception);
     }
@@ -335,6 +343,236 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         => _inspirationWindow is null
             ? Task.CompletedTask
             : ApplySidebarQuotaVisibilityAsync(visibility);
+
+    internal async Task<CodexQuotaProtectionOperationResult> SetCodexQuotaProtectionAsync(bool enabled)
+    {
+        var intentRevision = SetCodexQuotaProtectionIntent(enabled);
+        BeginCodexQuotaProtectionWrite();
+        try
+        {
+            await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled).ConfigureAwait(false);
+            if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
+                await ApplyCodexQuotaProtectionStateToMainPageAsync(enabled).ConfigureAwait(false);
+            var current = _codexQuotaProtectionEnabled;
+            return new(true, current, current ? "额度保护已开启。" : "额度保护已关闭。");
+        }
+        catch
+        {
+            if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
+            {
+                try
+                {
+                    _codexQuotaProtectionEnabled = await _codexQuotaProtectionCoordinator.LoadEnabledAsync()
+                        .ConfigureAwait(false);
+                    await ApplyCodexQuotaProtectionStateToMainPageAsync(_codexQuotaProtectionEnabled)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Preserve the original write failure for the inline status message.
+                }
+            }
+
+            return new(false, _codexQuotaProtectionEnabled, "保存额度保护设置失败，请重试。");
+        }
+        finally
+        {
+            EndCodexQuotaProtectionWrite();
+        }
+    }
+
+    internal long SetCodexQuotaProtectionIntent(bool enabled)
+    {
+        _codexQuotaProtectionEnabled = enabled;
+        return Interlocked.Increment(ref _codexQuotaProtectionIntentRevision);
+    }
+
+    internal async Task SaveAllCodexQuotaProtectionAsync(decimal fiveHourThreshold, decimal weeklyThreshold)
+    {
+        var intentRevision = Interlocked.Read(ref _codexQuotaProtectionIntentRevision);
+        var enabled = _codexQuotaProtectionEnabled;
+        BeginCodexQuotaProtectionWrite();
+        try
+        {
+            await _codexQuotaProtectionCoordinator.SaveAllAsync(enabled, fiveHourThreshold, weeklyThreshold)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
+            {
+                try
+                {
+                    _codexQuotaProtectionEnabled = await _codexQuotaProtectionCoordinator.LoadEnabledAsync()
+                        .ConfigureAwait(false);
+                    await ApplyCodexQuotaProtectionStateToMainPageAsync(_codexQuotaProtectionEnabled)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Preserve the original save exception; the UI will show its existing inline recovery message.
+                }
+            }
+
+            throw;
+        }
+        finally
+        {
+            EndCodexQuotaProtectionWrite();
+        }
+    }
+
+    internal async Task<bool> LoadCodexQuotaProtectionAsync()
+    {
+        var intentRevision = Interlocked.Read(ref _codexQuotaProtectionIntentRevision);
+        var enabled = await _codexQuotaProtectionCoordinator.LoadEnabledAsync().ConfigureAwait(false);
+        if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
+            _codexQuotaProtectionEnabled = enabled;
+        return _codexQuotaProtectionEnabled;
+    }
+
+    internal Task<CodexConnectionOperationResult> SetCodexConnectionAsync(bool connect, bool interactiveDialogs)
+    {
+        var window = _window as MainWindow;
+        if (window is null)
+            return Task.FromResult(new CodexConnectionOperationResult(false, false, "主窗口尚未就绪，请稍后重试。"));
+
+        var completion = new TaskCompletionSource<CodexConnectionOperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!window.DispatcherQueue.TryEnqueue(async () =>
+        {
+            try
+            {
+                var page = window.CurrentPage;
+                if (page is null)
+                {
+                    completion.TrySetResult(new(false, false, "主窗口尚未就绪，请稍后重试。"));
+                    return;
+                }
+
+                completion.TrySetResult(await page.SetCodexConnectionAsync(connect, interactiveDialogs));
+            }
+            catch
+            {
+                completion.TrySetResult(new(false, window.CurrentPage?.GetCodexConnectionQuickState().IsConnected ?? false,
+                    "Codex 配置操作失败，请检查主窗口状态后重试。"));
+            }
+        }))
+        {
+            completion.TrySetResult(new(false, false, "主窗口暂时不可用，请稍后重试。"));
+        }
+
+        return completion.Task;
+    }
+
+    internal void PublishCodexConnectionState(MainPage source)
+    {
+        var window = _inspirationWindow;
+        if (window is null) return;
+        var state = source.GetCodexConnectionQuickState();
+        window.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_inspirationWindow, window))
+                window.ApplyCodexConnectionQuickState(state);
+        });
+    }
+
+    internal async Task RefreshSidebarCodexQuickControlsAsync()
+    {
+        var window = _inspirationWindow;
+        if (window is null) return;
+
+        bool quotaProtectionEnabled;
+        try
+        {
+            quotaProtectionEnabled = await LoadCodexQuotaProtectionAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            quotaProtectionEnabled = _codexQuotaProtectionEnabled;
+        }
+
+        SidebarCodexConnectionQuickState connectionState;
+        try
+        {
+            connectionState = await GetCodexConnectionQuickStateAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            connectionState = new(false, false, false, "main_unavailable");
+        }
+        await ApplyCodexQuotaProtectionStateToMainPageAsync(quotaProtectionEnabled).ConfigureAwait(false);
+        window.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_inspirationWindow, window))
+                window.ApplyCodexQuickControlState(connectionState, quotaProtectionEnabled);
+        });
+    }
+
+    private void ApplySidebarCodexQuotaProtectionState(bool enabled, bool busy)
+    {
+        var window = _inspirationWindow;
+        if (window is null) return;
+        if (window.DispatcherQueue.HasThreadAccess)
+        {
+            window.ApplyCodexQuotaProtectionState(enabled, busy);
+            return;
+        }
+        window.DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_inspirationWindow, window))
+                window.ApplyCodexQuotaProtectionState(enabled, busy);
+        });
+    }
+
+    private void BeginCodexQuotaProtectionWrite()
+    {
+        Interlocked.Increment(ref _codexQuotaProtectionWritesInFlight);
+        ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, busy: true);
+    }
+
+    private void EndCodexQuotaProtectionWrite()
+    {
+        var busy = Interlocked.Decrement(ref _codexQuotaProtectionWritesInFlight) > 0;
+        ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, busy);
+    }
+
+    private Task ApplyCodexQuotaProtectionStateToMainPageAsync(bool enabled)
+    {
+        var window = _window as MainWindow;
+        if (window is null) return Task.CompletedTask;
+        if (window.DispatcherQueue.HasThreadAccess)
+        {
+            window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled);
+            return Task.CompletedTask;
+        }
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!window.DispatcherQueue.TryEnqueue(() =>
+        {
+            window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled);
+            completion.TrySetResult();
+        })) completion.TrySetResult();
+        return completion.Task;
+    }
+
+    private Task<SidebarCodexConnectionQuickState> GetCodexConnectionQuickStateAsync()
+    {
+        var window = _window as MainWindow;
+        if (window is null)
+            return Task.FromResult(new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
+        if (window.DispatcherQueue.HasThreadAccess)
+            return window.CurrentPage?.RefreshCodexConnectionQuickStateAsync()
+                ?? Task.FromResult(new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
+
+        var completion = new TaskCompletionSource<SidebarCodexConnectionQuickState>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!window.DispatcherQueue.TryEnqueue(async () => completion.TrySetResult(
+                window.CurrentPage is { } page
+                    ? await page.RefreshCodexConnectionQuickStateAsync()
+                    : new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"))))
+            completion.TrySetResult(new(false, false, false, "主窗口暂时不可用，请稍后重试。"));
+        return completion.Task;
+    }
+
 
     private IntPtr ExtractAppIcon()
     {
