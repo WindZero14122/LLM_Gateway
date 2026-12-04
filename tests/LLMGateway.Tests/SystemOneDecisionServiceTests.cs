@@ -10,6 +10,7 @@ using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 using LLMGateway.Server;
 using LLMGateway.Server.Testing;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -118,6 +119,9 @@ public sealed class SystemOneDecisionServiceTests
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "fixture-key");
         using var unknown = await PostAsync("/v1/systemone", Request.Replace("bailian-judge", "unknown", StringComparison.Ordinal));
         Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        using var malformed = await PostAsync("/v1/systemone", "{");
+        Assert.Equal(HttpStatusCode.BadRequest, malformed.StatusCode);
+        Assert.Contains("systemone_invalid_request", await malformed.Content.ReadAsStringAsync(), StringComparison.Ordinal);
         using var chat = await PostAsync("/v1/chat/completions", """{"model":"bailian-judge","messages":[{"role":"user","content":"test"}]}""");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, chat.StatusCode);
         Assert.Contains("systemone_wrong_endpoint", await chat.Content.ReadAsStringAsync());
@@ -128,6 +132,69 @@ public sealed class SystemOneDecisionServiceTests
         Assert.DoesNotContain("bailian-judge", await client.GetStringAsync("/v1/models/codex"));
 
         Task<HttpResponseMessage> PostAsync(string path, string data) => client.PostAsync(path, new StringContent(data, Encoding.UTF8, "application/json"));
+    }
+
+    [Fact]
+    public async Task SystemOne_internal_InvalidOperationException_is_not_classified_as_client_json_error()
+    {
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-systemone-internal-" + Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        var provider = new StoredProvider("workspace", "Bailian", Endpoint, string.Empty, true, 0,
+            Protocol: UpstreamProtocol.SystemOne);
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(provider with { ProtectedApiKey = protector.Protect("systemone-test-key") });
+        await repository.UpsertProviderModelAsync(new("model", provider.Id, "decision-model", "Judge", "{}", true, 0));
+        await repository.UpsertExposedModelAsync(new("exposed", "bailian-judge", "Judge", "Direct", "model", null, true, 0));
+        var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await runtime.InitializeAsync();
+        var ledger = new InMemoryUsageLedger();
+        var service = new SystemOneDecisionService(app.Services.GetRequiredService<GatewayCatalog>(),
+            app.Services.GetRequiredService<ProviderCredentialSelector>(), new ThrowingResolver(),
+            new TestConcurrencyGate(), ledger, NullLogger<SystemOneDecisionService>.Instance);
+
+        var outcome = await service.ExecutePublicAsync(Request, "request-systemone-internal", CancellationToken.None);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, outcome.StatusCode);
+        Assert.Equal("gateway_internal_error", outcome.ErrorCode);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status500InternalServerError, record.FinalStatusCode);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Empty(record.Attempts);
+    }
+
+    [Fact]
+    public async Task SystemOne_provider_deadline_returns_504()
+    {
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-systemone-timeout-" + Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        var provider = new StoredProvider("workspace", "Bailian", Endpoint, string.Empty, true, 0,
+            TimeoutSeconds: 1, Protocol: UpstreamProtocol.SystemOne);
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(provider with { ProtectedApiKey = protector.Protect("systemone-test-key") });
+        await repository.UpsertProviderModelAsync(new("model", provider.Id, "decision-model", "Judge", "{}", true, 0));
+        await repository.UpsertExposedModelAsync(new("exposed", "bailian-judge", "Judge", "Direct", "model", null, true, 0));
+        await app.Services.GetRequiredService<GatewayRuntimeConfiguration>().InitializeAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var client = new HttpClient(new WaitingHandler(started));
+        var ledger = new InMemoryUsageLedger();
+        var service = new SystemOneDecisionService(app.Services.GetRequiredService<GatewayCatalog>(),
+            app.Services.GetRequiredService<ProviderCredentialSelector>(), new Resolver(client),
+            new TestConcurrencyGate(), ledger, NullLogger<SystemOneDecisionService>.Instance);
+
+        var outcome = await service.ExecutePublicAsync(Request, "request-systemone-timeout", CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(started.Task.IsCompletedSuccessfully);
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, outcome.StatusCode);
+        Assert.Equal("upstream_timeout", outcome.ErrorCode);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, record.FinalStatusCode);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, Assert.Single(record.Attempts).StatusCode);
     }
 
     [Fact]
@@ -259,6 +326,12 @@ public sealed class SystemOneDecisionServiceTests
             => ValueTask.FromResult<string?>(code);
     }
 
+    private sealed class ThrowingResolver : IProviderHttpClientResolver
+    {
+        public HttpClient GetClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose)
+            => throw new InvalidOperationException("private implementation detail");
+    }
+
     private sealed class OpenAiDecisionHandler(string expectedEndpoint, bool shouldReceiveRequest = true) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -275,6 +348,16 @@ public sealed class SystemOneDecisionServiceTests
                 Content = new StringContent("""{"model":"gpt-decision","answers":[{"name":"q","type":"choice","choice":"a","confidence":0.9,"probabilities":[{"value":"a","probability":0.9},{"value":"b","probability":0.1}]}],"usage":{"input_tokens":17,"output_tokens":3}}""",
                     Encoding.UTF8, "application/json")
             };
+        }
+    }
+
+    private sealed class WaitingHandler(TaskCompletionSource started) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
         }
     }
 }

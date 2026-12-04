@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using LLMGateway.Core;
 using LLMGateway.Providers;
 
@@ -12,8 +13,8 @@ public sealed record ProviderCredentialSelection(
     bool IsManagedKeySet,
     int CredentialRevision = 0);
 
-public sealed class ProviderCredentialUnavailableException(string code)
-    : ProviderCredentialDispatchException(code);
+public sealed class ProviderCredentialUnavailableException(string code, Exception? innerException = null)
+    : ProviderCredentialDispatchException(code, innerException);
 
 public sealed class ResolvedProviderCredential
 {
@@ -66,18 +67,30 @@ public sealed class ProviderCredentialSelector(GatewayRuntimeConfiguration runti
     {
         ArgumentNullException.ThrowIfNull(provider);
 
-        var selection = pinnedSelection
-            ?? (runtime is not null && (fallbackResolver is null || runtime.TryGetProviderCredentialStrategy(provider.Id, out _))
-                ? runtime.SelectProviderCredential(provider.Id, requiredCredentialId, provider)
-                : fallbackResolver is not null
-                    ? new ProviderCredentialSelection(
-                        provider.Id,
-                        null,
-                        fallbackResolver.GetProviderApiKey(provider.Id),
-                        provider.BaseUrl,
-                        AllowsAuthenticationFailover: false,
-                        IsManagedKeySet: false)
-                    : throw new ProviderCredentialUnavailableException("provider_credential_unavailable"));
+        ProviderCredentialSelection selection;
+        try
+        {
+            selection = pinnedSelection
+                ?? (runtime is not null && (fallbackResolver is null || runtime.TryGetProviderCredentialStrategy(provider.Id, out _))
+                    ? runtime.SelectProviderCredential(provider.Id, requiredCredentialId, provider)
+                    : fallbackResolver is not null
+                        ? new ProviderCredentialSelection(
+                            provider.Id,
+                            null,
+                            fallbackResolver.GetProviderApiKey(provider.Id),
+                            provider.BaseUrl,
+                            AllowsAuthenticationFailover: false,
+                            IsManagedKeySet: false)
+                        : throw new ProviderCredentialUnavailableException("provider_credential_unavailable"));
+        }
+        catch (ProviderCredentialUnavailableException)
+        {
+            throw;
+        }
+        catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
+        {
+            throw new ProviderCredentialUnavailableException("provider_credential_missing", exception);
+        }
 
         var activeCredentialId = selection.CredentialId;
         Func<IReadOnlySet<string>, UpstreamCredential?>? failoverResolver = null;

@@ -231,6 +231,144 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
     }
 
+    [Fact]
+    public async Task Chat_internal_InvalidOperationException_is_not_classified_as_invalid_request_json()
+    {
+        var executor = new ThrowingExecutor(new InvalidOperationException("private implementation detail"));
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+        var context = NewChatContext("{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+        var body = await ReadResponseAsync(context);
+        Assert.Contains("gateway_internal_error", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("private implementation detail", body, StringComparison.Ordinal);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status500InternalServerError, record.FinalStatusCode);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Empty(record.Attempts);
+    }
+
+    [Fact]
+    public async Task Chat_Codex_transport_exception_is_a_502_upstream_error()
+    {
+        var executor = new ThrowingExecutor(new CodexTransportException(
+            "codex_transport_failed", "private transport message", 1,
+            new HttpRequestException("private inner detail"),
+            [new UpstreamTransportAttempt(1, 0, 17, "connection_reset")]));
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+        var context = NewChatContext("{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
+        var body = await ReadResponseAsync(context);
+        Assert.Contains("codex_transport_failed", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("private transport", body, StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status502BadGateway, Assert.Single(await ledger.GetRecentAsync()).FinalStatusCode);
+    }
+
+    [Fact]
+    public async Task Chat_provider_deadline_returns_504()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("provider", "Test Provider", "https://provider.example/v1", timeoutSeconds: 1);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, new ThrowingExecutor(new InvalidOperationException("unused")), ledger,
+            upstreamClient: new WaitingUpstreamClient(started));
+        var context = NewChatContext("{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+
+        await proxy.ForwardAsync(context).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(started.Task.IsCompletedSuccessfully);
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, context.Response.StatusCode);
+        Assert.Contains("upstream_timeout", await ReadResponseAsync(context), StringComparison.Ordinal);
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, Assert.Single(await ledger.GetRecentAsync()).FinalStatusCode);
+    }
+
+    [Fact]
+    public async Task Chat_client_cancellation_returns_499_and_records_cancelled_attempt()
+    {
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("provider", "Test Provider", "https://provider.example/v1", timeoutSeconds: null);
+        var model = new ProviderModel("provider-model", provider.Id, "upstream-model", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, new ThrowingExecutor(new InvalidOperationException("unused")), ledger,
+            upstreamClient: new WaitingUpstreamClient(started));
+        using var cancellation = new CancellationTokenSource();
+        var context = NewChatContext("{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+        context.RequestAborted = cancellation.Token;
+
+        var forward = proxy.ForwardAsync(context);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        await forward.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, context.Response.StatusCode);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status499ClientClosedRequest, record.FinalStatusCode);
+        Assert.Equal(LogicalRequestStatus.Cancelled, record.FinalStatus);
+        Assert.True(Assert.Single(record.Attempts).WasCancelled);
+    }
+
+    [Fact]
+    public async Task Chat_provider_credential_binding_mismatch_keeps_503_code()
+    {
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("provider", "Test Provider", "https://provider.example/v1");
+        var model = new ProviderModel("provider-model", provider.Id, "upstream-model", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var credentials = new ThrowingCredentialResolver(
+            new ProviderCredentialUnavailableException("provider_credential_binding_mismatch"));
+        var proxy = CreateProxy(catalog, provider, model, new ThrowingExecutor(new InvalidOperationException("unused")),
+            ledger, credentials);
+        var context = NewChatContext("{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}]}");
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+        Assert.Contains("provider_credential_binding_mismatch", await ReadResponseAsync(context), StringComparison.Ordinal);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, record.FinalStatusCode);
+        Assert.Empty(record.Attempts);
+    }
+
+    [Fact]
+    public async Task Chat_invalid_json_remains_a_400_client_error()
+    {
+        var executor = new ThrowingExecutor(new InvalidOperationException("upstream must not run"));
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("oauth", "GPT OAuth", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("oauth-model", provider.Id, "gpt-upstream", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger);
+        var context = NewChatContext("{");
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
+        Assert.Contains("invalid_request_body", await ReadResponseAsync(context), StringComparison.Ordinal);
+        Assert.Empty(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+    }
+
     private static CodexChatCompletionsAdapter CreateAdapter(ICodexResponsesExecutor executor)
     {
         var repository = new FakeCredentialRepository();
@@ -242,12 +380,15 @@ public sealed class CodexChatCompletionsAdapterTests
         Provider provider,
         ProviderModel model,
         ICodexResponsesExecutor executor,
-        InMemoryUsageLedger ledger)
+        InMemoryUsageLedger ledger,
+        IProviderCredentialResolver? credentialResolver = null,
+        IUpstreamClient? upstreamClient = null)
     {
         var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
         SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
         var audit = new NoopAuditSink();
-        var upstream = new UnusedUpstreamClient();
+        var upstream = upstreamClient ?? new UnusedUpstreamClient();
+        credentialResolver ??= new UnusedCredentialResolver();
         var codex = CreateAdapter(executor);
         var antigravity = new AntigravityChatCompletionsAdapter(
             new UnusedHttpClientFactory(),
@@ -256,7 +397,7 @@ public sealed class CodexChatCompletionsAdapterTests
             AntigravityOAuthOptions.CreateDefault());
         var race = new RaceExecutionService(
             catalog,
-            new UnusedCredentialResolver(),
+            credentialResolver,
             upstream,
             new MeaningfulOutputDetector(),
             audit,
@@ -267,7 +408,7 @@ public sealed class CodexChatCompletionsAdapterTests
             catalog,
             new FixedModelRouter(catalog),
             upstream,
-            new UnusedCredentialResolver(),
+            credentialResolver,
             audit,
             new MeaningfulOutputDetector(),
             ledger,
@@ -277,6 +418,24 @@ public sealed class CodexChatCompletionsAdapterTests
             codex,
             new ChatCompletionsResponsesAdapter(upstream),
             antigravity);
+    }
+
+    private static DefaultHttpContext NewChatContext(string body)
+    {
+        var context = new DefaultHttpContext
+        {
+            RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider(),
+            Response = { Body = new MemoryStream() }
+        };
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        context.Request.ContentLength = context.Request.Body.Length;
+        return context;
+    }
+
+    private static async Task<string> ReadResponseAsync(HttpContext context)
+    {
+        context.Response.Body.Position = 0;
+        return await new StreamReader(context.Response.Body).ReadToEndAsync();
     }
 
     private static void SetField(object target, string name, object value)
@@ -346,6 +505,33 @@ public sealed class CodexChatCompletionsAdapterTests
             => Task.FromException<UpstreamResponse>(exception);
     }
 
+    private sealed class WaitingExecutor(TaskCompletionSource started) : ICodexResponsesExecutor
+    {
+        public async Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson,
+            bool streaming, bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture,
+            string? sessionId, CancellationToken cancellationToken = default)
+        {
+            if (executionCapture is not null) executionCapture.UpstreamRequestSent = true;
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson,
+            bool streaming, CancellationToken cancellationToken = default)
+            => Task.FromException<UpstreamResponse>(new NotSupportedException());
+    }
+
+    private sealed class WaitingUpstreamClient(TaskCompletionSource started) : IUpstreamClient
+    {
+        public async Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("unreachable");
+        }
+    }
+
     private sealed class NoopAuditSink : IAuditSink
     {
         public void Record(AuditEvent auditEvent) { }
@@ -354,6 +540,11 @@ public sealed class CodexChatCompletionsAdapterTests
     private sealed class UnusedCredentialResolver : IProviderCredentialResolver
     {
         public string GetProviderApiKey(string providerId) => "unused";
+    }
+
+    private sealed class ThrowingCredentialResolver(Exception exception) : IProviderCredentialResolver
+    {
+        public string GetProviderApiKey(string providerId) => throw exception;
     }
 
     private sealed class UnusedUpstreamClient : IUpstreamClient

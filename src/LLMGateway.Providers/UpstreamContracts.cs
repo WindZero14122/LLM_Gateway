@@ -77,8 +77,8 @@ public interface IProviderCredentialDispatchValidator
         CancellationToken cancellationToken = default);
 }
 
-public class ProviderCredentialDispatchException(string code)
-    : InvalidOperationException("The provider credential is no longer valid for this request.")
+public class ProviderCredentialDispatchException(string code, Exception? innerException = null)
+    : InvalidOperationException("The provider credential is no longer valid for this request.", innerException)
 {
     public string Code { get; } = string.IsNullOrWhiteSpace(code) ? "provider_credential_unavailable" : code;
 }

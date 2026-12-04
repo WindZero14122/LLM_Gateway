@@ -199,6 +199,11 @@ internal static class ResponsesUsageSettler
         bool compactionLocalFallback)
     {
         IReadOnlyList<UsageAttempt> attempts;
+        var upstreamAttemptRecorded = usageCapture.Attempts is { Count: > 0 } ||
+            usageCapture.AttemptCollector?.Attempts.Count > 0 ||
+            codexExecutionCapture?.UpstreamRequestSent == true ||
+            antigravityExecutionCapture?.Attempts.Attempts.Count > 0 ||
+            acpExecutionCapture?.PromptSent == true;
         if (rejectedByProviderAdmission ||
             rejectedByToolOutputValidation ||
             acpBeforePrompt ||
@@ -206,7 +211,8 @@ internal static class ResponsesUsageSettler
             selectedProviderModel is null ||
             context.Items.ContainsKey(typeof(ResponsesRequestBodyBudget)) ||
             (codexExecutionCapture is { UpstreamRequestSent: false } &&
-             usageCapture.Attempts is not { Count: > 0 }))
+             usageCapture.Attempts is not { Count: > 0 }) ||
+            (statusCode == StatusCodes.Status500InternalServerError && !upstreamAttemptRecorded))
         {
             attempts = Array.Empty<UsageAttempt>();
         }

@@ -382,6 +382,53 @@ public sealed class ResponsesProviderDeadlineTests
     }
 
     [Fact]
+    public async Task Direct_responses_internal_InvalidOperationException_returns_gateway_500()
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null);
+        using var handler = new InvalidOperationResponsesHandler();
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var context = fixture.CreateContext(CancellationToken.None);
+
+        await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
+
+        Assert.Equal(StatusCodes.Status500InternalServerError, context.Response.StatusCode);
+        context.Response.Body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(context.Response.Body);
+        var error = response.RootElement.GetProperty("error");
+        Assert.Equal("gateway_internal_error", error.GetProperty("code").GetString());
+        Assert.DoesNotContain("private implementation detail", error.GetProperty("message").GetString(), StringComparison.Ordinal);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status500InternalServerError, record.FinalStatusCode);
+        Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Equal(StatusCodes.Status500InternalServerError, Assert.Single(record.Attempts).StatusCode);
+    }
+
+    [Fact]
+    public async Task Responses_provider_binding_mismatch_keeps_503_structured_code()
+    {
+        await using var fixture = await TestFixture.CreateAsync(timeoutSeconds: null);
+        fixture.Catalog.UpsertProvider(new Provider("provider", "Responses test provider", "https://changed.invalid/v1",
+            kind: ProviderKind.OpenAiCompatibleApiKey, protocol: UpstreamProtocol.Responses));
+        using var handler = new UnexpectedResponsesHandler();
+        using var httpClientFactory = new FakeHttpClientFactory(handler);
+        var ledger = new InMemoryUsageLedger();
+        var context = fixture.CreateContext(CancellationToken.None);
+
+        await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
+
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, context.Response.StatusCode);
+        context.Response.Body.Position = 0;
+        using var response = await JsonDocument.ParseAsync(context.Response.Body);
+        Assert.Equal("provider_credential_binding_mismatch",
+            response.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal(0, handler.Sends);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, record.FinalStatusCode);
+        Assert.Empty(record.Attempts);
+    }
+
+    [Fact]
     public async Task Compaction_turn_does_not_use_the_short_provider_timeout()
     {
         await using var fixture = await TestFixture.CreateAsync(
@@ -581,6 +628,23 @@ public sealed class ResponsesProviderDeadlineTests
         {
             Sends++;
             throw TlsReset();
+        }
+    }
+
+    private sealed class InvalidOperationResponsesHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => throw new InvalidOperationException("private implementation detail");
+    }
+
+    private sealed class UnexpectedResponsesHandler : HttpMessageHandler
+    {
+        public int Sends { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Sends++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
         }
     }
 

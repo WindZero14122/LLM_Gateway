@@ -180,7 +180,7 @@ public static class ResponsesEndpoint
                 "gateway.session_title_request_detected",
                 isThreadTitleRequest);
         }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+        catch (JsonException)
         {
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
                 "Invalid JSON body.", "invalid_request").ConfigureAwait(false);
@@ -405,10 +405,18 @@ public static class ResponsesEndpoint
                 isNativeContinuation ? "previous_response_id" : null).ConfigureAwait(false);
             return;
         }
-        catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException or InvalidOperationException)
+        catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
         {
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
                 "The provider credential is not configured or could not be decrypted.", "provider_credential_missing").ConfigureAwait(false);
+            return;
+        }
+        catch (InvalidOperationException exception)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status500InternalServerError;
+            logger.LogError(exception, "Responses provider credential selection failed unexpectedly request={RequestId}", requestId);
+            await WriteErrorAsync(context, StatusCodes.Status500InternalServerError,
+                "The gateway could not complete the request.", "gateway_internal_error").ConfigureAwait(false);
             return;
         }
 
@@ -887,6 +895,30 @@ public static class ResponsesEndpoint
                 "upstream_request_failed",
                 message).ConfigureAwait(false);
         }
+        catch (JsonException exception) when (directExecutionStarted is not null)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            logger.LogWarning(exception, "Responses upstream returned invalid protocol data request={RequestId}", requestId);
+            if (await TryDeliverLocalCompactionAsync(502, "summary_protocol_error").ConfigureAwait(false)) return;
+            compactionCoordinator.RestoreResponseBuffers();
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The upstream Responses request returned an invalid response.", "upstream_invalid_response").ConfigureAwait(false);
+            }
+        }
+        catch (DecoderFallbackException exception) when (directExecutionStarted is not null)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            logger.LogWarning(exception, "Responses upstream returned invalid text request={RequestId}", requestId);
+            if (await TryDeliverLocalCompactionAsync(502, "summary_protocol_error").ConfigureAwait(false)) return;
+            compactionCoordinator.RestoreResponseBuffers();
+            if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The upstream Responses request returned an invalid response.", "upstream_invalid_response").ConfigureAwait(false);
+            }
+        }
         catch (IOException) when (compactionCoordinator.IsBuffering)
         {
             await HandleRecoverableFailureAsync(
@@ -895,6 +927,18 @@ public static class ResponsesEndpoint
                 "upstream_request_failed",
                 "The upstream Responses request could not be completed.",
                 requireActiveClient: true).ConfigureAwait(false);
+        }
+        catch (IOException exception) when (directExecutionStarted is not null)
+        {
+            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            logger.LogWarning(exception, "Responses upstream stream failed request={RequestId}", requestId);
+            if (await TryDeliverLocalCompactionAsync(502, "summary_transport_error").ConfigureAwait(false)) return;
+            compactionCoordinator.RestoreResponseBuffers();
+            if (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested && usageCapture.Delivery?.Completed != true)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                    "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+            }
         }
         catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
         {
@@ -923,12 +967,31 @@ public static class ResponsesEndpoint
                     "The OAuth provider credential is unavailable; login may be required.", exception.Code).ConfigureAwait(false);
             }
         }
-        catch (ProtocolAdapterException exception)
+        catch (ProviderCredentialDispatchException exception)
         {
+            rejectedByProviderAdmission = true;
+            usageCapture.TransportFailureCode = StatusCodes.Status503ServiceUnavailable;
             compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted)
             {
-                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
+                    "The provider credential is no longer valid for this request.", exception.Code).ConfigureAwait(false);
+            }
+        }
+        catch (ProtocolAdapterException exception)
+        {
+            var upstreamProtocolFailure = exception.Code == "invalid_upstream_response" ||
+                (exception.Code is "invalid_protocol_payload" or "invalid_protocol_parameter") &&
+                (usageCapture.AttemptCollector?.Attempts.Count > 0 || usageCapture.Attempts is { Count: > 0 } ||
+                 codexExecutionCapture?.UpstreamRequestSent == true || antigravityExecutionCapture?.Attempts.Attempts.Count > 0);
+            var status = upstreamProtocolFailure
+                ? StatusCodes.Status502BadGateway
+                : Diagnostics.DiagnosticSession.ProtocolAdapterStatus(exception);
+            compactionCoordinator.RestoreResponseBuffers();
+            if (!context.Response.HasStarted)
+            {
+                if (upstreamProtocolFailure) usageCapture.TransportFailureCode = status;
+                await WriteErrorAsync(context, status,
                     exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
             }
         }
@@ -945,15 +1008,14 @@ public static class ResponsesEndpoint
         }
         catch (Exception exception)
         {
-            usageCapture.TransportFailureCode = StatusCodes.Status502BadGateway;
+            usageCapture.TransportFailureCode = StatusCodes.Status500InternalServerError;
+            usageCapture.FailureReason = "gateway_internal_error";
             logger.LogError(exception, "Responses request failed unexpectedly request={RequestId}", requestId);
             compactionCoordinator.RestoreResponseBuffers();
             if (!context.Response.HasStarted && usageCapture.Delivery?.Completed != true)
             {
-                // Normalize transport/client implementation failures to the
-                // gateway's upstream error contract without leaking exception text.
-                await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
-                    "The upstream Responses request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status500InternalServerError,
+                    "The gateway could not complete the request.", "gateway_internal_error").ConfigureAwait(false);
             }
         }
         finally

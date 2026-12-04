@@ -129,6 +129,7 @@ public sealed class ChatCompletionProxy(
         JsonDocument? requestDocument = null;
         string? rawJson = null;
         ResponseUsageCapture? captured = null;
+        var upstreamRequestStarted = false;
         AntigravityExecutionCapture? antigravityExecutionCapture = null;
         CodexExecutionCapture? codexExecutionCapture = null;
         AcpExecutionCapture? acpExecutionCapture = null;
@@ -141,13 +142,37 @@ public sealed class ChatCompletionProxy(
                 return;
             }
 
-            rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
-            requestDocument = JsonDocument.Parse(rawJson);
-            var requestRoot = requestDocument.RootElement;
-            Diagnostics.DiagnosticSession.Current?.CaptureRequest(
-                requestRoot, "downstream", Encoding.UTF8.GetByteCount(rawJson));
-            publicModelId = poolPublicModelId ?? OpenAiRequestJson.GetRequiredModelId(requestRoot);
-            var requirements = OpenAiCapabilityDetector.DetectFromChatRequest(requestRoot);
+            try
+            {
+                rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+            }
+            catch (DecoderFallbackException)
+            {
+                await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
+                    "The request body must contain valid UTF-8 JSON.", "invalid_request_body").ConfigureAwait(false);
+                return;
+            }
+
+            JsonElement requestRoot;
+            CapabilityRequirements requirements;
+            try
+            {
+                requestDocument = JsonDocument.Parse(rawJson);
+                requestRoot = requestDocument.RootElement;
+                Diagnostics.DiagnosticSession.Current?.CaptureRequest(
+                    requestRoot, "downstream", Encoding.UTF8.GetByteCount(rawJson));
+                publicModelId = poolPublicModelId ?? OpenAiRequestJson.GetRequiredModelId(requestRoot);
+                requirements = OpenAiCapabilityDetector.DetectFromChatRequest(requestRoot);
+            }
+            catch (JsonException)
+            {
+                await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
+                await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
+                    "The request must be a valid OpenAI-compatible JSON object with a string model field.",
+                    "invalid_request_body", "model").ConfigureAwait(false);
+                return;
+            }
             DirectRouteResolution resolution;
             if (candidateModel is not null)
             {
@@ -253,6 +278,8 @@ public sealed class ChatCompletionProxy(
         {
             await RecordUnsuccessfulAttemptAsync(StatusCodes.Status499ClientClosedRequest, wasCancelled: true, captured?.Tokens);
             _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.cancelled", providerId, requestId, StatusCodes.Status499ClientClosedRequest, stopwatch.ElapsedMilliseconds, "client_cancelled"));
+            if (!context.Response.HasStarted)
+                context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
         }
         catch (OperationCanceledException) when (providerTimeout.IsTimedOut && !IsUsageCaptureRequest(context))
         {
@@ -287,14 +314,22 @@ public sealed class ChatCompletionProxy(
         }
         catch (OAuthTokenException exception) when (CanWriteError(context))
         {
-            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status503ServiceUnavailable, wasCancelled: false);
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status503ServiceUnavailable, wasCancelled: false,
+                onlyIfUpstreamAttempted: true).ConfigureAwait(false);
             await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
                 "The OAuth provider credential is unavailable; login may be required.", exception.Code).ConfigureAwait(false);
         }
         catch (ProtocolAdapterException exception) when (CanWriteError(context))
         {
-            await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity);
-            await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
+            var upstreamProtocolFailure = exception.Code == "invalid_upstream_response" || HasUpstreamExecutionStarted();
+            var status = upstreamProtocolFailure
+                ? StatusCodes.Status502BadGateway
+                : StatusCodes.Status422UnprocessableEntity;
+            if (upstreamProtocolFailure)
+                await RecordUnsuccessfulAttemptAsync(status, wasCancelled: false, onlyIfUpstreamAttempted: true);
+            else
+                await RecordRejectedAsync(status);
+            await WriteErrorAsync(context, status,
                 exception.Message, exception.Code, exception.Parameter).ConfigureAwait(false);
         }
         catch (AntigravityProtocolException exception) when (CanWriteError(context))
@@ -331,32 +366,69 @@ public sealed class ChatCompletionProxy(
             await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
                 "The Antigravity upstream request could not be completed.", exception.Code).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is JsonException or DecoderFallbackException or InvalidOperationException)
-        {
-            WriteDiagnostics("chat.completions.invalid_request", exception);
-            await RecordRejectedAsync(StatusCodes.Status400BadRequest).ConfigureAwait(false);
-            await WriteErrorAsync(context, StatusCodes.Status400BadRequest, "The request must be a valid OpenAI-compatible JSON object with a string model field.", "invalid_request_body", "model").ConfigureAwait(false);
-        }
         catch (ProviderCredentialDispatchException exception)
         {
             WriteDiagnostics("chat.completions.credential_missing", exception);
-            await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
-                "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
+            var status = exception.Code == "native_credential_unavailable"
+                ? StatusCodes.Status409Conflict
+                : StatusCodes.Status503ServiceUnavailable;
+            await RecordRejectedAsync(status).ConfigureAwait(false);
+            await WriteErrorAsync(context, status,
+                exception.Code == "native_credential_unavailable"
+                    ? "The provider credential bound to this conversation is unavailable."
+                    : "No enabled API Key is available for this provider.", exception.Code).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is KeyNotFoundException or CryptographicException or FormatException)
+        catch (JsonException exception) when (HasUpstreamExecutionStarted() && CanWriteError(context))
         {
-            // 凭据缺失/解密失败与请求体错误是不同故障，必须分开归类并留下原因。
-            WriteDiagnostics("chat.completions.credential_missing", exception);
-            await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
-            await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The provider credential is not configured.", "provider_credential_missing").ConfigureAwait(false);
+            WriteDiagnostics("chat.completions.upstream_invalid_response", exception);
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false,
+                onlyIfUpstreamAttempted: true, failureReason: "upstream_invalid_response").ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                "The upstream provider returned an invalid response.", "upstream_invalid_response").ConfigureAwait(false);
+        }
+        catch (CodexTransportException exception) when (CanWriteError(context))
+        {
+            if (codexExecutionCapture is not null)
+            {
+                codexExecutionCapture.UpstreamRequestSent = exception.SendAttempts > 0;
+                codexExecutionCapture.FailureReason = exception.Code;
+                if (codexExecutionCapture.Attempts.Attempts.Count == 0)
+                    foreach (var attempt in exception.Attempts) codexExecutionCapture.Attempts.Add(attempt);
+            }
+            WriteDiagnostics("chat.completions.codex_transport_failed", exception);
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false,
+                onlyIfUpstreamAttempted: true).ConfigureAwait(false);
+            await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                "The Codex upstream request could not be completed.", exception.Code).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (HasUpstreamExecutionStarted() && CanWriteError(context) &&
+            exception is HttpRequestException or IOException or DecoderFallbackException)
+        {
+            WriteDiagnostics("chat.completions.upstream_transport_failed", exception);
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false,
+                onlyIfUpstreamAttempted: true, failureReason: "upstream_request_failed").ConfigureAwait(false);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId,
+                requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, "upstream_request_failed"));
+            await WriteErrorAsync(context, StatusCodes.Status502BadGateway,
+                "The upstream provider request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+        }
+        catch (TaskCanceledException) when (!context.RequestAborted.IsCancellationRequested)
+        {
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status504GatewayTimeout, wasCancelled: false,
+                onlyIfUpstreamAttempted: true, failureReason: "upstream_timeout").ConfigureAwait(false);
+            if (CanWriteError(context))
+                await WriteErrorAsync(context, StatusCodes.Status504GatewayTimeout,
+                    "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
         }
         catch (Exception exception) when (CanWriteError(context))
         {
-            WriteDiagnostics("chat.completions.upstream_failed", exception);
-            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status502BadGateway, wasCancelled: false);
-            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId, requestId, StatusCodes.Status502BadGateway, stopwatch.ElapsedMilliseconds, "upstream_request_failed"));
-            await WriteErrorAsync(context, StatusCodes.Status502BadGateway, "The upstream provider request could not be completed.", "upstream_request_failed").ConfigureAwait(false);
+            WriteDiagnostics("chat.completions.internal_failed", exception);
+            await RecordUnsuccessfulAttemptAsync(StatusCodes.Status500InternalServerError, wasCancelled: false,
+                onlyIfUpstreamAttempted: true, failureReason: "gateway_internal_error").ConfigureAwait(false);
+            _auditSink.Record(new AuditEvent(DateTimeOffset.UtcNow, "chat.completions.failed", providerId, requestId,
+                StatusCodes.Status500InternalServerError, stopwatch.ElapsedMilliseconds, "gateway_internal_error"));
+            await WriteErrorAsync(context, StatusCodes.Status500InternalServerError,
+                "The gateway could not complete the request.", "gateway_internal_error").ConfigureAwait(false);
         }
         finally
         {
@@ -367,6 +439,12 @@ public sealed class ChatCompletionProxy(
 
         string GetRawJson()
             => rawJson ?? throw new InvalidOperationException("The request body has not been loaded.");
+
+        bool HasUpstreamExecutionStarted()
+            => upstreamRequestStarted || providerCredentialAttempts.Attempts.Count > 0 ||
+               codexExecutionCapture?.UpstreamRequestSent == true ||
+               antigravityExecutionCapture?.Attempts.Attempts.Count > 0 ||
+               acpExecutionCapture?.PromptSent == true;
 
         void WriteDiagnostics(string tag, Exception exception)
         {
@@ -643,6 +721,7 @@ public sealed class ChatCompletionProxy(
             requestDocument?.Dispose();
             requestDocument = null;
 
+            upstreamRequestStarted = true;
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
             var (capture, responseBody) = await CopyUpstreamResponseAsync(
                 context,
@@ -724,7 +803,12 @@ public sealed class ChatCompletionProxy(
             }
         }
 
-        async Task RecordUnsuccessfulAttemptAsync(int statusCode, bool wasCancelled, UsageTokens? partialTokens = null)
+        async Task RecordUnsuccessfulAttemptAsync(
+            int statusCode,
+            bool wasCancelled,
+            UsageTokens? partialTokens = null,
+            bool onlyIfUpstreamAttempted = false,
+            string? failureReason = null)
         {
             if (providerId is null || providerModelId is null || upstreamModelId is null || publicModelId is null)
             {
@@ -734,6 +818,24 @@ public sealed class ChatCompletionProxy(
             // 客户端断开/超时时若已捕获部分 usage（流式事件里的最终统计），
             // 记录真实 token 而不是整单 Unknown。
             var tokens = partialTokens ?? acpExecutionCapture?.Tokens ?? antigravityExecutionCapture?.Tokens ?? UsageTokens.Unknown;
+            var upstreamAttempted = upstreamRequestStarted || providerCredentialAttempts.Attempts.Count > 0 ||
+                codexExecutionCapture?.UpstreamRequestSent == true || codexExecutionCapture?.Attempts.Attempts.Count > 0 ||
+                antigravityExecutionCapture?.Attempts.Attempts.Count > 0 || acpExecutionCapture?.PromptSent == true;
+            if (onlyIfUpstreamAttempted && !upstreamAttempted)
+            {
+                await RecordUsageAsync(context, new UsageRecord(
+                    requestId,
+                    startedAt,
+                    publicModelId,
+                    requestWasStreaming,
+                    statusCode,
+                    stopwatch.ElapsedMilliseconds,
+                    Array.Empty<UsageAttempt>(),
+                    wasCancelled ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed),
+                    CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
+
             var ttft = acpExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds
                 ?? antigravityExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds
                 ?? codexExecutionCapture?.TimeToFirstMeaningfulOutputMilliseconds;
@@ -748,7 +850,7 @@ public sealed class ChatCompletionProxy(
                 tokens,
                 ttft,
                 elapsedMilliseconds,
-                explicitFailureReason: null,
+                explicitFailureReason: failureReason,
                 explicitOAuthAccountScopeKey: null,
                 explicitTransportAttempts: null,
                 omitPricingInAttempt: false,
