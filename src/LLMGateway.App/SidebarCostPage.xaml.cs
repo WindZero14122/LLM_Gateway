@@ -20,6 +20,9 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     private SidebarCostSnapshot? _lastSnapshot;
     private IReadOnlyList<SidebarQuotaProvider> _quotaProviders = [];
     private SidebarQuotaVisibilitySettings _quotaVisibility = SidebarQuotaVisibilitySettings.AllVisible;
+    private SidebarCodexConnectionQuickState _codexConnectionState = new(false, false, false);
+    private bool _codexQuotaProtectionEnabled = true;
+    private bool _codexQuotaProtectionBusy;
     private bool _activationRequested;
     private bool _active;
     private bool _disposed;
@@ -77,8 +80,39 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     /// <summary>The owning window supplies visibility including tray hiding/minimization.</summary>
     internal void SetActive(bool active)
     {
+        var wasRequested = _activationRequested;
         _activationRequested = active;
         SynchronizeActivation();
+        if (active && !wasRequested)
+            _ = ((App)Application.Current).RefreshSidebarCodexQuickControlsAsync();
+    }
+
+    internal void SetCodexQuickControlState(
+        SidebarCodexConnectionQuickState connectionState,
+        bool quotaProtectionEnabled)
+    {
+        _codexConnectionState = connectionState;
+        _codexQuotaProtectionEnabled = quotaProtectionEnabled;
+        foreach (var card in _quotaCards.Values)
+        {
+            card.SetCodexQuickControlState(connectionState, quotaProtectionEnabled);
+            card.SetCodexQuotaProtectionState(quotaProtectionEnabled, _codexQuotaProtectionBusy);
+        }
+    }
+
+    internal void SetCodexQuotaProtectionState(bool enabled, bool busy)
+    {
+        _codexQuotaProtectionEnabled = enabled;
+        _codexQuotaProtectionBusy = busy;
+        foreach (var card in _quotaCards.Values)
+            card.SetCodexQuotaProtectionState(enabled, busy);
+    }
+
+    internal void SetCodexConnectionQuickState(SidebarCodexConnectionQuickState connectionState)
+    {
+        _codexConnectionState = connectionState;
+        foreach (var card in _quotaCards.Values)
+            card.SetCodexConnectionQuickState(connectionState);
     }
 
     internal void Shutdown()
@@ -222,9 +256,15 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 if (!_quotaCards.TryGetValue(provider.Key, out var card))
                 {
                     card = new SidebarCostQuotaCard();
+                    card.CodexConnectionRequested += connect =>
+                        ((App)Application.Current).SetCodexConnectionAsync(connect, interactiveDialogs: false);
+                    card.QuotaProtectionRequested += enabled =>
+                        ((App)Application.Current).SetCodexQuotaProtectionAsync(enabled);
                     _quotaCards.Add(provider.Key, card);
                 }
                 card.SetProvider(provider);
+                card.SetCodexQuickControlState(_codexConnectionState, _codexQuotaProtectionEnabled);
+                card.SetCodexQuotaProtectionState(_codexQuotaProtectionEnabled, _codexQuotaProtectionBusy);
                 if (card.HasSnapshot) continue;
                 try
                 {

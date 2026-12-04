@@ -246,6 +246,7 @@ public sealed partial class InspirationWindow : Window
     {
         await RestoreWindowSettingsAsync();
         await RestoreQuotaVisibilityAsync();
+        await ((App)Application.Current).RefreshSidebarCodexQuickControlsAsync();
     }
 
     internal async Task ApplyQuotaVisibilityAsync(SidebarQuotaVisibilitySettings visibility)
@@ -253,6 +254,17 @@ public sealed partial class InspirationWindow : Window
         await _initializationTask;
         await CostPageContent.SetQuotaVisibilityAsync(visibility);
     }
+
+    internal void ApplyCodexQuickControlState(
+        SidebarCodexConnectionQuickState connectionState,
+        bool quotaProtectionEnabled)
+        => CostPageContent.SetCodexQuickControlState(connectionState, quotaProtectionEnabled);
+
+    internal void ApplyCodexConnectionQuickState(SidebarCodexConnectionQuickState connectionState)
+        => CostPageContent.SetCodexConnectionQuickState(connectionState);
+
+    internal void ApplyCodexQuotaProtectionState(bool enabled, bool busy)
+        => CostPageContent.SetCodexQuotaProtectionState(enabled, busy);
 
     public async Task CloseForApplicationExitAsync()
     {
