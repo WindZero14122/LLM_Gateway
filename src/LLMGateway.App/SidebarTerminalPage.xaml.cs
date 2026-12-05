@@ -29,7 +29,7 @@ public sealed partial class SidebarTerminalPage : UserControl
         _outputTimer = DispatcherQueue.CreateTimer();
         _outputTimer.Interval = TimeSpan.FromMilliseconds(120);
         _outputTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {ReadOutput();
-        }, "SidebarTerminalPage.xaml.timer.31");
+        }, "SidebarTerminalPage.OutputTimer");
         TerminalBox.IsReadOnly = true;
         UpdateDirectory();
     }

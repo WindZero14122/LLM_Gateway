@@ -40,11 +40,11 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         Unloaded += (_, _) => StopPolling();
         SizeChanged += (_, _) => UpdateMetricFontSize();
         _statsTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {RequestStatsRefresh();
-        }, "SidebarCostPage.xaml.timer.42");
+        }, "SidebarCostPage.StatsRefreshTimer");
         _quotaTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {RequestQuotaRefresh();
-        }, "SidebarCostPage.xaml.timer.43");
+        }, "SidebarCostPage.QuotaRefreshTimer");
         _clockTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {UpdateClock();
-        }, "SidebarCostPage.xaml.timer.44");
+        }, "SidebarCostPage.ClockTimer");
         ToolTipService.SetToolTip(CostCard, SidebarCostPresentation.PartialCostExplanation);
     }
 

@@ -138,7 +138,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - Codex OAuth 浏览器 PKCE 的 canonical 回调必须为 `http://localhost:1455/auth/callback` 或官方允许的 `http://localhost:1457/auth/callback` 回退；授权和 token exchange 使用同一 redirect URI。监听只绑定回环地址，不能改随机端口、`127.0.0.1` 主机或旧路径来“绕开”注册错误。
 - OAuth 回调先验 `state`，token 响应校验错误和账号主体；刷新令牌使用现有 DPAPI protector。高级自定义 OAuth/Responses 参数默认使用内置配置，只有用户显式关闭内置默认并保存后才启用覆盖，旧遗留手填值不能劫持正常登录。
 - ChatGPT/Codex 模型目录的 SIWC 授权与 Responses 推理凭据保持分离。目录 token 只发往目录端点，推理 token 只发往登记推理端点；账号目录的模型发现成功不证明该模型真实推理、额度或工具能力已验收。
-- Codex 额度保护是请求前拦截：启用时按最新有效 5 小时/周窗口和阈值比较，低于阈值返回明确 quota protection 错误，恰好阈值/以上放行；未知快照不伪造为耗尽。不可借此改写模型 catalog 或绕过账号权限。
+- Codex 额度保护是请求前拦截：启用时先按 `(providerId, accountScopeKey)` 查询实时 usage；内存快照采用有界缓存，通常 20 秒有效，接近阈值或已触发时缩短到 5 秒，并合并同凭据的并发查询。收到 401 刷新 token 后跳过缓存重查；回放账号绑定或带 turn-state 的路由身份变化继续 fail closed。低于有效 5 小时/周阈值返回额度保护错误；usage 遇网络超时、429 或 5xx 时，可按同一账号最近 5 分钟内、窗口仍有效的快照评估并记录脱敏告警。无 live 或有效近期快照时返回明确不可用错误，不将未知额度伪装为已耗尽，也不发送推理请求。不可借此改写模型 catalog 或绕过账号权限。
 - OAuth 目录和推理的客户端版本、`Version`、`User-Agent` 必须与官方兼容要求一致并同步验证。模型列表来自账号实际目录，不硬编码可见模型或绕过账号权限；更新客户端门槛后，用户通常需要重新获取/导入模型并同步 Codex 目录。
 
 ## 架构变更要求

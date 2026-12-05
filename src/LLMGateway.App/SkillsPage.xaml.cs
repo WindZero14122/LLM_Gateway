@@ -1037,7 +1037,7 @@ public sealed partial class SkillsPage : Page
             if (currentEnabled == desired) return;
             await ApplyHarnessToggleAsync(harness, _selectedSkill, desired, cardViewModel: null);
 
-        }, "SkillsPage.xaml.event.1027", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
+        }, "SkillsPage.HarnessToggle", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
     }
 
     private static bool? GetHarnessEnabledFlag(SkillListItem skill, SkillHarnessKind harness) => harness switch

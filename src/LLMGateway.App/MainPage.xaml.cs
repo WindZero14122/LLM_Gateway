@@ -136,6 +136,7 @@ public sealed partial class MainPage : Page
     private bool _homeRefreshRequestedWhileRunning;
     private readonly DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly DispatcherTimer _gatewayInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
+    private readonly DispatcherTimer _asyncEventErrorInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(7) };
     // 限额参考：供应商详情页停留期间每分钟局部刷新一次；离开详情立即停止。
     private readonly DispatcherTimer _quotaRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
@@ -248,6 +249,7 @@ public sealed partial class MainPage : Page
         _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
+        _asyncEventErrorInfoBarHideTimer.Tick += AsyncEventErrorInfoBarHideTimer_Tick;
         _quotaRefreshTimer.Tick += QuotaRefreshTimer_Tick;
         _quotaAutoSaveTimer.Tick += QuotaAutoSaveTimer_Tick;
         _providerAutoSaveTimer.Tick += ProviderAutoSaveTimer_Tick;
@@ -454,6 +456,7 @@ public sealed partial class MainPage : Page
         CancelProviderReorder();
         _homeRefreshTimer.Stop();
         _gatewayInfoBarHideTimer.Stop();
+        _asyncEventErrorInfoBarHideTimer.Stop();
         AsyncEventErrorInfoBar.IsOpen = false;
         _quotaRefreshTimer.Stop();
         _quotaAutoSaveTimer.Stop();
@@ -515,14 +518,19 @@ public sealed partial class MainPage : Page
         {
             GatewayInfoBar.IsOpen = false;
         }
-        AsyncEventErrorInfoBar.IsOpen = false;
     }, nameof(GatewayInfoBarHideTimer_Tick));
+
+    private void AsyncEventErrorInfoBarHideTimer_Tick(object? sender, object e) => UiAsyncEventGuard.RunSafe(() =>
+    {
+        _asyncEventErrorInfoBarHideTimer.Stop();
+        AsyncEventErrorInfoBar.IsOpen = false;
+    }, nameof(AsyncEventErrorInfoBarHideTimer_Tick));
 
     private void ShowAsyncEventFailure(Exception _)
     {
         AsyncEventErrorInfoBar.IsOpen = true;
-        _gatewayInfoBarHideTimer.Stop();
-        _gatewayInfoBarHideTimer.Start();
+        _asyncEventErrorInfoBarHideTimer.Stop();
+        _asyncEventErrorInfoBarHideTimer.Start();
     }
 
     private void StartHomeRefreshTimerIfVisible()
@@ -2963,7 +2971,7 @@ private void UpdateGatewayStatus()
                 dialog.IsPrimaryButtonEnabled = saved is null;
                 completeDeferral();
             }
-            }, "MainPage.xaml.event.2906", exception =>
+            }, "MainPage.ProviderEditDialogClosing", exception =>
             {
                 args.Cancel = true;
                 completeDeferral?.Invoke();
@@ -8372,7 +8380,7 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("未能更新供应商状态", "状态未保存，请重试。", exception);
             }
 
-        }, "MainPage.xaml.event.8308", ShowAsyncEventFailure));
+        }, "MainPage.ProviderEnabledToggle", ShowAsyncEventFailure));
     }
 
     private void ProviderDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -9205,7 +9213,7 @@ private void UpdateGatewayStatus()
             completeOutcome = new ModelImportOutcome(ModelImportCloseReason.Canceled, captured);
         };
         fetchButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await FetchIntoListAsync();
-        }, "MainPage.xaml.event.9184", ShowAsyncEventFailure);
+        }, "MainPage.FetchProviderModels", ShowAsyncEventFailure);
 
         var contentPanel = new StackPanel { Spacing = 8 };
         if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
@@ -9350,7 +9358,7 @@ private void UpdateGatewayStatus()
             {
                 completeDeferral();
             }
-            }, "MainPage.xaml.event.9211", exception =>
+            }, "MainPage.ModelImportDialogClosing", exception =>
             {
                 args.Cancel = true;
                 completeDeferral?.Invoke();
@@ -9623,7 +9631,7 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("未能更新模型状态", "状态未保存，请重试。", exception);
             }
 
-        }, "MainPage.xaml.event.9543", ShowAsyncEventFailure));
+        }, "MainPage.ProviderModelEnabledToggle", ShowAsyncEventFailure));
     }
 
     private void ProviderModelFastModeToggleSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -9672,7 +9680,7 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("未能更新模型加速状态", "1.5x 设置未保存，请重试。", exception);
             }
 
-        }, "MainPage.xaml.event.9596", ShowAsyncEventFailure));
+        }, "MainPage.ProviderModelFastModeToggle", ShowAsyncEventFailure));
     }
 
     private StoredProviderModel GetLatestProviderModel(StoredProviderModel model)
@@ -9976,7 +9984,7 @@ private void UpdateGatewayStatus()
                 dialog.IsPrimaryButtonEnabled = true;
             }
 
-            }, "MainPage.xaml.event.9865", exception =>
+            }, "MainPage.ModelTestDialogClosing", exception =>
             {
                 args.Cancel = true;
                 SetTestStatus("测试失败，请重试。详情已写入诊断日志。");
@@ -10432,7 +10440,7 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("未能更新 Key 状态", "状态未保存，请重试。", exception);
             }
 
-        }, "MainPage.xaml.event.10345", ShowAsyncEventFailure));
+        }, "MainPage.ApiKeyEnabledToggle", ShowAsyncEventFailure));
     }
 
     private void ApiKeyDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -11523,7 +11531,7 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("更新状态失败", "未能更新搜索源启用状态: " + ex.Message, ex);
             }
 
-        }, "MainPage.xaml.event.11443", ShowAsyncEventFailure));
+        }, "MainPage.SearchProviderEnabledToggle", ShowAsyncEventFailure));
     }
 
     private void AddSearchProviderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

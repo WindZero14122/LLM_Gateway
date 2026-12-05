@@ -361,6 +361,68 @@ public sealed class SidebarBrowserLogicTests
     }
 
     [Fact]
+    public void WebView_release_unsubscribes_core_events_for_closed_tabs_and_window_shutdown()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var pageSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var windowSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml.cs"));
+        var createWebView = ExtractSection(
+            pageSource,
+            "private async Task CreateWebViewAsync(",
+            "private Task<CoreWebView2Environment> GetEnvironmentAsync()");
+        var releaseWebView = ExtractSection(
+            pageSource,
+            "private void ReleaseWebView(WebView2 webView)",
+            "private void InitializeFlyouts()");
+        var closeTab = ExtractSection(
+            pageSource,
+            "private void CloseTab(string tabId)",
+            "private void RestoreTabs(");
+        var shutdown = ExtractSection(
+            pageSource,
+            "internal void Shutdown()",
+            "private void ReleaseWebView(WebView2 webView)");
+        var windowClosed = ExtractSection(
+            windowSource,
+            "Closed += (_, _) =>",
+            "PageContent.AlwaysOnTopChanged +=");
+
+        foreach (var (eventName, handlerName) in new[]
+        {
+            ("NavigationStarting", "navigationStartingHandler"),
+            ("FrameNavigationStarting", "frameNavigationStartingHandler"),
+            ("NavigationCompleted", "navigationCompletedHandler"),
+            ("SourceChanged", "sourceChangedHandler"),
+            ("HistoryChanged", "historyChangedHandler"),
+            ("DocumentTitleChanged", "documentTitleChangedHandler"),
+            ("Find.MatchCountChanged", "findMatchCountChangedHandler"),
+            ("Find.ActiveMatchIndexChanged", "findActiveMatchIndexChangedHandler"),
+            ("NewWindowRequested", "newWindowRequestedHandler"),
+            ("LaunchingExternalUriScheme", "launchingExternalUriSchemeHandler"),
+            ("ProcessFailed", "processFailedHandler")
+        })
+        {
+            Assert.Contains($"core.{eventName} += {handlerName};", createWebView, StringComparison.Ordinal);
+            Assert.Contains($"core.{eventName} -= {handlerName}", createWebView, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("foreach (var detachHandler in detachHandlers)", releaseWebView, StringComparison.Ordinal);
+        Assert.Contains("TryCleanup(detachHandler);", releaseWebView, StringComparison.Ordinal);
+        Assert.Contains("webView.KeyDown -= WebView_KeyDown", releaseWebView, StringComparison.Ordinal);
+        Assert.Contains("webView.PreviewKeyDown -= WebView_KeyDown", releaseWebView, StringComparison.Ordinal);
+        Assert.Contains("TryCleanup(webView.KeyboardAccelerators.Clear)", releaseWebView, StringComparison.Ordinal);
+        Assert.Contains("TryCleanup(webView.Close);", releaseWebView, StringComparison.Ordinal);
+        Assert.Contains("catch (Exception exception)", releaseWebView, StringComparison.Ordinal);
+        Assert.True(releaseWebView.IndexOf("TryCleanup(detachHandler);", StringComparison.Ordinal) <
+                    releaseWebView.IndexOf("TryCleanup(webView.Close);", StringComparison.Ordinal));
+        Assert.Contains("ReleaseWebView(webView);", closeTab, StringComparison.Ordinal);
+        Assert.Contains("ReleaseWebView(webView);", shutdown, StringComparison.Ordinal);
+        Assert.Contains("Unloaded += (_, _) => Shutdown();", pageSource, StringComparison.Ordinal);
+        Assert.Contains("BrowserPageContent.Shutdown();", windowClosed, StringComparison.Ordinal);
+        Assert.Equal(1, pageSource.Split("TryCleanup(webView.Close)", StringSplitOptions.None).Length - 1);
+    }
+
+    [Fact]
     public void Tab_store_serializes_and_restores_active_tab_and_pinned_state()
     {
         var store = new SidebarBrowserTabStore();
@@ -406,4 +468,26 @@ public sealed class SidebarBrowserLogicTests
             IsAddressBoxFocused: false,
             IsFlyoutOpen: false,
             IsFindBarOpen: false);
+
+    private static string ExtractSection(string source, string startMarker, string endMarker)
+    {
+        var start = source.IndexOf(startMarker, StringComparison.Ordinal);
+        Assert.True(start >= 0, $"Could not find section start: {startMarker}");
+        var end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
+        Assert.True(end > start, $"Could not find section end: {endMarker}");
+        return source[start..end];
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        foreach (var startPath in new[] { AppContext.BaseDirectory, Environment.CurrentDirectory })
+        {
+            for (DirectoryInfo? directory = new(startPath); directory is not null; directory = directory.Parent)
+            {
+                if (File.Exists(Path.Combine(directory.FullName, "LLMGateway.slnx"))) return directory.FullName;
+            }
+        }
+
+        throw new DirectoryNotFoundException("Could not find the repository root.");
+    }
 }

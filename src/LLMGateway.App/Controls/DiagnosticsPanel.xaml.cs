@@ -27,7 +27,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         // Subscribe only after every named element exists.
         EnabledSwitch.Toggled += Enabled_Toggled;
         RefreshButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await RefreshAsync();
-        }, "DiagnosticsPanel.xaml.event.29", _ => StorageStatus.Text = "操作未能完成，请重试。");
+        }, "DiagnosticsPanel.RefreshButton", _ => StorageStatus.Text = "操作未能完成，请重试。");
         ClearButton.Click += Clear_Click;
         LookupButton.Click += Lookup_Click;
         CopyButton.Click += Copy_Click;

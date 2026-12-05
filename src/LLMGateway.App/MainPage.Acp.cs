@@ -258,7 +258,7 @@ public sealed partial class MainPage
                 error.Text = exception.Message;
             }
 
-        }, "MainPage.Acp.event.244", ShowAsyncEventFailure);
+        }, "MainPage.Acp.BrowseAgentExecutable", ShowAsyncEventFailure);
         AcpAgentOptions Read() => current with
         {
             ExecutablePath = executable.Text.Trim(),
@@ -319,7 +319,7 @@ public sealed partial class MainPage
                     : "无法保存配置。请检查路径和数据目录权限后重试。";
             }
             finally { completeDeferral(); }
-            }, "MainPage.Acp.event.272", exception =>
+            }, "MainPage.Acp.AgentDialogClosing", exception =>
             {
                 args.Cancel = true;
                 completeDeferral?.Invoke();
@@ -343,7 +343,7 @@ public sealed partial class MainPage
             try { error.Text = await ProbeAcpAsync(Read()); }
             catch (Exception) { error.Text = "无法连接 ACP，请检查 CLI 路径和启动参数。"; }
             finally { completeDeferral(); }
-            }, "MainPage.Acp.event.313", exception =>
+            }, "MainPage.Acp.ProbeDialogClosing", exception =>
             {
                 args.Cancel = true;
                 completeDeferral?.Invoke();

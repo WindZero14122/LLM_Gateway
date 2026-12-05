@@ -110,7 +110,7 @@ public sealed partial class InspirationWindow : Window
             if (!_pointerOverProjectMenuButton && !_pointerOverProjectMenu && ProjectPickerPopup.Visibility == Visibility.Visible)
                 HideProjectPicker();
 
-        }, "InspirationWindow.xaml.timer.108");
+        }, "InspirationWindow.ProjectPickerCloseTimer");
         AppWindow.Resize(new SizeInt32(520, 760));
         AppWindow.Closing += OnClosing;
 
@@ -137,7 +137,7 @@ public sealed partial class InspirationWindow : Window
             if (_initialWindowSettingsRestored && !_layoutLocked)
                 _ = PersistWindowSettingsAsync();
 
-        }, "InspirationWindow.xaml.timer.135");
+        }, "InspirationWindow.BoundsDebounceTimer");
         AppWindow.Changed += OnAppWindowChanged;
         Closed += (_, _) =>
         {
@@ -1267,7 +1267,7 @@ public sealed partial class InspirationWindow : Window
                 armed.Button.Content = "删除";
             timer.Stop();
 
-        }, "InspirationWindow.xaml.timer.1265");
+        }, "InspirationWindow.ProjectDeleteConfirmationTimer");
         _deleteConfirmations[projectId] = (startedAtUtc, button, timer);
         button.Content = "确认";
         timer.Start();

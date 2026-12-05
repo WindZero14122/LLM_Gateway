@@ -104,6 +104,26 @@ public static class CodexQuotaProtectionRules
         return Blocked("weekly", weeklyWindow!.RemainingPercent!.Value, settings.WeeklyRemainingThresholdPercent);
     }
 
+    public static bool HasUsableWindow(
+        CodexOAuthUsageSnapshot? snapshot,
+        CodexQuotaProtectionSettings settings,
+        DateTimeOffset now)
+    {
+        if (!settings.Enabled || snapshot is null)
+        {
+            return false;
+        }
+
+        var (fiveHourWindow, weeklyWindow) = ResolveWindows(snapshot);
+        return settings.FiveHourRemainingThresholdPercent > 0m && IsUsable(fiveHourWindow, now) ||
+               settings.WeeklyRemainingThresholdPercent > 0m && IsUsable(weeklyWindow, now);
+    }
+
+    private static bool IsUsable(CodexOAuthUsageWindow? window, DateTimeOffset now)
+        => window is not null &&
+           (window.ResetsAtUtc is null || window.ResetsAtUtc > now) &&
+           window.RemainingPercent is not null;
+
     private static bool IsTriggered(
         CodexOAuthUsageWindow? window,
         decimal thresholdPercent,

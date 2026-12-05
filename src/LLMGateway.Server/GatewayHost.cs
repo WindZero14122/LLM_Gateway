@@ -85,6 +85,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());
         builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<ICodexOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteCodexOAuthQuotaHistoryStore>());
+        builder.Services.AddSingleton<CodexLiveQuotaPreflightCache>();
         builder.Services.AddSingleton<SqliteAntigravityOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<IAntigravityOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteAntigravityOAuthQuotaHistoryStore>());
         builder.Services.AddSingleton<SqliteProviderQuotaUsageReader>();
@@ -146,7 +147,10 @@ public static class GatewayHost
             services.GetRequiredService<IOAuthTokenCoordinator>(),
             services.GetRequiredService<CodexResponsesClient>(),
             services.GetRequiredService<ICodexOAuthQuotaHistoryStore>(),
-            services.GetRequiredService<GatewayRuntimeConfiguration>()));
+            services.GetRequiredService<GatewayRuntimeConfiguration>(),
+            logger: services.GetRequiredService<ILogger<CodexResponsesExecutor>>(),
+            oauthProvider: services.GetRequiredService<CodexOAuthProvider>(),
+            preflightCache: services.GetRequiredService<CodexLiveQuotaPreflightCache>()));
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
         builder.Services.AddSingleton<CodexInternalModelRouteResolver>();

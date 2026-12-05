@@ -6,6 +6,7 @@ using LLMGateway.Core.Diagnostics;
 using LLMGateway.Core.OAuth;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
+using LLMGateway.Providers.OAuth;
 using LLMGateway.Server;
 using LLMGateway.Server.Diagnostics;
 using LLMGateway.Server.OAuth;
@@ -360,25 +361,28 @@ public sealed class CodexResponsesExecutorTests
 
     private sealed class FakeTokens(
         Func<int, string?>? getWorkspace = null,
-        Func<int, (string? ChatGptAccountId, string? SubjectId)>? getIdentity = null) : IOAuthTokenCoordinator
+        Func<int, (string? ChatGptAccountId, string? SubjectId)>? getIdentity = null,
+        Func<int, string>? getAccessToken = null) : IOAuthTokenCoordinator
     {
-        public int AcquireCount { get; private set; }
-        public int InvalidateCount { get; private set; }
+        private int _acquireCount;
+        private int _invalidateCount;
+        public int AcquireCount => Volatile.Read(ref _acquireCount);
+        public int InvalidateCount => Volatile.Read(ref _invalidateCount);
         public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
         {
-            AcquireCount++;
-            var identity = getIdentity?.Invoke(AcquireCount) ??
-                           (getWorkspace?.Invoke(AcquireCount) ?? "chatgpt-account", getWorkspace is null ? "subject" : null);
+            var attempt = Interlocked.Increment(ref _acquireCount);
+            var identity = getIdentity?.Invoke(attempt) ??
+                           (getWorkspace?.Invoke(attempt) ?? "chatgpt-account", getWorkspace is null ? "subject" : null);
             return Task.FromResult(new OAuthAccessTokenLease(
                 accountId,
-                "access-" + AcquireCount,
+                getAccessToken?.Invoke(attempt) ?? "access-" + attempt,
                 DateTimeOffset.UtcNow.AddHours(1),
                 identity.ChatGptAccountId,
                 AccountSubjectId: identity.SubjectId));
         }
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
         {
-            InvalidateCount++;
+            Interlocked.Increment(ref _invalidateCount);
             return Task.CompletedTask;
         }
     }
@@ -388,6 +392,34 @@ public sealed class CodexResponsesExecutorTests
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(callback(request));
     }
+
+    private sealed class AsyncHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> callback) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => callback(request, cancellationToken);
+    }
+
+    private static CodexOAuthProvider CreateQuotaProvider(Func<HttpRequestMessage, HttpResponseMessage> callback)
+    {
+        var options = CodexOAuthOptions.Create(
+            CodexOAuthDefaults.AuthorizationEndpoint,
+            CodexOAuthDefaults.TokenEndpoint,
+            CodexOAuthDefaults.ClientId);
+        return new CodexOAuthProvider(
+            new CodexOAuthClient(new HttpClient(new Handler(callback)), options),
+            new InMemoryOAuthLoginTransactionStore());
+    }
+
+    private static HttpResponseMessage UsageResponse(HttpStatusCode status, decimal usedPercent = 10m)
+        => new(status)
+        {
+            Content = new StringContent(
+                "{\"rate_limits\":{\"primary\":{\"used_percent\":" +
+                usedPercent.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                ",\"window_minutes\":300,\"reset_at\":\"" + DateTimeOffset.UtcNow.AddHours(2).ToString("O") + "\"}}}",
+                Encoding.UTF8,
+                "application/json")
+        };
     [Fact]
     public async Task Quota_protection_blocks_request_when_remaining_percent_below_3_percent()
     {
@@ -399,14 +431,8 @@ public sealed class CodexResponsesExecutorTests
             return new HttpResponseMessage(HttpStatusCode.OK);
         })),
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
-        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
-            DateTimeOffset.UtcNow,
-            "pro",
-            "pro",
-            new CodexOAuthUsageWindow(97.5m, 300, DateTimeOffset.UtcNow.AddHours(2)), // 2.5% remaining
-            null,
-            null));
-        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var quotaProvider = CreateQuotaProvider(_ => UsageResponse(HttpStatusCode.OK, 97.5m));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
         var capture = new CodexExecutionCapture();
         var (context, store, session, output) = DiagnosticResponseTests.Fixture("/v1/responses", 409, "application/json");
         var previousDiagnostic = DiagnosticExecution.Current;
@@ -461,7 +487,7 @@ public sealed class CodexResponsesExecutorTests
     }
 
     [Fact]
-    public async Task Local_request_size_rejection_happens_before_token_acquisition_and_quota_lookup()
+    public async Task Local_request_size_rejection_happens_before_token_acquisition_and_live_quota_lookup()
     {
         var tokens = new FakeTokens();
         var sends = 0;
@@ -472,7 +498,13 @@ public sealed class CodexResponsesExecutorTests
         })),
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
         var historyStore = new FakeQuotaHistoryStore(null);
-        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var quotaReads = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return UsageResponse(HttpStatusCode.OK);
+        });
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore, oauthProvider: quotaProvider);
         var capture = new CodexExecutionCapture { RequestBodyLimitBytes = 1 };
 
         using var response = await executor.ExecuteAsync(
@@ -488,6 +520,7 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (HttpStatusCode)response.StatusCode);
         Assert.Equal(0, tokens.AcquireCount);
         Assert.Null(historyStore.LastReadScopeKey);
+        Assert.Equal(0, quotaReads);
         Assert.Equal(0, sends);
     }
 
@@ -497,14 +530,13 @@ public sealed class CodexResponsesExecutorTests
         var tokens = new FakeTokens();
         var client = new CodexResponsesClient(new HttpClient(new Handler(_ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") })),
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
-        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
-            DateTimeOffset.UtcNow,
-            "pro",
-            "pro",
-            new CodexOAuthUsageWindow(97.0m, 300, DateTimeOffset.UtcNow.AddHours(2)), // exactly 3.0% remaining
-            null,
-            null));
-        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var quotaReads = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return UsageResponse(HttpStatusCode.OK, 97m);
+        });
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
 
         using var response = await executor.ExecuteAsync(
             new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
@@ -514,12 +546,15 @@ public sealed class CodexResponsesExecutorTests
 
         Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
         Assert.Equal(1, tokens.AcquireCount);
+        Assert.Equal(1, quotaReads);
     }
 
     [Fact]
-    public async Task Quota_protection_does_not_read_a_snapshot_from_another_codex_account()
+    public async Task Quota_protection_does_not_reuse_cache_across_account_scopes()
     {
-        var tokens = new FakeTokens();
+        var tokens = new FakeTokens(getIdentity: attempt => attempt == 1
+            ? ("chatgpt-account-one", "subject-one")
+            : ("chatgpt-account-two", "subject-two"));
         var sends = 0;
         var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
         {
@@ -527,49 +562,53 @@ public sealed class CodexResponsesExecutorTests
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
         })),
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
-        var otherAccountScope = OAuthAccountScopeKey.FromCodexIdentity("other-chatgpt-account", "other-subject")!;
-        var historyStore = new FakeQuotaHistoryStore(
-            new CodexOAuthUsageSnapshot(
-                DateTimeOffset.UtcNow,
-                "pro",
-                "pro",
-                new CodexOAuthUsageWindow(99m, 300, DateTimeOffset.UtcNow.AddHours(2)),
-                null,
-                null),
-            otherAccountScope);
-        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var quotaReads = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return UsageResponse(HttpStatusCode.OK);
+        });
+        var executor = new CodexResponsesExecutor(
+            tokens,
+            client,
+            oauthProvider: quotaProvider,
+            preflightCache: new CodexLiveQuotaPreflightCache());
 
-        using var response = await executor.ExecuteAsync(
+        using var first = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            false);
+        using var second = await executor.ExecuteAsync(
             new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
             "a",
             "{\"model\":\"m\"}",
             false);
 
-        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
-        Assert.Equal(OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject"), historyStore.LastReadScopeKey);
-        Assert.NotEqual(otherAccountScope, historyStore.LastReadScopeKey);
-        Assert.Equal(1, sends);
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)second.StatusCode);
+        Assert.Equal(2, quotaReads);
+        Assert.Equal(2, sends);
     }
 
     [Fact]
-    public async Task Quota_protection_allows_resolved_auto_review_request_below_threshold()
+    public async Task Quota_protection_allows_resolved_auto_review_request_without_live_read()
     {
         var tokens = new FakeTokens();
         var sends = 0;
+        var quotaReads = 0;
         var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
         {
             sends++;
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
         })),
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
-        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
-            DateTimeOffset.UtcNow,
-            "pro",
-            "pro",
-            new CodexOAuthUsageWindow(97.5m, 300, DateTimeOffset.UtcNow.AddHours(2)),
-            null,
-            null));
-        var executor = new CodexResponsesExecutor(tokens, client, historyStore);
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return UsageResponse(HttpStatusCode.OK, 99.5m);
+        });
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
         var capture = new CodexExecutionCapture { IsAutoReviewRequest = true };
 
         using var response = await executor.ExecuteAsync(
@@ -586,6 +625,329 @@ public sealed class CodexResponsesExecutorTests
         Assert.Null(capture.FailureReason);
         Assert.Equal(1, tokens.AcquireCount);
         Assert.Equal(1, sends);
+        Assert.Equal(0, quotaReads);
+    }
+
+    [Fact]
+    public async Task Quota_protection_cache_avoids_repeated_live_reads_within_ttl()
+    {
+        var tokens = new FakeTokens(getAccessToken: _ => "shared-access-token");
+        var quotaReads = 0;
+        var sends = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return UsageResponse(HttpStatusCode.OK);
+        });
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+        var provider = new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth);
+
+        using var first = await executor.ExecuteAsync(provider, "a", "{\"model\":\"m\"}", false);
+        using var second = await executor.ExecuteAsync(provider, "a", "{\"model\":\"m\"}", false);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)first.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)second.StatusCode);
+        Assert.Equal(1, quotaReads);
+        Assert.Equal(2, sends);
+    }
+
+    [Fact]
+    public async Task Quota_protection_merges_concurrent_live_reads_for_the_same_account()
+    {
+        var tokens = new FakeTokens();
+        var quotaReads = 0;
+        var readStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRead = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = CodexOAuthOptions.Create(
+            CodexOAuthDefaults.AuthorizationEndpoint,
+            CodexOAuthDefaults.TokenEndpoint,
+            CodexOAuthDefaults.ClientId);
+        var quotaProvider = new CodexOAuthProvider(
+            new CodexOAuthClient(new HttpClient(new AsyncHandler(async (_, cancellationToken) =>
+            {
+                Interlocked.Increment(ref quotaReads);
+                readStarted.TrySetResult();
+                return await releaseRead.Task.WaitAsync(cancellationToken);
+            })), options),
+            new InMemoryOAuthLoginTransactionStore());
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+        var provider = new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth);
+
+        var first = executor.ExecuteAsync(provider, "a", "{\"model\":\"m\"}", false);
+        await readStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var second = executor.ExecuteAsync(provider, "a", "{\"model\":\"m\"}", false);
+        Assert.Equal(1, Volatile.Read(ref quotaReads));
+        releaseRead.TrySetResult(UsageResponse(HttpStatusCode.OK));
+
+        using var firstResponse = await first.WaitAsync(TimeSpan.FromSeconds(5));
+        using var secondResponse = await second.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)firstResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)secondResponse.StatusCode);
+        Assert.Equal(1, Volatile.Read(ref quotaReads));
+        Assert.Equal(2, tokens.AcquireCount);
+    }
+
+    [Fact]
+    public async Task Quota_usage_401_refreshes_token_and_reads_usage_again()
+    {
+        var tokens = new FakeTokens();
+        var quotaReads = 0;
+        var quotaTokens = new List<string?>();
+        var quotaProvider = CreateQuotaProvider(request =>
+        {
+            quotaReads++;
+            quotaTokens.Add(request.Headers.Authorization?.Parameter);
+            return quotaReads == 1
+                ? new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("private auth response") }
+                : UsageResponse(HttpStatusCode.OK);
+        });
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(2, quotaReads);
+        Assert.Collection(quotaTokens,
+            token => Assert.Equal("access-1", token),
+            token => Assert.Equal("access-2", token));
+        Assert.Equal(2, tokens.AcquireCount);
+        Assert.Equal(1, tokens.InvalidateCount);
+    }
+
+    [Fact]
+    public async Task Quota_usage_401_does_not_send_turn_state_after_account_rebind()
+    {
+        var tokens = new FakeTokens(getIdentity: attempt => ("chatgpt-account", attempt == 1 ? "subject" : "rebound-subject"));
+        var quotaReads = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return quotaReads == 1
+                ? new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("private auth response") }
+                : UsageResponse(HttpStatusCode.OK);
+        });
+        var inferenceSends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            inferenceSends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: null,
+            sessionId: "session",
+            forwardedHeaders: new Dictionary<string, string> { ["x-codex-turn-state"] = "turn-state" },
+            cancellationToken: CancellationToken.None));
+
+        Assert.Equal("oauth_account_changed", exception.Code);
+        Assert.Equal(1, quotaReads);
+        Assert.Equal(0, inferenceSends);
+    }
+
+    [Fact]
+    public async Task Inference_401_rechecks_quota_with_refreshed_token_before_retry()
+    {
+        var tokens = new FakeTokens();
+        var quotaTokens = new List<string?>();
+        var quotaProvider = CreateQuotaProvider(request =>
+        {
+            quotaTokens.Add(request.Headers.Authorization?.Parameter);
+            return UsageResponse(HttpStatusCode.OK);
+        });
+        var inferenceSends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            inferenceSends++;
+            return new HttpResponseMessage(inferenceSends == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: new CodexExecutionCapture(),
+            sessionId: null);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Collection(quotaTokens,
+            token => Assert.Equal("access-1", token),
+            token => Assert.Equal("access-2", token));
+        Assert.Equal(2, tokens.AcquireCount);
+        Assert.Equal(1, tokens.InvalidateCount);
+        Assert.Equal(2, inferenceSends);
+    }
+
+    [Fact]
+    public async Task Transient_usage_failure_after_401_uses_the_recent_in_memory_snapshot()
+    {
+        var tokens = new FakeTokens(getAccessToken: _ => "stable-access-token");
+        var quotaReads = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return quotaReads == 1
+                ? UsageResponse(HttpStatusCode.OK)
+                : new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("private usage failure") };
+        });
+        var inferenceSends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            inferenceSends++;
+            return new HttpResponseMessage(inferenceSends == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var executor = new CodexResponsesExecutor(
+            tokens,
+            client,
+            oauthProvider: quotaProvider,
+            preflightCache: new CodexLiveQuotaPreflightCache());
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: new CodexExecutionCapture(),
+            sessionId: null);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(2, quotaReads);
+        Assert.Equal(2, inferenceSends);
+        Assert.Equal(2, tokens.AcquireCount);
+    }
+
+    [Fact]
+    public async Task Quota_protection_refuses_replay_when_account_changes_after_401()
+    {
+        var tokens = new FakeTokens(getIdentity: attempt => ("chatgpt-account", attempt == 1 ? "subject" : "changed-subject"));
+        var quotaReads = 0;
+        var quotaProvider = CreateQuotaProvider(_ =>
+        {
+            quotaReads++;
+            return UsageResponse(HttpStatusCode.OK);
+        });
+        var inferenceSends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            inferenceSends++;
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized) { Content = new StringContent("{}") };
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var capture = new CodexExecutionCapture
+        {
+            ReplayAccountBinding = new CodexReplayAccountBinding("a", "chatgpt-account", "subject")
+        };
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+
+        var exception = await Assert.ThrowsAsync<OAuthTokenException>(() => executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: capture,
+            sessionId: "session",
+            forwardedHeaders: new Dictionary<string, string> { ["x-codex-turn-state"] = "turn-state" },
+            cancellationToken: CancellationToken.None));
+
+        Assert.Equal("oauth_account_changed", exception.Code);
+        Assert.Equal(1, quotaReads);
+        Assert.Equal(1, inferenceSends);
+    }
+
+    [Theory]
+    [InlineData(97.5, HttpStatusCode.Conflict)]
+    [InlineData(10.0, HttpStatusCode.OK)]
+    public async Task Transient_live_failure_uses_recent_account_snapshot_for_quota_decision(decimal usedPercent, HttpStatusCode expectedStatus)
+    {
+        var tokens = new FakeTokens();
+        var now = DateTimeOffset.UtcNow;
+        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
+            now.AddMinutes(-2), "pro", "pro", new CodexOAuthUsageWindow(usedPercent, 300, now.AddHours(2)), null, null));
+        var quotaProvider = CreateQuotaProvider(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        {
+            Content = new StringContent("private upstream response")
+        });
+        var inferenceSends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            inferenceSends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var capture = new CodexExecutionCapture();
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore, oauthProvider: quotaProvider);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false,
+            useFastMode: false, allowTransportRetry: true, executionCapture: capture, sessionId: null);
+
+        Assert.Equal(expectedStatus, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject"), historyStore.LastReadScopeKey);
+        Assert.Equal(expectedStatus == HttpStatusCode.OK ? 1 : 0, inferenceSends);
+        Assert.DoesNotContain("private upstream response", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        if (expectedStatus == HttpStatusCode.Conflict)
+        {
+            Assert.Equal("codex_quota_protection_blocked", capture.FailureReason);
+        }
+    }
+
+    [Fact]
+    public async Task Transient_live_failure_without_recent_snapshot_fails_closed()
+    {
+        var tokens = new FakeTokens();
+        var historyStore = new FakeQuotaHistoryStore(new CodexOAuthUsageSnapshot(
+            DateTimeOffset.UtcNow.AddMinutes(-6), "pro", "pro", new CodexOAuthUsageWindow(10m, 300, DateTimeOffset.UtcNow.AddHours(2)), null, null));
+        var quotaProvider = CreateQuotaProvider(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        {
+            Content = new StringContent("private upstream response")
+        });
+        var inferenceSends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            inferenceSends++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        })), CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var capture = new CodexExecutionCapture();
+        var executor = new CodexResponsesExecutor(tokens, client, historyStore, oauthProvider: quotaProvider);
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false,
+            useFastMode: false, allowTransportRetry: true, executionCapture: capture, sessionId: null);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (HttpStatusCode)response.StatusCode);
+        Assert.Equal("codex_quota_protection_unavailable", capture.FailureReason);
+        Assert.DoesNotContain("private upstream response", await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(0, inferenceSends);
     }
 
     private sealed class FakeQuotaHistoryStore(

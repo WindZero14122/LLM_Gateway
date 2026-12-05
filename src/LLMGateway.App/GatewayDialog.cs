@@ -1,13 +1,15 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using LLMGateway.Server.Logging;
 using Windows.Foundation;
 
 namespace LLMGateway.App;
 
 internal static class GatewayDialog
 {
-    private static readonly SemaphoreSlim _showGate = new(1, 1);
+    private static readonly DialogSerialGateCoordinator _showGate = new(exception =>
+        App.WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, nameof(GatewayDialog)));
 
     internal const double WorkDialogWidth = 760;
     internal const double WorkDialogHeight = 720;
@@ -32,7 +34,7 @@ internal static class GatewayDialog
     internal static Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         ArgumentNullException.ThrowIfNull(dialog);
-        return ShowSerializedAsync(async () => await dialog.ShowAsync());
+        return ShowSerializedAsync(dialog.XamlRoot, async () => await dialog.ShowAsync());
     }
 
     internal static Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot)
@@ -40,7 +42,7 @@ internal static class GatewayDialog
         ArgumentNullException.ThrowIfNull(dialog);
         ArgumentNullException.ThrowIfNull(xamlRoot);
 
-        return ShowSerializedAsync(() => ShowWorkCoreAsync(dialog, xamlRoot));
+        return ShowSerializedAsync(xamlRoot, () => ShowWorkCoreAsync(dialog, xamlRoot));
     }
 
     private static async Task<ContentDialogResult> ShowWorkCoreAsync(ContentDialog dialog, XamlRoot xamlRoot)
@@ -111,18 +113,10 @@ internal static class GatewayDialog
         }
     }
 
-    private static async Task<ContentDialogResult> ShowSerializedAsync(Func<Task<ContentDialogResult>> showDialogAsync)
-    {
-        await _showGate.WaitAsync();
-        try
-        {
-            return await showDialogAsync();
-        }
-        finally
-        {
-            _showGate.Release();
-        }
-    }
+    private static Task<ContentDialogResult> ShowSerializedAsync(
+        object? xamlRoot,
+        Func<Task<ContentDialogResult>> showDialogAsync)
+        => _showGate.RunAsync(xamlRoot, showDialogAsync);
 
     private static T? FindTemplateElement<T>(DependencyObject root, string name)
         where T : FrameworkElement

@@ -308,7 +308,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                 ToolTipService.SetToolTip(menuItem, item.DisabledReason);
             if (item.Command is { } command)
                 menuItem.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await ExecuteMenuCommandAsync(command, row, revision);
-                }, "SidebarFilesPage.xaml.event.310", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
+                }, "SidebarFilesPage.ContextMenuCommand", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
             menu.Items.Add(menuItem);
         }
 

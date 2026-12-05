@@ -17,5 +17,7 @@
     <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
     <Compile Include="../../src/LLMGateway.App/Controls/VideoAnalysisSettingsDialog.cs" Link="Controls/VideoAnalysisSettingsDialog.cs" />
     <Compile Include="../../src/LLMGateway.App/GatewayDialog.cs" Link="GatewayDialog.cs" />
+    <Compile Include="../../src/LLMGateway.App/DialogSerialGateCoordinator.cs" Link="DialogSerialGateCoordinator.cs" />
+    <Compile Include="../LLMGateway.ProjectMemorySmoke/AppDiagnosticStub.cs" Link="AppDiagnosticStub.cs" />
   </ItemGroup>
 </Project>
