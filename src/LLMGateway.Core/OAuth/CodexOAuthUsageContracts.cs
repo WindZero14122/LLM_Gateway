@@ -3,9 +3,10 @@ namespace LLMGateway.Core;
 using LLMGateway.Core.OAuth;
 
 /// <summary>
-/// A read-only quota snapshot returned for a Codex OAuth account. This data is
-/// for the desktop quota-reference display only; it must not be used for
-/// routing, authentication, provider enablement, or request rejection.
+/// A read-only quota snapshot returned for a Codex OAuth account. The live
+/// snapshot can drive the configured Codex quota preflight and desktop display;
+/// persisted history must not be used for routing, authentication, or provider
+/// enablement.
 /// </summary>
 public sealed record CodexOAuthUsageSnapshot(
     DateTimeOffset FetchedAtUtc,
@@ -34,8 +35,8 @@ public sealed record CodexOAuthCreditsSnapshot(
 
 /// <summary>
 /// The persisted quota observation is deliberately separate from the live
-/// OAuth credential. It contains no access token and is used only to estimate
-/// a display-only subscription limit from observed account usage.
+/// OAuth credential. It contains no access token and supports display history
+/// and subscription-limit estimates; request protection uses a live read.
 /// </summary>
 public interface ICodexOAuthQuotaHistoryStore
 {

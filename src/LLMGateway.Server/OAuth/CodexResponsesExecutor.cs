@@ -78,22 +78,22 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
 
     private readonly IOAuthTokenCoordinator _tokens;
     private readonly CodexResponsesClient _client;
-    private readonly ICodexOAuthQuotaHistoryStore? _historyStore;
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration;
     private readonly ILogger<CodexResponsesExecutor>? _logger;
+    private readonly CodexOAuthProvider? _oauthProvider;
 
     public CodexResponsesExecutor(
         IOAuthTokenCoordinator tokens,
         CodexResponsesClient client,
-        ICodexOAuthQuotaHistoryStore? historyStore = null,
         GatewayRuntimeConfiguration? runtimeConfiguration = null,
-        ILogger<CodexResponsesExecutor>? logger = null)
+        ILogger<CodexResponsesExecutor>? logger = null,
+        CodexOAuthProvider? oauthProvider = null)
     {
         _tokens = tokens ?? throw new ArgumentNullException(nameof(tokens));
         _client = client ?? throw new ArgumentNullException(nameof(client));
-        _historyStore = historyStore;
         _runtimeConfiguration = runtimeConfiguration;
         _logger = logger;
+        _oauthProvider = oauthProvider;
     }
 
     public Task<UpstreamResponse> ExecuteAsync(
@@ -178,53 +178,30 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         // Resolve once so transport/auth retries share the same affinity even for legacy callers.
         sessionId = !string.IsNullOrWhiteSpace(sessionId) ? sessionId : CodexSessionAffinity.Resolve(rawJson) ?? Guid.NewGuid().ToString("D");
 
+        var quotaSettings = _runtimeConfiguration?.QuotaProtection ??
+            (_oauthProvider is not null ? CodexQuotaProtectionSettings.Default : new CodexQuotaProtectionSettings(false, 0m, 0m));
+        var shouldRunQuotaProtection = executionCapture?.IsAutoReviewRequest != true &&
+            quotaSettings.Enabled &&
+            (quotaSettings.FiveHourRemainingThresholdPercent > 0m || quotaSettings.WeeklyRemainingThresholdPercent > 0m) &&
+            (_runtimeConfiguration is not null || _oauthProvider is not null);
         OAuthAccessTokenLease? quotaLease = null;
-        // Resolve the identity before reading quota history. Reuse this lease
-        // for the first send so the preflight and request share one credential.
-        if (executionCapture?.IsAutoReviewRequest != true &&
-            _runtimeConfiguration?.QuotaProtection.Enabled != false &&
-            _historyStore is not null)
+        if (shouldRunQuotaProtection)
         {
-            quotaLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
-            if (OAuthAccountScopeKey.FromCodexIdentity(quotaLease.ChatGptAccountId, quotaLease.AccountSubjectId) is { } accountScopeKey)
+            if (_oauthProvider is null)
             {
-                if (executionCapture is not null)
-                {
-                    executionCapture.OAuthAccountScopeKey = accountScopeKey;
-                }
-                var latestSnapshot = await _historyStore
-                    .GetLatestAsync(provider.Id, accountId, accountScopeKey, cancellationToken)
-                    .ConfigureAwait(false);
-                var decision = CodexQuotaProtectionRules.Evaluate(
-                    latestSnapshot,
-                    _runtimeConfiguration?.QuotaProtection ?? CodexQuotaProtectionSettings.Default,
-                    DateTimeOffset.UtcNow);
-                if (decision.Blocked)
-                {
-                    var windowName = decision.WindowName ?? "quota";
-                    var errorMessage = $"OpenAI account {windowName} quota remaining is {decision.RemainingPercent:0.#}% (below the configured {CodexQuotaProtectionSettings.FormatThreshold(decision.ThresholdPercent ?? 0m)}% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.";
-                    const string errorCode = "codex_quota_protection_blocked";
-                    executionCapture?.FailureReason = errorCode;
-                    var diagnostic = DiagnosticSession.Current;
-                    diagnostic?.Set("quota_protection.window", windowName);
-                    diagnostic?.Set("quota_protection.remaining_percent", decision.RemainingPercent);
-                    diagnostic?.Set("quota_protection.threshold_percent", decision.ThresholdPercent);
-                    diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
-                    var message = new HttpResponseMessage(HttpStatusCode.Conflict)
-                    {
-                        Content = new StringContent(JsonSerializer.Serialize(new
-                        {
-                            error = new
-                            {
-                                message = errorMessage,
-                                type = "quota_protection_error",
-                                code = errorCode
-                            }
-                        }), System.Text.Encoding.UTF8, "application/json")
-                    };
-                    return new UpstreamResponse(message);
-                }
+                return CreateQuotaProtectionUnavailableResponse(executionCapture, failureCode: "quota_reader_unconfigured");
             }
+
+            quotaLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            var quotaCheck = await CheckQuotaProtectionAsync(
+                provider,
+                accountId,
+                quotaLease,
+                quotaSettings,
+                executionCapture,
+                cancellationToken).ConfigureAwait(false);
+            quotaLease = quotaCheck.Lease;
+            if (quotaCheck.Response is not null) return quotaCheck.Response;
         }
 
         var sendBudget = new CodexSendBudget(MaxSendAttempts);
@@ -313,6 +290,22 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             response.Dispose();
             await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
             lease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            if (executionCapture?.ReplayAccountBinding is { } replayBinding && !replayBinding.Matches(lease))
+            {
+                throw new OAuthTokenException("oauth_account_changed", "The Codex OAuth account changed before the request was sent. Retry with the current account.");
+            }
+            if (shouldRunQuotaProtection)
+            {
+                var quotaCheck = await CheckQuotaProtectionAsync(
+                    provider,
+                    accountId,
+                    lease,
+                    quotaSettings,
+                    executionCapture,
+                    cancellationToken).ConfigureAwait(false);
+                lease = quotaCheck.Lease;
+                if (quotaCheck.Response is not null) return quotaCheck.Response;
+            }
             unauthorizedRetryUsed = true;
         }
     }
@@ -359,5 +352,187 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             : exception.GetType().Name;
     private static string? GetAccountScopeKey(OAuthAccessTokenLease lease)
         => OAuthAccountScopeKey.FromCodexIdentity(lease.ChatGptAccountId, lease.AccountSubjectId);
+
+    private static OAuthAccountContext CreateQuotaAccountContext(string accountId, OAuthAccessTokenLease lease)
+    {
+        IReadOnlyDictionary<string, string>? metadata = string.IsNullOrWhiteSpace(lease.ChatGptAccountId)
+            ? null
+            : new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["chatgptAccountId"] = lease.ChatGptAccountId
+            };
+        var identity = new OAuthIdentity(
+            lease.AccountSubjectId ?? accountId,
+            Email: null,
+            DisplayName: null,
+            AccountId: lease.ChatGptAccountId);
+        return new OAuthAccountContext(accountId, identity, lease.AccessToken, metadata);
+    }
+
+    private async Task<QuotaProtectionCheckResult> CheckQuotaProtectionAsync(
+        Provider provider,
+        string accountId,
+        OAuthAccessTokenLease lease,
+        CodexQuotaProtectionSettings settings,
+        CodexExecutionCapture? executionCapture,
+        CancellationToken cancellationToken)
+    {
+        var activeLease = lease;
+        CodexOAuthUsageSnapshot? snapshot;
+        if (_oauthProvider is { } oauthProvider)
+        {
+            try
+            {
+                snapshot = await oauthProvider.GetUsageAsync(
+                    CreateQuotaAccountContext(accountId, activeLease),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (OAuthTokenException exception) when (exception.Code == "codex_usage_http_401")
+            {
+                try
+                {
+                    await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
+                    activeLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+                    if (executionCapture?.ReplayAccountBinding is { } replayBinding && !replayBinding.Matches(activeLease))
+                    {
+                        return new QuotaProtectionCheckResult(
+                            activeLease,
+                            CreateQuotaProtectionUnavailableResponse(executionCapture, failureCode: "oauth_account_changed"));
+                    }
+
+                    snapshot = await oauthProvider.GetUsageAsync(
+                        CreateQuotaAccountContext(accountId, activeLease),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception retryException) when (IsQuotaPreflightFailure(retryException))
+                {
+                    return new QuotaProtectionCheckResult(
+                        activeLease,
+                        CreateQuotaProtectionUnavailableResponse(executionCapture, retryException));
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception) when (IsQuotaPreflightFailure(exception))
+            {
+                return new QuotaProtectionCheckResult(
+                    activeLease,
+                    CreateQuotaProtectionUnavailableResponse(executionCapture, exception));
+            }
+        }
+        else
+        {
+            return new QuotaProtectionCheckResult(
+                activeLease,
+                CreateQuotaProtectionUnavailableResponse(executionCapture, failureCode: "quota_reader_unconfigured"));
+        }
+
+        var accountScopeKey = GetAccountScopeKey(activeLease);
+        if (accountScopeKey is not null && executionCapture is not null)
+        {
+            executionCapture.OAuthAccountScopeKey = accountScopeKey;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        if (!CodexQuotaProtectionRules.HasUsableWindow(snapshot, settings, now))
+        {
+            return new QuotaProtectionCheckResult(
+                activeLease,
+                CreateQuotaProtectionUnavailableResponse(executionCapture, failureCode: "quota_window_unavailable"));
+        }
+
+        var decision = CodexQuotaProtectionRules.Evaluate(snapshot, settings, now);
+        if (!decision.Blocked)
+        {
+            return new QuotaProtectionCheckResult(activeLease, null);
+        }
+
+        var windowName = decision.WindowName ?? "quota";
+        var errorMessage = $"OpenAI account {windowName} quota remaining is {decision.RemainingPercent:0.#}% (below the configured {CodexQuotaProtectionSettings.FormatThreshold(decision.ThresholdPercent ?? 0m)}% safety threshold). Upstream requests are automatically blocked to prevent account exhaustion from disabling the send button.";
+        const string errorCode = "codex_quota_protection_blocked";
+        if (executionCapture is not null)
+        {
+            executionCapture.FailureReason = errorCode;
+            if (executionCapture.Attempts.Attempts.Count == 0)
+            {
+                executionCapture.UpstreamRequestSent = false;
+            }
+        }
+
+        var diagnostic = DiagnosticSession.Current;
+        diagnostic?.Set("quota_protection.window", windowName);
+        diagnostic?.Set("quota_protection.remaining_percent", decision.RemainingPercent);
+        diagnostic?.Set("quota_protection.threshold_percent", decision.ThresholdPercent);
+        diagnostic?.Fail((int)HttpStatusCode.Conflict, errorCode, "quota_protection");
+        var message = new HttpResponseMessage(HttpStatusCode.Conflict)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                error = new
+                {
+                    message = errorMessage,
+                    type = "quota_protection_error",
+                    code = errorCode
+                }
+            }), System.Text.Encoding.UTF8, "application/json")
+        };
+        return new QuotaProtectionCheckResult(activeLease, new UpstreamResponse(message));
+    }
+
+    private UpstreamResponse CreateQuotaProtectionUnavailableResponse(
+        CodexExecutionCapture? executionCapture,
+        Exception? exception = null,
+        string? failureCode = null)
+    {
+        const string errorCode = "codex_quota_protection_unavailable";
+        failureCode ??= exception switch
+        {
+            OAuthTokenException oauthException => oauthException.Code,
+            HttpRequestException => "quota_usage_unreachable",
+            OperationCanceledException => "quota_usage_timeout",
+            _ => "quota_usage_check_failed"
+        };
+        if (executionCapture is not null)
+        {
+            executionCapture.FailureReason = errorCode;
+            if (executionCapture.Attempts.Attempts.Count == 0)
+            {
+                executionCapture.UpstreamRequestSent = false;
+            }
+        }
+        DiagnosticSession.Current?.Set("quota_protection.preflight_error", failureCode);
+        DiagnosticSession.Current?.Fail((int)HttpStatusCode.ServiceUnavailable, errorCode, "quota_protection_preflight");
+        _logger?.LogWarning(
+            "Codex quota preflight failed with {FailureCode}; no further inference send was made.",
+            failureCode);
+
+        var errorMessage = executionCapture?.Attempts.Attempts.Count > 0
+            ? "The current OpenAI account quota could not be verified. Because quota protection is enabled, no further inference request was sent. Retry when quota information is available."
+            : "The current OpenAI account quota could not be verified. Because quota protection is enabled, this request was not sent. Retry when quota information is available.";
+        var message = new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
+        {
+            Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                error = new
+                {
+                    message = errorMessage,
+                    type = "quota_protection_error",
+                    code = errorCode
+                }
+            }), System.Text.Encoding.UTF8, "application/json")
+        };
+        return new UpstreamResponse(message);
+    }
+
+    private static bool IsQuotaPreflightFailure(Exception exception)
+        => exception is OAuthTokenException or HttpRequestException or OperationCanceledException or InvalidOperationException or JsonException;
+
+    private sealed record QuotaProtectionCheckResult(OAuthAccessTokenLease Lease, UpstreamResponse? Response);
 
 }

@@ -159,8 +159,8 @@ public static class GatewayHost
         builder.Services.AddSingleton<CodexResponsesExecutor>(services => new CodexResponsesExecutor(
             services.GetRequiredService<IOAuthTokenCoordinator>(),
             services.GetRequiredService<CodexResponsesClient>(),
-            services.GetRequiredService<ICodexOAuthQuotaHistoryStore>(),
-            services.GetRequiredService<GatewayRuntimeConfiguration>()));
+            services.GetRequiredService<GatewayRuntimeConfiguration>(),
+            oauthProvider: services.GetRequiredService<CodexOAuthProvider>()));
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
         builder.Services.AddSingleton<CodexInternalModelRouteResolver>();

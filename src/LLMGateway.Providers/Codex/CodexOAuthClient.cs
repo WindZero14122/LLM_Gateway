@@ -391,9 +391,9 @@ public sealed class CodexOAuthClient
     }
 
     /// <summary>
-    /// Reads the account-scoped Codex quota snapshot used by the desktop quota
-    /// reference. This is deliberately separate from model discovery and never
-    /// participates in request routing or admission decisions.
+    /// Reads the account-scoped Codex quota snapshot used by desktop quota
+    /// display and the configured live inference preflight. It is separate
+    /// from model discovery and never changes routing or account selection.
     /// </summary>
     public async Task<CodexOAuthUsageSnapshot> GetUsageAsync(
         OAuthAccountContext account,
