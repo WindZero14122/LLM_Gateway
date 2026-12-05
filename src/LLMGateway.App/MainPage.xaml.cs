@@ -674,7 +674,7 @@ private void UpdateGatewayStatus()
             Content = portBox
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary ||
+        if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary ||
             double.IsNaN(portBox.Value) ||
             portBox.Value < 1 ||
             portBox.Value > 65_535 ||
@@ -1889,7 +1889,7 @@ private void UpdateGatewayStatus()
             Content = new ScrollViewer { MaxHeight = 420, Content = textBlock }
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary)
         {
             var package = new DataPackage();
             package.SetText(json);
@@ -1951,7 +1951,7 @@ private void UpdateGatewayStatus()
             }
         };
 
-        return await dialog.ShowAsync() == ContentDialogResult.Primary && combo.SelectedIndex >= 0
+        return await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary && combo.SelectedIndex >= 0
             ? options[combo.SelectedIndex].Raw
             : null;
     }
@@ -3386,7 +3386,7 @@ private void UpdateGatewayStatus()
             Content = panel
         };
 
-        var result = await dialog.ShowAsync();
+        var result = await GatewayDialog.ShowAsync(dialog);
         if (result == ContentDialogResult.Primary)
         {
             if (provider.Enabled)
@@ -3452,7 +3452,7 @@ private void UpdateGatewayStatus()
             XamlRoot = Content.XamlRoot
         };
 
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowAsync(dialog);
 
         if (!string.IsNullOrWhiteSpace(dialog.CapturedRefreshToken))
         {
@@ -3555,7 +3555,7 @@ private void UpdateGatewayStatus()
                 CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close
             };
-            if (await notice.ShowAsync() != ContentDialogResult.Primary)
+            if (await GatewayDialog.ShowAsync(notice) != ContentDialogResult.Primary)
             {
                 return;
             }
@@ -3640,7 +3640,7 @@ private void UpdateGatewayStatus()
                 dialog,
                 modelCatalogOnly,
                 pollingCancellation.Token);
-            var dialogResult = await dialog.ShowAsync();
+            var dialogResult = await GatewayDialog.ShowAsync(dialog);
 
             if (!pollingTask.IsCompleted)
             {
@@ -3872,7 +3872,7 @@ private void UpdateGatewayStatus()
                 accountText,
                 dialog,
                 pollingCancellation.Token);
-            var dialogResult = await dialog.ShowAsync();
+            var dialogResult = await GatewayDialog.ShowAsync(dialog);
 
             if (!pollingTask.IsCompleted)
             {
@@ -9982,7 +9982,7 @@ private void UpdateGatewayStatus()
                 TextWrapping = TextWrapping.Wrap
             }
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
     // ---------- 映射模型（Direct / Auto Fast） ----------
@@ -10300,7 +10300,7 @@ private void UpdateGatewayStatus()
                     }
                 }
             };
-            var result = await dialog.ShowAsync();
+            var result = await GatewayDialog.ShowAsync(dialog);
             if (result == ContentDialogResult.Primary)
             {
                 var finalName = nameBox.Text.Trim();
@@ -10419,7 +10419,7 @@ private void UpdateGatewayStatus()
             Content = new StackPanel { Spacing = 8, Children = { new TextBlock { Text = "只修改显示名称，不会影响 Key 本身。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap }, nameBox } }
         };
 
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary)
         {
             return;
         }
@@ -10526,7 +10526,7 @@ private void UpdateGatewayStatus()
                 }
             }
         };
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowAsync(dialog);
     }
 
     private async void ApiKeyCopy_Click(object sender, RoutedEventArgs e)
@@ -11492,7 +11492,7 @@ private void UpdateGatewayStatus()
             DefaultButton = ContentDialogButton.Close
         };
 
-        if (await confirmDialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowAsync(confirmDialog) == ContentDialogResult.Primary)
         {
             try
             {
@@ -11517,15 +11517,16 @@ private void UpdateGatewayStatus()
             return;
         }
 
+        var progress = new ProgressRing { IsActive = true, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 20) };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = $"测试搜索源连接性 - {sp.Name}",
-            Content = new ProgressRing { IsActive = true, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 20, 0, 20) },
+            Content = progress,
             CloseButtonText = "取消"
         };
 
-        var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var testTask = Task.Run(async () =>
         {
             try
@@ -11554,11 +11555,25 @@ private void UpdateGatewayStatus()
             }
         });
 
-        _ = dialog.ShowAsync();
-        var result = await testTask;
-        dialog.Hide();
+        var dialogTask = GatewayDialog.ShowAsync(dialog);
+        if (await Task.WhenAny(testTask, dialogTask) != testTask)
+        {
+            cts.Cancel();
+            await dialogTask;
+            await testTask;
+            return;
+        }
 
-        await ShowMessageAsync(result.Success ? "连接成功" : "连接失败", result.Message, null);
+        var result = await testTask;
+        if (!dialogTask.IsCompleted)
+        {
+            progress.IsActive = false;
+            dialog.Title = result.Success ? "连接成功" : "连接失败";
+            dialog.Content = new TextBlock { Text = result.Message, TextWrapping = TextWrapping.Wrap };
+            dialog.CloseButtonText = "关闭";
+        }
+
+        await dialogTask;
     }
 
     private async void ViewSearchMcpConfigButton_Click(object sender, RoutedEventArgs e)
@@ -11608,7 +11623,7 @@ private void UpdateGatewayStatus()
             Content = new ScrollViewer { MaxHeight = 420, Content = textBlock }
         };
 
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
+        if (await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary)
         {
             var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
             package.SetText(json);
@@ -12254,7 +12269,7 @@ private void UpdateGatewayStatus()
             DefaultButton = ContentDialogButton.Close,
             Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap }
         };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        return await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary;
     }
 
     private async Task ShowMessageAsync(string title, string message, Exception? exception)
@@ -12267,7 +12282,7 @@ private void UpdateGatewayStatus()
             CloseButtonText = "关闭",
             Content = new TextBlock { Text = detail, TextWrapping = TextWrapping.Wrap }
         };
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowAsync(dialog);
     }
 
     internal Task ShowLayoutLockedMessageAsync(string message)

@@ -1147,7 +1147,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             CloseButtonText = "取消",
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary) return;
         if (!SidebarBrowserAddress.TryParseWebAddressInput(url.Text, out var parsed) || parsed is null)
         {
             ShowStatus("收藏网址必须是有效的 HTTP 或 HTTPS 地址。", isError: true);
@@ -1250,7 +1250,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             DefaultButton = ContentDialogButton.Primary,
             XamlRoot = XamlRoot
         };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+        if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary) return;
 
         var applyToProject = scope.SelectedIndex == 1 && _currentProjectId is not null;
         var requestedMode = (SidebarBrowserStartupMode)Math.Clamp(mode.SelectedIndex, 0, 2);
