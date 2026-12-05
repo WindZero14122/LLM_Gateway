@@ -199,6 +199,8 @@ public sealed class SearchExecutionService(
         var errors = new List<string>();
         SearchResponse? emptyFallback = null;
         var rateLimited = false;
+        var quotaBlocked = false;
+        var circuitBlocked = false;
 
         foreach (var candidate in candidates)
         {
@@ -211,6 +213,14 @@ public sealed class SearchExecutionService(
                 case SearchAttemptStatus.RateLimited:
                     rateLimited = true;
                     _logger.LogWarning("Search provider {ProviderId} exceeded its requests-per-minute limit.", candidate.Config.Id);
+                    continue;
+                case SearchAttemptStatus.QuotaExceeded:
+                    quotaBlocked = true;
+                    _logger.LogWarning("Search provider {ProviderId} has no remaining hard quota.", candidate.Config.Id);
+                    continue;
+                case SearchAttemptStatus.CircuitOpen:
+                    circuitBlocked = true;
+                    _logger.LogWarning("Search provider {ProviderId} is blocked by its circuit breaker.", candidate.Config.Id);
                     continue;
                 case SearchAttemptStatus.Cancelled:
                     cancellationToken.ThrowIfCancellationRequested();
@@ -239,6 +249,11 @@ public sealed class SearchExecutionService(
             return emptyFallback;
         }
 
+        if (errors.Count == 0 && (quotaBlocked || circuitBlocked))
+        {
+            throw new InvalidOperationException("no_search_providers_available");
+        }
+
         if (rateLimited && errors.Count == 0)
         {
             throw new InvalidOperationException("search_rate_limited");
@@ -254,19 +269,16 @@ public sealed class SearchExecutionService(
         CancellationToken cancellationToken)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        var availableCandidates = candidates.Where(c => !c.IsExceeded && !c.IsCircuitBroken).ToList();
-        if (availableCandidates.Count == 0)
-        {
-            availableCandidates = [.. candidates];
-        }
-
-        var allTasks = availableCandidates
+        var allTasks = candidates
             .Select(candidate => ExecuteCandidateAttemptAsync(query, candidate, apiKeys, linkedCts.Token))
             .ToArray();
         var pendingTasks = allTasks.ToList();
 
         SearchResponse? emptyFallback = null;
         var rateLimited = false;
+        var quotaBlocked = false;
+        var circuitBlocked = false;
+        var upstreamFailed = false;
         while (pendingTasks.Count > 0)
         {
             var finished = await Task.WhenAny(pendingTasks).ConfigureAwait(false);
@@ -279,12 +291,22 @@ public sealed class SearchExecutionService(
                     rateLimited = true;
                     _logger.LogWarning("Search race candidate {ProviderId} exceeded its requests-per-minute limit.", attempt.Candidate.Config.Id);
                     break;
+                case SearchAttemptStatus.QuotaExceeded:
+                    quotaBlocked = true;
+                    _logger.LogWarning("Search race candidate {ProviderId} has no remaining hard quota.", attempt.Candidate.Config.Id);
+                    break;
+                case SearchAttemptStatus.CircuitOpen:
+                    circuitBlocked = true;
+                    _logger.LogWarning("Search race candidate {ProviderId} is blocked by its circuit breaker.", attempt.Candidate.Config.Id);
+                    break;
                 case SearchAttemptStatus.Failed:
+                    upstreamFailed = true;
                     _logger.LogWarning(attempt.Error, "A race candidate {ProviderId} failed with {ExceptionType}.", attempt.Candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
                     break;
                 case SearchAttemptStatus.Cancelled:
                     if (cancellationToken.IsCancellationRequested)
                     {
+                        upstreamFailed = true;
                         _logger.LogDebug("Search race candidate {ProviderId} was cancelled by the request.", attempt.Candidate.Config.Id);
                     }
                     break;
@@ -313,7 +335,12 @@ public sealed class SearchExecutionService(
             return emptyFallback;
         }
 
-        if (rateLimited)
+        if (!upstreamFailed && (quotaBlocked || circuitBlocked))
+        {
+            throw new InvalidOperationException("no_search_providers_available");
+        }
+
+        if (rateLimited && !upstreamFailed)
         {
             throw new InvalidOperationException("search_rate_limited");
         }
@@ -349,29 +376,88 @@ public sealed class SearchExecutionService(
             return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
         }
 
-        if (!_quotaManager.TryAcquireRequest(config.Id, config.Quota, DateTimeOffset.UtcNow))
+        var admittedAt = DateTimeOffset.UtcNow;
+        var dispatchDate = DateOnly.FromDateTime(admittedAt.UtcDateTime);
+        if (!_quotaManager.TryReserveAttempt(
+                config.Id,
+                config.Quota,
+                dispatchDate,
+                admittedAt,
+                out var reservation,
+                out var admissionFailure))
         {
-            return new SearchAttemptResult(candidate, SearchAttemptStatus.RateLimited, null, null, Task.CompletedTask);
+            var status = admissionFailure switch
+            {
+                SearchQuotaManager.AdmissionFailure.RequestsPerMinute => SearchAttemptStatus.RateLimited,
+                SearchQuotaManager.AdmissionFailure.QuotaExceeded => SearchAttemptStatus.QuotaExceeded,
+                SearchQuotaManager.AdmissionFailure.CircuitOpen => SearchAttemptStatus.CircuitOpen,
+                _ => SearchAttemptStatus.Failed
+            };
+            return new SearchAttemptResult(candidate, status, null, null, Task.CompletedTask);
         }
 
-        var dispatchDate = DateOnly.FromDateTime(DateTime.UtcNow);
-        _logger.LogInformation("Attempting search with provider '{ProviderId}' ({ProviderName}).", config.Id, config.Name);
-        try
+        using (reservation!)
         {
-            await ValidateSearchCredentialAsync(config, apiKey, cancellationToken).ConfigureAwait(false);
-            var response = await adapter.SearchAsync(query, cancellationToken).ConfigureAwait(false);
-            _quotaManager.RecordSuccess(config.Id, dispatchDate);
-            return new SearchAttemptResult(candidate, SearchAttemptStatus.Succeeded, response, null, PersistQuotaAsync(config.Id, dispatchDate));
-        }
-        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
-        {
-            _quotaManager.RecordCancellation(config.Id, dispatchDate);
-            return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
-        }
-        catch (Exception exception)
-        {
-            _quotaManager.RecordFailure(config.Id, dispatchDate, DateTimeOffset.UtcNow);
-            return new SearchAttemptResult(candidate, SearchAttemptStatus.Failed, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
+            }
+
+            try
+            {
+                await ValidateSearchCredentialAsync(config, apiKey, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+            {
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, exception, Task.CompletedTask);
+            }
+            catch (Exception exception)
+            {
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Failed, null, exception, Task.CompletedTask);
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
+            }
+
+            _logger.LogInformation("Attempting search with provider '{ProviderId}' ({ProviderName}).", config.Id, config.Name);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
+            }
+
+            if (!reservation!.MarkStarted(DateTimeOffset.UtcNow, out var startFailure))
+            {
+                if (startFailure == SearchQuotaManager.AdmissionFailure.CircuitOpen)
+                {
+                    return new SearchAttemptResult(candidate, SearchAttemptStatus.CircuitOpen, null, null, Task.CompletedTask);
+                }
+
+                return new SearchAttemptResult(
+                    candidate,
+                    SearchAttemptStatus.Failed,
+                    null,
+                    new InvalidOperationException("search_quota_reservation_unavailable"),
+                    Task.CompletedTask);
+            }
+
+            try
+            {
+                var response = await adapter.SearchAsync(query, cancellationToken).ConfigureAwait(false);
+                reservation.CompleteSuccess();
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Succeeded, response, null, PersistQuotaAsync(config.Id, dispatchDate));
+            }
+            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+            {
+                reservation.CompleteCancellation();
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
+            }
+            catch (Exception exception)
+            {
+                reservation.CompleteFailure(DateTimeOffset.UtcNow);
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.Failed, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
+            }
         }
     }
 
@@ -396,6 +482,8 @@ public sealed class SearchExecutionService(
     private enum SearchAttemptStatus
     {
         RateLimited,
+        QuotaExceeded,
+        CircuitOpen,
         Succeeded,
         Failed,
         Cancelled

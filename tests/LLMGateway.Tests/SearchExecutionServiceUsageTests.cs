@@ -224,10 +224,23 @@ public sealed class SearchExecutionServiceUsageTests
             priority: 1,
             quota: new SearchQuotaConfig(RequestsPerMinute: 1));
         var quotaManager = new SearchQuotaManager();
-        Assert.True(quotaManager.TryAcquireRequest(provider.Id, provider.Quota, DateTimeOffset.UtcNow));
-        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        var now = DateTimeOffset.UtcNow;
+        Assert.True(quotaManager.TryReserveAttempt(
+            provider.Id,
+            provider.Quota,
+            DateOnly.FromDateTime(now.UtcDateTime),
+            now,
+            out var inFlightRequest,
+            out _));
+        Assert.True(inFlightRequest!.MarkStarted(now, out _));
+        var sendCount = 0;
+        var handler = new StubHandler(_ =>
         {
-            Content = new StringContent("{\"results\":[]}")
+            Interlocked.Increment(ref sendCount);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"results\":[]}")
+            };
         });
         var service = CreateRaceService(handler, [provider], quotaManager).Service;
 
@@ -236,6 +249,123 @@ public sealed class SearchExecutionServiceUsageTests
 
         Assert.Equal("search_rate_limited", exception.Message);
         Assert.Equal(0, quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow)).TotalUsed);
+        Assert.Equal(0, sendCount);
+        Assert.True(inFlightRequest.CompleteCancellation());
+        inFlightRequest.Dispose();
+        Assert.Equal(1, quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow)).TotalUsed);
+    }
+
+    [Fact]
+    public async Task ConcurrentRequestsReserveHardQuotaAtomicallyAndOnlyOneReachesUpstream()
+    {
+        var provider = CreateRaceProvider(
+            "race-single-quota",
+            "https://quota.search.example.test/search",
+            priority: 1,
+            quota: new SearchQuotaConfig(DailyLimit: 1, MonthlyLimit: 1, TotalLimit: 1));
+        var started = NewSignal();
+        var release = NewSignal();
+        var sendCount = 0;
+        var handler = new StubHandler(async (_, _) =>
+        {
+            Interlocked.Increment(ref sendCount);
+            started.TrySetResult(true);
+            await release.Task.ConfigureAwait(false);
+            return SearchResponseMessage();
+        });
+        var quotaManager = new SearchQuotaManager();
+        var (service, _) = CreateRaceService(handler, [provider], quotaManager);
+
+        static async Task<bool> WasSuccessfulOrQuotaBlocked(Task<SearchResponse> execution)
+        {
+            try
+            {
+                await execution.ConfigureAwait(false);
+                return true;
+            }
+            catch (InvalidOperationException exception) when (exception.Message == "no_search_providers_available")
+            {
+                return false;
+            }
+        }
+
+        var outcomes = Enumerable.Range(0, 32)
+            .Select(_ => WasSuccessfulOrQuotaBlocked(service.ExecuteSearchAsync(new SearchQuery("concurrent hard quota"))))
+            .ToArray();
+        try
+        {
+            await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(1, Volatile.Read(ref sendCount));
+        }
+        finally
+        {
+            release.TrySetResult(true);
+        }
+
+        var succeeded = await Task.WhenAll(outcomes);
+        Assert.Single(succeeded, static result => result);
+        Assert.Equal(1, Volatile.Read(ref sendCount));
+        var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+    }
+
+    [Theory]
+    [InlineData("daily")]
+    [InlineData("monthly")]
+    [InlineData("total")]
+    public async Task AlreadyExhaustedHardQuotaNeverSendsUpstreamRequest(string quotaType)
+    {
+        var quota = quotaType switch
+        {
+            "daily" => new SearchQuotaConfig(DailyLimit: 1),
+            "monthly" => new SearchQuotaConfig(MonthlyLimit: 1),
+            _ => new SearchQuotaConfig(TotalLimit: 1)
+        };
+        var provider = CreateRaceProvider("race-exhausted", "https://exhausted.search.example.test/search", 1, quota);
+        var quotaManager = new SearchQuotaManager();
+        quotaManager.RecordSuccess(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+        var sendCount = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCount);
+            return SearchResponseMessage();
+        });
+        var (service, _) = CreateRaceService(handler, [provider], quotaManager);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteSearchAsync(new SearchQuery("already exhausted")));
+
+        Assert.Equal("no_search_providers_available", exception.Message);
+        Assert.Equal(0, sendCount);
+    }
+
+    [Fact]
+    public async Task OpenCircuitNeverSendsUpstreamRequest()
+    {
+        var provider = CreateRaceProvider("race-open-circuit", "https://open.search.example.test/search", 1);
+        var quotaManager = new SearchQuotaManager();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        for (var index = 0; index < 3; index++)
+        {
+            quotaManager.RecordFailure(provider.Id, today, now);
+        }
+
+        var sendCount = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCount);
+            return SearchResponseMessage();
+        });
+        var (service, _) = CreateRaceService(handler, [provider], quotaManager);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteSearchAsync(new SearchQuery("open circuit")));
+
+        Assert.Equal("no_search_providers_available", exception.Message);
+        Assert.Equal(0, sendCount);
     }
 
     private static SearchExecutionService CreateService(
