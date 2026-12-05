@@ -18,6 +18,7 @@ public sealed partial class ProjectMemoryPage : Page
     private const double ShortViewportThreshold = 420;
     private const int PageSize = 50;
     private readonly IProjectMemoryPageHost _host;
+    private readonly ProjectMemorySearchDebouncer _searchDebouncer = new();
     private string? _projectRootHint;
     private readonly List<ProjectMemoryListItem> _allItems = new();
     private bool _loaded;
@@ -28,8 +29,6 @@ public sealed partial class ProjectMemoryPage : Page
     private bool _updatingSelectors;
     private int _loadVersion;
     private int _workspaceVersion;
-    private int _searchVersion;
-    private bool _searchScheduled;
     private int _visibleLimit = PageSize;
     private int _loadedLimit = PageSize;
     private bool _allLoaded;
@@ -84,6 +83,7 @@ public sealed partial class ProjectMemoryPage : Page
     {
         _loaded = false;
         _loadVersion++;
+        _searchDebouncer.Cancel();
         if (_subscribed && Application.Current is IProjectMemoryGatewayStatus status)
             status.GatewayStatusChanged -= OnGatewayStatusChanged;
         _subscribed = false;
@@ -301,16 +301,20 @@ public sealed partial class ProjectMemoryPage : Page
         await LoadMemoriesAsync();
     }
 
-    private async Task LoadMemoriesAsync()
+    private async Task LoadMemoriesAsync(
+        string? searchText = null,
+        int? expectedSearchVersion = null,
+        CancellationToken cancellationToken = default)
     {
         if (ProjectCombo.SelectedItem is not ProjectOption projectOption)
             return;
 
         var version = ++_loadVersion;
+        var searchVersion = expectedSearchVersion ?? _searchDebouncer.CurrentVersion;
         var workspaceOption = WorkspaceCombo.SelectedItem as WorkspaceOption ?? WorkspaceOption.All;
         var selectedWorkspace = workspaceOption.Workspace;
         var workspaceId = selectedWorkspace?.Id;
-        var query = SearchBox.Text?.Trim();
+        var query = searchText ?? SearchBox.Text?.Trim();
         SetBusy(true);
         try
         {
@@ -320,8 +324,8 @@ public sealed partial class ProjectMemoryPage : Page
                 string.IsNullOrWhiteSpace(query) ? null : query,
                 workspaceOption.IncludeWorkspaceMemories,
                 Math.Max(_loadedLimit, PageSize),
-                CancellationToken.None);
-            if (version != _loadVersion || !_loaded) return;
+                cancellationToken);
+            if (version != _loadVersion || !_loaded || !_searchDebouncer.IsCurrent(searchVersion)) return;
             if (!result.Success)
             {
                 MarkInitialLoadFailed();
@@ -335,7 +339,7 @@ public sealed partial class ProjectMemoryPage : Page
         }
         catch (Exception exception)
         {
-            if (version == _loadVersion)
+            if (version == _loadVersion && _searchDebouncer.IsCurrent(searchVersion))
             {
                 MarkInitialLoadFailed();
                 ShowStatus("读取记忆失败：" + exception.Message, InfoBarSeverity.Error);
@@ -456,26 +460,14 @@ public sealed partial class ProjectMemoryPage : Page
 
     private async void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        var version = ++_searchVersion;
         _visibleLimit = PageSize;
         _loadedLimit = PageSize;
         _allLoaded = false;
         ApplyFilter();
-        if (_searchScheduled)
-            return;
-        _searchScheduled = true;
-        try
-        {
-            await Task.Delay(300);
-            if (version != _searchVersion)
-                return;
-            await LoadMemoriesAsync();
-        }
-        finally
-        {
-            if (version == _searchVersion)
-                _searchScheduled = false;
-        }
+        var query = SearchBox.Text?.Trim() ?? string.Empty;
+        await _searchDebouncer.DebounceAsync(query,
+            (latestQuery, searchVersion, cancellationToken) =>
+                LoadMemoriesAsync(latestQuery, searchVersion, cancellationToken));
     }
 
     private void MemoriesList_SelectionChanged(object sender, SelectionChangedEventArgs e)

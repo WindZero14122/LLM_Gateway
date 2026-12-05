@@ -24,6 +24,7 @@
     <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemoryPage.xaml.cs" Link="Linked/ProjectMemoryPage.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemoryPageHost.cs" Link="Linked/ProjectMemoryPageHost.cs" />
+    <Compile Include="../../src/LLMGateway.App/ProjectMemorySearchDebouncer.cs" Link="Linked/ProjectMemorySearchDebouncer.cs" />
     <Page Include="../../src/LLMGateway.App/ProjectMemoryPage.xaml" Link="Linked/ProjectMemoryPage.xaml" />
     <Page Remove="ProjectMemoryPage.xaml" />
     <Compile Remove="ProjectMemoryPage.xaml.cs" />
