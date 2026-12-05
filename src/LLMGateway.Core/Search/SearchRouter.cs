@@ -18,7 +18,7 @@ public static class SearchRouter
 
     /// <summary>
     /// 根据设定的调度策略、配额状态和健康熔断状态，对可用的搜索上游进行排序和筛选。
-    /// 返回按执行优先级排序的可用候选列表（超额或熔断的源将被排至末尾或过滤）。
+    /// 返回按执行优先级排序的可用候选列表；超额或熔断的源不会进入执行队列。
     /// </summary>
     public static IReadOnlyList<SearchCandidate> SelectCandidates(
         IReadOnlyList<SearchProviderConfig> providers,
@@ -44,9 +44,7 @@ public static class SearchRouter
             return new SearchCandidate(config, usage, exceeded, broken);
         }).ToList();
 
-        // 区分健康可用节点与降级不可用节点
         var available = candidatePool.Where(c => !c.IsExceeded && !c.IsCircuitBroken).ToList();
-        var unavailable = candidatePool.Where(c => c.IsExceeded || c.IsCircuitBroken).ToList();
 
         List<SearchCandidate> sortedAvailable;
 
@@ -86,11 +84,7 @@ public static class SearchRouter
                 break;
         }
 
-        // 可用节点在前，降级节点在后作为备选（防止全量超额时彻底无可用路径）
-        var result = new List<SearchCandidate>(sortedAvailable.Count + unavailable.Count);
-        result.AddRange(sortedAvailable);
-        result.AddRange(unavailable);
-        return result;
+        return sortedAvailable;
     }
 
     private static List<SearchCandidate> WeightedShuffle(List<SearchCandidate> candidates)

@@ -44,13 +44,10 @@ public sealed class SearchRouterTests
 
         var candidates = SearchRouter.SelectCandidates(providers, usages, SearchRoutingStrategy.QuotaRollover, Today, Now);
 
-        Assert.Equal(2, candidates.Count);
+        Assert.Single(candidates);
         // p2 仍有额度，排在最前面
         Assert.Equal("p2", candidates[0].Config.Id);
         Assert.False(candidates[0].IsExceeded);
-        // p1 超额排在后面
-        Assert.Equal("p1", candidates[1].Config.Id);
-        Assert.True(candidates[1].IsExceeded);
     }
 
     [Fact]
@@ -72,7 +69,7 @@ public sealed class SearchRouterTests
     }
 
     [Fact]
-    public void CircuitBreaker_DemotesBrokenProvider()
+    public void CircuitBreaker_ExcludesBrokenProvider()
     {
         var providers = new[]
         {
@@ -88,8 +85,29 @@ public sealed class SearchRouterTests
 
         var candidates = SearchRouter.SelectCandidates(providers, usages, SearchRoutingStrategy.PriorityFailover, Today, Now);
 
-        Assert.Equal("p2", candidates[0].Config.Id);
-        Assert.Equal("p1", candidates[1].Config.Id);
-        Assert.True(candidates[1].IsCircuitBroken);
+        var candidate = Assert.Single(candidates);
+        Assert.Equal("p2", candidate.Config.Id);
+        Assert.False(candidate.IsCircuitBroken);
+    }
+
+    [Fact]
+    public void AllHardQuotasExhausted_ReturnsNoCandidates()
+    {
+        var providers = new[]
+        {
+            new SearchProviderConfig("p1", "Provider 1", SearchProviderKind.Bailian, "http://p1", Quota: new SearchQuotaConfig(DailyLimit: 1)),
+            new SearchProviderConfig("p2", "Provider 2", SearchProviderKind.Tavily, "http://p2", Quota: new SearchQuotaConfig(MonthlyLimit: 1)),
+            new SearchProviderConfig("p3", "Provider 3", SearchProviderKind.Metaso, "http://p3", Quota: new SearchQuotaConfig(TotalLimit: 1))
+        };
+        var usages = new Dictionary<string, SearchQuotaUsage>
+        {
+            ["p1"] = new("p1", 1, 1, 1, Today),
+            ["p2"] = new("p2", 1, 1, 1, Today),
+            ["p3"] = new("p3", 1, 1, 1, Today)
+        };
+
+        var candidates = SearchRouter.SelectCandidates(providers, usages, SearchRoutingStrategy.RaceSpeed, Today, Now);
+
+        Assert.Empty(candidates);
     }
 }
