@@ -7,6 +7,8 @@ namespace LLMGateway.App;
 
 internal static class GatewayDialog
 {
+    private static readonly SemaphoreSlim _showGate = new(1, 1);
+
     internal const double WorkDialogWidth = 760;
     internal const double WorkDialogHeight = 720;
     internal readonly record struct WorkDialogBounds(
@@ -27,11 +29,22 @@ internal static class GatewayDialog
         return new WorkDialogBounds(width, height, contentHeight);
     }
 
-    internal static async Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot)
+    internal static Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        return ShowSerializedAsync(async () => await dialog.ShowAsync());
+    }
+
+    internal static Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot)
     {
         ArgumentNullException.ThrowIfNull(dialog);
         ArgumentNullException.ThrowIfNull(xamlRoot);
 
+        return ShowSerializedAsync(() => ShowWorkCoreAsync(dialog, xamlRoot));
+    }
+
+    private static async Task<ContentDialogResult> ShowWorkCoreAsync(ContentDialog dialog, XamlRoot xamlRoot)
+    {
         var active = true;
         void UpdateBounds()
         {
@@ -84,10 +97,10 @@ internal static class GatewayDialog
             dialog.DispatcherQueue.TryEnqueue(UpdateBounds);
         };
         UpdateBounds();
-        xamlRoot.Changed += resizeHandler;
-        dialog.Opened += openedHandler;
         try
         {
+            xamlRoot.Changed += resizeHandler;
+            dialog.Opened += openedHandler;
             return await dialog.ShowAsync();
         }
         finally
@@ -95,6 +108,19 @@ internal static class GatewayDialog
             active = false;
             dialog.Opened -= openedHandler;
             xamlRoot.Changed -= resizeHandler;
+        }
+    }
+
+    private static async Task<ContentDialogResult> ShowSerializedAsync(Func<Task<ContentDialogResult>> showDialogAsync)
+    {
+        await _showGate.WaitAsync();
+        try
+        {
+            return await showDialogAsync();
+        }
+        finally
+        {
+            _showGate.Release();
         }
     }
 

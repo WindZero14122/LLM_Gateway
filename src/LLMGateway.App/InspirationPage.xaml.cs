@@ -283,7 +283,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 DefaultButton = ContentDialogButton.Primary,
                 XamlRoot = XamlRoot
             };
-            var result = await dialog.ShowAsync();
+            var result = await GatewayDialog.ShowAsync(dialog);
             if (result == ContentDialogResult.Primary)
             {
                 if (!await SaveCurrentAsync()) return false;
@@ -1110,7 +1110,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 Content = choices,
                 XamlRoot = XamlRoot
             };
-            await dialog.ShowAsync();
+            await GatewayDialog.ShowAsync(dialog);
             if (result == ContentDialogResult.Primary)
             {
                 await SaveEditedInspirationAsync(returnToList: true);

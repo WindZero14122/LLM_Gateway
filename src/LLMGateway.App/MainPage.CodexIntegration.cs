@@ -293,7 +293,7 @@ public sealed partial class MainPage
                     CloseButtonText = "取消",
                     DefaultButton = ContentDialogButton.Close
                 };
-                if (await confirm.ShowAsync() != ContentDialogResult.Primary)
+                if (await GatewayDialog.ShowAsync(confirm) != ContentDialogResult.Primary)
                     return new(false, true, "已取消断开 Codex。");
             }
 
