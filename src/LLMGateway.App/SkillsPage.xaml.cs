@@ -1258,7 +1258,7 @@ public sealed partial class SkillsPage : Page
         _dialogOpen = true;
         try
         {
-            result = await dialog.ShowAsync();
+            result = await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {
@@ -1474,7 +1474,7 @@ public sealed partial class SkillsPage : Page
         _dialogOpen = true;
         try
         {
-            result = await dialog.ShowAsync();
+            result = await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {
@@ -1565,7 +1565,7 @@ public sealed partial class SkillsPage : Page
         _dialogOpen = true;
         try
         {
-            result = await dialog.ShowAsync();
+            result = await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {

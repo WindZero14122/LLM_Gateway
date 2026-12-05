@@ -129,7 +129,7 @@ public sealed partial class MainPage
                     }
                 }
             };
-            if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await GatewayDialog.ShowAsync(confirm) != ContentDialogResult.Primary) return;
 
             var write = DshProfileConfigurationFile.Write(snapshot, update.Text);
             await _repository.SetAppSettingAsync(DshProfilePathSettingKey, snapshot.Path);

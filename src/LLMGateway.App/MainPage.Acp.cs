@@ -318,7 +318,7 @@ public sealed partial class MainPage
             catch (Exception) { error.Text = "无法连接 ACP，请检查 CLI 路径和启动参数。"; }
             finally { deferral.Complete(); }
         };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary) await AfterSaveAsync();
+        if (await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary) await AfterSaveAsync();
     }
     private async Task<string> ProbeAcpAsync(AcpAgentOptions options)
     {

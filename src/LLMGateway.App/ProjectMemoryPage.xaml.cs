@@ -555,7 +555,7 @@ public sealed partial class ProjectMemoryPage : Page
         ContentDialogResult dialogResult;
         try
         {
-            dialogResult = await dialog.ShowAsync();
+            dialogResult = await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {
@@ -664,7 +664,7 @@ public sealed partial class ProjectMemoryPage : Page
         ContentDialogResult dialogResult;
         try
         {
-            dialogResult = await dialog.ShowAsync();
+            dialogResult = await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {
@@ -741,7 +741,7 @@ public sealed partial class ProjectMemoryPage : Page
         ContentDialogResult dialogResult;
         try
         {
-            dialogResult = await dialog.ShowAsync();
+            dialogResult = await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {

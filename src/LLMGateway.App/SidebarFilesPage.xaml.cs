@@ -878,7 +878,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
         try
         {
-            await dialog.ShowAsync();
+            await GatewayDialog.ShowAsync(dialog);
         }
         catch (Exception exception)
         {
