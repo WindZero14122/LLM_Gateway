@@ -8,29 +8,87 @@ namespace LLMGateway.Server.Search;
 /// </summary>
 public sealed class SearchQuotaManager
 {
-    private readonly ConcurrentDictionary<string, SearchQuotaUsage> _usages = new(StringComparer.OrdinalIgnoreCase);
-    private readonly ConcurrentDictionary<string, Queue<DateTimeOffset>> _requestWindows = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _windowLock = new();
+    private readonly ConcurrentDictionary<string, ProviderState> _providers = new(StringComparer.OrdinalIgnoreCase);
+
+    public enum AdmissionFailure
+    {
+        None,
+        RequestsPerMinute,
+        QuotaExceeded,
+        CircuitOpen,
+        ReservationUnavailable
+    }
+
+    /// <summary>一次性上游调用预占。未启动时释放不消耗配额。</summary>
+    public sealed class Reservation : IDisposable
+    {
+        private SearchQuotaManager? _manager;
+        private readonly string _providerId;
+        private readonly Guid _reservationId;
+
+        internal Reservation(SearchQuotaManager manager, string providerId, Guid reservationId)
+        {
+            _manager = manager;
+            _providerId = providerId;
+            _reservationId = reservationId;
+        }
+
+        public bool MarkStarted(DateTimeOffset startedAt, out AdmissionFailure failure)
+        {
+            var manager = Volatile.Read(ref _manager);
+            if (manager is null)
+            {
+                failure = AdmissionFailure.ReservationUnavailable;
+                return false;
+            }
+
+            return manager.MarkStarted(_providerId, _reservationId, startedAt, out failure);
+        }
+
+        public bool CompleteSuccess()
+        {
+            var manager = Volatile.Read(ref _manager);
+            return manager is not null && manager.Settle(_providerId, _reservationId, Settlement.Success, default);
+        }
+
+        public bool CompleteFailure(DateTimeOffset now)
+        {
+            var manager = Volatile.Read(ref _manager);
+            return manager is not null && manager.Settle(_providerId, _reservationId, Settlement.Failure, now);
+        }
+
+        public bool CompleteCancellation()
+        {
+            var manager = Volatile.Read(ref _manager);
+            return manager is not null && manager.Settle(_providerId, _reservationId, Settlement.Cancellation, default);
+        }
+
+        public void Dispose()
+        {
+            var manager = Interlocked.Exchange(ref _manager, null);
+            manager?.Release(_providerId, _reservationId);
+        }
+    }
 
     public SearchQuotaUsage GetUsage(string providerId, DateOnly today)
     {
-        return _usages.AddOrUpdate(
-            providerId,
-            id => new SearchQuotaUsage(id, 0, 0, 0, today),
-            (id, existing) => EnsureReset(existing, today));
+        var state = GetProviderState(providerId, today);
+        lock (state.Sync)
+        {
+            state.Usage = EnsureReset(state.Usage, today);
+            return state.Usage;
+        }
     }
 
     public IReadOnlyDictionary<string, SearchQuotaUsage> GetAllUsages(DateOnly today)
     {
-        var dict = new Dictionary<string, SearchQuotaUsage>(StringComparer.OrdinalIgnoreCase);
-        foreach (var key in _usages.Keys)
+        var usages = new Dictionary<string, SearchQuotaUsage>(StringComparer.OrdinalIgnoreCase);
+        foreach (var providerId in _providers.Keys)
         {
-            // GetUsage performs the reset through ConcurrentDictionary.AddOrUpdate,
-            // so a concurrent success/failure cannot be overwritten by a stale snapshot.
-            dict[key] = GetUsage(key, today);
+            usages[providerId] = GetUsage(providerId, today);
         }
 
-        return dict;
+        return usages;
     }
 
     /// <summary>初始化从持久化仓储加载的状态。</summary>
@@ -38,43 +96,81 @@ public sealed class SearchQuotaManager
     {
         foreach (var usage in usages)
         {
-            // A persisted snapshot seeds a provider only once. Configuration
-            // reloads and delayed initialization must not replace live counters.
-            _usages.TryAdd(usage.ProviderId, EnsureReset(usage, today));
+            _providers.TryAdd(usage.ProviderId, new ProviderState(EnsureReset(usage, today)));
         }
     }
 
     /// <summary>
-    /// 尝试预占一次搜索请求的 RPM 名额。预占发生在真正发起上游请求前，
-    /// 因此失败请求和竞速中的并发请求也不会绕过每分钟限制。
+    /// 在单个供应商锁内同时检查 RPM、日/月/总配额及熔断状态，并预占可用额度。
     /// </summary>
-    public bool TryAcquireRequest(string providerId, SearchQuotaConfig? config, DateTimeOffset now)
+    public bool TryReserveAttempt(
+        string providerId,
+        SearchQuotaConfig? config,
+        DateOnly dispatchDate,
+        DateTimeOffset now,
+        out Reservation? reservation,
+        out AdmissionFailure failure)
     {
-        if (config?.RequestsPerMinute is not int limit)
+        var state = GetProviderState(providerId, dispatchDate);
+        lock (state.Sync)
         {
-            return true;
-        }
+            state.Usage = EnsureReset(state.Usage, dispatchDate);
+            PruneRequestWindow(state, now);
 
-        if (limit <= 0)
-        {
-            return false;
-        }
-
-        lock (_windowLock)
-        {
-            var window = _requestWindows.GetOrAdd(providerId, static _ => new Queue<DateTimeOffset>());
-            var cutoff = now - TimeSpan.FromMinutes(1);
-            while (window.Count > 0 && window.Peek() <= cutoff)
+            if (IsQuotaExceeded(state, config, dispatchDate))
             {
-                window.Dequeue();
-            }
-
-            if (window.Count >= limit)
-            {
+                reservation = null;
+                failure = AdmissionFailure.QuotaExceeded;
                 return false;
             }
 
-            window.Enqueue(now);
+            var breakerUntil = state.Usage.CircuitBreakerUntilUtc;
+            var isProbe = false;
+            if (state.HalfOpenProbeId.HasValue)
+            {
+                reservation = null;
+                failure = AdmissionFailure.CircuitOpen;
+                return false;
+            }
+
+            if (breakerUntil is DateTimeOffset until)
+            {
+                if (until > now)
+                {
+                    reservation = null;
+                    failure = AdmissionFailure.CircuitOpen;
+                    return false;
+                }
+
+                isProbe = true;
+            }
+
+            if (config?.RequestsPerMinute is int requestsPerMinute &&
+                (requestsPerMinute <= 0 || state.RequestWindow.Count >= requestsPerMinute))
+            {
+                reservation = null;
+                failure = AdmissionFailure.RequestsPerMinute;
+                return false;
+            }
+
+            var reservationId = Guid.NewGuid();
+            var rpmSlot = config?.RequestsPerMinute is int
+                ? new RequestSlot(now)
+                : null;
+            var pending = new PendingReservation(dispatchDate, rpmSlot, state.CircuitGeneration);
+            state.Reservations.Add(reservationId, pending);
+            if (rpmSlot is not null)
+            {
+                state.RequestWindow.Add(rpmSlot);
+            }
+
+            if (isProbe)
+            {
+                state.HalfOpenProbeId = reservationId;
+            }
+
+            reservation = new Reservation(this, providerId, reservationId);
+            failure = AdmissionFailure.None;
             return true;
         }
     }
@@ -82,23 +178,18 @@ public sealed class SearchQuotaManager
     /// <summary>成功调用后记录一次日/月/总配额使用。</summary>
     public SearchQuotaUsage RecordSuccess(string providerId, DateOnly today)
     {
-        return _usages.AddOrUpdate(
-            providerId,
-            id => new SearchQuotaUsage(id, 1, 1, 1, today),
-            (id, existing) =>
+        var state = GetProviderState(providerId, today);
+        lock (state.Sync)
+        {
+            var previousBreakerUntil = state.Usage.CircuitBreakerUntilUtc;
+            state.Usage = ApplySuccess(state.Usage, today);
+            if (state.Usage.CircuitBreakerUntilUtc != previousBreakerUntil)
             {
-                var incremented = IncrementUsage(existing, today);
-                if (today < existing.LastResetDate)
-                {
-                    return incremented;
-                }
-
-                return incremented with
-                {
-                    ConsecutiveFailures = 0,
-                    CircuitBreakerUntilUtc = null
-                };
-            });
+                state.CircuitGeneration++;
+                state.HalfOpenProbeId = null;
+            }
+            return state.Usage;
+        }
     }
 
     /// <summary>已发起的失败调用消耗配额，并推进连续失败与熔断判断。</summary>
@@ -109,42 +200,242 @@ public sealed class SearchQuotaManager
         int maxConsecutiveFailures = 3,
         TimeSpan? coolDown = null)
     {
-        var effectiveCooldown = coolDown ?? TimeSpan.FromSeconds(60);
-
-        return _usages.AddOrUpdate(
-            providerId,
-            id => new SearchQuotaUsage(id, 1, 1, 1, today, ConsecutiveFailures: 1),
-            (id, existing) =>
+        var state = GetProviderState(providerId, today);
+        lock (state.Sync)
+        {
+            var previousBreakerUntil = state.Usage.CircuitBreakerUntilUtc;
+            state.Usage = ApplyFailure(state.Usage, today, now, maxConsecutiveFailures, coolDown);
+            if (state.Usage.CircuitBreakerUntilUtc != previousBreakerUntil)
             {
-                var refreshed = IncrementUsage(existing, today);
-                if (today < existing.LastResetDate)
-                {
-                    return refreshed;
-                }
-
-                var newFailures = refreshed.ConsecutiveFailures + 1;
-                DateTimeOffset? brokenUntil = refreshed.CircuitBreakerUntilUtc;
-
-                if (newFailures >= maxConsecutiveFailures)
-                {
-                    brokenUntil = now.Add(effectiveCooldown);
-                }
-
-                return refreshed with
-                {
-                    ConsecutiveFailures = newFailures,
-                    CircuitBreakerUntilUtc = brokenUntil
-                };
-            });
+                state.CircuitGeneration++;
+            }
+            return state.Usage;
+        }
     }
 
     /// <summary>已发起但被取消的上游调用仍消耗配额，不计作供应商失败。</summary>
     public SearchQuotaUsage RecordCancellation(string providerId, DateOnly today)
     {
-        return _usages.AddOrUpdate(
-            providerId,
-            id => new SearchQuotaUsage(id, 1, 1, 1, today),
-            (_, existing) => IncrementUsage(existing, today));
+        var state = GetProviderState(providerId, today);
+        lock (state.Sync)
+        {
+            state.Usage = IncrementUsage(state.Usage, today);
+            return state.Usage;
+        }
+    }
+
+    private ProviderState GetProviderState(string providerId, DateOnly today)
+        => _providers.GetOrAdd(providerId, id => new ProviderState(new SearchQuotaUsage(id, 0, 0, 0, today)));
+
+    private static bool IsQuotaExceeded(ProviderState state, SearchQuotaConfig? config, DateOnly dispatchDate)
+    {
+        if (config is null)
+        {
+            return false;
+        }
+
+        long reservedToday = 0;
+        long reservedThisMonth = 0;
+        long reservedTotal = 0;
+        foreach (var pending in state.Reservations.Values)
+        {
+            reservedTotal++;
+            if (pending.DispatchDate == dispatchDate)
+            {
+                reservedToday++;
+            }
+
+            if (SameMonth(pending.DispatchDate, dispatchDate))
+            {
+                reservedThisMonth++;
+            }
+        }
+
+        var usage = state.Usage;
+        var usedToday = usage.LastResetDate == dispatchDate ? usage.UsedToday : 0L;
+        var usedThisMonth = SameMonth(usage.LastResetDate, dispatchDate) ? usage.UsedThisMonth : 0L;
+
+        return config.DailyLimit is int dailyLimit && usedToday + reservedToday >= dailyLimit ||
+               config.MonthlyLimit is int monthlyLimit && usedThisMonth + reservedThisMonth >= monthlyLimit ||
+               config.TotalLimit is long totalLimit && SaturatingAdd(usage.TotalUsed, reservedTotal) >= totalLimit;
+    }
+
+    private bool MarkStarted(
+        string providerId,
+        Guid reservationId,
+        DateTimeOffset startedAt,
+        out AdmissionFailure failure)
+    {
+        if (!_providers.TryGetValue(providerId, out var state))
+        {
+            failure = AdmissionFailure.ReservationUnavailable;
+            return false;
+        }
+
+        lock (state.Sync)
+        {
+            if (!state.Reservations.TryGetValue(reservationId, out var pending) || pending.Started)
+            {
+                failure = AdmissionFailure.ReservationUnavailable;
+                return false;
+            }
+
+            var isProbe = state.HalfOpenProbeId == reservationId;
+            if (state.HalfOpenProbeId.HasValue && !isProbe ||
+                !isProbe && state.Usage.CircuitBreakerUntilUtc.HasValue && pending.CircuitGeneration != state.CircuitGeneration ||
+                state.Usage.CircuitBreakerUntilUtc is DateTimeOffset until && until > startedAt)
+            {
+                failure = AdmissionFailure.CircuitOpen;
+                return false;
+            }
+
+            pending.Started = true;
+            if (pending.RpmSlot is not null)
+            {
+                pending.RpmSlot.RequestedAt = startedAt;
+                pending.RpmSlot.Started = true;
+            }
+            failure = AdmissionFailure.None;
+            return true;
+        }
+    }
+
+    private bool Settle(string providerId, Guid reservationId, Settlement settlement, DateTimeOffset failureAt)
+    {
+        if (!_providers.TryGetValue(providerId, out var state))
+        {
+            return false;
+        }
+
+        lock (state.Sync)
+        {
+            if (!state.Reservations.TryGetValue(reservationId, out var pending) || !pending.Started)
+            {
+                return false;
+            }
+
+            var isProbe = state.HalfOpenProbeId == reservationId;
+            switch (settlement)
+            {
+                case Settlement.Success:
+                    if (pending.CircuitGeneration != state.CircuitGeneration)
+                    {
+                        state.Usage = IncrementUsage(state.Usage, pending.DispatchDate);
+                    }
+                    else if (isProbe)
+                    {
+                        state.Usage = ApplySuccess(state.Usage, pending.DispatchDate);
+                        state.CircuitGeneration++;
+                    }
+                    else if (!state.HalfOpenProbeId.HasValue && !state.Usage.CircuitBreakerUntilUtc.HasValue)
+                    {
+                        state.Usage = ApplySuccess(state.Usage, pending.DispatchDate);
+                    }
+                    else
+                    {
+                        state.Usage = IncrementUsage(state.Usage, pending.DispatchDate);
+                    }
+                    break;
+                case Settlement.Cancellation:
+                    state.Usage = IncrementUsage(state.Usage, pending.DispatchDate);
+                    break;
+                case Settlement.Failure:
+                    if (pending.CircuitGeneration != state.CircuitGeneration)
+                    {
+                        state.Usage = IncrementUsage(state.Usage, pending.DispatchDate);
+                        break;
+                    }
+
+                    var previousBreakerUntil = state.Usage.CircuitBreakerUntilUtc;
+                    state.Usage = ApplyFailure(state.Usage, pending.DispatchDate, failureAt, 3, TimeSpan.FromSeconds(60));
+                    if (state.Usage.CircuitBreakerUntilUtc != previousBreakerUntil)
+                    {
+                        state.CircuitGeneration++;
+                    }
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(settlement));
+            }
+            state.Reservations.Remove(reservationId);
+            if (state.HalfOpenProbeId == reservationId)
+            {
+                state.HalfOpenProbeId = null;
+            }
+
+            return true;
+        }
+    }
+
+    private void Release(string providerId, Guid reservationId)
+    {
+        if (!_providers.TryGetValue(providerId, out var state))
+        {
+            return;
+        }
+
+        lock (state.Sync)
+        {
+            if (!state.Reservations.Remove(reservationId, out var pending))
+            {
+                return;
+            }
+
+            if (pending.Started)
+            {
+                state.Usage = IncrementUsage(state.Usage, pending.DispatchDate);
+            }
+            else if (pending.RpmSlot is not null)
+            {
+                state.RequestWindow.Remove(pending.RpmSlot);
+            }
+
+            if (state.HalfOpenProbeId == reservationId)
+            {
+                state.HalfOpenProbeId = null;
+            }
+        }
+    }
+
+    private static SearchQuotaUsage ApplySuccess(SearchQuotaUsage existing, DateOnly occurredOn)
+    {
+        var incremented = IncrementUsage(existing, occurredOn);
+        if (occurredOn < existing.LastResetDate)
+        {
+            return incremented;
+        }
+
+        return incremented with
+        {
+            ConsecutiveFailures = 0,
+            CircuitBreakerUntilUtc = null
+        };
+    }
+
+    private static SearchQuotaUsage ApplyFailure(
+        SearchQuotaUsage existing,
+        DateOnly occurredOn,
+        DateTimeOffset now,
+        int maxConsecutiveFailures,
+        TimeSpan? coolDown)
+    {
+        var incremented = IncrementUsage(existing, occurredOn);
+        if (occurredOn < existing.LastResetDate)
+        {
+            return incremented;
+        }
+
+        var failures = incremented.ConsecutiveFailures + 1;
+        var breakerUntil = incremented.CircuitBreakerUntilUtc;
+        if (failures >= maxConsecutiveFailures)
+        {
+            breakerUntil = now.Add(coolDown ?? TimeSpan.FromSeconds(60));
+        }
+
+        return incremented with
+        {
+            ConsecutiveFailures = failures,
+            CircuitBreakerUntilUtc = breakerUntil
+        };
     }
 
     private static SearchQuotaUsage IncrementUsage(SearchQuotaUsage existing, DateOnly occurredOn)
@@ -153,7 +444,7 @@ public sealed class SearchQuotaManager
             ? EnsureReset(existing, occurredOn)
             : existing;
         var sameDay = occurredOn == current.LastResetDate;
-        var sameMonth = occurredOn.Year == current.LastResetDate.Year && occurredOn.Month == current.LastResetDate.Month;
+        var sameMonth = SameMonth(occurredOn, current.LastResetDate);
         return current with
         {
             UsedToday = current.UsedToday + (sameDay ? 1 : 0),
@@ -169,12 +460,55 @@ public sealed class SearchQuotaManager
             return usage;
         }
 
-        var isNewMonth = usage.LastResetDate.Year != today.Year || usage.LastResetDate.Month != today.Month;
+        var isNewMonth = !SameMonth(usage.LastResetDate, today);
         return usage with
         {
             UsedToday = 0,
             UsedThisMonth = isNewMonth ? 0 : usage.UsedThisMonth,
             LastResetDate = today
         };
+    }
+
+    private static bool SameMonth(DateOnly left, DateOnly right)
+        => left.Year == right.Year && left.Month == right.Month;
+
+    private static long SaturatingAdd(long value, long addend)
+        => value > long.MaxValue - addend ? long.MaxValue : value + addend;
+
+    private static void PruneRequestWindow(ProviderState state, DateTimeOffset now)
+    {
+        var cutoff = now - TimeSpan.FromMinutes(1);
+        state.RequestWindow.RemoveAll(slot => slot.Started && slot.RequestedAt <= cutoff);
+    }
+
+    private enum Settlement
+    {
+        Success,
+        Failure,
+        Cancellation
+    }
+
+    private sealed class ProviderState(SearchQuotaUsage usage)
+    {
+        public object Sync { get; } = new();
+        public SearchQuotaUsage Usage { get; set; } = usage;
+        public Dictionary<Guid, PendingReservation> Reservations { get; } = [];
+        public List<RequestSlot> RequestWindow { get; } = [];
+        public Guid? HalfOpenProbeId { get; set; }
+        public long CircuitGeneration { get; set; }
+    }
+
+    private sealed class PendingReservation(DateOnly dispatchDate, RequestSlot? rpmSlot, long circuitGeneration)
+    {
+        public DateOnly DispatchDate { get; } = dispatchDate;
+        public RequestSlot? RpmSlot { get; } = rpmSlot;
+        public long CircuitGeneration { get; } = circuitGeneration;
+        public bool Started { get; set; }
+    }
+
+    private sealed class RequestSlot(DateTimeOffset requestedAt)
+    {
+        public DateTimeOffset RequestedAt { get; set; } = requestedAt;
+        public bool Started { get; set; }
     }
 }
