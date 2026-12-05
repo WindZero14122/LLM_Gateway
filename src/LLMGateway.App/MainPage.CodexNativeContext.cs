@@ -1,4 +1,4 @@
-﻿using LLMGateway.Core;
+using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -65,22 +65,22 @@ public sealed partial class MainPage
         CodexNativeContextComboBox.SelectedItem = custom;
     }
 
-    private async void CodexNativeContextComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void CodexNativeContextComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_loadingCodexNativeContext) return;
         var selectedItem = CodexNativeContextComboBox.SelectedItem as ComboBoxItem;
         var tokens = selectedItem?.Tag is int t && t > 0 ? (int?)t : null;
         await SaveCodexNativeContextAsync(remove: tokens is null, contextWindow: tokens);
-    }
+    }, nameof(CodexNativeContextComboBox_SelectionChanged), ShowAsyncEventFailure);
 
-    private async void CodexNativeContextApplyButton_Click(object sender, RoutedEventArgs e)
+    private void CodexNativeContextApplyButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var selectedItem = CodexNativeContextComboBox.SelectedItem as ComboBoxItem;
         var tokens = selectedItem?.Tag is int t && t > 0 ? (int?)t : null;
         await SaveCodexNativeContextAsync(remove: tokens is null, contextWindow: tokens);
-    }
+    }, nameof(CodexNativeContextApplyButton_Click), ShowAsyncEventFailure);
 
-    private async void CodexNativeContextRemoveButton_Click(object sender, RoutedEventArgs e)
+    private void CodexNativeContextRemoveButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _loadingCodexNativeContext = true;
         try
@@ -92,7 +92,7 @@ public sealed partial class MainPage
             _loadingCodexNativeContext = false;
         }
         await SaveCodexNativeContextAsync(remove: true, contextWindow: null);
-    }
+    }, nameof(CodexNativeContextRemoveButton_Click), ShowAsyncEventFailure);
 
     private async Task SaveCodexNativeContextAsync(bool remove, int? contextWindow = null)
     {

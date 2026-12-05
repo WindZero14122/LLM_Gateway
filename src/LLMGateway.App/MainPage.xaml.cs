@@ -397,7 +397,7 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private async void Page_Loaded(object sender, RoutedEventArgs e)
+    private void Page_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_isLoaded)
         {
@@ -446,14 +446,15 @@ public sealed partial class MainPage : Page
         }
         StartHomeRefreshTimerIfVisible();
         ((App)Application.Current).PublishCodexConnectionState(this);
-    }
+    }, nameof(Page_Loaded), ShowAsyncEventFailure);
 
-    private async void Page_Unloaded(object sender, RoutedEventArgs e)
+    private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         DeactivateUsagePage();
         CancelProviderReorder();
         _homeRefreshTimer.Stop();
         _gatewayInfoBarHideTimer.Stop();
+        AsyncEventErrorInfoBar.IsOpen = false;
         _quotaRefreshTimer.Stop();
         _quotaAutoSaveTimer.Stop();
         _providerAutoSaveTimer.Stop();
@@ -467,17 +468,17 @@ public sealed partial class MainPage : Page
             ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _sectionsReady = false;
         _isLoaded = false;
-    }
+    }, nameof(Page_Unloaded), ShowAsyncEventFailure);
 
-    private async void HomeRefreshTimer_Tick(object? sender, object e)
+    private void HomeRefreshTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (IsMainWindowVisible && HomeSection.Visibility == Visibility.Visible)
         {
             await RefreshHomeAsync();
         }
-    }
+    }, nameof(HomeRefreshTimer_Tick), ShowAsyncEventFailure);
 
-    private async void QuotaRefreshTimer_Tick(object? sender, object e)
+    private void QuotaRefreshTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (!IsMainWindowVisible)
         {
@@ -505,15 +506,23 @@ public sealed partial class MainPage : Page
                 await RefreshQuotaUsageAsync();
             }
         }
-    }
+    }, nameof(QuotaRefreshTimer_Tick), ShowAsyncEventFailure);
 
-    private void GatewayInfoBarHideTimer_Tick(object? sender, object e)
+    private void GatewayInfoBarHideTimer_Tick(object? sender, object e) => UiAsyncEventGuard.RunSafe(() =>
     {
         _gatewayInfoBarHideTimer.Stop();
         if (((App)Application.Current).GatewayRunning)
         {
             GatewayInfoBar.IsOpen = false;
         }
+        AsyncEventErrorInfoBar.IsOpen = false;
+    }, nameof(GatewayInfoBarHideTimer_Tick));
+
+    private void ShowAsyncEventFailure(Exception _)
+    {
+        AsyncEventErrorInfoBar.IsOpen = true;
+        _gatewayInfoBarHideTimer.Stop();
+        _gatewayInfoBarHideTimer.Start();
     }
 
     private void StartHomeRefreshTimerIfVisible()
@@ -652,7 +661,7 @@ private void UpdateGatewayStatus()
         _ = Task.Delay(1200).ContinueWith(_ => button.DispatcherQueue.TryEnqueue(() => button.Content = original));
     }
 
-    private async void ChangeGatewayPortButton_Click(object sender, RoutedEventArgs e)
+    private void ChangeGatewayPortButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var app = (App)Application.Current;
         var portBox = new NumberBox
@@ -721,9 +730,9 @@ private void UpdateGatewayStatus()
             UpdateGatewayStatus();
             await ShowMessageAsync("端口修改失败", $"端口 {newPort} 无法使用，已恢复为 {oldPort}。", exception);
         }
-    }
+    }, nameof(ChangeGatewayPortButton_Click), ShowAsyncEventFailure);
 
-    private async void GatewayStartStopButton_Click(object sender, RoutedEventArgs e)
+    private void GatewayStartStopButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         GatewayStartStopButton.IsEnabled = false;
         try
@@ -747,7 +756,7 @@ private void UpdateGatewayStatus()
             GatewayStartStopButton.IsEnabled = true;
             UpdateGatewayStatus();
         }
-    }
+    }, nameof(GatewayStartStopButton_Click), ShowAsyncEventFailure);
 
     private void OnGatewayStatusChanged()
     {
@@ -763,7 +772,7 @@ private void UpdateGatewayStatus()
         });
     }
 
-    private async void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    private void NavigationView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_restoringProviderNavigationSelection) return;
         var selectedItem = args.SelectedItem as NavigationViewItem;
@@ -877,7 +886,7 @@ private void UpdateGatewayStatus()
             _homeRefreshTimer.Stop();
             _quotaRefreshTimer.Stop();
         }
-    }
+    }, nameof(NavigationView_SelectionChanged), ShowAsyncEventFailure);
 
     private void ApplySectionVisibility(string? tag)
     {
@@ -1220,7 +1229,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void NavItem_PointerMoved(object sender, PointerRoutedEventArgs e)
+    private void NavItem_PointerMoved(object sender, PointerRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_navDragStarted ||
             sender is not NavigationViewItem item ||
@@ -1255,7 +1264,7 @@ private void UpdateGatewayStatus()
             _navPressItem = null;
             _navDragStarted = false;
         }
-    }
+    }, nameof(NavItem_PointerMoved), ShowAsyncEventFailure);
 
     private void NavItem_DragStarting(object sender, DragStartingEventArgs e)
     {
@@ -1311,7 +1320,7 @@ private void UpdateGatewayStatus()
         _navPreviewIndex = null;
     }
 
-    private async void NavItem_Drop(object sender, DragEventArgs e)
+    private void NavItem_Drop(object sender, DragEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_draggingNavItem is not { } dragged || _navPreviewIndex is not { } toIndex)
             return;
@@ -1336,7 +1345,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("导航排序未保存", "排序已生效但保存失败，重启后会恢复原顺序。", exception);
         }
-    }
+    }, nameof(NavItem_Drop), ShowAsyncEventFailure);
 
     private async Task SaveNavOrderAsync()
     {
@@ -1393,7 +1402,10 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void RefreshLogsButton_Click(object sender, RoutedEventArgs e) => await LoadLogsAsync();
+    private void RefreshLogsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await LoadLogsAsync();
+    }, nameof(RefreshLogsButton_Click), ShowAsyncEventFailure);
 
     private async Task ReloadAsync()
     {
@@ -1715,7 +1727,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void VideoAnalysisSettingsButton_Click(object sender, RoutedEventArgs e)
+    private void VideoAnalysisSettingsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -1740,7 +1752,7 @@ private void UpdateGatewayStatus()
             await AfterSaveAsync();
         }
         catch (Exception exception) { await ShowMessageAsync("未能保存视频设置", "请检查参数后重试。", exception); }
-    }
+    }, nameof(VideoAnalysisSettingsButton_Click), ShowAsyncEventFailure);
 
     private async Task RefreshProjectMemoryEmbeddingModelComboAsync()
     {
@@ -1792,7 +1804,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void VisionModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void VisionModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingVisionModel)
         {
@@ -1809,9 +1821,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存设置", "识图模型选择未保存，请重试。", exception);
         }
-    }
+    }, nameof(VisionModelCombo_SelectionChanged), ShowAsyncEventFailure);
 
-    private async void ProjectMemoryEmbeddingModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ProjectMemoryEmbeddingModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingProjectMemoryEmbeddingModel)
             return;
@@ -1828,14 +1840,14 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存设置", "Agent 长期记忆的 Embedding 模型选择未保存，请重试。", exception);
         }
-    }
+    }, nameof(ProjectMemoryEmbeddingModelCombo_SelectionChanged), ShowAsyncEventFailure);
 
     private void ProjectMemoryManageButton_Click(object sender, RoutedEventArgs e)
     {
         RootNavView.SelectedItem = NavItemProjectMemory;
     }
 
-    private async void McpEnabledSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void McpEnabledSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingMcpEnabled)
         {
@@ -1851,9 +1863,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存设置", "MCP Server 开关未保存，请重试。", exception);
         }
-    }
+    }, nameof(McpEnabledSwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void VisionModelCard_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e)
+    private void VisionModelCard_Tapped(object sender, Microsoft.UI.Xaml.Input.TappedRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not DependencyObject root || IsInsideInteractiveControl(e.OriginalSource as DependencyObject, root))
         {
@@ -1895,7 +1907,7 @@ private void UpdateGatewayStatus()
             package.SetText(json);
             Clipboard.SetContent(package);
         }
-    }
+    }, nameof(VisionModelCard_Tapped), ShowAsyncEventFailure);
 
     /// <summary>弹出 Key 选择对话框（仅已启用 Key），返回选中 Key 的明文；取消或无 Key 返回 null。</summary>
     private async Task<string?> PickLocalApiKeyAsync()
@@ -2079,7 +2091,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void InspirationReviewModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void InspirationReviewModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingInspirationReviewModel || InspirationReviewModelCombo.SelectedItem is not ComboBoxItem { Tag: string modelId })
             return;
@@ -2111,7 +2123,7 @@ private void UpdateGatewayStatus()
             _updatingInspirationReviewModel = false;
             _inspirationReviewModelLoadLock.Release();
         }
-    }
+    }, nameof(InspirationReviewModelCombo_SelectionChanged), ShowAsyncEventFailure);
 
     private void PopulateInspirationPriorityEngineCombo(InspirationPriorityDecisionEngine selectedEngine)
     {
@@ -2370,7 +2382,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void SaveInspirationPrioritySettingsButton_Click(object sender, RoutedEventArgs e)
+    private void SaveInspirationPrioritySettingsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (InspirationPriorityEngineCombo.SelectedItem is not ComboBoxItem { Tag: string engineName } ||
             !Enum.TryParse<InspirationPriorityDecisionEngine>(engineName, ignoreCase: false, out var engine) ||
@@ -2470,7 +2482,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存设置", "灵感优先级设置未保存，请检查模型名称和输入后重试。", exception);
         }
-    }
+    }, nameof(SaveInspirationPrioritySettingsButton_Click), ShowAsyncEventFailure);
 
     private async Task<IReadOnlyDictionary<string, ModelTestResult>> RunModelTestsAsync(
         Provider provider,
@@ -2853,10 +2865,10 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void AddProviderButton_Click(object sender, RoutedEventArgs e)
+    private void AddProviderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await ShowAddProviderDialogAsync();
-    }
+    }, nameof(AddProviderButton_Click), ShowAsyncEventFailure);
 
     private async Task ShowAddProviderDialogAsync()
     {
@@ -2895,8 +2907,11 @@ private void UpdateGatewayStatus()
 
         StoredProvider? saved = null;
         var saving = false;
-        dialog.PrimaryButtonClick += async (sender, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
+            Action? completeDeferral = null;
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
             if (saving || saved is not null)
             {
                 args.Cancel = true;
@@ -2915,6 +2930,13 @@ private void UpdateGatewayStatus()
             }
 
             var deferral = args.GetDeferral();
+            var deferralCompleted = false;
+            completeDeferral = () =>
+            {
+                if (deferralCompleted) return;
+                deferralCompleted = true;
+                deferral.Complete();
+            };
             saving = true;
             dialog.IsPrimaryButtonEnabled = false;
             ReportProviderAddStatus(status, "正在保存…");
@@ -2939,8 +2961,14 @@ private void UpdateGatewayStatus()
             {
                 saving = false;
                 dialog.IsPrimaryButtonEnabled = saved is null;
-                deferral.Complete();
+                completeDeferral();
             }
+            }, "MainPage.xaml.event.2906", exception =>
+            {
+                args.Cancel = true;
+                completeDeferral?.Invoke();
+                ShowAsyncEventFailure(exception);
+            });
         };
         dialog.Closing += (_, args) => args.Cancel = saving;
 
@@ -3189,18 +3217,18 @@ private void UpdateGatewayStatus()
         };
     }
 
-    private async void ProviderList_ItemClick(object sender, ItemClickEventArgs e)
+    private void ProviderList_ItemClick(object sender, ItemClickEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await ActivateProviderCardAsync(e.ClickedItem);
-    }
+    }, nameof(ProviderList_ItemClick), ShowAsyncEventFailure);
 
-    private async void ProviderList_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void ProviderList_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.Key != Windows.System.VirtualKey.Enter && e.Key != Windows.System.VirtualKey.Space) return;
         if (sender is not ListView { SelectedItem: not null } list) return;
         e.Handled = true;
         await ActivateProviderCardAsync(list.SelectedItem);
-    }
+    }, nameof(ProviderList_KeyDown), ShowAsyncEventFailure);
 
     private async Task ActivateProviderCardAsync(object item)
     {
@@ -3321,7 +3349,7 @@ private void UpdateGatewayStatus()
             _ => "OpenAI OAuth"
         };
 
-    private async void ProviderOAuthManage_Click(object sender, RoutedEventArgs e)
+    private void ProviderOAuthManage_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var provider = (sender as Button)?.Tag as StoredProvider ?? _currentProvider;
         if (provider is not null)
@@ -3332,7 +3360,7 @@ private void UpdateGatewayStatus()
                 await RefreshProviderOAuthActionButtonsAsync(provider);
             }
         }
-    }
+    }, nameof(ProviderOAuthManage_Click), ShowAsyncEventFailure);
 
     private async Task ShowOAuthManagementAsync(StoredProvider provider)
     {
@@ -3492,7 +3520,7 @@ private void UpdateGatewayStatus()
             }
         }
     }
-    private async void ProviderOAuthLogin_Click(object sender, RoutedEventArgs e)
+    private void ProviderOAuthLogin_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var provider = (sender as Button)?.Tag as StoredProvider ?? _currentProvider;
         if (provider is null)
@@ -3518,7 +3546,7 @@ private void UpdateGatewayStatus()
         }
 
         await StartOAuthBrowserLoginAsync(provider);
-    }
+    }, nameof(ProviderOAuthLogin_Click), ShowAsyncEventFailure);
 
     /// <summary>Starts the provider-specific browser OAuth flow through the embedded gateway.</summary>
     private async Task StartOAuthBrowserLoginAsync(StoredProvider provider, bool modelCatalogOnly = false)
@@ -4160,7 +4188,7 @@ private void UpdateGatewayStatus()
 
     private sealed record CodexBrowserLoginStatus(string Status, string? DisplayName, string? Email, string? ErrorCode);
 
-    private async void ProviderDetailBack_Click(object sender, RoutedEventArgs e)
+    private void ProviderDetailBack_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_providerAddDialogOpen) return;
         if (!await ResolveProviderCredentialDraftAsync("返回供应商列表")) return;
@@ -4184,7 +4212,7 @@ private void UpdateGatewayStatus()
                 _snapshot.Providers.ToDictionary(static provider => provider.Id, static provider => provider.Name, StringComparer.OrdinalIgnoreCase),
                 _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
         }
-    }
+    }, nameof(ProviderDetailBack_Click), ShowAsyncEventFailure);
 
     private async Task ShowProviderDetailAsync(StoredProvider provider)
     {
@@ -4387,7 +4415,7 @@ private void UpdateGatewayStatus()
         QueueProviderAutoSave();
     }
 
-    private async void DetailUrlBox_TextChanged(object sender, TextChangedEventArgs e)
+    private void DetailUrlBox_TextChanged(object sender, TextChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is not { } provider) return;
 
@@ -4414,7 +4442,7 @@ private void UpdateGatewayStatus()
         }
         await CancelProviderNetworkCheckAsync();
         UpdateProviderCredentialDraftStatus(scheduleSave: false);
-    }
+    }, nameof(DetailUrlBox_TextChanged), ShowAsyncEventFailure);
 
     private async Task LoadProviderNetworkSettingsAsync(StoredProvider provider, bool? isCommandCodeOverride = null)
     {
@@ -4499,7 +4527,7 @@ private void UpdateGatewayStatus()
         return options.Normalize();
     }
 
-    private async void ProviderNetworkModeRadio_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ProviderNetworkModeRadio_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_loadingProviderNetworkSettings)
         {
@@ -4509,15 +4537,15 @@ private void UpdateGatewayStatus()
         ProviderNetworkCheckBar.IsOpen = false;
         QueueProviderAutoSave();
         await CancelProviderNetworkCheckAsync();
-    }
+    }, nameof(ProviderNetworkModeRadio_SelectionChanged), ShowAsyncEventFailure);
 
-    private async void ProviderNetworkProxyBox_TextChanged(object sender, TextChangedEventArgs e)
+    private void ProviderNetworkProxyBox_TextChanged(object sender, TextChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_loadingProviderNetworkSettings || ProviderNetworkCheckBar is null) return;
         ProviderNetworkCheckBar.IsOpen = false;
         QueueProviderAutoSave();
         await CancelProviderNetworkCheckAsync();
-    }
+    }, nameof(ProviderNetworkProxyBox_TextChanged), ShowAsyncEventFailure);
 
     private async Task CancelProviderNetworkCheckAsync()
     {
@@ -4534,7 +4562,7 @@ private void UpdateGatewayStatus()
         await Task.CompletedTask;
     }
 
-    private async void ProviderNetworkCheckButton_Click(object sender, RoutedEventArgs e)
+    private void ProviderNetworkCheckButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is null || !Uri.TryCreate(DetailUrlBox.Text.Trim(), UriKind.Absolute, out var baseUri))
         {
@@ -4601,7 +4629,7 @@ private void UpdateGatewayStatus()
             }
             cancellation.Dispose();
         }
-    }
+    }, nameof(ProviderNetworkCheckButton_Click), ShowAsyncEventFailure);
 
     private void ShowProviderNetworkStatus(InfoBarSeverity severity, string message, Exception? exception = null)
     {
@@ -4879,7 +4907,7 @@ private void UpdateGatewayStatus()
         UpdateProviderCredentialDraftStatus(scheduleSave: false);
     }
 
-    private async void ProviderAutoSaveTimer_Tick(object? sender, object e)
+    private void ProviderAutoSaveTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _providerAutoSaveTimer.Stop();
         switch (GetProviderAutoSaveAction())
@@ -4893,24 +4921,24 @@ private void UpdateGatewayStatus()
             default:
                 return;
         }
-    }
+    }, nameof(ProviderAutoSaveTimer_Tick), ShowAsyncEventFailure);
 
     private void ProviderDetailBasicChanged(object sender, RoutedEventArgs e) => QueueProviderAutoSave();
 
-    private async void ProviderDetailEditCommitted(object sender, RoutedEventArgs e)
+    private void ProviderDetailEditCommitted(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_providerAutoSaveBlocked) return;
         QueueProviderAutoSave();
         await FlushProviderAutoSaveAsync();
-    }
+    }, nameof(ProviderDetailEditCommitted), ShowAsyncEventFailure);
 
-    private async void ProviderDetailInput_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void ProviderDetailInput_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.Key != Windows.System.VirtualKey.Enter) return;
         e.Handled = true;
         if (_providerAutoSaveBlocked) return;
         await FlushProviderAutoSaveAsync();
-    }
+    }, nameof(ProviderDetailInput_KeyDown), ShowAsyncEventFailure);
 
     private ProviderAutoSaveAction GetProviderAutoSaveAction()
     {
@@ -5202,7 +5230,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void ProviderCredentialStrategy_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ProviderCredentialStrategy_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_loadingProviderCredentialEditor || _currentProvider is null) return;
         var strategy = GetProviderCredentialDraftStrategy();
@@ -5278,7 +5306,7 @@ private void UpdateGatewayStatus()
         SetProviderCredentialFeedback(null);
         ApplyProviderCredentialMode();
         UpdateProviderCredentialDraftStatus();
-    }
+    }, nameof(ProviderCredentialStrategy_SelectionChanged), ShowAsyncEventFailure);
 
     private void DetailProtocolBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -5312,7 +5340,7 @@ private void UpdateGatewayStatus()
         SetProviderCredentialFeedback(null);
     }
 
-    private async void ProviderCredentialTest_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialTest_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Button { Tag: string credentialId } || _currentProvider is not { } current ||
             _providerDetailsSavePending || _providerCredentialSaveInProgress || !_providerCredentialTestsInProgress.Add(credentialId)) return;
@@ -5348,9 +5376,9 @@ private void UpdateGatewayStatus()
             RefreshProviderCredentialRows();
             ApplyProviderCredentialMode();
         }
-    }
+    }, nameof(ProviderCredentialTest_Click), ShowAsyncEventFailure);
 
-    private async void ProviderCredentialAddSingle_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialAddSingle_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is not { } provider ||
             !EnsureLegacyProviderKeyUnchangedBeforeUpgrade() ||
@@ -5448,7 +5476,7 @@ private void UpdateGatewayStatus()
         SetProviderCredentialFeedback(enableBox.IsChecked == true
             ? "已添加并启用 Key，等待自动保存。"
             : "已添加 Key（停用），等待自动保存。");
-    }
+    }, nameof(ProviderCredentialAddSingle_Click), ShowAsyncEventFailure);
 
     private string GetNextProviderCredentialAlias()
     {
@@ -5526,7 +5554,7 @@ private void UpdateGatewayStatus()
         return true;
     }
 
-    private async void ProviderCredentialRename_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialRename_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not MenuFlyoutItem { Tag: string credentialId } || _currentProvider is not { } provider) return;
         var row = ProviderCredentialRows.FirstOrDefault(item => item.CredentialId == credentialId);
@@ -5549,9 +5577,9 @@ private void UpdateGatewayStatus()
             return;
         }
         row.Alias = alias;
-    }
+    }, nameof(ProviderCredentialRename_Click), ShowAsyncEventFailure);
 
-    private async void ProviderCredentialReplace_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialReplace_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is null || sender is not FrameworkElement { Tag: string credentialId }) return;
         if (IsProviderCredentialMigrationLocked())
@@ -5629,9 +5657,9 @@ private void UpdateGatewayStatus()
             _providerCredentialPrimaryId = replacementId;
         RefreshProviderCredentialRows();
         SetProviderCredentialFeedback("Key 替换正在自动保存；原 Responses 续聊仍绑定旧凭据。");
-    }
+    }, nameof(ProviderCredentialReplace_Click), ShowAsyncEventFailure);
 
-    private async void ProviderCredentialDelete_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not FrameworkElement { Tag: string credentialId } || _currentProvider is not { } provider) return;
         if (IsProviderCredentialMigrationLocked())
@@ -5666,7 +5694,7 @@ private void UpdateGatewayStatus()
         RefreshProviderCredentialRows();
         UpdateProviderCredentialDraftStatus();
         SetProviderCredentialFeedback(null);
-    }
+    }, nameof(ProviderCredentialDelete_Click), ShowAsyncEventFailure);
 
     private void UpdateProviderCredential(string credentialId, Func<StoredProviderCredential, StoredProviderCredential> update)
     {
@@ -5676,7 +5704,7 @@ private void UpdateGatewayStatus()
         UpdateProviderCredentialDraftStatus();
     }
 
-    private async void ProviderCredentialPaste_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialPaste_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var providerId = _currentProvider?.Id;
         try
@@ -5694,7 +5722,7 @@ private void UpdateGatewayStatus()
         {
             SetProviderCredentialFeedback("无法读取剪贴板文本；请检查剪贴板内容后重试。");
         }
-    }
+    }, nameof(ProviderCredentialPaste_Click), ShowAsyncEventFailure);
 
     private async Task ImportProviderCredentialsAsync(string? providerId, string input)
     {
@@ -5904,7 +5932,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void ProviderCredentialMigration_Click(object sender, RoutedEventArgs e)
+    private void ProviderCredentialMigration_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_providerDetailsSavePending || _currentProvider is not { Kind: ProviderKind.OpenAiCompatibleApiKey, CredentialStrategy: ProviderCredentialStrategy.LegacySingle }) return;
         if (HasPendingProviderDetails() && !await SaveCurrentProviderDetailsAsync()) return;
@@ -5912,7 +5940,7 @@ private void UpdateGatewayStatus()
             !EnsureLegacyProviderKeyUnchangedBeforeUpgrade()) return;
         _providerCredentialMigrationRequested = true;
         await SaveCurrentProviderDetailsAsync();
-    }
+    }, nameof(ProviderCredentialMigration_Click), ShowAsyncEventFailure);
 
     private async Task<bool> SaveProviderDetailsCoreAsync()
     {
@@ -6243,7 +6271,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void ProviderDetailDelete_Click(object sender, RoutedEventArgs e)
+    private void ProviderDetailDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is null)
         {
@@ -6304,13 +6332,16 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
         }
-    }
+    }, nameof(ProviderDetailDelete_Click), ShowAsyncEventFailure);
 
     // ---------- 供应商限额参考与官方余额 ----------
     // 本地限额估算只读取网关请求账本，不影响路由；官方余额由独立的只读接口按需获取。
 
-    private async void ProviderBalanceRefresh_Click(object sender, RoutedEventArgs e)
-        => await RefreshProviderBalanceAsync(_currentProvider);
+    private void ProviderBalanceRefresh_Click(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await RefreshProviderBalanceAsync(_currentProvider);
+    }, nameof(ProviderBalanceRefresh_Click), ShowAsyncEventFailure);
 
     private async Task RefreshProviderBalanceAsync(StoredProvider? provider)
     {
@@ -6595,7 +6626,7 @@ private void UpdateGatewayStatus()
         return true;
     }
 
-    private async void QuotaRefresh_Click(object sender, RoutedEventArgs e)
+    private void QuotaRefresh_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider?.Kind == ProviderKind.CodexOAuth)
         {
@@ -6609,9 +6640,9 @@ private void UpdateGatewayStatus()
         {
             await RefreshQuotaUsageAsync();
         }
-    }
+    }, nameof(QuotaRefresh_Click), ShowAsyncEventFailure);
 
-    private async void QuotaOAuthEstimateButton_Click(object sender, RoutedEventArgs e)
+    private void QuotaOAuthEstimateButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is not { } provider)
         {
@@ -6629,7 +6660,7 @@ private void UpdateGatewayStatus()
         // latest account observation without requiring a separate click.
         await RefreshCodexOAuthQuotaAsync(provider);
         await RefreshCodexOAuthQuotaEstimateAsync(provider);
-    }
+    }, nameof(QuotaOAuthEstimateButton_Click), ShowAsyncEventFailure);
 
     private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider)
     {
@@ -7640,11 +7671,11 @@ private void UpdateGatewayStatus()
         _quotaAutoSaveTimer.Start();
     }
 
-    private async void QuotaAutoSaveTimer_Tick(object? sender, object e)
+    private void QuotaAutoSaveTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _quotaAutoSaveTimer.Stop();
         await SaveQuotaReferenceAsync();
-    }
+    }, nameof(QuotaAutoSaveTimer_Tick), ShowAsyncEventFailure);
 
     /// <summary>把当前编辑器状态定向写入 providers.QuotaReferenceJson，并同步内存快照后局部刷新用量。</summary>
     private async Task<QuotaReferenceSaveResult> SaveQuotaReferenceAsync()
@@ -7743,7 +7774,7 @@ private void UpdateGatewayStatus()
     /// 「调用启动」开关（仅 5 小时/周限额）：立即定向持久化开关转换
     /// （启用 = 武装当前时刻；关闭 = 等待状态以当前时刻启动固定周期），然后刷新展示。
     /// </summary>
-    private async void QuotaCallActivationToggle_Toggled(object sender, RoutedEventArgs e)
+    private void QuotaCallActivationToggle_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_quotaEditorLoading || _currentProvider is null)
         {
@@ -7784,7 +7815,7 @@ private void UpdateGatewayStatus()
 
             await ShowMessageAsync("未能更新调用启动", "设置未保存，请重试。", exception);
         }
-    }
+    }, nameof(QuotaCallActivationToggle_Toggled), ShowAsyncEventFailure);
 
     private void LoadQuotaEditor(StoredProvider provider)
     {
@@ -7902,7 +7933,7 @@ private void UpdateGatewayStatus()
         return existing with { Enabled = enabled, LimitCny = limit };
     }
 
-    private async void QuotaCalibrate_Click(object sender, RoutedEventArgs e)
+    private void QuotaCalibrate_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is null ||
             sender is not Button { Tag: string kindName } ||
@@ -8047,7 +8078,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("校准失败", "校准未保存，请重试。", exception);
         }
-    }
+    }, nameof(QuotaCalibrate_Click), ShowAsyncEventFailure);
 
     private async Task RefreshQuotaUsageAsync()
     {
@@ -8297,8 +8328,7 @@ private void UpdateGatewayStatus()
         // 属性，Tag 与 IsOn 切换不在同一时刻；若事件源于绑定切换（Tag 已换数据源，
         // ReferenceEquals 失败）而非用户操作，直接跳过写库——修复"刷新模型页后
         // 最后一个供应商被停用"（旧 Tag + 新 IsOn 写库致错）。
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (toggle.Tag is not StoredProvider provider || !ReferenceEquals(provider, providerAtEvent))
             {
                 return;
@@ -8341,10 +8371,11 @@ private void UpdateGatewayStatus()
                 toggle.Tag = provider;
                 await ShowMessageAsync("未能更新供应商状态", "状态未保存，请重试。", exception);
             }
-        });
+
+        }, "MainPage.xaml.event.8308", ShowAsyncEventFailure));
     }
 
-    private async void ProviderDelete_Click(object sender, RoutedEventArgs e)
+    private void ProviderDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredProvider provider)
         {
@@ -8390,11 +8421,11 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
         }
-    }
+    }, nameof(ProviderDelete_Click), ShowAsyncEventFailure);
 
     // ---------- 供应商测试 ----------
 
-    private async void ProviderTest_Click(object sender, RoutedEventArgs e)
+    private void ProviderTest_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredProvider provider)
         {
@@ -8427,7 +8458,7 @@ private void UpdateGatewayStatus()
             button.IsEnabled = true;
             button.Content = "测试连接";
         }
-    }
+    }, nameof(ProviderTest_Click), ShowAsyncEventFailure);
 
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
     private async Task TestProviderConnectionAsync(StoredProvider provider, string? providerCredentialId = null, bool showDialog = true)
@@ -8613,7 +8644,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void ProviderTestAllModels_Click(object sender, RoutedEventArgs e)
+    private void ProviderTestAllModels_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var provider = ((sender as Button)?.Tag as StoredProvider) ?? _currentProvider;
         if (provider is null)
@@ -8671,7 +8702,7 @@ private void UpdateGatewayStatus()
                 button.Content = "测试所有模型";
             }
         }
-    }
+    }, nameof(ProviderTestAllModels_Click), ShowAsyncEventFailure);
 
     /// <summary>批量测试该供应商所有已启用模型（基础套件：文本/工具/图片）。</summary>
     private async Task<ProviderTestSuiteSelection?> ChooseTestSuiteAsync(StoredProvider provider, string title)
@@ -8796,7 +8827,7 @@ private void UpdateGatewayStatus()
 
     // ---------- 模型操作 ----------
 
-    private async void AddProviderModelButton_Click(object sender, RoutedEventArgs e)
+    private void AddProviderModelButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_currentProvider is null)
         {
@@ -8814,7 +8845,7 @@ private void UpdateGatewayStatus()
         }
 
         await AddProviderModelsFromProviderAsync(provider);
-    }
+    }, nameof(AddProviderModelButton_Click), ShowAsyncEventFailure);
 
     /// <summary>同步模型：调用供应商 GET /models 拉取列表，勾选后导入；也可在此手动输入。</summary>
     private Task AddProviderModelsFromProviderAsync(StoredProvider provider)
@@ -9173,7 +9204,8 @@ private void UpdateGatewayStatus()
             dialog?.Hide();
             completeOutcome = new ModelImportOutcome(ModelImportCloseReason.Canceled, captured);
         };
-        fetchButton.Click += async (_, _) => await FetchIntoListAsync();
+        fetchButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await FetchIntoListAsync();
+        }, "MainPage.xaml.event.9184", ShowAsyncEventFailure);
 
         var contentPanel = new StackPanel { Spacing = 8 };
         if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
@@ -9200,9 +9232,19 @@ private void UpdateGatewayStatus()
             Content = contentViewer
         };
 
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
+            Action? completeDeferral = null;
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
             var deferral = args.GetDeferral();
+            var deferralCompleted = false;
+            completeDeferral = () =>
+            {
+                if (deferralCompleted) return;
+                deferralCompleted = true;
+                deferral.Complete();
+            };
             try
             {
                 var selectedModels = modelList.SelectedItems.Cast<OAuthModelOption>().ToList();
@@ -9306,8 +9348,14 @@ private void UpdateGatewayStatus()
             }
             finally
             {
-                deferral.Complete();
+                completeDeferral();
             }
+            }, "MainPage.xaml.event.9211", exception =>
+            {
+                args.Cancel = true;
+                completeDeferral?.Invoke();
+                ShowAsyncEventFailure(exception);
+            });
         };
 
         var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
@@ -9322,7 +9370,7 @@ private void UpdateGatewayStatus()
         await showTask;
         return completeOutcome ?? new ModelImportOutcome(ModelImportCloseReason.Canceled, CaptureSession() with { RecoveryAction = OAuthModelCatalogRecoveryAction.None });
     }
-    private async void ProviderModelCard_Tapped(object sender, TappedRoutedEventArgs e)
+    private void ProviderModelCard_Tapped(object sender, TappedRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Border cardBorder || cardBorder.DataContext is not ProviderModelCard card)
         {
@@ -9342,7 +9390,7 @@ private void UpdateGatewayStatus()
 
         e.Handled = true;
         await EditProviderModelAsync(card.Source);
-    }
+    }, nameof(ProviderModelCard_Tapped), ShowAsyncEventFailure);
 
     private async Task EditProviderModelAsync(StoredProviderModel taggedModel)
     {
@@ -9515,13 +9563,13 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void ProviderModelEdit_Click(object sender, RoutedEventArgs e)
+    private void ProviderModelEdit_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is Button { Tag: StoredProviderModel model })
         {
             await EditProviderModelAsync(model);
         }
-    }
+    }, nameof(ProviderModelEdit_Click), ShowAsyncEventFailure);
 
     private void ProviderModelToggleSwitch_Toggled(object sender, RoutedEventArgs e)
     {
@@ -9532,8 +9580,7 @@ private void UpdateGatewayStatus()
 
         // 延迟到下一帧再处理（v0.8.5）：同供应商开关——容器回收/重建时 Tag 可能
         // 尚未切换到新数据源；ReferenceEquals 失败（绑定切换）跳过写库。
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (toggle.Tag is not StoredProviderModel taggedModel || !ReferenceEquals(taggedModel, modelAtEvent))
             {
                 return;
@@ -9575,7 +9622,8 @@ private void UpdateGatewayStatus()
                 toggle.Tag = model;
                 await ShowMessageAsync("未能更新模型状态", "状态未保存，请重试。", exception);
             }
-        });
+
+        }, "MainPage.xaml.event.9543", ShowAsyncEventFailure));
     }
 
     private void ProviderModelFastModeToggleSwitch_Toggled(object sender, RoutedEventArgs e)
@@ -9585,8 +9633,7 @@ private void UpdateGatewayStatus()
             return;
         }
 
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (toggle.Tag is not StoredProviderModel taggedModel || !ReferenceEquals(taggedModel, modelAtEvent))
             {
                 return;
@@ -9624,13 +9671,14 @@ private void UpdateGatewayStatus()
                 toggle.Tag = model;
                 await ShowMessageAsync("未能更新模型加速状态", "1.5x 设置未保存，请重试。", exception);
             }
-        });
+
+        }, "MainPage.xaml.event.9596", ShowAsyncEventFailure));
     }
 
     private StoredProviderModel GetLatestProviderModel(StoredProviderModel model)
         => _snapshot?.ProviderModels.FirstOrDefault(item => item.Id == model.Id) ?? model;
 
-    private async void ProviderModelDelete_Click(object sender, RoutedEventArgs e)
+    private void ProviderModelDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredProviderModel taggedModel)
         {
@@ -9653,9 +9701,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能删除模型", "删除未完成，请重试。", exception);
         }
-    }
+    }, nameof(ProviderModelDelete_Click), ShowAsyncEventFailure);
 
-    private async void ProviderModelTest_Click(object sender, RoutedEventArgs e)
+    private void ProviderModelTest_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredProviderModel taggedModel)
         {
@@ -9706,9 +9754,9 @@ private void UpdateGatewayStatus()
             button.IsEnabled = true;
             button.Content = "测试";
         }
-    }
+    }, nameof(ProviderModelTest_Click), ShowAsyncEventFailure);
 
-    private async void ProviderModelCopyId_Click(object sender, RoutedEventArgs e)
+    private void ProviderModelCopyId_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Button { Tag: StoredProviderModel taggedModel })
         {
@@ -9746,7 +9794,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("复制模型 ID 失败", "未能写入系统剪贴板。", exception);
         }
-    }
+    }, nameof(ProviderModelCopyId_Click), ShowAsyncEventFailure);
 
     /// <summary>模型测试中心：选择测试项运行，结果写回模型（冲突时让用户选择）。</summary>
     private async Task ShowModelTestCenterAsync(StoredProviderModel model, string? providerCredentialId = null)
@@ -9854,8 +9902,10 @@ private void UpdateGatewayStatus()
             peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
 
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
             if (_modelTestRunning)
             {
                 args.Cancel = true;
@@ -9925,6 +9975,14 @@ private void UpdateGatewayStatus()
                 _modelTestRunning = false;
                 dialog.IsPrimaryButtonEnabled = true;
             }
+
+            }, "MainPage.xaml.event.9865", exception =>
+            {
+                args.Cancel = true;
+                SetTestStatus("测试失败，请重试。详情已写入诊断日志。");
+                _modelTestRunning = false;
+                dialog.IsPrimaryButtonEnabled = true;
+            });
         };
 
         await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
@@ -9987,7 +10045,7 @@ private void UpdateGatewayStatus()
 
     // ---------- 映射模型（Direct / Auto Fast） ----------
 
-    private async void AddRacePoolButton_Click(object sender, RoutedEventArgs e)
+    private void AddRacePoolButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -10001,7 +10059,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能添加竞争模型", "配置未保存，请重试。", exception);
         }
-    }
+    }, nameof(AddRacePoolButton_Click), ShowAsyncEventFailure);
 
     private void InteractiveControl_Tapped(object sender, TappedRoutedEventArgs e)
         => e.Handled = true;
@@ -10044,18 +10102,18 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void RacePoolView_EditRequested(object? sender, RacePoolEditRequestedEventArgs e)
+    private void RacePoolView_EditRequested(object? sender, RacePoolEditRequestedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
         if (card is not null)
             await OpenRacePoolEditorAsync(card);
-    }
+    }, nameof(RacePoolView_EditRequested), ShowAsyncEventFailure);
 
-    private async void RacePoolView_AddMembersRequested(object? sender, RacePoolAddMembersRequestedEventArgs e)
+    private void RacePoolView_AddMembersRequested(object? sender, RacePoolAddMembersRequestedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var stage = e.Group == RacePoolMemberGroup.Fallback ? RaceMemberStage.Fallback : RaceMemberStage.Competition;
         await AddRacePoolMembersAsync(e.ExposedModelId, stage);
-    }
+    }, nameof(RacePoolView_AddMembersRequested), ShowAsyncEventFailure);
 
     private async Task AddRacePoolMembersAsync(string exposedModelId, RaceMemberStage stage)
     {
@@ -10104,7 +10162,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void RacePoolView_RemoveMemberRequested(object? sender, RacePoolRemoveMemberRequestedEventArgs e)
+    private void RacePoolView_RemoveMemberRequested(object? sender, RacePoolRemoveMemberRequestedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -10115,9 +10173,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能移除竞争池成员", "配置未保存，请重试。", exception);
         }
-    }
+    }, nameof(RacePoolView_RemoveMemberRequested), ShowAsyncEventFailure);
 
-    private async void RacePoolView_DeletePoolRequested(object? sender, RacePoolDeleteRequestedEventArgs e)
+    private void RacePoolView_DeletePoolRequested(object? sender, RacePoolDeleteRequestedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
         if (card is null || !await ConfirmDeleteAsync($"删除竞争模型“{card.PublicModelId}”？", "竞争池及其成员配置将一并删除。此操作不可撤销。"))
@@ -10132,9 +10190,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能删除竞争模型", "删除未完成，请重试。", exception);
         }
-    }
+    }, nameof(RacePoolView_DeletePoolRequested), ShowAsyncEventFailure);
 
-    private async void RacePoolView_TogglePoolRequested(object? sender, RacePoolToggleRequestedEventArgs e)
+    private void RacePoolView_TogglePoolRequested(object? sender, RacePoolToggleRequestedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var card = RacePools.FirstOrDefault(candidate => string.Equals(candidate.Source.Id, e.ExposedModelId, StringComparison.OrdinalIgnoreCase));
         if (card is null || card.Source.Enabled == e.IsEnabled)
@@ -10151,9 +10209,9 @@ private void UpdateGatewayStatus()
             await ReloadAsync();
             await ShowMessageAsync("未能更新竞争模型状态", "状态未保存，请重试。", exception);
         }
-    }
+    }, nameof(RacePoolView_TogglePoolRequested), ShowAsyncEventFailure);
 
-    private async void RacePoolView_SettingToggledRequested(object? sender, RacePoolSettingToggledEventArgs e)
+    private void RacePoolView_SettingToggledRequested(object? sender, RacePoolSettingToggledEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -10171,9 +10229,9 @@ private void UpdateGatewayStatus()
             await ReloadAsync();
             await ShowMessageAsync("未能更新竞争池设置", "设置没有保存，请重试。", exception);
         }
-    }
+    }, nameof(RacePoolView_SettingToggledRequested), ShowAsyncEventFailure);
 
-    private async void RacePoolView_ReorderRequested(object? sender, RacePoolReorderRequestedEventArgs e)
+    private void RacePoolView_ReorderRequested(object? sender, RacePoolReorderRequestedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var saved = false;
         StoredRacePool? updatedPool = null;
@@ -10227,7 +10285,7 @@ private void UpdateGatewayStatus()
         {
             e.Complete(saved, updatedPool);
         }
-    }
+    }, nameof(RacePoolView_ReorderRequested), ShowAsyncEventFailure);
 
     private void RacePoolHelpToggle_Click(object sender, RoutedEventArgs e)
     {
@@ -10245,7 +10303,7 @@ private void UpdateGatewayStatus()
 
     // ---------- Local API Key ----------
 
-    private async void GenerateLocalApiKeyButton_Click(object sender, RoutedEventArgs e)
+    private void GenerateLocalApiKeyButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -10321,7 +10379,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能生成 Local API Key", "请检查本机数据目录后重试。", exception);
         }
-    }
+    }, nameof(GenerateLocalApiKeyButton_Click), ShowAsyncEventFailure);
 
     private void ApiKeyToggle_Toggled(object sender, RoutedEventArgs e)
     {
@@ -10334,8 +10392,7 @@ private void UpdateGatewayStatus()
         var enabledAtEvent = toggle.IsOn;
         // 延迟到下一帧（v0.8.5）：容器回收/重建时 Tag 可能尚未切换到新数据源；
         // ReferenceEquals 失败（绑定切换）跳过写库。
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (toggle.Tag is not LocalApiKeyCard card || !ReferenceEquals(card, cardAtEvent))
             {
                 return;
@@ -10374,10 +10431,11 @@ private void UpdateGatewayStatus()
                 toggle.Tag = card;
                 await ShowMessageAsync("未能更新 Key 状态", "状态未保存，请重试。", exception);
             }
-        });
+
+        }, "MainPage.xaml.event.10345", ShowAsyncEventFailure));
     }
 
-    private async void ApiKeyDelete_Click(object sender, RoutedEventArgs e)
+    private void ApiKeyDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredLocalApiKey key)
         {
@@ -10399,9 +10457,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能删除 Key", "删除未完成，请重试。", exception);
         }
-    }
+    }, nameof(ApiKeyDelete_Click), ShowAsyncEventFailure);
 
-    private async void ApiKeyRename_Click(object sender, RoutedEventArgs e)
+    private void ApiKeyRename_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredLocalApiKey key)
         {
@@ -10440,7 +10498,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能重命名 Key", "名称未保存，请重试。", exception);
         }
-    }
+    }, nameof(ApiKeyRename_Click), ShowAsyncEventFailure);
 
     private bool TryGetRawLocalApiKey(StoredLocalApiKey key, out string rawKey)
     {
@@ -10479,7 +10537,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void ApiKeyShow_Click(object sender, RoutedEventArgs e)
+    private void ApiKeyShow_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredLocalApiKey key)
         {
@@ -10527,9 +10585,9 @@ private void UpdateGatewayStatus()
             }
         };
         await GatewayDialog.ShowAsync(dialog);
-    }
+    }, nameof(ApiKeyShow_Click), ShowAsyncEventFailure);
 
-    private async void ApiKeyCopy_Click(object sender, RoutedEventArgs e)
+    private void ApiKeyCopy_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (((Button)sender).Tag is not StoredLocalApiKey key)
         {
@@ -10557,7 +10615,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("复制失败", "剪贴板暂时不可用。", exception);
         }
-    }
+    }, nameof(ApiKeyCopy_Click), ShowAsyncEventFailure);
 
     // ---------- 设置 ----------
 
@@ -10715,7 +10773,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void CodexOAuthSaveButton_Click(object sender, RoutedEventArgs e)
+    private void CodexOAuthSaveButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var authorizationEndpoint = CodexOAuthAuthorizationEndpointBox.Text.Trim();
         var tokenEndpoint = CodexOAuthTokenEndpointBox.Text.Trim();
@@ -10792,13 +10850,13 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存 OAuth 配置", "配置未保存。请检查本机数据目录和系统加密权限后重试。", exception);
         }
-    }
+    }, nameof(CodexOAuthSaveButton_Click), ShowAsyncEventFailure);
 
-    private async void CodexOAuthResetButton_Click(object sender, RoutedEventArgs e)
+    private void CodexOAuthResetButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await PopulateCodexOAuthSettingsFieldsAsync();
         await ShowMessageAsync("已还原配置", "已恢复为上次保存的配置。", null);
-    }
+    }, nameof(CodexOAuthResetButton_Click), ShowAsyncEventFailure);
 
     private async Task<CodexOAuthSettingsForm> LoadCodexOAuthSettingsAsync()
     {
@@ -10855,7 +10913,7 @@ private void UpdateGatewayStatus()
         => Uri.TryCreate(value, UriKind.Absolute, out var uri) &&
            string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 
-    private async void DetailedLoggingSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void DetailedLoggingSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingDetailedLogging)
         {
@@ -10872,9 +10930,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存设置", "详细请求记录开关未保存，请重试。", exception);
         }
-    }
+    }, nameof(DetailedLoggingSwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void CloseToTraySwitch_Toggled(object sender, RoutedEventArgs e)
+    private void CloseToTraySwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingWindowSettings)
         {
@@ -10891,9 +10949,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("未能保存设置", "关闭行为设置未保存，请重试。", exception);
         }
-    }
+    }, nameof(CloseToTraySwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void AutoStartSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void AutoStartSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingWindowSettings)
         {
@@ -10935,9 +10993,9 @@ private void UpdateGatewayStatus()
             _updatingWindowSettings = false;
             await ShowMessageAsync("未能保存设置", "开机自启动设置未保存，请重试。", exception);
         }
-    }
+    }, nameof(AutoStartSwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void AutoStartSilentSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void AutoStartSilentSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingWindowSettings)
         {
@@ -10980,13 +11038,19 @@ private void UpdateGatewayStatus()
             _updatingWindowSettings = false;
             await ShowMessageAsync("未能保存设置", "开机静默启动设置未保存，请重试。", exception);
         }
-    }
+    }, nameof(AutoStartSilentSwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void SidebarOpenAiQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
-        => await QueueSidebarQuotaVisibilitySaveAsync();
+    private void SidebarOpenAiQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await QueueSidebarQuotaVisibilitySaveAsync();
+    }, nameof(SidebarOpenAiQuotaVisibilitySwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void SidebarGoogleQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
-        => await QueueSidebarQuotaVisibilitySaveAsync();
+    private void SidebarGoogleQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await QueueSidebarQuotaVisibilitySaveAsync();
+    }, nameof(SidebarGoogleQuotaVisibilitySwitch_Toggled), ShowAsyncEventFailure);
 
     private async Task QueueSidebarQuotaVisibilitySaveAsync()
     {
@@ -11104,14 +11168,14 @@ private void UpdateGatewayStatus()
         _ = ApplySidebarDimensionsAsync(680, 820);
     }
 
-    private async void ApplySidebarSizeButton_Click(object sender, RoutedEventArgs e)
+    private void ApplySidebarSizeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), 320, 3840);
         var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), 480, 2160);
         var applied = await ApplySidebarDimensionsAsync(w, h);
         if (applied)
             await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
-    }
+    }, nameof(ApplySidebarSizeButton_Click), ShowAsyncEventFailure);
 
     private async Task<bool> ApplySidebarDimensionsAsync(int width, int height)
     {
@@ -11206,15 +11270,15 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void MicrosoftToDoSignInButton_Click(object sender, RoutedEventArgs e)
+    private void MicrosoftToDoSignInButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await StartMicrosoftToDoSignInAsync(useCustomClient: false);
-    }
+    }, nameof(MicrosoftToDoSignInButton_Click), ShowAsyncEventFailure);
 
-    private async void MicrosoftToDoCustomSignInButton_Click(object sender, RoutedEventArgs e)
+    private void MicrosoftToDoCustomSignInButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await StartMicrosoftToDoSignInAsync(useCustomClient: true);
-    }
+    }, nameof(MicrosoftToDoCustomSignInButton_Click), ShowAsyncEventFailure);
 
     private void MicrosoftToDoCustomClientIdBox_TextChanged(object sender, TextChangedEventArgs e)
         => UpdateMicrosoftToDoButtons();
@@ -11280,7 +11344,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void MicrosoftToDoRefreshListsButton_Click(object sender, RoutedEventArgs e)
+    private void MicrosoftToDoRefreshListsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (Application.Current is not App app) return;
         if (!_hasMicrosoftToDoCredentials) return;
@@ -11297,7 +11361,7 @@ private void UpdateGatewayStatus()
         {
             MicrosoftToDoRefreshListsButton.IsEnabled = true;
         }
-    }
+    }, nameof(MicrosoftToDoRefreshListsButton_Click), ShowAsyncEventFailure);
 
     private async Task RefreshMicrosoftToDoListsAsync(MicrosoftToDoAccountService service)
     {
@@ -11330,7 +11394,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void MicrosoftToDoListCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void MicrosoftToDoListCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingMicrosoftToDoTaskList ||
             MicrosoftToDoListCombo.SelectedItem is not ComboBoxItem { Tag: string taskListId } ||
@@ -11345,9 +11409,9 @@ private void UpdateGatewayStatus()
         {
             MicrosoftToDoStatusText.Text = "保存导出目标失败：" + exception.Message;
         }
-    }
+    }, nameof(MicrosoftToDoListCombo_SelectionChanged), ShowAsyncEventFailure);
 
-    private async void MicrosoftToDoSignOutButton_Click(object sender, RoutedEventArgs e)
+    private void MicrosoftToDoSignOutButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (Application.Current is not App app) return;
         try
@@ -11365,7 +11429,7 @@ private void UpdateGatewayStatus()
         {
             UpdateMicrosoftToDoButtons();
         }
-    }
+    }, nameof(MicrosoftToDoSignOutButton_Click), ShowAsyncEventFailure);
 
     private static string TruncateToDoError(string message)
         => message.Length <= 700 ? message : message[..700] + "…";
@@ -11389,7 +11453,7 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async void SearchProxySwitch_Toggled(object sender, RoutedEventArgs e)
+    private void SearchProxySwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSearchProxySwitch)
         {
@@ -11405,9 +11469,9 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("保存失败", "无法更新搜索中转开关状态: " + ex.Message, ex);
         }
-    }
+    }, nameof(SearchProxySwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void SearchStrategyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void SearchStrategyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSearchStrategy)
         {
@@ -11423,7 +11487,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("保存失败", "无法更新搜索调度策略: " + ex.Message, ex);
         }
-    }
+    }, nameof(SearchStrategyComboBox_SelectionChanged), ShowAsyncEventFailure);
 
     private void SearchProviderSwitch_Toggled(object sender, RoutedEventArgs e)
     {
@@ -11432,8 +11496,7 @@ private void UpdateGatewayStatus()
             return;
         }
 
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (toggle.Tag is not SearchProviderCard card || !ReferenceEquals(card, cardAtEvent))
             {
                 return;
@@ -11459,23 +11522,24 @@ private void UpdateGatewayStatus()
                 card.ApplyEnabled(!enabled);
                 await ShowMessageAsync("更新状态失败", "未能更新搜索源启用状态: " + ex.Message, ex);
             }
-        });
+
+        }, "MainPage.xaml.event.11443", ShowAsyncEventFailure));
     }
 
-    private async void AddSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    private void AddSearchProviderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await ShowSearchProviderEditDialogAsync(null);
-    }
+    }, nameof(AddSearchProviderButton_Click), ShowAsyncEventFailure);
 
-    private async void EditSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    private void EditSearchProviderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is Button { Tag: StoredSearchProvider sp })
         {
             await ShowSearchProviderEditDialogAsync(sp);
         }
-    }
+    }, nameof(EditSearchProviderButton_Click), ShowAsyncEventFailure);
 
-    private async void DeleteSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    private void DeleteSearchProviderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Button { Tag: StoredSearchProvider sp })
         {
@@ -11508,9 +11572,9 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("删除失败", "删除搜索源失败: " + ex.Message, ex);
             }
         }
-    }
+    }, nameof(DeleteSearchProviderButton_Click), ShowAsyncEventFailure);
 
-    private async void TestSearchProviderButton_Click(object sender, RoutedEventArgs e)
+    private void TestSearchProviderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Button { Tag: StoredSearchProvider sp })
         {
@@ -11574,9 +11638,9 @@ private void UpdateGatewayStatus()
         }
 
         await dialogTask;
-    }
+    }, nameof(TestSearchProviderButton_Click), ShowAsyncEventFailure);
 
-    private async void ViewSearchMcpConfigButton_Click(object sender, RoutedEventArgs e)
+    private void ViewSearchMcpConfigButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var rawKey = await PickLocalApiKeyAsync();
         if (string.IsNullOrWhiteSpace(rawKey))
@@ -11629,20 +11693,20 @@ private void UpdateGatewayStatus()
             package.SetText(json);
             Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
         }
-    }
+    }, nameof(ViewSearchMcpConfigButton_Click), ShowAsyncEventFailure);
 
-    private async void SearchTestButton_Click(object sender, RoutedEventArgs e)
+    private void SearchTestButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await ExecuteSearchTestAsync();
-    }
+    }, nameof(SearchTestButton_Click), ShowAsyncEventFailure);
 
-    private async void SearchTestQueryBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+    private void SearchTestQueryBox_KeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.Key == Windows.System.VirtualKey.Enter)
         {
             await ExecuteSearchTestAsync();
         }
-    }
+    }, nameof(SearchTestQueryBox_KeyDown), ShowAsyncEventFailure);
 
     private async Task ExecuteSearchTestAsync()
     {

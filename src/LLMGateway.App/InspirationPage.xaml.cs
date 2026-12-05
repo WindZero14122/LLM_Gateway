@@ -223,7 +223,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _archivePurgeTimer = DispatcherQueue.CreateTimer();
         _archivePurgeTimer.Interval = ArchivePurgeCheckInterval;
         _archivePurgeTimer.IsRepeating = true;
-        _archivePurgeTimer.Tick += (_, _) => _ = PurgeExpiredArchivesOnlyAsync();
+        _archivePurgeTimer.Tick += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(() => PurgeExpiredArchivesOnlyAsync(), "InspirationPage.xaml.timer.226", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
         _archivePurgeTimer.Start();
     }
 
@@ -519,7 +519,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         await LoadItemsAsync();
     }
 
-    private async void AutoReviewSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void AutoReviewSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_loadingSettings) return;
         if (sender is not ToggleSwitch source) return;
@@ -544,7 +544,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             ShowStatus("保存自动评审设置失败：" + exception.Message, InfoBarSeverity.Error);
         }
-    }
+    }, nameof(AutoReviewSwitch_Toggled), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task PurgeExpiredArchivesOnlyAsync()
     {
@@ -702,7 +702,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             target.RemoveAt(target.Count - 1);
     }
 
-    private async void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((GetKeyState(0x11) & 0x8000) != 0 && e.Key == VirtualKey.V && ClipboardContainsImage())
         {
@@ -717,7 +717,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             await SaveEditedInspirationAsync();
         else
             await SaveCurrentAsync();
-    }
+    }, nameof(ContentBox_KeyDown), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private static bool ClipboardContainsImage()
     {
@@ -976,7 +976,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         }
     }
 
-    private async void InspirationCard_Tapped(object sender, TappedRoutedEventArgs e)
+    private void InspirationCard_Tapped(object sender, TappedRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_mergeSelectionMode) return;
         if (sender is not Border card || card.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
@@ -984,7 +984,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         if (IsInsideButton(e.OriginalSource as DependencyObject, card)) return;
         if (IsInsideAttachmentPreview(e.OriginalSource as DependencyObject, card)) return;
         await BeginEditAsync(item);
-    }
+    }, nameof(InspirationCard_Tapped), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task BeginEditAsync(InspirationItem item)
     {
@@ -1239,7 +1239,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         textBox.Height = Math.Min(maximumHeight, Math.Max(minimumHeight, measureBlock.DesiredSize.Height + verticalChrome));
     }
 
-    private async void ArchiveRestoreButton_Click(object sender, RoutedEventArgs e)
+    private void ArchiveRestoreButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_repository is null || (sender as Button)?.Tag is not InspirationItem item) return;
         try
@@ -1261,7 +1261,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             ShowStatus("操作失败：" + exception.Message, InfoBarSeverity.Error);
         }
-    }
+    }, nameof(ArchiveRestoreButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void AttachmentPreview_Loaded(object sender, RoutedEventArgs e)
     {
@@ -1280,7 +1280,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         });
     }
 
-    private async void CopyButton_Click(object sender, RoutedEventArgs e)
+    private void CopyButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as Button)?.Tag is not InspirationItem item || _repository is null || _directories is null) return;
         var content = InspirationContent.Compose(item.Title, item.Body);
@@ -1335,7 +1335,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             System.Diagnostics.Debug.WriteLine($"Inspiration copy follow-up failed ({exception.GetType().Name}).");
         }
-    }
+    }, nameof(CopyButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void PriorityButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1351,8 +1351,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private void AddPriorityMenuItem(MenuFlyout menu, InspirationItem item, InspirationPriority? priority, string label)
     {
         var choice = new MenuFlyoutItem { Text = label };
-        choice.Click += async (_, _) =>
-        {
+        choice.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             try
             {
                 await _repository!.UpdateAsync(item.WorkspaceId, item.Id, item.Title, item.Body, priority, item.IsReviewing);
@@ -1362,11 +1361,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             {
                 ShowStatus("保存优先级失败：" + exception.Message, InfoBarSeverity.Error);
             }
-        };
+
+        }, "InspirationPage.xaml.event.1354", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
         menu.Items.Add(choice);
     }
 
-    private async void ReviewingButton_Click(object sender, RoutedEventArgs e)
+    private void ReviewingButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_repository is null || (sender as Button)?.Tag is not InspirationItem item || item.ArchivedAtUtc is not null)
             return;
@@ -1379,7 +1379,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             ShowStatus("更新在审状态失败：" + exception.Message, InfoBarSeverity.Error);
         }
-    }
+    }, nameof(ReviewingButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private static bool IsInsideButton(DependencyObject? source, DependencyObject root)
     {
@@ -1404,13 +1404,13 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         return false;
     }
 
-    private async void ReviewButton_Click(object sender, RoutedEventArgs e)
+    private void ReviewButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationItem item) return;
         await ReviewItemAsync(item.WorkspaceId, item.Id, autoTriggered: false);
-    }
+    }, nameof(ReviewButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void EditReviewAgainButton_Click(object sender, RoutedEventArgs e)
+    private void EditReviewAgainButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_editingItem is null || _editingId is null || _reviewInFlight.ContainsKey(_editingId))
         {
@@ -1418,9 +1418,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             return;
         }
         await ReviewItemAsync(_editingItem.WorkspaceId, _editingItem.Id, autoTriggered: false);
-    }
+    }, nameof(EditReviewAgainButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void EditApplySuggestedPriorityButton_Click(object sender, RoutedEventArgs e)
+    private void EditApplySuggestedPriorityButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_repository is null || _editingItem is null || _editingId is null ||
             _editingItem.Review.SuggestedPriority is not { } suggestedPriority)
@@ -1456,7 +1456,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             EditStatusText.Text = "采用优先级建议失败：" + exception.Message;
         }
-    }
+    }, nameof(EditApplySuggestedPriorityButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void ResumeRequestedAutoReviewQueue(IReadOnlyCollection<InspirationItem> items)
     {
@@ -1795,7 +1795,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private static string Truncate(string value, int maximumLength)
         => value.Length <= maximumLength ? value : value[..maximumLength] + "…";
 
-    private async void ExportTodoButton_Click(object sender, RoutedEventArgs e)
+    private void ExportTodoButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Control control || control.Tag is not InspirationItem item || _settingsRepository is null) return;
         if (!_todoExportsInFlight.TryAdd(item.Id, 0)) return;
@@ -1851,13 +1851,13 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _todoExportsInFlight.TryRemove(item.Id, out _);
             control.IsEnabled = true;
         }
-    }
+    }, nameof(ExportTodoButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void AttachmentsButton_Click(object sender, RoutedEventArgs e)
+    private void AttachmentsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as FrameworkElement)?.Tag is InspirationItem item)
             await ManageAttachmentsAsync(item);
-    }
+    }, nameof(AttachmentsButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task ManageAttachmentsAsync(InspirationItem item)
     {
@@ -1918,19 +1918,18 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 Grid.SetColumn(details, 1);
                 row.Children.Add(details);
                 var remove = new Button { Content = "移除", Tag = attachment.Id, VerticalAlignment = VerticalAlignment.Center };
-                remove.Click += async (_, _) =>
-                {
+                remove.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
                     await _repository.RemoveAttachmentAsync(item.WorkspaceId, item.Id, attachment.Id);
                     await RefreshGalleryAsync();
-                };
+
+                }, "InspirationPage.xaml.event.1921", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
                 Grid.SetColumn(remove, 2);
                 row.Children.Add(remove);
                 imageList.Children.Add(row);
             }
         }
 
-        addButton.Click += async (_, _) =>
-        {
+        addButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             try
             {
                 await AddClipboardAttachmentAsync(item);
@@ -1941,7 +1940,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             {
                 ShowStatus("添加图片失败：" + exception.Message, InfoBarSeverity.Warning);
             }
-        };
+
+        }, "InspirationPage.xaml.event.1932", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
         await RefreshGalleryAsync();
         await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
@@ -2056,7 +2056,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         }
     }
 
-    private async void EditRemoveAttachmentButton_Click(object sender, RoutedEventArgs e)
+    private void EditRemoveAttachmentButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_editingItem is null || _repository is null || (sender as Button)?.Tag is not string attachmentId) return;
         try
@@ -2071,7 +2071,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             EditStatusText.Text = "移除图片失败：" + exception.Message;
         }
-    }
+    }, nameof(EditRemoveAttachmentButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private static async Task<(byte[] Bytes, string MediaType, string Extension)> ReadClipboardImageAsync()
     {
@@ -2122,7 +2122,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         return (bytes, "image/png", ".png");
     }
 
-    private async void ArchiveButton_Click(object sender, RoutedEventArgs e)
+    private void ArchiveButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         CancelMergeSelectionMode();
         MergeView.Visibility = Visibility.Collapsed;
@@ -2132,16 +2132,16 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         ArchiveView.Visibility = Visibility.Visible;
         NotifyPageLevelChanged();
         await LoadItemsAsync();
-    }
+    }, nameof(ArchiveButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void ArchiveBackButton_Click(object sender, RoutedEventArgs e)
+    private void ArchiveBackButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _showArchived = false;
         ArchiveView.Visibility = Visibility.Collapsed;
         MainView.Visibility = Visibility.Visible;
         NotifyPageLevelChanged();
         await LoadItemsAsync();
-    }
+    }, nameof(ArchiveBackButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void MergeSelectionCheckBox_Click(object sender, RoutedEventArgs e)
     {
@@ -2155,7 +2155,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         UpdateMergeSelectionBindings();
     }
 
-    private async void MergeButton_Click(object sender, RoutedEventArgs e)
+    private void MergeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (!_mergeSelectionMode)
         {
@@ -2196,12 +2196,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         MergeView.Visibility = Visibility.Visible;
         NotifyPageLevelChanged();
         await GenerateMergePromptAsync(selectedCards.Select(static card => card.Item).ToArray());
-    }
+    }, nameof(MergeButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void MergeRegenerateButton_Click(object sender, RoutedEventArgs e)
+    private void MergeRegenerateButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await GenerateMergePromptAsync();
-    }
+    }, nameof(MergeRegenerateButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void MergeBackButton_Click(object sender, RoutedEventArgs e)
     {

@@ -73,11 +73,11 @@ public sealed partial class MainPage
         UpdateCodexModelOrderButtons();
     }
 
-    private async void CodexModelOrderRefreshButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    private void CodexModelOrderRefreshButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_savingCodexModelOrder) return;
         await LoadCodexModelOrderAsync();
-    }
+    }, nameof(CodexModelOrderRefreshButton_Click), ShowAsyncEventFailure);
 
     private void CodexConnectionView_ModelOrderChanged(object? sender, Controls.CodexModelOrderChangedEventArgs args)
         => UpdateCodexModelOrderButtons();
@@ -91,19 +91,19 @@ public sealed partial class MainPage
     private void CodexModelOrderMoveDownButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
         => MoveSelectedCodexModel(1);
 
-    private async void CodexModelOrderResetButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    private void CodexModelOrderResetButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_savingCodexModelOrder) return;
         await SaveCodexModelOrderAsync(null).ConfigureAwait(true);
-    }
+    }, nameof(CodexModelOrderResetButton_Click), ShowAsyncEventFailure);
 
-    private async void CodexModelOrderSaveButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
+    private void CodexModelOrderSaveButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_savingCodexModelOrder) return;
         var serialized = CodexModelSelectorOrder.Serialize(
             _codexModelOrderItems.Select(static item => item.Slug));
         await SaveCodexModelOrderAsync(serialized).ConfigureAwait(true);
-    }
+    }, nameof(CodexModelOrderSaveButton_Click), ShowAsyncEventFailure);
 
     private void MoveSelectedCodexModel(int delta)
     {

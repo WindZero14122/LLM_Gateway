@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Text.Json;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -21,7 +21,7 @@ public sealed partial class WorkBuddyLoginDialog : ContentDialog
         Loaded += WorkBuddyLoginDialog_Loaded;
     }
 
-    private async void WorkBuddyLoginDialog_Loaded(object sender, RoutedEventArgs e)
+    private void WorkBuddyLoginDialog_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -36,14 +36,14 @@ public sealed partial class WorkBuddyLoginDialog : ContentDialog
             LoadingRing.IsActive = false;
             ManualRefreshTokenBox.PlaceholderText = $"内置浏览器启动失败（{ex.Message}），请在此手动粘贴 RefreshToken。";
         }
-    }
+    }, nameof(WorkBuddyLoginDialog_Loaded));
 
     private void LoginWebView_NavigationCompleted(WebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
     {
         LoadingRing.IsActive = false;
     }
 
-    private async void CoreWebView2_WebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e)
+    private void CoreWebView2_WebResourceResponseReceived(object? sender, CoreWebView2WebResourceResponseReceivedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var uri = e.Request.Uri;
         if (!uri.Contains("auth", StringComparison.OrdinalIgnoreCase) &&
@@ -106,7 +106,7 @@ public sealed partial class WorkBuddyLoginDialog : ContentDialog
         {
             // Ignore non-json or unparseable payloads
         }
-    }
+    }, nameof(CoreWebView2_WebResourceResponseReceived));
 
     private void ContentDialog_PrimaryButtonClick(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {

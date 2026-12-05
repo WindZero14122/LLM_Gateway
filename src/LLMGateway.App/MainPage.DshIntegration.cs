@@ -46,7 +46,7 @@ public sealed partial class MainPage
         }
     }
 
-    private async void DshIntegrationPickButton_Click(object sender, RoutedEventArgs e)
+    private void DshIntegrationPickButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -63,9 +63,9 @@ public sealed partial class MainPage
         {
             await ShowMessageAsync("无法选择 DSH 配置", "未修改任何文件，请重试。", exception);
         }
-    }
+    }, nameof(DshIntegrationPickButton_Click), ShowAsyncEventFailure);
 
-    private async void DshIntegrationSyncButton_Click(object sender, RoutedEventArgs e)
+    private void DshIntegrationSyncButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_dshIntegrationBusy) return;
 
@@ -148,7 +148,7 @@ public sealed partial class MainPage
         {
             SetDshIntegrationBusy(false);
         }
-    }
+    }, nameof(DshIntegrationSyncButton_Click), ShowAsyncEventFailure);
 
     private void SetDshIntegrationBusy(bool busy)
     {

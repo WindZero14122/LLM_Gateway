@@ -60,7 +60,7 @@ public sealed partial class ProjectMemoryPage : Page
         InitializeComponent();
     }
 
-    private async void Page_Loaded(object sender, RoutedEventArgs e)
+    private void Page_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_subscribed) return;
         _subscribed = true;
@@ -71,7 +71,7 @@ public sealed partial class ProjectMemoryPage : Page
         _loaded = true;
         RequestResponsiveLayout();
         await InitializeAsync();
-    }
+    }, nameof(Page_Loaded), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     public async Task RefreshAsync()
     {
@@ -187,8 +187,7 @@ public sealed partial class ProjectMemoryPage : Page
     private void OnGatewayStatusChanged()
     {
         if (!_loaded) return;
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if ((Application.Current as IProjectMemoryGatewayStatus)?.GatewayRunning == true)
                 await InitializeAsync();
             else
@@ -196,7 +195,8 @@ public sealed partial class ProjectMemoryPage : Page
                 MarkInitialLoadFailed();
                 ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
             }
-        });
+
+        }, "ProjectMemoryPage.xaml.event.190", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
     }
 
     private async Task InitializeAsync()
@@ -444,21 +444,21 @@ public sealed partial class ProjectMemoryPage : Page
         RequestResponsiveLayout();
     }
 
-    private async void ProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSelectors) return;
         await LoadWorkspacesAndMemoriesAsync();
-    }
+    }, nameof(ProjectCombo_SelectionChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void WorkspaceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void WorkspaceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSelectors) return;
         _loadedLimit = PageSize;
         _visibleLimit = PageSize;
         await LoadMemoriesAsync();
-    }
+    }, nameof(WorkspaceCombo_SelectionChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    private void SearchBox_TextChanged(object sender, TextChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _visibleLimit = PageSize;
         _loadedLimit = PageSize;
@@ -468,7 +468,7 @@ public sealed partial class ProjectMemoryPage : Page
         await _searchDebouncer.DebounceAsync(query,
             (latestQuery, searchVersion, cancellationToken) =>
                 LoadMemoriesAsync(latestQuery, searchVersion, cancellationToken));
-    }
+    }, nameof(SearchBox_TextChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void MemoriesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -476,7 +476,7 @@ public sealed partial class ProjectMemoryPage : Page
             ShowDetails(item);
     }
 
-    private async void LoadMoreButton_Click(object sender, RoutedEventArgs e)
+    private void LoadMoreButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_visibleLimit < _allItems.Count)
         {
@@ -489,9 +489,12 @@ public sealed partial class ProjectMemoryPage : Page
             _loadedLimit += PageSize;
             await LoadMemoriesAsync();
         }
-    }
+    }, nameof(LoadMoreButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await LoadMemoriesAsync();
+    private void RefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await LoadMemoriesAsync();
+    }, nameof(RefreshButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task CreateProjectAsync()
     {
@@ -516,8 +519,7 @@ public sealed partial class ProjectMemoryPage : Page
         AutomationProperties.SetAutomationId(path, "NewProjectPathInput");
         var pick = new Button { Content = "选择目录" };
         AutomationProperties.SetAutomationId(pick, "NewProjectPickFolderButton");
-        pick.Click += async (_, _) =>
-        {
+        pick.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             var picker = new Windows.Storage.Pickers.FolderPicker();
             picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.ComputerFolder;
             picker.FileTypeFilter.Add("*");
@@ -530,7 +532,8 @@ public sealed partial class ProjectMemoryPage : Page
             var folder = await picker.PickSingleFolderAsync();
             if (folder is not null)
                 path.Text = folder.Path;
-        };
+
+        }, "ProjectMemoryPage.xaml.event.519", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
         var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
         panel.Children.Add(fileName);
         panel.Children.Add(path);
@@ -597,9 +600,12 @@ public sealed partial class ProjectMemoryPage : Page
         }
     }
 
-    private async void CreateProjectButton_Click(object sender, RoutedEventArgs e) => await CreateProjectAsync();
+    private void CreateProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await CreateProjectAsync();
+    }, nameof(CreateProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void NewMemoryButton_Click(object sender, RoutedEventArgs e)
+    private void NewMemoryButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_dialogOpen)
             return;
@@ -718,9 +724,9 @@ public sealed partial class ProjectMemoryPage : Page
         {
             SetBusy(false);
         }
-    }
+    }, nameof(NewMemoryButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void ForgetMemoryButton_Click(object sender, RoutedEventArgs e)
+    private void ForgetMemoryButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_dialogOpen)
             return;
@@ -770,7 +776,7 @@ public sealed partial class ProjectMemoryPage : Page
         {
             SetBusy(false);
         }
-    }
+    }, nameof(ForgetMemoryButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void SetBusy(bool busy)
     {

@@ -45,7 +45,7 @@ public sealed partial class MainPage
         }
     }
 
-    private async void CodexPortableContextSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void CodexPortableContextSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingCodexPortableContext || _savingCodexPortableContext || sender is not ToggleSwitch toggle)
         {
@@ -81,7 +81,7 @@ public sealed partial class MainPage
             _savingCodexPortableContext = false;
             toggle.IsEnabled = true;
         }
-    }
+    }, nameof(CodexPortableContextSwitch_Toggled), ShowAsyncEventFailure);
 
 
     private async Task LoadCodexQuotaProtectionSettingAsync()
@@ -115,7 +115,7 @@ public sealed partial class MainPage
             : (double)CodexQuotaProtectionSettings.DefaultThresholdPercent;
     }
 
-    private async void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingCodexQuotaProtection || sender is not ToggleSwitch toggle)
         {
@@ -131,7 +131,7 @@ public sealed partial class MainPage
         }
 
         await SaveCodexQuotaProtectionAsync();
-    }
+    }, nameof(CodexQuotaProtectionSwitch_Toggled), ShowAsyncEventFailure);
 
     private void CodexQuotaProtectionThreshold_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
     {
@@ -150,11 +150,11 @@ public sealed partial class MainPage
         _codexQuotaProtectionSaveTimer.Start();
     }
 
-    private async void CodexQuotaProtectionSaveTimer_Tick(object? sender, object e)
+    private void CodexQuotaProtectionSaveTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _codexQuotaProtectionSaveTimer.Stop();
         await SaveCodexQuotaProtectionAsync();
-    }
+    }, nameof(CodexQuotaProtectionSaveTimer_Tick), ShowAsyncEventFailure);
 
     private async Task SaveCodexQuotaProtectionAsync()
     {
@@ -367,11 +367,11 @@ public sealed partial class MainPage
         CodexApprovalDiagnosticBar.IsOpen = true;
     }
 
-    private async void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e)
+    private void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var status = _codexIntegrationManager.GetStatus();
         await SynchronizeCodexIntegrationAsync(applyConfiguration: !status.IsApplied, useCurrentSubagentSelection: !status.IsApplied);
-    }
+    }, nameof(CodexIntegrationApplyButton_Click), ShowAsyncEventFailure);
 
     private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync()
     {
@@ -447,10 +447,10 @@ public sealed partial class MainPage
         return false;
     }
 
-    private async void CodexIntegrationRestoreButton_Click(object sender, RoutedEventArgs e)
+    private void CodexIntegrationRestoreButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await SetCodexConnectionAsync(connect: false, interactiveDialogs: true);
-    }
+    }, nameof(CodexIntegrationRestoreButton_Click), ShowAsyncEventFailure);
 
     private async Task<CodexCatalogSyncOutcome> SynchronizeCodexIntegrationAsync(
         bool applyConfiguration,

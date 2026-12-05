@@ -177,7 +177,7 @@ public sealed partial class CodexConnectionPanel : UserControl
         return null;
     }
 
-    private void ModelOrderDragScroll_Tick(object? sender, object e)
+    private void ModelOrderDragScroll_Tick(object? sender, object e) => UiAsyncEventGuard.RunSafe(() =>
     {
         if (_modelOrderDrag is not { Dragging: true } session || session.Scroller is not { } scroller)
         {
@@ -192,7 +192,7 @@ public sealed partial class CodexConnectionPanel : UserControl
         var delta = CodexModelOrderDragRules.ScrollDelta(point.Y, scroller.ActualHeight);
         if (delta == 0) return;
         scroller.ChangeView(null, Math.Clamp(scroller.VerticalOffset + delta, 0, scroller.ScrollableHeight), null, true);
-    }
+    }, nameof(ModelOrderDragScroll_Tick));
 
     private void ModelOrder_PointerReleased(object sender, PointerRoutedEventArgs e)
     {

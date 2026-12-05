@@ -198,7 +198,7 @@ public sealed partial class MainPage
         return point.X >= 0 && point.X <= viewer.ActualWidth && point.Y >= 0 && point.Y <= viewer.ActualHeight;
     }
 
-    private void ProviderSort_ScrollTick(object? sender, object e)
+    private void ProviderSort_ScrollTick(object? sender, object e) => UiAsyncEventGuard.RunSafe(() =>
     {
         if (_providerSort is not { Dragging: true } session || session.Scroller is not { } viewer) { _providerSortScroll.Stop(); return; }
         var point = session.ScrollPoint;
@@ -208,9 +208,9 @@ public sealed partial class MainPage
         UpdateProviderSort(session, page, root);
         var delta = point.Y is >= 0 and < 48 ? -16 : point.Y <= viewer.ActualHeight && point.Y > viewer.ActualHeight - 48 ? 16 : 0;
         if (delta != 0) viewer.ChangeView(null, Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight), null, true);
-    }
+    }, nameof(ProviderSort_ScrollTick), ShowAsyncEventFailure);
 
-    private async void ProviderSort_PointerReleased(object sender, PointerRoutedEventArgs e)
+    private void ProviderSort_PointerReleased(object sender, PointerRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_providerSort is not { } session || session.Pointer.PointerId != e.Pointer.PointerId) return;
         if (session.Dragging) UpdateProviderSort(session, e.GetCurrentPoint(this).Position, e.GetCurrentPoint(null).Position);
@@ -252,7 +252,7 @@ public sealed partial class MainPage
             await ShowMessageAsync("未能保存排序", "排序未能保存，请检查当前顺序后重试。", exception);
         }
         finally { _providerSortSaving = false; }
-    }
+    }, nameof(ProviderSort_PointerReleased), ShowAsyncEventFailure);
 
     private void ProviderSort_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {

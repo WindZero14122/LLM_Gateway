@@ -38,11 +38,17 @@ public sealed partial class MainPage
         finally { _updatingCodexUnifiedContext = false; }
     }
 
-    private async void CodexUnifiedContextSwitch_Toggled(object sender, RoutedEventArgs e)
-        => await SaveCodexUnifiedContextAsync();
+    private void CodexUnifiedContextSwitch_Toggled(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await SaveCodexUnifiedContextAsync();
+    }, nameof(CodexUnifiedContextSwitch_Toggled), ShowAsyncEventFailure);
 
-    private async void CodexUnifiedContextComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
-        => await SaveCodexUnifiedContextAsync();
+    private void CodexUnifiedContextComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await SaveCodexUnifiedContextAsync();
+    }, nameof(CodexUnifiedContextComboBox_SelectionChanged), ShowAsyncEventFailure);
 
     private async Task SaveCodexUnifiedContextAsync()
     {

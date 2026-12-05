@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Xaml;
@@ -645,14 +645,17 @@ public sealed partial class MainPage
             Debug.WriteLine("The pending subagent configuration did not finish saving before unload.");
     }
 
-    private async void SubagentAutoSaveTimer_Tick(object? sender, object e)
+    private void SubagentAutoSaveTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         _subagentAutoSaveTimer.Stop();
         await SaveCodexSubagentSelectionAsync(automatic: true);
-    }
+    }, nameof(SubagentAutoSaveTimer_Tick), ShowAsyncEventFailure);
 
-    private async void CodexSubagentApplyButton_Click(object sender, RoutedEventArgs e)
-        => await SaveCodexSubagentSelectionAsync(automatic: false);
+    private void CodexSubagentApplyButton_Click(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await SaveCodexSubagentSelectionAsync(automatic: false);
+    }, nameof(CodexSubagentApplyButton_Click), ShowAsyncEventFailure);
 
     private async Task SaveCodexSubagentSelectionAsync(bool automatic)
     {

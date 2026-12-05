@@ -46,8 +46,11 @@ public sealed partial class MainPage
         await RefreshWebDavAutoSyncScheduleAsync();
     }
 
-    private async void WebDavSyncSettingsPanel_AutoSyncSettingsChanged(object? sender, EventArgs e)
-        => await RefreshWebDavAutoSyncScheduleAsync();
+    private void WebDavSyncSettingsPanel_AutoSyncSettingsChanged(object? sender, EventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await RefreshWebDavAutoSyncScheduleAsync();
+    }, nameof(WebDavSyncSettingsPanel_AutoSyncSettingsChanged), ShowAsyncEventFailure);
 
     private async Task RefreshWebDavAutoSyncScheduleAsync()
     {
@@ -69,8 +72,11 @@ public sealed partial class MainPage
         }
     }
 
-    private async void WebDavAutoSyncTimer_Tick(object? sender, object e)
-        => await RunWebDavAutoSyncAsync();
+    private void WebDavAutoSyncTimer_Tick(object? sender, object e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await RunWebDavAutoSyncAsync();
+    }, nameof(WebDavAutoSyncTimer_Tick), ShowAsyncEventFailure);
 
     private async Task RunWebDavAutoSyncAsync()
     {

@@ -87,12 +87,12 @@ public sealed partial class SkillsPage : Page
         ActualThemeChanged += Page_ActualThemeChanged;
     }
 
-    private async void Page_Loaded(object sender, RoutedEventArgs e)
+    private void Page_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_pageLoaded) return;
         _pageLoaded = true;
         await RefreshAsync();
-    }
+    }, nameof(Page_Loaded), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
@@ -582,11 +582,11 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    private async void SkillsGrid_ItemClick(object sender, ItemClickEventArgs e)
+    private void SkillsGrid_ItemClick(object sender, ItemClickEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.ClickedItem is not SkillCardViewModel card) return;
         await OpenSkillDetailAsync(card.Item);
-    }
+    }, nameof(SkillsGrid_ItemClick), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     internal async Task OpenSkillDetailAsync(SkillListItem skill)
     {
@@ -596,10 +596,10 @@ public sealed partial class SkillsPage : Page
         await LoadDetailAsync(current);
     }
 
-    private async void BackToCatalogButton_Click(object sender, RoutedEventArgs e)
+    private void BackToCatalogButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await NavigateBackToCatalogAsync();
-    }
+    }, nameof(BackToCatalogButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     internal async Task NavigateBackToCatalogAsync()
     {
@@ -611,7 +611,7 @@ public sealed partial class SkillsPage : Page
         SetDetailViewMode(false);
     }
 
-    private async void PageRoot_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void PageRoot_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_dialogOpen) return;
         if (e.Key == VirtualKey.Escape && _isDetailView && !_editing)
@@ -619,7 +619,7 @@ public sealed partial class SkillsPage : Page
             e.Handled = true;
             await NavigateBackToCatalogAsync();
         }
-    }
+    }, nameof(PageRoot_KeyDown), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task LoadDetailAsync(SkillListItem skill)
     {
@@ -817,7 +817,7 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    private async void FilesList_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void FilesList_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSelection || _restoringResourceSelection || _selectedSkill is null) return;
         if (FilesList.SelectedItem is not SkillResourceItemViewModel row) return;
@@ -847,9 +847,9 @@ public sealed partial class SkillsPage : Page
             _updatingSelection = false;
         }
         await RenderResourcePreviewAsync(_selectedSkill, row);
-    }
+    }, nameof(FilesList_SelectionChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void ResourceSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void ResourceSelector_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSelection || _restoringResourceSelection || _selectedSkill is null) return;
         if (ResourceSelector.SelectedItem is not SkillResourceItemViewModel row || !row.IsSelectable) return;
@@ -865,7 +865,7 @@ public sealed partial class SkillsPage : Page
             _updatingSelection = false;
         }
         await RenderResourcePreviewAsync(_selectedSkill, row);
-    }
+    }, nameof(ResourceSelector_SelectionChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task RenderResourcePreviewAsync(SkillListItem skill, SkillResourceItemViewModel resource)
     {
@@ -976,7 +976,7 @@ public sealed partial class SkillsPage : Page
         OpenResourceButton.Visibility = canOpenExternally ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void OpenResourceButton_Click(object sender, RoutedEventArgs e)
+    private void OpenResourceButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_selectedSkill is null || _selectedResource is not { IsDirectory: false } resource) return;
         var entry = resource.Entry;
@@ -990,18 +990,24 @@ public sealed partial class SkillsPage : Page
         {
             ShowStatus("无法打开该文件：" + exception.Message, InfoBarSeverity.Warning);
         }
-    }
+    }, nameof(OpenResourceButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     // ==================== Three-Harness Enablement ====================
 
-    private async void CardCodexPill_Click(object sender, RoutedEventArgs e) =>
+    private void CardCodexPill_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
         await HandleCardHarnessPillClickAsync(sender, SkillHarnessKind.Codex);
+    }, nameof(CardCodexPill_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void CardAntigravityPill_Click(object sender, RoutedEventArgs e) =>
+    private void CardAntigravityPill_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
         await HandleCardHarnessPillClickAsync(sender, SkillHarnessKind.Antigravity);
+    }, nameof(CardAntigravityPill_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void CardDshPill_Click(object sender, RoutedEventArgs e) =>
+    private void CardDshPill_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
         await HandleCardHarnessPillClickAsync(sender, SkillHarnessKind.Dsh);
+    }, nameof(CardDshPill_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task HandleCardHarnessPillClickAsync(object sender, SkillHarnessKind harness)
     {
@@ -1024,14 +1030,14 @@ public sealed partial class SkillsPage : Page
     {
         if (_updatingSelection || _selectedSkill is not { } skillAtEvent || !skillAtEvent.IsValid) return;
         var desired = toggle.IsOn;
-        DispatcherQueue.TryEnqueue(async () =>
-        {
+        DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (_selectedSkill is null || !string.Equals(_selectedSkill.DirectoryPath, skillAtEvent.DirectoryPath, StringComparison.OrdinalIgnoreCase))
                 return;
             var currentEnabled = GetHarnessEnabledFlag(_selectedSkill, harness) == true;
             if (currentEnabled == desired) return;
             await ApplyHarnessToggleAsync(harness, _selectedSkill, desired, cardViewModel: null);
-        });
+
+        }, "SkillsPage.xaml.event.1027", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
     }
 
     private static bool? GetHarnessEnabledFlag(SkillListItem skill, SkillHarnessKind harness) => harness switch
@@ -1184,14 +1190,14 @@ public sealed partial class SkillsPage : Page
         EditorTextBox.Focus(FocusState.Programmatic);
     }
 
-    private async void SaveButton_Click(object sender, RoutedEventArgs e)
+    private void SaveButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (LibraryWritesBlocked) return;
         if (!_editing || _dialogOpen) return;
         SaveButton.IsEnabled = false;
         await SaveCurrentManifestAsync();
         SaveButton.IsEnabled = true;
-    }
+    }, nameof(SaveButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     internal async Task<bool> SaveCurrentManifestAsync()
     {
@@ -1232,13 +1238,13 @@ public sealed partial class SkillsPage : Page
         return lineEnding == "\r\n" ? lf.Replace("\n", "\r\n", StringComparison.Ordinal) : lf;
     }
 
-    private async void CancelEditButton_Click(object sender, RoutedEventArgs e)
+    private void CancelEditButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (!await ConfirmLeaveEditorAsync()) return;
         SetEditing(false);
         EditorTextBox.Text = _originalManifest;
         _editorBaselineText = EditorTextBox.Text;
-    }
+    }, nameof(CancelEditButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     internal async Task<bool> ConfirmLeaveEditorAsync()
     {
@@ -1390,9 +1396,12 @@ public sealed partial class SkillsPage : Page
 
     // ==================== CRUD & Shell Actions ====================
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private void RefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await RefreshAsync();
+    }, nameof(RefreshButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void NewButton_Click(object sender, RoutedEventArgs e)
+    private void NewButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (LibraryWritesBlocked) return;
         if (_dialogOpen) return;
@@ -1493,9 +1502,9 @@ public sealed partial class SkillsPage : Page
         {
             ShowStatus("创建失败：" + exception.Message, InfoBarSeverity.Error);
         }
-    }
+    }, nameof(NewButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void ImportButton_Click(object sender, RoutedEventArgs e)
+    private void ImportButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (LibraryWritesBlocked) return;
         if (_editing && !await ConfirmLeaveEditorAsync()) return;
@@ -1515,13 +1524,13 @@ public sealed partial class SkillsPage : Page
         {
             ShowStatus("导入失败（未覆盖现有技能）：" + exception.Message, InfoBarSeverity.Error);
         }
-    }
+    }, nameof(ImportButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void ExportButton_Click(object sender, RoutedEventArgs e)
+    private void ExportButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_selectedSkill is null) return;
         await ExportSkillAsync(_selectedSkill);
-    }
+    }, nameof(ExportButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task ExportSkillAsync(SkillListItem skill)
     {
@@ -1541,11 +1550,11 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    private async void DeleteButton_Click(object sender, RoutedEventArgs e)
+    private void DeleteButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_selectedSkill is null) return;
         await DeleteSkillAsync(_selectedSkill);
-    }
+    }, nameof(DeleteButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task DeleteSkillAsync(SkillListItem skill)
     {
@@ -1601,7 +1610,7 @@ public sealed partial class SkillsPage : Page
         }
     }
 
-    private async void OpenRootButton_Click(object sender, RoutedEventArgs e)
+    private void OpenRootButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (LibraryWritesBlocked) return;
         try
@@ -1614,14 +1623,14 @@ public sealed partial class SkillsPage : Page
         {
             ShowStatus("无法打开技能目录：" + exception.Message, InfoBarSeverity.Error);
         }
-    }
+    }, nameof(OpenRootButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void OpenSkillFolderButton_Click(object sender, RoutedEventArgs e)
+    private void OpenSkillFolderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_selectedSkill is null) return;
         var message = await _shellService.OpenFolderAsync(_selectedSkill.DirectoryPath);
         if (message is not null) ShowStatus(message, InfoBarSeverity.Warning);
-    }
+    }, nameof(OpenSkillFolderButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void CopyRootButton_Click(object sender, RoutedEventArgs e)
     {
@@ -1657,47 +1666,47 @@ public sealed partial class SkillsPage : Page
 
     // ==================== Card Context Menu Handlers ====================
 
-    private async void CardOpenDetailMenuItem_Click(object sender, RoutedEventArgs e)
+    private void CardOpenDetailMenuItem_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is FrameworkElement { Tag: SkillCardViewModel card })
         {
             await OpenSkillDetailAsync(card.Item);
         }
-    }
+    }, nameof(CardOpenDetailMenuItem_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void CardEditMenuItem_Click(object sender, RoutedEventArgs e)
+    private void CardEditMenuItem_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is FrameworkElement { Tag: SkillCardViewModel card })
         {
             await OpenSkillDetailAsync(card.Item);
             EnterEditMode();
         }
-    }
+    }, nameof(CardEditMenuItem_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void CardOpenFolderMenuItem_Click(object sender, RoutedEventArgs e)
+    private void CardOpenFolderMenuItem_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is FrameworkElement { Tag: SkillCardViewModel card })
         {
             var message = await _shellService.OpenFolderAsync(card.Item.DirectoryPath);
             if (message is not null) ShowStatus(message, InfoBarSeverity.Warning);
         }
-    }
+    }, nameof(CardOpenFolderMenuItem_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void CardExportMenuItem_Click(object sender, RoutedEventArgs e)
+    private void CardExportMenuItem_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is FrameworkElement { Tag: SkillCardViewModel card })
         {
             await ExportSkillAsync(card.Item);
         }
-    }
+    }, nameof(CardExportMenuItem_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async void CardDeleteMenuItem_Click(object sender, RoutedEventArgs e)
+    private void CardDeleteMenuItem_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is FrameworkElement { Tag: SkillCardViewModel card })
         {
             await DeleteSkillAsync(card.Item);
         }
-    }
+    }, nameof(CardDeleteMenuItem_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void ShowStatus(string message, InfoBarSeverity severity)
     {
@@ -1708,9 +1717,9 @@ public sealed partial class SkillsPage : Page
         _statusToastTimer.Start();
     }
 
-    private void StatusToastTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    private void StatusToastTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
     {
         sender.Stop();
         StatusToast.IsOpen = false;
-    }
+    }, nameof(StatusToastTimer_Tick));
 }

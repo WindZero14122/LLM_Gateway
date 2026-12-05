@@ -40,19 +40,19 @@ public sealed partial class MainPage
     public ObservableCollection<McpCredentialRow> McpCredentialItems => _mcpCredentialItems;
     private int McpToolCount => McpLocalGroups.Sum(group => group.Tools.Count) + McpProjectTools.Count;
 
-    private async void McpManagementCard_Loaded(object sender, RoutedEventArgs e)
+    private void McpManagementCard_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_mcpManagementLoaded)
             return;
 
         _mcpManagementLoaded = true;
         await RefreshMcpManagementAsync();
-    }
+    }, nameof(McpManagementCard_Loaded), ShowAsyncEventFailure);
 
-    private async void McpManagementRefreshButton_Click(object sender, RoutedEventArgs e)
+    private void McpManagementRefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         await RefreshMcpManagementAsync();
-    }
+    }, nameof(McpManagementRefreshButton_Click), ShowAsyncEventFailure);
 
     private async Task RefreshMcpManagementAfterGatewayStartAsync()
     {
@@ -172,7 +172,7 @@ public sealed partial class MainPage
         }
     }
 
-    private async void McpProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void McpProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var version = Interlocked.Increment(ref _mcpSelectionChangedLoadVersion);
         if (_loadingMcpProjectSelection || McpProjectCombo.SelectedItem is not McpProjectRow projectRow)
@@ -188,7 +188,7 @@ public sealed partial class MainPage
         }
 
         await LoadMcpProjectDetailsIfCurrentAsync(services.GetRequiredService<ProjectMemoryManagementService>(), projectRow.Project, version);
-    }
+    }, nameof(McpProjectCombo_SelectionChanged), ShowAsyncEventFailure);
 
     private async Task LoadMcpProjectDetailsIfCurrentAsync(ProjectMemoryManagementService service, ContextProject project, int selectionVersion)
     {
@@ -325,7 +325,7 @@ public sealed partial class MainPage
             McpIssueCredentialButton.IsEnabled = !project.Project.IsArchived && McpWorkspaceCombo.SelectedItem is McpWorkspaceRow;
     }
 
-    private async void McpIssueCredentialButton_Click(object sender, RoutedEventArgs e)
+    private void McpIssueCredentialButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null)
             return;
@@ -379,7 +379,7 @@ public sealed partial class MainPage
         {
             SetProjectCredentialOperationBusy(false);
         }
-    }
+    }, nameof(McpIssueCredentialButton_Click), ShowAsyncEventFailure);
 
     private async Task ShowIssuedProjectCredentialAsync(ProjectMemoryCredentialIssue issue, string workspaceId)
     {
@@ -437,7 +437,7 @@ public sealed partial class MainPage
         SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥不会再次显示；如需重新导出配置，请再签发一个新凭据。");
     }
 
-    private async void McpCredentialRevokeButton_Click(object sender, RoutedEventArgs e)
+    private void McpCredentialRevokeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_projectCredentialOperationRunning)
             return;
@@ -491,9 +491,9 @@ public sealed partial class MainPage
         {
             SetProjectCredentialOperationBusy(false);
         }
-    }
+    }, nameof(McpCredentialRevokeButton_Click), ShowAsyncEventFailure);
 
-    private async void McpLocalConfigButton_Click(object sender, RoutedEventArgs e)
+    private void McpLocalConfigButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_projectCredentialOperationRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null ||
             sender is not Button { Tag: McpLocalGroupRow group })
@@ -514,7 +514,7 @@ public sealed partial class MainPage
         {
             _mcpLocalConfigRunning = false;
         }
-    }
+    }, nameof(McpLocalConfigButton_Click), ShowAsyncEventFailure);
 
     private async Task ShowLocalMcpConfigAsync(McpLocalGroupRow group, string rawKey)
     {
@@ -845,14 +845,14 @@ public sealed partial class MainPage
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(3);
         timer.IsRepeating = false;
-        timer.Tick += (sender, _) =>
-        {
+        timer.Tick += (sender, _) => UiAsyncEventGuard.RunSafe(() => {
             if (!ReferenceEquals(_mcpRefreshStatusTimer, sender))
                 return;
 
             _mcpRefreshStatusTimer = null;
             McpManagementInfoBar.IsOpen = false;
-        };
+
+        }, "MainPage.McpManagement.timer.848", ShowAsyncEventFailure);
         _mcpRefreshStatusTimer = timer;
         timer.Start();
     }

@@ -100,7 +100,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         RenderQuickStartCards();
     }
 
-    internal async void OnActivated(string? currentProjectId)
+    internal void OnActivated(string? currentProjectId) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         SetProjectContext(currentProjectId);
         if (_closed) return;
@@ -129,7 +129,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
         await ApplyStartupTargetForCurrentProjectAsync();
         UpdateToolbarState();
-    }
+    }, nameof(OnActivated), _ => ShowStatus("浏览器操作未能完成，请重试。", isError: true));
 
     private async Task ApplyStartupTargetForCurrentProjectAsync()
     {
@@ -233,18 +233,18 @@ public sealed partial class SidebarBrowserPage : UserControl
         return item;
     }
 
-    private void ToolbarCollapseTimer_Tick(DispatcherQueueTimer sender, object args)
+    private void ToolbarCollapseTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
     {
         _toolbarCollapseTimer.Stop();
         if (_closed) return;
         UpdateToolbarState();
-    }
+    }, nameof(ToolbarCollapseTimer_Tick));
 
-    private void StatusDismissTimer_Tick(DispatcherQueueTimer sender, object args)
+    private void StatusDismissTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
     {
         _statusDismissTimer.Stop();
         if (!_closed && !_statusIsError) ShowStatus(null);
-    }
+    }, nameof(StatusDismissTimer_Tick));
 
     private void UpdateToolbarState(bool collapseImmediately = false)
     {
@@ -474,7 +474,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         }
     }
 
-    private async void PersistSettings()
+    private void PersistSettings() => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_closed || _saveSettings is null) return;
         _settingsSavePending = true;
@@ -507,7 +507,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         {
             _settingsSaveInFlight = false;
         }
-    }
+    }, nameof(PersistSettings), _ => ShowStatus("浏览器设置未能保存，请重试。", isError: true));
 
     private void PersistSession()
     {
@@ -890,7 +890,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         _ = NavigateCurrentAsync(value);
     }
 
-    private async void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void AddressBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.Key == VirtualKey.Enter)
         {
@@ -905,7 +905,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             _addressBoxFocused = false;
             UpdateToolbarState(collapseImmediately: true);
         }
-    }
+    }, nameof(AddressBox_KeyDown), _ => ShowStatus("无法打开此网页，请检查网址后重试。", isError: true));
 
     private void AddressBox_SuggestionChosen(AutoSuggestBox sender, AutoSuggestBoxSuggestionChosenEventArgs args)
     {
@@ -1475,7 +1475,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         UpdateToolbarState();
     }
 
-    private async void FindBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void FindBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.Key == VirtualKey.Enter)
         {
@@ -1490,7 +1490,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             CloseFindBar();
         }
         await UpdateFindAsync();
-    }
+    }, nameof(FindBox_KeyDown), _ => ShowStatus("无法查找页面内容，请重试。", isError: true));
 
     private void FindPrevious_Click(object sender, RoutedEventArgs e)
         => RunBrowserAction(core => core.Find.FindPrevious());
@@ -1498,8 +1498,11 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void FindNext_Click(object sender, RoutedEventArgs e)
         => RunBrowserAction(core => core.Find.FindNext());
 
-    private async void FindBox_TextChanged(object sender, TextChangedEventArgs e)
-        => await UpdateFindAsync();
+    private void FindBox_TextChanged(object sender, TextChangedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await UpdateFindAsync();
+    }, nameof(FindBox_TextChanged), _ => ShowStatus("无法查找页面内容，请重试。", isError: true));
 
     private async Task UpdateFindAsync()
     {
