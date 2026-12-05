@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Encodings.Web;
+using LLMGateway.App;
 using LLMGateway.Core.Diagnostics;
 using LLMGateway.Infrastructure.Diagnostics;
 using Microsoft.UI.Xaml;
@@ -89,7 +90,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         };
         try
         {
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary) return;
             ClearButton.IsEnabled = false;
             _queryVersion++;
             ClearReport();

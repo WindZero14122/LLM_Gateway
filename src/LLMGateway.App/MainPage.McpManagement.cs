@@ -747,7 +747,7 @@ public sealed partial class MainPage
         _mcpActiveContentDialog = dialog;
         try
         {
-            return await dialog.ShowAsync();
+            return await GatewayDialog.ShowAsync(dialog);
         }
         finally
         {

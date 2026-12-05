@@ -274,7 +274,7 @@ internal static class AttachmentImageActions
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = xamlRoot
         };
-        await dialog.ShowAsync();
+        await GatewayDialog.ShowAsync(dialog);
     }
 
     public static async Task CopyAsync(string fileName, string? filePath, byte[]? imageBytes)

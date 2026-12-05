@@ -1288,14 +1288,15 @@ public sealed partial class InspirationWindow : Window
         try
         {
             HideProjectPicker();
-            await new ContentDialog
+            var dialog = new ContentDialog
             {
                 Title = title,
                 Content = message,
                 CloseButtonText = "关闭",
                 DefaultButton = ContentDialogButton.Close,
                 XamlRoot = PageContent.XamlRoot
-            }.ShowAsync();
+            };
+            await GatewayDialog.ShowAsync(dialog);
         }
         catch
         {

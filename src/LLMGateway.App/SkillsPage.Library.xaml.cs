@@ -130,7 +130,7 @@ public sealed partial class SkillsPage
             XamlRoot = XamlRoot,
         };
         _dialogOpen = true;
-        try { return await dialog.ShowAsync(); }
+        try { return await GatewayDialog.ShowAsync(dialog); }
         finally { _dialogOpen = false; }
     }
 }
