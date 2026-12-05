@@ -196,7 +196,7 @@ public sealed partial class ProjectMemoryPage : Page
                 ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
             }
 
-        }, "ProjectMemoryPage.xaml.event.190", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
+        }, "ProjectMemoryPage.InitialLoad", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
     }
 
     private async Task InitializeAsync()
@@ -533,7 +533,7 @@ public sealed partial class ProjectMemoryPage : Page
             if (folder is not null)
                 path.Text = folder.Path;
 
-        }, "ProjectMemoryPage.xaml.event.519", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+        }, "ProjectMemoryPage.SelectWorkspaceFolder", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
         var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
         panel.Children.Add(fileName);
         panel.Children.Add(path);

@@ -320,7 +320,7 @@ internal sealed class ImageCopyToastController : IDisposable
         _timer.Interval = TimeSpan.FromSeconds(2.4);
         _timer.IsRepeating = false;
         _timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {Hide();
-        }, "AttachmentImageInteraction.timer.322");
+        }, "ImageCopyToastController.HideTimer");
     }
 
     public void ShowSuccess(string message = "图片已复制到剪贴板。")

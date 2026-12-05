@@ -223,7 +223,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _archivePurgeTimer = DispatcherQueue.CreateTimer();
         _archivePurgeTimer.Interval = ArchivePurgeCheckInterval;
         _archivePurgeTimer.IsRepeating = true;
-        _archivePurgeTimer.Tick += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(() => PurgeExpiredArchivesOnlyAsync(), "InspirationPage.xaml.timer.226", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+        _archivePurgeTimer.Tick += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(() => PurgeExpiredArchivesOnlyAsync(), "InspirationPage.ArchivePurgeTimer", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
         _archivePurgeTimer.Start();
     }
 
@@ -1362,7 +1362,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 ShowStatus("保存优先级失败：" + exception.Message, InfoBarSeverity.Error);
             }
 
-        }, "InspirationPage.xaml.event.1354", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+        }, "InspirationPage.PriorityMenuSelection", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
         menu.Items.Add(choice);
     }
 
@@ -1922,7 +1922,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     await _repository.RemoveAttachmentAsync(item.WorkspaceId, item.Id, attachment.Id);
                     await RefreshGalleryAsync();
 
-                }, "InspirationPage.xaml.event.1921", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+                }, "InspirationPage.RemoveAttachmentButton", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
                 Grid.SetColumn(remove, 2);
                 row.Children.Add(remove);
                 imageList.Children.Add(row);
@@ -1941,7 +1941,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 ShowStatus("添加图片失败：" + exception.Message, InfoBarSeverity.Warning);
             }
 
-        }, "InspirationPage.xaml.event.1932", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+        }, "InspirationPage.AddAttachmentButton", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
         await RefreshGalleryAsync();
         await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);

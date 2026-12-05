@@ -10,6 +10,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <PublishTrimmed>false</PublishTrimmed>
+    <LocalAssembly>$(BaseIntermediateOutputPath)$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\intermediatexaml\$(AssemblyName).dll</LocalAssembly>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -23,6 +24,8 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
     <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
     <Compile Include="../../src/LLMGateway.App/GatewayDialog.cs" Link="Linked/GatewayDialog.cs" />
+    <Compile Include="../../src/LLMGateway.App/DialogSerialGateCoordinator.cs" Link="Linked/DialogSerialGateCoordinator.cs" />
+    <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="Linked/UiAsyncEventGuard.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemoryPage.xaml.cs" Link="Linked/ProjectMemoryPage.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemoryPageHost.cs" Link="Linked/ProjectMemoryPageHost.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemorySearchDebouncer.cs" Link="Linked/ProjectMemorySearchDebouncer.cs" />

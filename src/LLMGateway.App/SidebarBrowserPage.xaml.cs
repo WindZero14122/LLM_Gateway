@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.Web.WebView2.Core;
+using LLMGateway.Server.Logging;
 using Windows.System;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
@@ -24,6 +25,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private SidebarBrowserTabStore _tabs = new();
     private readonly Dictionary<string, WebView2> _webViews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task> _webViewInitializations = new(StringComparer.Ordinal);
+    private readonly Dictionary<WebView2, List<Action>> _webViewEventDetachers = new();
     private readonly HashSet<string> _loadingTabs = new(StringComparer.Ordinal);
     private readonly DispatcherQueueTimer _toolbarCollapseTimer;
     private readonly DispatcherQueueTimer _statusDismissTimer;
@@ -51,6 +53,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     public SidebarBrowserPage()
     {
         InitializeComponent();
+        Unloaded += (_, _) => Shutdown();
 
         _toolbarCollapseTimer = DispatcherQueue.CreateTimer();
         _toolbarCollapseTimer.Interval = SidebarBrowserToolbarState.DefaultCollapseDelay;
@@ -164,13 +167,41 @@ public sealed partial class SidebarBrowserPage : UserControl
         _tabsFlyout.Hide();
 
         foreach (var webView in _webViews.Values.ToArray())
-        {
-            BrowserHost.Children.Remove(webView);
-            webView.Close();
-        }
+            ReleaseWebView(webView);
         _webViews.Clear();
         _webViewInitializations.Clear();
         _loadingTabs.Clear();
+    }
+
+    private void ReleaseWebView(WebView2 webView)
+    {
+        Exception? cleanupFailure = null;
+        void TryCleanup(Action cleanup)
+        {
+            try
+            {
+                cleanup();
+            }
+            catch (Exception exception)
+            {
+                cleanupFailure ??= exception;
+            }
+        }
+
+        if (_webViewEventDetachers.Remove(webView, out var detachHandlers))
+        {
+            foreach (var detachHandler in detachHandlers)
+                TryCleanup(detachHandler);
+        }
+
+        TryCleanup(() => webView.KeyDown -= WebView_KeyDown);
+        TryCleanup(() => webView.PreviewKeyDown -= WebView_KeyDown);
+        TryCleanup(webView.KeyboardAccelerators.Clear);
+        TryCleanup(() => BrowserHost.Children.Remove(webView));
+        TryCleanup(webView.Close);
+
+        if (cleanupFailure is not null)
+            App.WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, cleanupFailure, "SidebarBrowserPage.ReleaseWebView");
     }
 
     private void InitializeFlyouts()
@@ -415,10 +446,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (!_tabs.TryClose(tabId, out _)) return;
         if (_webViews.Remove(tabId, out var webView))
-        {
-            BrowserHost.Children.Remove(webView);
-            webView.Close();
-        }
+            ReleaseWebView(webView);
         _webViewInitializations.Remove(tabId);
         _loadingTabs.Remove(tabId);
 
@@ -430,10 +458,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void RestoreTabs(IEnumerable<SidebarBrowserTab> tabs, string? activeTabId)
     {
         foreach (var webView in _webViews.Values.ToArray())
-        {
-            BrowserHost.Children.Remove(webView);
-            webView.Close();
-        }
+            ReleaseWebView(webView);
         _webViews.Clear();
         _webViewInitializations.Clear();
         _loadingTabs.Clear();
@@ -600,6 +625,7 @@ public sealed partial class SidebarBrowserPage : UserControl
                     ? Visibility.Visible
                     : Visibility.Collapsed
             };
+            _webViews[tabId] = webView;
             AutomationProperties.SetName(webView, "网页内容");
             AutomationProperties.SetAutomationId(webView, "SidebarBrowserWebView_" + tabId);
             webView.KeyDown += WebView_KeyDown;
@@ -607,7 +633,6 @@ public sealed partial class SidebarBrowserPage : UserControl
             AddKeyboardAccelerator(webView, VirtualKey.L, FocusAddressBox);
             AddKeyboardAccelerator(webView, VirtualKey.F, OpenFindBar);
             AddKeyboardAccelerator(webView, VirtualKey.Escape, CollapseFromEscape, VirtualKeyModifiers.None);
-            _webViews[tabId] = webView;
             BrowserHost.Children.Add(webView);
 
             await webView.EnsureCoreWebView2Async(environment);
@@ -616,8 +641,7 @@ public sealed partial class SidebarBrowserPage : UserControl
                 if (_webViews.TryGetValue(tabId, out var stale) && stale == webView)
                 {
                     _webViews.Remove(tabId);
-                    BrowserHost.Children.Remove(webView);
-                    webView.Close();
+                    ReleaseWebView(webView);
                 }
                 return;
             }
@@ -633,30 +657,81 @@ public sealed partial class SidebarBrowserPage : UserControl
                 ? CreateMobileUserAgent(environment.BrowserVersionString)
                 : DesktopUserAgent;
 
-            core.NavigationStarting += (_, args) => OnNavigationStarting(tabId, args);
-            core.FrameNavigationStarting += (_, args) =>
+            var detachHandlers = new List<Action>();
+            _webViewEventDetachers[webView] = detachHandlers;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2NavigationStartingEventArgs> navigationStartingHandler =
+                (_, args) => OnNavigationStarting(tabId, args);
+            detachHandlers.Add(() => core.NavigationStarting -= navigationStartingHandler);
+            core.NavigationStarting += navigationStartingHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2NavigationStartingEventArgs> frameNavigationStartingHandler = (_, args) =>
             {
                 if (args.Uri is not ("about:blank" or "about:srcdoc") &&
                     !SidebarBrowserAddress.IsWebAddress(args.Uri)) args.Cancel = true;
             };
-            core.NavigationCompleted += (_, args) => OnNavigationCompleted(tabId, core, args);
-            core.SourceChanged += (_, _) => OnSourceChanged(tabId, core);
-            core.HistoryChanged += (_, _) => OnHistoryChanged(tabId, core);
-            core.DocumentTitleChanged += (_, _) => OnTitleChanged(tabId, core);
-            core.Find.MatchCountChanged += (_, _) => DispatcherQueue.TryEnqueue(() => UpdateFindMatchText(core));
-            core.Find.ActiveMatchIndexChanged += (_, _) => DispatcherQueue.TryEnqueue(() => UpdateFindMatchText(core));
-            core.NewWindowRequested += (_, args) => OnNewWindowRequested(tabId, args);
-            core.LaunchingExternalUriScheme += (_, args) => args.Cancel = true;
-            core.ProcessFailed += (_, args) => OnProcessFailed(tabId, webView, args);
+            detachHandlers.Add(() => core.FrameNavigationStarting -= frameNavigationStartingHandler);
+            core.FrameNavigationStarting += frameNavigationStartingHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2NavigationCompletedEventArgs> navigationCompletedHandler =
+                (_, args) => OnNavigationCompleted(tabId, core, args);
+            detachHandlers.Add(() => core.NavigationCompleted -= navigationCompletedHandler);
+            core.NavigationCompleted += navigationCompletedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2SourceChangedEventArgs> sourceChangedHandler =
+                (_, _) => OnSourceChanged(tabId, core);
+            detachHandlers.Add(() => core.SourceChanged -= sourceChangedHandler);
+            core.SourceChanged += sourceChangedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, object> historyChangedHandler = (_, _) => OnHistoryChanged(tabId, core);
+            detachHandlers.Add(() => core.HistoryChanged -= historyChangedHandler);
+            core.HistoryChanged += historyChangedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, object> documentTitleChangedHandler = (_, _) => OnTitleChanged(tabId, core);
+            detachHandlers.Add(() => core.DocumentTitleChanged -= documentTitleChangedHandler);
+            core.DocumentTitleChanged += documentTitleChangedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2Find, object> findMatchCountChangedHandler = (_, _) =>
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_webViewEventDetachers.ContainsKey(webView)) UpdateFindMatchText(core);
+                });
+            detachHandlers.Add(() => core.Find.MatchCountChanged -= findMatchCountChangedHandler);
+            core.Find.MatchCountChanged += findMatchCountChangedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2Find, object> findActiveMatchIndexChangedHandler = (_, _) =>
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (_webViewEventDetachers.ContainsKey(webView)) UpdateFindMatchText(core);
+                });
+            detachHandlers.Add(() => core.Find.ActiveMatchIndexChanged -= findActiveMatchIndexChangedHandler);
+            core.Find.ActiveMatchIndexChanged += findActiveMatchIndexChangedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2NewWindowRequestedEventArgs> newWindowRequestedHandler =
+                (_, args) => OnNewWindowRequested(tabId, args);
+            detachHandlers.Add(() => core.NewWindowRequested -= newWindowRequestedHandler);
+            core.NewWindowRequested += newWindowRequestedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2LaunchingExternalUriSchemeEventArgs> launchingExternalUriSchemeHandler =
+                (_, args) => args.Cancel = true;
+            detachHandlers.Add(() => core.LaunchingExternalUriScheme -= launchingExternalUriSchemeHandler);
+            core.LaunchingExternalUriScheme += launchingExternalUriSchemeHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2ProcessFailedEventArgs> processFailedHandler =
+                (_, args) => OnProcessFailed(tabId, webView, args);
+            detachHandlers.Add(() => core.ProcessFailed -= processFailedHandler);
+            core.ProcessFailed += processFailedHandler;
         }
         catch (Exception)
         {
             if (_environmentTask?.IsFaulted == true || _environmentTask?.IsCanceled == true)
                 _environmentTask = null;
-            if (webView is not null && _webViews.Remove(tabId))
+            if (webView is not null &&
+                _webViews.TryGetValue(tabId, out var current) &&
+                current == webView)
             {
-                BrowserHost.Children.Remove(webView);
-                webView.Close();
+                _webViews.Remove(tabId);
+                ReleaseWebView(webView);
             }
             if (!_closed) ShowStatus("无法启动网页浏览器。请确认 Microsoft Edge WebView2 Runtime 已安装，然后重试。", isError: true);
         }
@@ -774,8 +849,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             if (_closed || !_webViews.TryGetValue(tabId, out var current) || current != webView) return;
             _webViews.Remove(tabId);
             _webViewInitializations.Remove(tabId);
-            BrowserHost.Children.Remove(webView);
-            webView.Close();
+            ReleaseWebView(webView);
             if (tabId == _tabs.ActiveTabId) ShowStatus("浏览器已退出。点击刷新以重试。", isError: true);
         });
     }

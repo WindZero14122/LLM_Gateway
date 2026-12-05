@@ -118,7 +118,7 @@ public sealed partial class MainPage
             {
                 completeDeferral();
             }
-            }, "RacePoolEditorDialog.event.64", exception =>
+            }, "RacePoolEditorDialog.SaveOnClose", exception =>
             {
                 args.Cancel = true;
                 completeDeferral?.Invoke();

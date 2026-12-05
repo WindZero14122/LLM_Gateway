@@ -329,7 +329,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
             await _inspirationWindow.RevealAsync();
 
-        }, "App.xaml.event.317"));
+        }, "App.ShowInspirationWindow"));
     }
 
     internal async Task ApplySidebarQuotaVisibilityAsync(SidebarQuotaVisibilitySettings visibility)
@@ -456,7 +456,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                     "Codex 配置操作失败，请检查主窗口状态后重试。"));
             }
 
-        }, "App.xaml.event.441", exception => { completion.TrySetException(exception); })))
+        }, "App.SetCodexConnection", exception => { completion.TrySetException(exception); })))
         {
             completion.TrySetResult(new(false, false, "主窗口暂时不可用，请稍后重试。"));
         }
@@ -569,7 +569,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 window.CurrentPage is { } page
                     ? await page.RefreshCodexConnectionQuickStateAsync()
                     : new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
-}, "App.xaml.event.568",
+}, "App.GetCodexConnectionQuickState",
             exception => { completion.TrySetException(exception); },
             exception => { completion.TrySetCanceled(exception.CancellationToken); })))
             completion.TrySetResult(new(false, false, false, "主窗口暂时不可用，请稍后重试。"));

@@ -95,9 +95,9 @@ public sealed class ProviderDetailUiContractTests
         }
 
         var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var tick = ExtractMethod(source, "private async void ProviderAutoSaveTimer_Tick(", "private void ProviderDetailBasicChanged(");
-        var blur = ExtractMethod(source, "private async void ProviderDetailEditCommitted(", "private void ProviderDetailConcurrencyChanged(");
-        var enter = ExtractMethod(source, "private async void ProviderDetailInput_KeyDown(", "private ProviderAutoSaveAction GetProviderAutoSaveAction(");
+        var tick = ExtractMethod(source, "private void ProviderAutoSaveTimer_Tick(", "private void ProviderDetailBasicChanged(");
+        var blur = ExtractMethod(source, "private void ProviderDetailEditCommitted(", "private void ProviderDetailConcurrencyChanged(");
+        var enter = ExtractMethod(source, "private void ProviderDetailInput_KeyDown(", "private ProviderAutoSaveAction GetProviderAutoSaveAction(");
 
         Assert.DoesNotContain("FocusState", tick, StringComparison.Ordinal);
         Assert.Contains("ProviderAutoSaveStateMachine.OnDebounceElapsed", source, StringComparison.Ordinal);
@@ -111,7 +111,7 @@ public sealed class ProviderDetailUiContractTests
     {
         var repoRoot = FindRepositoryRoot();
         var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var navigation = ExtractMethod(source, "private async void NavigationView_SelectionChanged(", "private void ApplySectionVisibility(");
+        var navigation = ExtractMethod(source, "private void NavigationView_SelectionChanged(", "private void ApplySectionVisibility(");
         var providerDraftResolution = navigation.IndexOf("ResolveProviderCredentialDraftAsync(\"离开供应商详情\")", StringComparison.Ordinal);
         var quotaSave = navigation.IndexOf("var quotaSaveResult = await SaveQuotaReferenceAsync();", StringComparison.Ordinal);
         var quotaSaveFailure = navigation.IndexOf("if (quotaSaveResult == QuotaReferenceSaveResult.Failed)", StringComparison.Ordinal);
@@ -129,7 +129,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("_navigationResolutionInProgress = false;", navigation[skillsGuard..visibilityChange], StringComparison.Ordinal);
         Assert.Contains("RootNavView.SelectedItem = _lastNavigationItem;", navigation, StringComparison.Ordinal);
 
-        var back = ExtractMethod(source, "private async void ProviderDetailBack_Click(", "private async Task ShowProviderDetailAsync(");
+        var back = ExtractMethod(source, "private void ProviderDetailBack_Click(", "private async Task ShowProviderDetailAsync(");
         var backSave = back.IndexOf("await SaveQuotaReferenceAsync()", StringComparison.Ordinal);
         var backFailure = back.IndexOf("QuotaReferenceSaveResult.Failed) return;", StringComparison.Ordinal);
         var backTimerStop = back.IndexOf("_quotaAutoSaveTimer.Stop();", StringComparison.Ordinal);
@@ -200,7 +200,7 @@ public sealed class ProviderDetailUiContractTests
     public void Decision_protocol_selector_is_model_type_scoped_and_persisted_as_protocol_override()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private async void ProviderModelEdit_Click(", 0);
+        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelEdit_Click(", 0);
 
         Assert.Contains("Header = \"决策协议\"", editor, StringComparison.Ordinal);
         Assert.Contains("DecisionModelProtocolPolicy.Labels", editor, StringComparison.Ordinal);
@@ -258,7 +258,7 @@ public sealed class ProviderDetailUiContractTests
     public void Import_defaults_fast_mode_off_without_overwriting_existing_models_or_removing_manual_toggle()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private async void ProviderModelCard_Tapped(");
+        var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
         var existing = import.IndexOf("if (existingIds.Contains(model.Id))", StringComparison.Ordinal);
         var insert = import.IndexOf("_repository.UpsertProviderModelAsync(new StoredProviderModel(", StringComparison.Ordinal);
 

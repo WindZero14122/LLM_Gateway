@@ -852,7 +852,7 @@ public sealed partial class MainPage
             _mcpRefreshStatusTimer = null;
             McpManagementInfoBar.IsOpen = false;
 
-        }, "MainPage.McpManagement.timer.848", ShowAsyncEventFailure);
+        }, "MainPage.McpManagement.RefreshStatusTimer", ShowAsyncEventFailure);
         _mcpRefreshStatusTimer = timer;
         timer.Start();
     }

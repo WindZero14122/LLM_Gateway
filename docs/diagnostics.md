@@ -59,7 +59,11 @@ CommandCode 在收到响应头之前遇到未知发送故障时最多补发一�
 
 ### Codex 额度保护
 
-Codex 额度保护在发送上游前拦截低额度请求，保留 HTTP 409。从 0.67.4 起返回结构化 `codex_quota_protection_blocked` 错误及明确的额度保护诊断，避免纯文本错误被显示为通用上游失败。阈值与实际拦截规则不变。
+Codex 额度保护在发送推理上游前读取账号实时 usage。按 provider 与 OAuth account scope 缓存 20 秒；低于 5% 余量或已触发阈值时缩短至 5 秒，并对相同凭据的并发读取做 singleflight。usage 返回 401 后刷新 token 并绕过缓存重查。
+
+低于有效 5 小时/周阈值时返回 HTTP 409 和结构化 `codex_quota_protection_blocked`。usage 请求遇网络故障、超时、429 或 5xx 时，允许用同账号、五分钟内且额度窗口仍有效的快照评估，并记录不含凭据和响应正文的告警；没有可用快照则返回 HTTP 503 `codex_quota_protection_unavailable`，推理请求不会发出。未知额度不会被记录成已耗尽。
+
+从 0.67.4 起返回结构化额度保护错误及明确诊断，避免纯文本错误被显示为通用上游失败。阈值与低额度拦截规则不变。
 较早记录只有 `quota_protection_enabled=True`、快速409与无传输尝试时，仅能判断与该分支吻合；没有当时的额度快照就不能事后证明具体余量或阈值。
 
 ## 容量与保留
