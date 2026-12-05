@@ -51,7 +51,7 @@ public sealed partial class SkillsPage
         finally { _libraryFileAction = false; }
     }
 
-    private async void LibrarySettingsButton_Click(object sender, RoutedEventArgs e)
+    private void LibrarySettingsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_libraryOperation || _refreshing || _libraryFileAction || _dialogOpen || _harnessToggleInFlight) return;
         _libraryOperation = true;
@@ -110,7 +110,7 @@ public sealed partial class SkillsPage
             LibrarySettingsButton.IsEnabled = true;
             if (_selectedSkill is not null) UpdateDetailHarnessControls(_selectedSkill);
         }
-    }
+    }, nameof(LibrarySettingsButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private async Task<ContentDialogResult> ShowLibraryDialogAsync(string title, string text, string primary, string secondary = "")
     {

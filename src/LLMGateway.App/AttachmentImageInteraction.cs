@@ -139,7 +139,7 @@ internal sealed class AttachmentGestureController : IDisposable
         }
     }
 
-    private async void OnTimerTick(DispatcherQueueTimer sender, object args)
+    private void OnTimerTick(DispatcherQueueTimer sender, object args) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_disposed) return;
         if (!_tapGate.TryTakePreview(NowMilliseconds()))
@@ -157,7 +157,7 @@ internal sealed class AttachmentGestureController : IDisposable
         {
             _onError(exception);
         }
-    }
+    }, nameof(OnTimerTick));
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
@@ -319,7 +319,8 @@ internal sealed class ImageCopyToastController : IDisposable
         _timer = dispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(2.4);
         _timer.IsRepeating = false;
-        _timer.Tick += (_, _) => Hide();
+        _timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {Hide();
+        }, "AttachmentImageInteraction.timer.322");
     }
 
     public void ShowSuccess(string message = "图片已复制到剪贴板。")

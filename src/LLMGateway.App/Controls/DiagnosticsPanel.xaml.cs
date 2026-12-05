@@ -26,7 +26,8 @@ public sealed partial class DiagnosticsPanel : UserControl
         InitializeComponent();
         // Subscribe only after every named element exists.
         EnabledSwitch.Toggled += Enabled_Toggled;
-        RefreshButton.Click += async (_, _) => await RefreshAsync();
+        RefreshButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await RefreshAsync();
+        }, "DiagnosticsPanel.xaml.event.29", _ => StorageStatus.Text = "操作未能完成，请重试。");
         ClearButton.Click += Clear_Click;
         LookupButton.Click += Lookup_Click;
         CopyButton.Click += Copy_Click;
@@ -63,7 +64,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         catch (Exception) { StorageStatus.Text = "无法读取诊断记录状态，请重试。"; }
     }
 
-    private async void Enabled_Toggled(object sender, RoutedEventArgs e)
+    private void Enabled_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updating || _save is null) return;
         var requested = EnabledSwitch.IsOn;
@@ -77,9 +78,9 @@ public sealed partial class DiagnosticsPanel : UserControl
             StorageStatus.Text = "无法保存诊断模式设置，请重试。";
         }
         finally { EnabledSwitch.IsEnabled = true; }
-    }
+    }, nameof(Enabled_Toggled), _ => StorageStatus.Text = "操作未能完成，请重试。");
 
-    private async void Clear_Click(object sender, RoutedEventArgs e)
+    private void Clear_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_store is null || XamlRoot is null) return;
         var dialog = new ContentDialog
@@ -100,7 +101,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         }
         catch (Exception) { StorageStatus.Text = "无法清空诊断记录，请重试。"; }
         finally { ClearButton.IsEnabled = true; }
-    }
+    }, nameof(Clear_Click), _ => StorageStatus.Text = "操作未能完成，请重试。");
 
     private void ClearReport()
     {
@@ -118,7 +119,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         ClearReport();
     }
 
-    private async void Lookup_Click(object sender, RoutedEventArgs e)
+    private void Lookup_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_store is null) return;
         ClearReport();
@@ -150,7 +151,7 @@ public sealed partial class DiagnosticsPanel : UserControl
         }
         catch (Exception) { if (version == _queryVersion) LookupStatus.Text = "无法读取诊断记录，请重试。"; }
         finally { LookupButton.IsEnabled = true; }
-    }
+    }, nameof(Lookup_Click), _ => StorageStatus.Text = "操作未能完成，请重试。");
 
     public static string FormatReport(DiagnosticRecord record)
     {

@@ -314,8 +314,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     {
         var mainWindow = _window;
         if (mainWindow is null || _isExiting) return;
-        mainWindow.DispatcherQueue.TryEnqueue(async () =>
-        {
+        mainWindow.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (_isExiting) return;
             if (_inspirationWindow is null)
             {
@@ -329,7 +328,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             }
 
             await _inspirationWindow.RevealAsync();
-        });
+
+        }, "App.xaml.event.317"));
     }
 
     internal async Task ApplySidebarQuotaVisibilityAsync(SidebarQuotaVisibilitySettings visibility)
@@ -438,8 +438,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             return Task.FromResult(new CodexConnectionOperationResult(false, false, "主窗口尚未就绪，请稍后重试。"));
 
         var completion = new TaskCompletionSource<CodexConnectionOperationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!window.DispatcherQueue.TryEnqueue(async () =>
-        {
+        if (!window.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             try
             {
                 var page = window.CurrentPage;
@@ -456,7 +455,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 completion.TrySetResult(new(false, window.CurrentPage?.GetCodexConnectionQuickState().IsConnected ?? false,
                     "Codex 配置操作失败，请检查主窗口状态后重试。"));
             }
-        }))
+
+        }, "App.xaml.event.441", exception => { completion.TrySetException(exception); })))
         {
             completion.TrySetResult(new(false, false, "主窗口暂时不可用，请稍后重试。"));
         }
@@ -565,10 +565,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 ?? Task.FromResult(new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
 
         var completion = new TaskCompletionSource<SidebarCodexConnectionQuickState>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!window.DispatcherQueue.TryEnqueue(async () => completion.TrySetResult(
+        if (!window.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {completion.TrySetResult(
                 window.CurrentPage is { } page
                     ? await page.RefreshCodexConnectionQuickStateAsync()
-                    : new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"))))
+                    : new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
+}, "App.xaml.event.568",
+            exception => { completion.TrySetException(exception); },
+            exception => { completion.TrySetCanceled(exception.CancellationToken); })))
             completion.TrySetResult(new(false, false, false, "主窗口暂时不可用，请稍后重试。"));
         return completion.Task;
     }
@@ -672,7 +675,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     private bool _resolvingProviderChangesForExit;
 
-    private async void ExitApp()
+    private void ExitApp() => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_isExiting || _resolvingProviderChangesForExit) return;
         _resolvingProviderChangesForExit = true;
@@ -706,7 +709,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _inspirationWindow = null;
             _window?.Close();
         }
-    }
+    }, nameof(ExitApp));
     private async Task LoadGatewayPortAsync()
     {
         try
@@ -805,14 +808,14 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         _trayIcon?.UpdateTip(GatewayRunning ? "LLM Gateway — Running" : "LLM Gateway — Stopped");
     }
 
-    internal static void WriteDiagnosticLog(GatewayLogEvent kind, Exception? exception)
+    internal static void WriteDiagnosticLog(GatewayLogEvent kind, Exception? exception, string? component = null)
     {
         try
         {
             RollingFileLogger.AppendLine(
                 GatewayDataDirectories.Default,
                 "LLMGateway-app.log",
-                GatewayLogPrivacy.FormatException(kind, exception),
+                GatewayLogPrivacy.FormatException(kind, exception, component),
                 maxFileBytes: 8 * 1024 * 1024);
         }
         catch

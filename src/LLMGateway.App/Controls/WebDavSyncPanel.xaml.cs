@@ -32,15 +32,18 @@ public sealed partial class WebDavSyncPanel : UserControl
     public WebDavSyncPanel()
     {
         InitializeComponent();
-        TestConnectionButton.Click += async (_, _) => await TestConnectionAsync();
-        SaveSettingsButton.Click += async (_, _) => await SaveSettingsAsync(showInfo: true);
-        SyncNowButton.Click += async (_, _) => await TriggerSyncAsync();
-        AutoSyncSwitch.Toggled += async (_, _) =>
-        {
+        TestConnectionButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await TestConnectionAsync();
+        }, "WebDavSyncPanel.xaml.event.35", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
+        SaveSettingsButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await SaveSettingsAsync(showInfo: true);
+        }, "WebDavSyncPanel.xaml.event.36", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
+        SyncNowButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await TriggerSyncAsync();
+        }, "WebDavSyncPanel.xaml.event.37", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
+        AutoSyncSwitch.Toggled += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (_initializing) return;
             await SaveSettingsAsync(showInfo: false);
             UpdateTimerState();
-        };
+
+        }, "WebDavSyncPanel.xaml.event.38", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
     }
 
     public async Task InitializeAsync(
@@ -127,7 +130,8 @@ public sealed partial class WebDavSyncPanel : UserControl
                 {
                     Interval = TimeSpan.FromMinutes(15)
                 };
-                _autoSyncTimer.Tick += async (_, _) => await TriggerSyncAsync();
+                _autoSyncTimer.Tick += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await TriggerSyncAsync();
+                }, "WebDavSyncPanel.xaml.event.130", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
             }
             _autoSyncTimer.Start();
         }
@@ -341,7 +345,8 @@ public sealed partial class WebDavSyncPanel : UserControl
             MinWidth = 0,
             Padding = new Thickness(10, 4, 10, 4)
         };
-        button.Click += async (_, _) => await SetConflictResolutionAsync(conflict, resolution);
+        button.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await SetConflictResolutionAsync(conflict, resolution);
+        }, "WebDavSyncPanel.xaml.event.344", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
         actions.Children.Add(button);
     }
 

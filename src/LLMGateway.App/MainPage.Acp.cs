@@ -75,7 +75,7 @@ public sealed partial class MainPage
         }
         return results;
     }
-    private async void AddAcpProvider_Click(object sender, RoutedEventArgs e)
+    private void AddAcpProvider_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -85,9 +85,9 @@ public sealed partial class MainPage
         {
             App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
-    }
+    }, nameof(AddAcpProvider_Click), ShowAsyncEventFailure);
 
-    private async void ConfigureAcp_Click(object sender, RoutedEventArgs e)
+    private void ConfigureAcp_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
         {
@@ -97,7 +97,7 @@ public sealed partial class MainPage
         {
             App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
-    }
+    }, nameof(ConfigureAcp_Click), ShowAsyncEventFailure);
 
     private async Task ShowAcpConfigurationAsync(StoredProvider? provider, string? newProviderId = null)
     {
@@ -241,8 +241,7 @@ public sealed partial class MainPage
         AutomationProperties.SetAutomationId(error, "AcpConfigurationError");
         var dialog = new ContentDialog { XamlRoot = XamlRoot, Title = "ACP 本机配置", PrimaryButtonText = "保存", SecondaryButtonText = "测试握手", CloseButtonText = "取消",
             Content = new ScrollViewer { MaxHeight = 680, Content = panel }, DefaultButton = ContentDialogButton.Primary };
-        browse.Click += async (_, _) =>
-        {
+        browse.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             try
             {
                 var picker = new Windows.Storage.Pickers.FileOpenPicker();
@@ -258,7 +257,8 @@ public sealed partial class MainPage
             {
                 error.Text = exception.Message;
             }
-        };
+
+        }, "MainPage.Acp.event.244", ShowAsyncEventFailure);
         AcpAgentOptions Read() => current with
         {
             ExecutablePath = executable.Text.Trim(),
@@ -269,14 +269,24 @@ public sealed partial class MainPage
             RequestTimeoutSeconds = (int)timeout.Value,
             UseIsolatedProfile = true
         };
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
+            Action? completeDeferral = null;
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
             var deferral = args.GetDeferral();
+            var deferralCompleted = false;
+            completeDeferral = () =>
+            {
+                if (deferralCompleted) return;
+                deferralCompleted = true;
+                deferral.Complete();
+            };
             if (loadError is not null)
             {
                 args.Cancel = true;
                 error.Text = loadError + " 请先修复原配置再保存。";
-                deferral.Complete();
+                completeDeferral();
                 return;
             }
 
@@ -308,15 +318,37 @@ public sealed partial class MainPage
                     ? exception.Message
                     : "无法保存配置。请检查路径和数据目录权限后重试。";
             }
-            finally { deferral.Complete(); }
+            finally { completeDeferral(); }
+            }, "MainPage.Acp.event.272", exception =>
+            {
+                args.Cancel = true;
+                completeDeferral?.Invoke();
+                ShowAsyncEventFailure(exception);
+            });
         };
-        dialog.SecondaryButtonClick += async (_, args) =>
+        dialog.SecondaryButtonClick += (sender, args) =>
         {
+            Action? completeDeferral = null;
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
             args.Cancel = true;
             var deferral = args.GetDeferral();
+            var deferralCompleted = false;
+            completeDeferral = () =>
+            {
+                if (deferralCompleted) return;
+                deferralCompleted = true;
+                deferral.Complete();
+            };
             try { error.Text = await ProbeAcpAsync(Read()); }
             catch (Exception) { error.Text = "无法连接 ACP，请检查 CLI 路径和启动参数。"; }
-            finally { deferral.Complete(); }
+            finally { completeDeferral(); }
+            }, "MainPage.Acp.event.313", exception =>
+            {
+                args.Cancel = true;
+                completeDeferral?.Invoke();
+                ShowAsyncEventFailure(exception);
+            });
         };
         if (await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary) await AfterSaveAsync();
     }

@@ -61,9 +61,19 @@ public sealed partial class MainPage
             Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = root }
         };
         var saveSucceeded = false;
-        dialog.PrimaryButtonClick += async (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
+            Action? completeDeferral = null;
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
             var deferral = args.GetDeferral();
+            var deferralCompleted = false;
+            completeDeferral = () =>
+            {
+                if (deferralCompleted) return;
+                deferralCompleted = true;
+                deferral.Complete();
+            };
             args.Cancel = true;
             try
             {
@@ -106,8 +116,14 @@ public sealed partial class MainPage
             }
             finally
             {
-                deferral.Complete();
+                completeDeferral();
             }
+            }, "RacePoolEditorDialog.event.64", exception =>
+            {
+                args.Cancel = true;
+                completeDeferral?.Invoke();
+                SetValidationMessage("保存失败，内容已保留，请重试。");
+            });
         };
 
         var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);

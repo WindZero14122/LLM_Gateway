@@ -143,6 +143,13 @@
                                  Severity="Informational"
                                  Title="正在启动网关…"
                                  Message="网关会随本窗口一起运行。" />
+                        <InfoBar x:Name="AsyncEventErrorInfoBar"
+                                 IsOpen="False"
+                                 IsClosable="False"
+                                 Severity="Warning"
+                                 Title="操作未完成"
+                                 Message="操作未能完成，请重试。如问题持续发生，请查看诊断日志。"
+                                 AutomationProperties.LiveSetting="Polite" />
                         <TextBlock Text="最近24小时" Style="{ThemeResource SubtitleTextBlockStyle}" />
                         <Grid ColumnSpacing="16" RowSpacing="16">
                             <Grid.ColumnDefinitions>

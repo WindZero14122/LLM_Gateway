@@ -102,7 +102,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         QuotaReference.Apply(_presentation, attemptedAt, showGroupDescription: false);
     }
 
-    private async void CodexConnectionSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void CodexConnectionSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingCodexConnection || sender is not ToggleSwitch toggle ||
             !SidebarCodexQuickControlRules.IsVisible(_provider?.Kind))
@@ -144,9 +144,9 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             _codexConnectionBusy = false;
             ApplyQuickControlState();
         }
-    }
+    }, nameof(CodexConnectionSwitch_Toggled), _ => SetInlineStatus("连接 Codex 操作未能完成，请重试。"));
 
-    private async void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e)
+    private void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingQuotaProtection || sender is not ToggleSwitch toggle ||
             !SidebarCodexQuickControlRules.IsVisible(_provider?.Kind))
@@ -188,7 +188,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             _quotaProtectionBusy = false;
             ApplyQuickControlState();
         }
-    }
+    }, nameof(CodexQuotaProtectionSwitch_Toggled), _ => SetInlineStatus("额度保护设置未能保存，请重试。"));
 
     private void ApplyQuickControlState()
     {

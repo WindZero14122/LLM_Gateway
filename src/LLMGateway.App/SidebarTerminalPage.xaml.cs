@@ -28,7 +28,8 @@ public sealed partial class SidebarTerminalPage : UserControl
         InitializeComponent();
         _outputTimer = DispatcherQueue.CreateTimer();
         _outputTimer.Interval = TimeSpan.FromMilliseconds(120);
-        _outputTimer.Tick += (_, _) => ReadOutput();
+        _outputTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {ReadOutput();
+        }, "SidebarTerminalPage.xaml.timer.31");
         TerminalBox.IsReadOnly = true;
         UpdateDirectory();
     }
@@ -108,12 +109,12 @@ public sealed partial class SidebarTerminalPage : UserControl
             args.Cancel = true;
     }
 
-    private async void TerminalBox_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void TerminalBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (e.Key != VirtualKey.Enter) return;
         e.Handled = true;
         await SendCommandAsync();
-    }
+    }, nameof(TerminalBox_KeyDown), _ => StatusText.Text = "命令未能完成，请检查终端状态后重试。");
 
     private async Task SendCommandAsync()
     {

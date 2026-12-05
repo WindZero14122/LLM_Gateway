@@ -105,12 +105,12 @@ public sealed partial class InspirationWindow : Window
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
         _projectPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(300);
         _projectPickerCloseTimer.IsRepeating = false;
-        _projectPickerCloseTimer.Tick += (_, _) =>
-        {
+        _projectPickerCloseTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {
             _projectPickerCloseTimer.Stop();
             if (!_pointerOverProjectMenuButton && !_pointerOverProjectMenu && ProjectPickerPopup.Visibility == Visibility.Visible)
                 HideProjectPicker();
-        };
+
+        }, "InspirationWindow.xaml.timer.108");
         AppWindow.Resize(new SizeInt32(520, 760));
         AppWindow.Closing += OnClosing;
 
@@ -132,12 +132,12 @@ public sealed partial class InspirationWindow : Window
         _boundsDebounceTimer = DispatcherQueue.CreateTimer();
         _boundsDebounceTimer.Interval = TimeSpan.FromMilliseconds(500);
         _boundsDebounceTimer.IsRepeating = false;
-        _boundsDebounceTimer.Tick += (_, _) =>
-        {
+        _boundsDebounceTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {
             _boundsDebounceTimer.Stop();
             if (_initialWindowSettingsRestored && !_layoutLocked)
                 _ = PersistWindowSettingsAsync();
-        };
+
+        }, "InspirationWindow.xaml.timer.135");
         AppWindow.Changed += OnAppWindowChanged;
         Closed += (_, _) =>
         {
@@ -730,7 +730,7 @@ public sealed partial class InspirationWindow : Window
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
     }
 
-    private async void LayoutLockButton_Click(object sender, RoutedEventArgs e)
+    private void LayoutLockButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (!_initialWindowSettingsRestored || _restoringWindowSettings || _layoutLockSaveInFlight) return;
         _layoutLockSaveInFlight = true;
@@ -756,7 +756,7 @@ public sealed partial class InspirationWindow : Window
             LayoutLockButton.IsEnabled = true;
             _layoutLockSaveInFlight = false;
         }
-    }
+    }, nameof(LayoutLockButton_Click));
 
     private void SetLayoutLocked(bool locked)
     {
@@ -793,7 +793,7 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private async void PageNavigationButton_Click(object sender, RoutedEventArgs e)
+    private void PageNavigationButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (HeaderAction == SidebarHeaderAction.Back)
         {
@@ -822,7 +822,7 @@ public sealed partial class InspirationWindow : Window
             if (SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
                 ShowProjectPicker();
         }
-    }
+    }, nameof(PageNavigationButton_Click));
 
     private async Task OpenProjectPickerFromPageAsync()
     {
@@ -834,7 +834,7 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private async void ProjectMenuButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    private void ProjectMenuButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (HeaderAction != SidebarHeaderAction.ProjectMenu)
         {
@@ -851,7 +851,7 @@ public sealed partial class InspirationWindow : Window
             if (_pointerOverProjectMenuButton && SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
                 ShowProjectPicker();
         }
-    }
+    }, nameof(ProjectMenuButton_PointerEntered));
 
     private void ProjectMenuButton_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
@@ -1031,7 +1031,7 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private async void AddProjectButton_Click(object sender, RoutedEventArgs e)
+    private void AddProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         HideProjectPicker();
         try
@@ -1061,9 +1061,9 @@ public sealed partial class InspirationWindow : Window
         {
             await ShowProjectErrorAsync("添加项目失败", exception.Message);
         }
-    }
+    }, nameof(AddProjectButton_Click));
 
-    private async void BindProjectFolderButton_Click(object sender, RoutedEventArgs e)
+    private void BindProjectFolderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project || _projectRepository is null) return;
         try
@@ -1095,20 +1095,20 @@ public sealed partial class InspirationWindow : Window
         {
             await ShowProjectErrorAsync("绑定项目文件夹失败", exception.Message);
         }
-    }
+    }, nameof(BindProjectFolderButton_Click));
 
-    private async void SelectProjectButton_Click(object sender, RoutedEventArgs e)
+    private void SelectProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project) return;
         HideProjectPicker();
         await TrySelectProjectAsync(project, persistSelection: true);
-    }
+    }, nameof(SelectProjectButton_Click));
 
-    private async void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e)
+    private void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         HideProjectPicker();
         await TrySelectProjectAsync(null, persistSelection: true);
-    }
+    }, nameof(SelectUnboundProjectButton_Click));
 
     private async Task<bool> TrySelectProjectAsync(
         InspirationProject? project,
@@ -1195,7 +1195,7 @@ public sealed partial class InspirationWindow : Window
         WindowTitleBar.Title = title;
     }
 
-    private async void DeleteProjectButton_Click(object sender, RoutedEventArgs e)
+    private void DeleteProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (sender is not Button button || button.Tag is not InspirationProject project || _projectRepository is null)
             return;
@@ -1249,7 +1249,7 @@ public sealed partial class InspirationWindow : Window
         {
             button.IsEnabled = true;
         }
-    }
+    }, nameof(DeleteProjectButton_Click));
 
     private void ArmDeleteConfirmation(string projectId, Button button, DateTime startedAtUtc)
     {
@@ -1262,12 +1262,12 @@ public sealed partial class InspirationWindow : Window
         var timer = DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(1.5);
         timer.IsRepeating = false;
-        timer.Tick += (_, _) =>
-        {
+        timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {
             if (_deleteConfirmations.Remove(projectId, out var armed))
                 armed.Button.Content = "删除";
             timer.Stop();
-        };
+
+        }, "InspirationWindow.xaml.timer.1265");
         _deleteConfirmations[projectId] = (startedAtUtc, button, timer);
         button.Content = "确认";
         timer.Start();

@@ -35,8 +35,21 @@ public static class GatewayLogPrivacy
             : "Exception";
     }
 
-    public static string FormatException(GatewayLogEvent kind, Exception? exception)
-        => Serialize(new(DateTimeOffset.UtcNow, Name(kind), "error", "application_failure", ExceptionType(exception)));
+    public static string FormatException(GatewayLogEvent kind, Exception? exception, string? component = null)
+        => Serialize(new(
+            DateTimeOffset.UtcNow,
+            Name(kind),
+            "error",
+            "application_failure",
+            ExceptionType(exception),
+            Component: SafeComponent(component)));
+
+    private static string? SafeComponent(string? component)
+        => component is { Length: > 0 and <= 96 } &&
+           component.All(static character =>
+               character is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '_' or '.')
+            ? component
+            : null;
 
     internal static string Serialize(GatewayLogEntry record) => JsonSerializer.Serialize(record, JsonOptions);
 

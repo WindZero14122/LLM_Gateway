@@ -341,7 +341,7 @@ public sealed partial class RacePoolView : UserControl
         }
     }
 
-    private void DragScrollTimer_Tick(object? sender, object e)
+    private void DragScrollTimer_Tick(object? sender, object e) => UiAsyncEventGuard.RunSafe(() =>
     {
         if (_dragSession is not { } session || _sessionState.Phase != RacePoolDragSessionPhase.Dragging)
         {
@@ -358,7 +358,7 @@ public sealed partial class RacePoolView : UserControl
         var delta = point.Y < 48 && point.Y >= 0 ? -16 : point.Y > viewer.ActualHeight - 48 && point.Y <= viewer.ActualHeight ? 16 : 0;
         if (delta == 0) return;
         viewer.ChangeView(null, Math.Clamp(viewer.VerticalOffset + delta, 0, viewer.ScrollableHeight), null, true);
-    }
+    }, nameof(DragScrollTimer_Tick));
 
     private void DragRoot_PointerReleased(object sender, PointerRoutedEventArgs e)
     {

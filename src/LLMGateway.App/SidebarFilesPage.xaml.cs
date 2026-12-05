@@ -307,7 +307,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             if (item.DisabledReason is not null)
                 ToolTipService.SetToolTip(menuItem, item.DisabledReason);
             if (item.Command is { } command)
-                menuItem.Click += async (_, _) => await ExecuteMenuCommandAsync(command, row, revision);
+                menuItem.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await ExecuteMenuCommandAsync(command, row, revision);
+                }, "SidebarFilesPage.xaml.event.310", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
             menu.Items.Add(menuItem);
         }
 
@@ -359,12 +360,12 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
     }
 
-    private async void FileTree_ItemInvoked(object sender, ItemClickEventArgs args)
+    private void FileTree_ItemInvoked(object sender, ItemClickEventArgs args) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (args.ClickedItem is not ProjectFileNode row) return;
         await Task.Yield();
         if (_rows.Contains(row)) await InvokeRowAsync(row);
-    }
+    }, nameof(FileTree_ItemInvoked), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
     private Task InvokeRowAsync(ProjectFileNode row)
     {
@@ -377,16 +378,16 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         return Task.CompletedTask;
     }
 
-    private async void FileTree_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    private void FileTree_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var item = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
         if (item is null || FileTree.ItemFromContainer(item) is not ProjectFileNode row ||
             row.Entry.Kind != ProjectFileEntryKind.File || !ProjectFileAccessPolicy.IsExecutableFile(row.Entry.Name)) return;
         e.Handled = true;
         await RunExecutableEntryAsync(row.Entry);
-    }
+    }, nameof(FileTree_DoubleTapped), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
-    private async void FileTree_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void FileTree_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var container = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
         var row = (container is null ? FileTree.SelectedItem : FileTree.ItemFromContainer(container)) as ProjectFileNode;
@@ -417,7 +418,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                         if (_rows[i].Depth < row.Depth) { FocusRow(_rows[i]); break; }
             }
         }
-    }
+    }, nameof(FileTree_KeyDown), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
     private void FocusRow(ProjectFileNode row)
     {
@@ -660,15 +661,15 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         finally { if (ReferenceEquals(_textWindowLoad, load)) _textWindowLoad = null; }
     }
 
-    private async void TextPosition_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    private void TextPosition_ValueChanged(object sender, RangeBaseValueChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_syncingTextPosition || _textWindow is not { } window) return;
         var end = e.NewValue >= 100;
         var position = (long)((decimal)e.NewValue * window.Length / 100m);
         await LoadTextWindowAsync(position, backwards: end, debounce: true);
-    }
+    }, nameof(TextPosition_ValueChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
-    private async void TextScrollViewer_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    private void TextScrollViewer_PointerWheelChanged(object sender, PointerRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_textWindow is not { } window || _textWindowLoad is not null) return;
         var pointer = e.GetCurrentPoint(TextScrollViewer).Properties;
@@ -677,9 +678,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         if (!CanScrollTextWindow(window, backwards)) return;
         e.Handled = true;
         await LoadTextWindowAsync(backwards ? window.Start : window.End, backwards);
-    }
+    }, nameof(TextScrollViewer_PointerWheelChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
-    private async void TextScrollViewer_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void TextScrollViewer_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_textWindow is not { } window || _textWindowLoad is not null) return;
         if (e.Key is VirtualKey.Home or VirtualKey.End)
@@ -695,27 +696,27 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             e.Handled = true;
             await LoadTextWindowAsync(backwards ? window.Start : window.End, backwards);
         }
-    }
+    }, nameof(TextScrollViewer_KeyDown), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
     private bool CanScrollTextWindow(ProjectTextWindow window, bool backwards) => backwards
         ? window.Start > window.ContentStart && TextScrollViewer.VerticalOffset < 1
         : window.End < window.Length && TextScrollViewer.VerticalOffset >= TextScrollViewer.ScrollableHeight - 1;
 
-    private async void RefreshButton_Click(object sender, RoutedEventArgs e)
+    private void RefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_project is null) return;
         _session.BeginProject(_project!.FolderPath);
         _projectInitialized = true;
         ResetTree();
         await ReloadRootAsync();
-    }
+    }, nameof(RefreshButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
-    private async void OpenRootButton_Click(object sender, RoutedEventArgs e)
+    private void OpenRootButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_project is null || _shell is null) return;
         var error = await _shell.OpenFolderAsync(_project.FolderPath);
         if (error is not null) ShowStatus(error, InfoBarSeverity.Warning);
-    }
+    }, nameof(OpenRootButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
     private void EmptyStateButton_Click(object sender, RoutedEventArgs e) =>
         ProjectMenuRequested?.Invoke();
@@ -723,19 +724,19 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     internal event Action? ProjectMenuRequested;
 
 
-    private async void PreviewOpenButton_Click(object sender, RoutedEventArgs e)
+    private void PreviewOpenButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var entry = CurrentPreviewEntry;
         if (entry is null) return;
         await OpenEntryExternallyAsync(entry, openContainingFolder: false);
-    }
+    }, nameof(PreviewOpenButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
-    private async void PreviewRevealButton_Click(object sender, RoutedEventArgs e)
+    private void PreviewRevealButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var entry = CurrentPreviewEntry;
         if (entry is null) return;
         await RevealEntryAsync(entry);
-    }
+    }, nameof(PreviewRevealButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
     private void PreviewCopyPathButton_Click(object sender, RoutedEventArgs e)
     {

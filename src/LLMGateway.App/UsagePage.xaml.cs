@@ -644,7 +644,7 @@ public sealed partial class UsagePage : Page
         SearchUsageSection.Visibility = view == "search" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private async void UsageViewSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    private void UsageViewSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         UpdateUsageSubviewVisibility();
         var view = CurrentUsageViewKey();
@@ -708,7 +708,11 @@ public sealed partial class UsagePage : Page
                 UsageErrorInfoBar.IsOpen = true;
             }
         }
-    }
+    }, nameof(UsageViewSelectorBar_SelectionChanged), _ =>
+    {
+        UsageErrorInfoBar.Message = "无法切换统计视图，请重试刷新。";
+        UsageErrorInfoBar.IsOpen = true;
+    });
 
     private void UsageHeatmap_YearRequested(object? sender, int year)
         => _ = LoadUsageHeatmapAsync(force: false, year: year);
@@ -1129,8 +1133,15 @@ public sealed partial class UsagePage : Page
         }
     }
 
-    private async void RefreshUsageButton_Click(object sender, RoutedEventArgs e)
-        => await LoadUsageAsync(forceHeatmap: CurrentUsageViewKey() == "overview");
+    private void RefreshUsageButton_Click(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await LoadUsageAsync(forceHeatmap: CurrentUsageViewKey() == "overview");
+    }, nameof(RefreshUsageButton_Click), _ =>
+    {
+        UsageErrorInfoBar.Message = "无法刷新用量统计，请重试。";
+        UsageErrorInfoBar.IsOpen = true;
+    });
 
     private void UsageRangeCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1163,7 +1174,7 @@ public sealed partial class UsagePage : Page
         _ = LoadSortedUsageGroupsAsync(_usageLoadVersion, CancellationToken.None);
     }
 
-    private async void SearchUsageGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void SearchUsageGroupCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (!_pageInitialized || CurrentUsageViewKey() != "search" || _usageAnalyticsSnapshot is null)
         {
@@ -1171,7 +1182,11 @@ public sealed partial class UsagePage : Page
         }
 
         await LoadSearchUsageAsync(_usageWindowFrom, _usageWindowUntil, _usageLoadVersion, CancellationToken.None);
-    }
+    }, nameof(SearchUsageGroupCombo_SelectionChanged), _ =>
+    {
+        SearchUsageErrorInfoBar.Message = "无法更新搜索统计，请重试刷新。";
+        SearchUsageErrorInfoBar.IsOpen = true;
+    });
 
     private void UsageTrendMetricCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
