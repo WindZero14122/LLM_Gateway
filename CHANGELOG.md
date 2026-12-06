@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.97.6（2026-12-06）
+
+- Codex OAuth usage 与推理的 401 重试在账号锁内比较被拒凭据修订；旧 401 不再使已刷新的凭据再次进入刷新流程。保留 usage 刷新后重查、账号绑定和 turn-state 检查。
+- 搜索配额改按实际派发时的 UTC 日期结算，在派发边界复核跨日/跨月额度并释放被拒的未开始预占。当前熔断代次的半开探测跨日成功可关闭熔断，失败从实际失败时间重新冷却；旧代次结果仍不能改写当前熔断。
+- 验证：Codex executor/OAuth coordinator 与 SearchQuotaManager/SearchExecutionService 定向 Release 测试 87/87；串行全量 Release 测试 3530/3530（0 失败、0 跳过）；Windows 完整 Release solution 非增量构建 0 错误、4 条既有警告（`MainPage.xaml` WMC1506 与 `CodexCompactionTests.cs` 3 条 CS8602）；版本门禁通过 `0.97.6 / 0.97.6.0`。x64（65.5 MiB）与原生 ARM64（60.7 MiB）安装器均通过版本、自包含运行时、XBF/PRI 资源与 PE 架构门禁，仅构建、未运行或安装；未进行真实 Codex 或上游端到端验收。
+
 ## 0.97.5（2026-12-06）
 
 - 将 UI 异步事件错误提示条提升到全局导航内容层，并使用独立自动隐藏计时器；为对话框按 `XamlRoot` 隔离串行门控并快速拒绝同异步上下文重入；替换带行号的 UI 诊断组件标识。

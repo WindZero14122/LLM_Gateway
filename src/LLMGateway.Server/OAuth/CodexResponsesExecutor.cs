@@ -338,8 +338,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             }
 
             response.Dispose();
-            await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
-            var refreshedLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            var refreshedLease = await _tokens.AcquireAfterRejectedAsync(accountId, lease, cancellationToken).ConfigureAwait(false);
             if (routingHeaders?.ContainsKey("x-codex-turn-state") == true &&
                 (!string.Equals(lease.ChatGptAccountId?.Trim(), refreshedLease.ChatGptAccountId?.Trim(), StringComparison.Ordinal) ||
                  !string.Equals(lease.AccountSubjectId?.Trim(), refreshedLease.AccountSubjectId?.Trim(), StringComparison.Ordinal)))
@@ -396,8 +395,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             {
                 try
                 {
-                    await _tokens.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
-                    activeLease = await _tokens.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+                    activeLease = await _tokens.AcquireAfterRejectedAsync(accountId, activeLease, cancellationToken).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
