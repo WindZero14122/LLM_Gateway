@@ -1,0 +1,61 @@
+name: Windows EXE Installer Candidate
+
+on:
+  push:
+    branches: ['codex/release-1.0.0']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-installer:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        architecture: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build self-contained Inno Setup EXE
+        shell: pwsh
+        env:
+          CANDIDATE_ARCH: ${{ matrix.architecture }}
+        run: |
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $compiler) {
+            $innoDirectory = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'
+            if (-not (Test-Path -LiteralPath (Join-Path $innoDirectory 'ISCC.exe') -PathType Leaf)) {
+              throw 'The GitHub-hosted image is missing its Inno Setup compiler.'
+            }
+            $env:Path = "$innoDirectory;$env:Path"
+          }
+          & ./eng/Build-Installer.ps1 -Architecture $env:CANDIDATE_ARCH
+          $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
+          $installer = Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe" -ErrorAction Stop
+          Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256
+          if ($env:CANDIDATE_ARCH -eq 'x64') {
+            $testDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
+            $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install.log'
+            if (Test-Path -LiteralPath $testDirectory) { throw 'Clean-install destination already exists.' }
+            $args = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDirectory`" /LOG=`"$log`""
+            $process = Start-Process -FilePath $installer.FullName -ArgumentList $args -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              if (Test-Path -LiteralPath $log -PathType Leaf) { Get-Content -LiteralPath $log -Tail 60 }
+              throw "Installer clean-run exit code: $($process.ExitCode)"
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $testDirectory 'LLMGateway.exe') -PathType Leaf)) {
+              throw 'Clean install did not create the expected program.'
+            }
+            Write-Host 'Clean install completed on x64. No application or upgrade was exercised.'
+          }
