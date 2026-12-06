@@ -424,6 +424,53 @@ public sealed class CodexChatCompletionsAdapterTests
         }
     }
 
+    [Fact]
+    public async Task Single_key_chat_and_native_messages_share_the_provider_queue()
+    {
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("provider", "Native Messages", "https://provider.example/v1",
+            testConcurrency: 1, protocol: UpstreamProtocol.AnthropicMessages);
+        var model = new ProviderModel("provider-model", provider.Id, "upstream-model", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var gate = new TestConcurrencyGate();
+        var ledger = new InMemoryUsageLedger();
+        var executor = new ThrowingExecutor(new InvalidOperationException("OAuth must not run"));
+        var chat = CreateProxy(catalog, provider, model, executor, ledger, providerAdmissionGate: gate);
+        var audit = new NoopAuditSink();
+        var upstream = new UnusedUpstreamClient();
+        var credentials = new UnusedCredentialResolver();
+        var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
+        SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
+        var messages = new AnthropicMessagesProxy(catalog, new FixedModelRouter(catalog), credentials, upstream, ledger, audit,
+            chat, new AnthropicRaceMessagesRelay(new RaceExecutionService(catalog, credentials, upstream,
+                new MeaningfulOutputDetector(), audit, ledger, gate, runtime)), runtime, gate);
+        using var occupied = await gate.AcquireAsync(provider.Id, 1, CancellationToken.None);
+        using var cts = new CancellationTokenSource();
+        var queued = Enumerable.Range(0, ProviderAdmissionGate.MaxQueuedRequestsPerProvider)
+            .Select(_ => gate.TryAcquireAsync(provider.Id, 1, ProviderAdmissionGate.MaxQueuedRequestsPerProvider, cts.Token)!)
+            .ToArray();
+        const string body = """{"model":"public-model","messages":[{"role":"user","content":"Hi"}]}""";
+        var chatContext = NewChatContext(body);
+        var messagesContext = NewChatContext(body);
+        try
+        {
+            await chat.ForwardAsync(chatContext).WaitAsync(TimeSpan.FromSeconds(4));
+            await messages.ForwardAsync(messagesContext, body, "public-model").WaitAsync(TimeSpan.FromSeconds(4));
+
+            Assert.Equal(429, chatContext.Response.StatusCode);
+            Assert.Contains("provider_queue_full", await ReadResponseAsync(chatContext), StringComparison.Ordinal);
+            Assert.Equal(429, messagesContext.Response.StatusCode);
+            Assert.Contains("rate_limit_error", await ReadResponseAsync(messagesContext), StringComparison.Ordinal);
+            Assert.Empty(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+        }
+        finally
+        {
+            cts.Cancel();
+            foreach (var waiter in queued)
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => { await waiter; });
+        }
+    }
+
     private static CodexChatCompletionsAdapter CreateAdapter(ICodexResponsesExecutor executor)
     {
         var repository = new FakeCredentialRepository();
@@ -437,7 +484,8 @@ public sealed class CodexChatCompletionsAdapterTests
         ICodexResponsesExecutor executor,
         InMemoryUsageLedger ledger,
         IProviderCredentialResolver? credentialResolver = null,
-        IUpstreamClient? upstreamClient = null)
+        IUpstreamClient? upstreamClient = null,
+        TestConcurrencyGate? providerAdmissionGate = null)
     {
         var runtime = (GatewayRuntimeConfiguration)RuntimeHelpers.GetUninitializedObject(typeof(GatewayRuntimeConfiguration));
         SetField(runtime, "_snapshots", new GatewayRuntimeSnapshotStore(new HttpContextAccessor()));
@@ -457,7 +505,7 @@ public sealed class CodexChatCompletionsAdapterTests
             new MeaningfulOutputDetector(),
             audit,
             ledger,
-            new TestConcurrencyGate(),
+            providerAdmissionGate ?? new TestConcurrencyGate(),
             runtime);
         return new ChatCompletionProxy(
             catalog,
@@ -472,7 +520,8 @@ public sealed class CodexChatCompletionsAdapterTests
             new DeepSeekReasoningCache(),
             codex,
             new ChatCompletionsResponsesAdapter(upstream),
-            antigravity);
+            antigravity,
+            providerAdmissionGate: providerAdmissionGate);
     }
 
     private static DefaultHttpContext NewChatContext(string body)
