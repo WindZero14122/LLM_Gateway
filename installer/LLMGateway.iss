@@ -51,7 +51,10 @@ begin
   begin
     try
       if not SetEvent(ExitEvent) then
-        Log('Application exit signal failed; Restart Manager will handle it.')
+      begin
+        Result := '无法请求 LLM Gateway 安全退出。请在应用中处理未保存的更改并退出，再重试安装。';
+        Log(Result);
+      end
       else
       begin
         InstanceMutex := OpenMutex($00100001, False, 'Local\LLMGateway.SingleInstance.Mutex');
@@ -62,7 +65,10 @@ begin
             if (WaitResult = 0) or (WaitResult = $80) then
               ReleaseMutex(InstanceMutex)
             else
-              Log('Application exit timed out; Restart Manager will handle it.');
+            begin
+              Result := 'LLM Gateway 尚未退出。请切回应用处理未保存的更改并退出，再重试安装。';
+              Log(Result);
+            end;
           finally
             CloseHandle(InstanceMutex);
           end;
@@ -98,9 +104,8 @@ SetupIconFile="..\src\LLMGateway.App\Assets\AppIcon.ico"
 WizardStyle=modern
 Compression=lzma2/ultra64
 SolidCompression=yes
-; Older versions do not understand /installer-shutdown and intercept normal close.
-; Restart Manager confirms closure in interactive setup before forcing the fallback.
-CloseApplications=force
+; Restart Manager may request a normal close for legacy installations, but must not force it.
+CloseApplications=yes
 RestartApplications=no
 ArchitecturesAllowed={#InstallerArchitecture}
 ArchitecturesInstallIn64BitMode={#InstallerArchitecture}
