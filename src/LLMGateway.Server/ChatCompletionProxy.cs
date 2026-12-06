@@ -36,10 +36,12 @@ public sealed class ChatCompletionProxy(
     AntigravityChatCompletionsAdapter? antigravityChatCompletionsAdapter = null,
     WorkBuddyChatCompletionsAdapter? workBuddyChatCompletionsAdapter = null,
     ChatCompletionsAnthropicMessagesAdapter? chatCompletionsAnthropicMessagesAdapter = null,
-    IDataDirectoryProvider? dataDirectories = null)
+    IDataDirectoryProvider? dataDirectories = null,
+    TestConcurrencyGate? providerAdmissionGate = null)
 {
     private const long MaxRequestBodyBytes = 20 * 1024 * 1024;
     private static readonly object UsageCaptureItemKey = new();
+    private readonly TestConcurrencyGate _providerAdmissionGate = providerAdmissionGate ?? new();
 
     private readonly GatewayCatalog _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
     private readonly IModelRouter _router = router ?? throw new ArgumentNullException(nameof(router));
@@ -124,7 +126,7 @@ public sealed class ChatCompletionProxy(
         int? providerCredentialRevision = null;
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null;
         var providerCredentialAttempts = new UpstreamAttemptCollector();
-        IDisposable? managedCredentialGateLease = null;
+        IDisposable? providerGateLease = null;
         ProviderModel? routedProviderModel = null;
         UpstreamTimeoutScope providerTimeout = default;
         var requestWasStreaming = false;
@@ -248,6 +250,19 @@ public sealed class ChatCompletionProxy(
             Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, upstreamModelId);
             var isStreaming = OpenAiRequestJson.IsStreamingRequest(requestRoot);
             requestWasStreaming = isStreaming;
+            // RaceExecutionService already holds a lease for each candidate.
+            if (candidateModel is null)
+            {
+                providerGateLease = await ProviderAdmissionGate.AcquireOrRejectOpenAiAsync(
+                    context, provider, _providerAdmissionGate).ConfigureAwait(false);
+                if (providerGateLease is null)
+                {
+                    if (context.Response.StatusCode == StatusCodes.Status429TooManyRequests)
+                        await RecordRejectedAsync(StatusCodes.Status429TooManyRequests).ConfigureAwait(false);
+                    return;
+                }
+            }
+
             // DeepSeek 思考模式的工具循环要求每条 assistant(tool_calls) 都回传 reasoning_content；
             // 客户端序列化时普遍会丢，网关在这里补齐（缓存命中用真实推理，否则空串）。
             providerTimeout = UpstreamRequestTimeoutPolicy.BeginScope(provider, context.RequestAborted);
@@ -458,7 +473,7 @@ public sealed class ChatCompletionProxy(
         finally
         {
             requestDocument?.Dispose();
-            managedCredentialGateLease?.Dispose();
+            providerGateLease?.Dispose();
             providerTimeout.Dispose();
         }
 
@@ -611,16 +626,6 @@ public sealed class ChatCompletionProxy(
             var providerKey = resolvedCredential.ApiKey;
             providerCredentialId = resolvedCredential.CredentialId;
             providerCredentialRevision = resolvedCredential.Selection.CredentialRevision;
-            if (resolvedCredential.IsManagedKeySet && candidateModel is null)
-            {
-                managedCredentialGateLease = await ProviderAdmissionGate.AcquireOrRejectOpenAiAsync(
-                    context, provider, context.RequestServices.GetRequiredService<TestConcurrencyGate>()).ConfigureAwait(false);
-                if (managedCredentialGateLease is null)
-                {
-                    return null;
-                }
-            }
-
             authenticationFailoverResolver = resolvedCredential.AuthenticationFailoverResolver;
             var upstreamProtocol = resolution.EffectiveProtocol!.Value;
             if (upstreamProtocol == UpstreamProtocol.Responses)

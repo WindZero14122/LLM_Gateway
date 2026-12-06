@@ -9,6 +9,7 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Providers;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server.OAuth;
+using LLMGateway.Server.Testing;
 
 namespace LLMGateway.Server;
 
@@ -21,7 +22,8 @@ public sealed class AnthropicMessagesProxy(
     IAuditSink auditSink,
     ChatCompletionProxy? chatProxy,
     AnthropicRaceMessagesRelay raceRelay,
-    GatewayRuntimeConfiguration? runtimeConfiguration = null)
+    GatewayRuntimeConfiguration? runtimeConfiguration = null,
+    TestConcurrencyGate? providerAdmissionGate = null)
 {
     private readonly GatewayCatalog _catalog = catalog;
     private readonly IModelRouter _router = router;
@@ -32,6 +34,7 @@ public sealed class AnthropicMessagesProxy(
     private readonly ChatCompletionProxy? _chatProxy = chatProxy;
     private readonly AnthropicRaceMessagesRelay _raceRelay = raceRelay;
     private readonly GatewayRuntimeConfiguration? _runtimeConfiguration = runtimeConfiguration;
+    private readonly TestConcurrencyGate _providerAdmissionGate = providerAdmissionGate ?? new();
 
     public async Task ForwardAsync(HttpContext context, string rawJson, string publicModelId)
     {
@@ -165,6 +168,17 @@ public sealed class AnthropicMessagesProxy(
 
     private async Task ForwardNativeAsync(HttpContext context, string rawJson, string publicModelId, Provider provider, ProviderModel providerModel, string upstreamModelId)
     {
+        var (lease, queueFull) = await ProviderAdmissionGate.TryAcquireAsync(
+            provider, _providerAdmissionGate, context.RequestAborted, recordDiagnostics: true).ConfigureAwait(false);
+        using var providerLease = lease;
+        if (providerLease is null)
+        {
+            if (queueFull)
+                await WriteErrorAsync(context, StatusCodes.Status429TooManyRequests,
+                    "The provider request queue is full. Try again after an active request finishes.", "rate_limit_error").ConfigureAwait(false);
+            return;
+        }
+
         var started = DateTimeOffset.UtcNow;
         var stopwatch = Stopwatch.StartNew();
         var isStreaming = IsStreaming(rawJson);
