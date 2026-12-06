@@ -1,0 +1,36 @@
+name: Local Media Workspace Checks
+
+on:
+  pull_request:
+    branches: [main, 'codex/**']
+    paths:
+      - 'tools/media-workspace/**'
+      - '.github/workflows/local-media.yml'
+  push:
+    branches: [main, 'codex/**']
+    paths:
+      - 'tools/media-workspace/**'
+      - '.github/workflows/local-media.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  media-integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Ensure FFmpeg and ffprobe are installed
+        run: |
+          if ! command -v ffmpeg || ! command -v ffprobe; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends ffmpeg
+          fi
+          command -v ffmpeg
+          command -v ffprobe
+      - name: Test real FFmpeg import and rendering
+        run: python3 -m unittest discover -s tools/media-workspace -v
