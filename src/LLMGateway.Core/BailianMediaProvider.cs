@@ -9,6 +9,8 @@ public static class BailianMediaProvider
     public const string TranscriptionModel = "qwen-audio-3.0-asr-flash";
     public const string SynthesisPath = "/api/v1/services/audio/tts/SpeechSynthesizer";
     public const string SynthesisModel = "qwen-audio-3.0-tts-plus";
+    public const string ImageGenerationPath = TranscriptionPath;
+    public const string ImageGenerationModel = "wan2.7-image";
 
     public static string TranscriptionModelId(string providerId) => providerId + "-asr";
 
