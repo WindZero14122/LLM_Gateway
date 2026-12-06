@@ -270,6 +270,27 @@ public sealed class ChatCompletionProxy(
             captured = new ResponseUsageCapture(
                 dispatchResult.Tokens,
                 dispatchResult.TimeToFirstMeaningfulOutputMilliseconds);
+            if (dispatchResult.NativeStreamFailure is { } failure)
+            {
+                // Store what was observed before aborting; Abort cancels RequestAborted.
+                try
+                {
+                    await SettleDispatchAsync(dispatchResult).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (failure != "client_cancelled" && !CanWriteError(context))
+                        context.Abort();
+                }
+
+                if (failure != "client_cancelled" && CanWriteError(context))
+                    await WriteErrorAsync(context, dispatchResult.StatusCode,
+                        "The upstream chat stream did not complete.", failure).ConfigureAwait(false);
+                else if (failure == "client_cancelled" && CanWriteError(context))
+                    context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+                return;
+            }
+
             await SettleDispatchAsync(dispatchResult).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (IsUsageCaptureRequest(context))
@@ -719,7 +740,7 @@ public sealed class ChatCompletionProxy(
 
             upstreamRequestStarted = true;
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
-            var (capture, responseBody) = await CopyUpstreamResponseAsync(
+            var (capture, responseBody, streamFailure) = await CopyUpstreamResponseAsync(
                 context,
                 provider,
                 upstreamResponse,
@@ -731,20 +752,30 @@ public sealed class ChatCompletionProxy(
                 _deepSeekReasoningCache,
                 providerCredentialId,
                 caller).ConfigureAwait(false);
+            var streamStatus = streamFailure switch
+            {
+                "client_cancelled" => StatusCodes.Status499ClientClosedRequest,
+                "upstream_timeout" => StatusCodes.Status504GatewayTimeout,
+                null => upstreamResponse.StatusCode,
+                _ => StatusCodes.Status502BadGateway
+            };
             return new ChatDispatchResult(
-                upstreamResponse.StatusCode,
-                upstreamResponse.IsSuccessStatusCode,
+                streamStatus,
+                streamFailure is null && upstreamResponse.IsSuccessStatusCode,
                 capture.Tokens,
                 capture.TimeToFirstMeaningfulOutputMilliseconds,
                 responseBody,
                 detailedRequestLogging,
                 "chat.completions",
-                AuditDetail: null);
+                AuditDetail: streamFailure,
+                FailureReason: streamFailure,
+                FinalStatusOverride: streamFailure == "client_cancelled" ? LogicalRequestStatus.Cancelled : null,
+                NativeStreamFailure: streamFailure);
         }
 
         async Task SettleDispatchAsync(ChatDispatchResult result)
         {
-            if (result.LogDetailedBody)
+            if (result.LogDetailedBody && !context.RequestAborted.IsCancellationRequested)
             {
                 await DetailedBodyLogger.WriteAsync(
                     publicModelId!, providerId!, upstreamModelId!, GetRawJson(),
@@ -760,7 +791,7 @@ public sealed class ChatCompletionProxy(
                 upstreamModelId!,
                 routedProviderModel?.Pricing,
                 result.StatusCode,
-                wasCancelled: false,
+                wasCancelled: result.FinalStatusOverride == LogicalRequestStatus.Cancelled,
                 result.Tokens,
                 result.TimeToFirstMeaningfulOutputMilliseconds,
                 elapsedMilliseconds,
@@ -919,7 +950,7 @@ public sealed class ChatCompletionProxy(
     private static async Task<string> ReadRequestBodyAsync(HttpRequest request, CancellationToken cancellationToken)
         => await RequestBodyReader.ReadUtf8Async(request, MaxRequestBodyBytes, cancellationToken).ConfigureAwait(false);
 
-    private static async Task<(ResponseUsageCapture Capture, string? Body)> CopyUpstreamResponseAsync(
+    private static async Task<(ResponseUsageCapture Capture, string? Body, string? Failure)> CopyUpstreamResponseAsync(
         HttpContext context,
         Provider provider,
         UpstreamResponse upstreamResponse,
@@ -951,28 +982,32 @@ public sealed class ChatCompletionProxy(
             }
 
             await context.Response.WriteAsync(body, cancellationToken).ConfigureAwait(false);
-            return (new ResponseUsageCapture(OpenAiUsageParser.Parse(body), null), body);
+            return (new ResponseUsageCapture(OpenAiUsageParser.Parse(body), null), body, null);
         }
 
         if (!upstreamResponse.IsSuccessStatusCode)
         {
             var errorBody = await UpstreamResponseReader.ReadUtf8StringAsync(upstreamResponse.Content, cancellationToken).ConfigureAwait(false);
             await context.Response.WriteAsync(errorBody, cancellationToken).ConfigureAwait(false);
-            return (new ResponseUsageCapture(OpenAiUsageParser.Parse(errorBody), null), errorBody);
+            return (new ResponseUsageCapture(OpenAiUsageParser.Parse(errorBody), null), errorBody, null);
         }
 
         context.Response.Headers.CacheControl = "no-cache";
-        await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
-        await using var upstreamStream = await upstreamResponse.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
-        await using var stream = UpstreamResponseReader.Limit(upstreamStream);
+        var synthetic = IsUsageCaptureRequest(context);
+        // Keep the existing Race writer/exception contract. Direct responses do not dispose a
+        // buffered writer after failure, which could flush a partial event onto the wire.
+        await using var writer = synthetic ? new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true) : null;
         var tokens = UsageTokens.Unknown;
         long? timeToFirstMeaningfulOutput = null;
         var bodyLog = new StringBuilder(64 * 1024);
         var reasoningText = reasoningProviderId is not null ? new StringBuilder() : null;
         var reasoningToolCallIds = reasoningProviderId is not null ? new List<string>() : null;
         var sawTerminalEvent = false;
+        string? failure = null;
         try
         {
+            await using var upstreamStream = await upstreamResponse.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
+            await using var stream = UpstreamResponseReader.Limit(upstreamStream);
             await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(stream, cancellationToken))
             {
                 var @event = upstreamResponse.IsSuccessStatusCode
@@ -994,28 +1029,49 @@ public sealed class ChatCompletionProxy(
                     tokens = candidate;
                 }
 
-                sawTerminalEvent |= OpenAiStreamSignals.IsTerminalChatEvent(@event.Data);
+                if (writer is not null)
+                {
+                    await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await context.Response.WriteAsync(SseResponseWriter.SerializeEvent(@event), cancellationToken).ConfigureAwait(false);
+                    SseResponseWriter.AppendEventLog(bodyLog, @event);
+                }
 
-                await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                sawTerminalEvent |= OpenAiStreamSignals.IsTerminalChatEvent(@event.Data);
             }
         }
-        catch (OperationCanceledException) when (!IsUsageCaptureRequest(context))
+        catch (Exception exception) when (!synthetic &&
+            exception is OperationCanceledException or UpstreamResponseTooLargeException or HttpRequestException or IOException or DecoderFallbackException or JsonException)
         {
-            // 客户端断开/上游超时：已收到的事件里可能带最终 usage，
-            // 返回部分捕获让账本记下已产生的 token，而不是整单 Unknown。
+            if (!sawTerminalEvent)
+            {
+                failure = (exception, context.RequestAborted.IsCancellationRequested) switch
+                {
+                    (_, true) => "client_cancelled",
+                    (OperationCanceledException, _) => "upstream_timeout",
+                    (UpstreamResponseTooLargeException, _) => "upstream_response_too_large",
+                    (JsonException or DecoderFallbackException, _) => "upstream_invalid_response",
+                    _ => "upstream_request_failed"
+                };
+            }
         }
 
-        if (IsUsageCaptureRequest(context) && !sawTerminalEvent)
+        if (synthetic && !sawTerminalEvent)
         {
             throw new EndOfStreamException("The upstream chat stream ended before its terminal event.");
         }
 
-        if (reasoningProviderId is not null && reasoningCache is not null && reasoningText is not null && reasoningToolCallIds is not null)
+        if (!sawTerminalEvent)
+            failure ??= context.RequestAborted.IsCancellationRequested ? "client_cancelled" : "upstream_stream_incomplete";
+
+        if (failure is null && reasoningProviderId is not null && reasoningCache is not null && reasoningText is not null && reasoningToolCallIds is not null)
         {
             reasoningCache.Remember(reasoningCaller, reasoningProviderId, reasoningToolCallIds, reasoningText.ToString(), reasoningProviderCredentialId);
         }
 
-        return (new ResponseUsageCapture(tokens, timeToFirstMeaningfulOutput), bodyLog.ToString());
+        return (new ResponseUsageCapture(tokens, timeToFirstMeaningfulOutput), bodyLog.ToString(), failure);
     }
 
     private sealed record ChatDispatchResult(
@@ -1031,7 +1087,8 @@ public sealed class ChatCompletionProxy(
         string? OAuthAccountScopeKey = null,
         IReadOnlyList<UpstreamTransportAttempt>? ExplicitTransportAttempts = null,
         bool OmitPricingInAttempt = false,
-        LogicalRequestStatus? FinalStatusOverride = null);
+        LogicalRequestStatus? FinalStatusOverride = null,
+        string? NativeStreamFailure = null);
 
     private static IReadOnlyList<UsageAttempt> ResolveExecutionAttempts(
         string providerId,
