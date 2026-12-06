@@ -12,7 +12,7 @@ using System.Runtime.InteropServices;
 public static class InstallerDraftFixtureInput
 {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, System.UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr handle);
 }
 '@
@@ -41,8 +41,8 @@ function Click-Control($control) {
     if (-not [InstallerDraftFixtureInput]::SetCursorPos($x, $y)) {
         throw 'Cannot position the pointer on the disposable runner desktop.'
     }
-    [InstallerDraftFixtureInput]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
-    [InstallerDraftFixtureInput]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    [InstallerDraftFixtureInput]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+    [InstallerDraftFixtureInput]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
 }
 
 $dir = Join-Path $env:RUNNER_TEMP 'LLMGateway-previous-custom-dir'
@@ -71,6 +71,7 @@ try {
     if ($app.MainWindowHandle -eq [IntPtr]::Zero) { throw 'The app did not create a discoverable window.' }
     [void][InstallerDraftFixtureInput]::SetForegroundWindow($app.MainWindowHandle)
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)
+    Write-Host 'The installed GUI window is available to UI Automation.'
     Click-Control (Wait-Control $root 'NavItemProviders')
     Click-Control (Wait-Control $root 'release-smoke-provider')
     $name = Wait-Control $root 'DetailNameBox'
@@ -82,6 +83,7 @@ try {
     $arguments = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG="' + $log + '"'
     $setup = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
     [void](Wait-Control $root 'ProviderUnsavedChangesDialog')
+    Write-Host 'Observed the unsaved provider draft dialog during the real Inno run.'
     if (-not $setup.WaitForExit(60000)) { throw 'Installer did not stop with the invalid draft still open.' }
     if ($setup.ExitCode -eq 0) { throw 'Installer unexpectedly reported success with a pending invalid draft.' }
     $app.Refresh()
