@@ -226,9 +226,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         _ = StartGatewayAsync();
         CreateTrayIcon();
 
-        if (isSilent)
+        if (isSilent && !HideToTray())
         {
-            HideToTray();
+            ShowMainWindow();
         }
 
         // 安装器退出请求若早于窗口就绪到达，则在启动流程结束后立即执行有序退出。
@@ -695,17 +695,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             return false; // 放行：进程正在退出。
         }
 
-        if (!CloseToTrayEnabled)
+        if (!CloseToTrayEnabled || _trayIcon is null || _mainWindowHandle == IntPtr.Zero)
         {
-            return false; // 设置页关闭了「关闭最小化到托盘」：放行真正关闭。
+            return false; // 只有托盘可用时才隐藏窗口，避免把用户困在后台。
         }
 
         SetMainWindowVisibility(isVisible: false);
-        if (_mainWindowHandle != IntPtr.Zero)
-        {
-            ShowWindow(_mainWindowHandle, 0 /*SW_HIDE*/);
-        }
-
+        ShowWindow(_mainWindowHandle, 0 /*SW_HIDE*/);
         return true;
     }
 
@@ -913,18 +909,12 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        // WinUI 3 的标题栏关闭按钮可能绕过 HWND 子类的 WM_CLOSE 拦截。
-        // 在 AppWindow.Closing 阶段取消关闭，确保“关闭窗口后留在托盘”稳定生效。
-        if (!_isExiting && CloseToTrayEnabled)
-        {
-            args.Cancel = true;
-            HideToTray();
-        }
-        else if (!_isExiting && _window is MainWindow { CurrentPage: { } page } && page.HasProviderChangesBeforeExit())
-        {
-            args.Cancel = true;
-            _window.DispatcherQueue.TryEnqueue(ExitApp);
-        }
+        if (_isExiting) return;
+
+        // Keep the main window alive while the gateway drains and flushes its ledger.
+        args.Cancel = true;
+        if (HideToTray()) return;
+        _window?.DispatcherQueue.TryEnqueue(ExitApp);
     }
 
     private void OnWindowClosed(object sender, WindowEventArgs args)

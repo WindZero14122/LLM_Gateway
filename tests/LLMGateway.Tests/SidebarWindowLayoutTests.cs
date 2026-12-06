@@ -383,6 +383,25 @@ public sealed class SidebarWindowLayoutTests
         => Assert.Throws<ArgumentOutOfRangeException>(
             () => SidebarWindowLayout.ClampSize(520, 760, workWidth, workHeight));
 
+    [Fact]
+    public void Normal_window_close_routes_through_gateway_shutdown_before_window_destruction()
+    {
+        var path = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "App.xaml.cs");
+        var source = File.ReadAllText(path);
+        var closingStart = source.IndexOf("private void OnAppWindowClosing", StringComparison.Ordinal);
+        var closedStart = source.IndexOf("private void OnWindowClosed", StringComparison.Ordinal);
+        Assert.True(closingStart >= 0 && closedStart > closingStart);
+        var closing = source[closingStart..closedStart];
+        Assert.Contains("args.Cancel = true;", closing, StringComparison.Ordinal);
+        Assert.Contains("if (HideToTray()) return;", closing, StringComparison.Ordinal);
+        Assert.Contains("TryEnqueue(ExitApp)", closing, StringComparison.Ordinal);
+
+        var exitStart = source.IndexOf("private void ExitApp()", StringComparison.Ordinal);
+        var stop = source.IndexOf("await StopGatewayAsync();", exitStart, StringComparison.Ordinal);
+        var close = source.IndexOf("_window?.Close();", exitStart, StringComparison.Ordinal);
+        Assert.True(exitStart >= 0 && stop > exitStart && close > stop);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = AppContext.BaseDirectory;
