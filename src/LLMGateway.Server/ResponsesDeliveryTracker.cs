@@ -16,6 +16,7 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
 
     internal bool Completed { get; private set; }
     internal bool Failed { get; private set; }
+    internal bool MissingTerminalEvent => streaming && !Completed && !Failed;
     internal UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
 
     internal void Append(ReadOnlySpan<byte> bytes)

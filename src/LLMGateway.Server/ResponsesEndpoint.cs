@@ -831,7 +831,9 @@ public static class ResponsesEndpoint
 
             if (!isThreadTitleRequest && (acpExecutionCapture is null or { Completed: true }) &&
                 !(provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)) && !usageCapture.ReplayStored &&
-                context.Response.StatusCode is >= 200 and < 300 && usageCapture.ResponsePayload is { } responsePayload)
+                context.Response.StatusCode is >= 200 and < 300 &&
+                usageCapture.Delivery?.MissingTerminalEvent != true && usageCapture.Delivery?.Failed != true &&
+                usageCapture.ResponsePayload is { } responsePayload)
             {
                 if (portableRequest is not null)
                 {
@@ -1027,28 +1029,69 @@ public static class ResponsesEndpoint
         }
         finally
         {
-            await ResponsesUsageSettler.SettleAsync(
+            await FinalizeDirectStreamingDeliveryAsync(
                 context,
-                logger,
-                usageLedger,
-                requestId,
-                startedAt,
-                stopwatch,
-                directExecutionStarted,
-                publicModelId,
-                requestWasStreaming,
-                selectedProvider,
-                selectedProviderModel,
                 usageCapture,
-                codexExecutionCapture,
-                antigravityExecutionCapture,
-                acpExecutionCapture,
-                compactionCoordinator?.AttemptStatus,
-                compactionCoordinator?.LocalFallback ?? false,
-                compactionCoordinator?.Delivered ?? false,
-                upstreamResponseTooLarge,
-                rejectedByProviderAdmission,
-                rejectedByToolOutputValidation).ConfigureAwait(false);
+                directExecutionStarted is not null && compactionCoordinator?.Delivered != true &&
+                    acpExecutionCapture?.Completed != true && !rejectedByProviderAdmission && !rejectedByToolOutputValidation,
+                () => ResponsesUsageSettler.SettleAsync(
+                    context,
+                    logger,
+                    usageLedger,
+                    requestId,
+                    startedAt,
+                    stopwatch,
+                    directExecutionStarted,
+                    publicModelId,
+                    requestWasStreaming,
+                    selectedProvider,
+                    selectedProviderModel,
+                    usageCapture,
+                    codexExecutionCapture,
+                    antigravityExecutionCapture,
+                    acpExecutionCapture,
+                    compactionCoordinator?.AttemptStatus,
+                    compactionCoordinator?.LocalFallback ?? false,
+                    compactionCoordinator?.Delivered ?? false,
+                    upstreamResponseTooLarge,
+                    rejectedByProviderAdmission,
+                    rejectedByToolOutputValidation)).ConfigureAwait(false);
+        }
+    }
+
+    internal static async Task FinalizeDirectStreamingDeliveryAsync(
+        HttpContext context,
+        UsageCapture capture,
+        bool directDelivery,
+        Func<Task> settleAsync)
+    {
+        var incomplete = directDelivery && capture.Delivery?.MissingTerminalEvent == true &&
+            context.Response.StatusCode is >= 200 and < 300 && !context.RequestAborted.IsCancellationRequested;
+        var abortAfterSettlement = incomplete && context.Response.HasStarted;
+        try
+        {
+            if (incomplete && !abortAfterSettlement)
+            {
+                // No SSE bytes were committed. Return a normal protocol error rather than an empty 200.
+                var status = capture.TransportFailureCode ?? StatusCodes.Status502BadGateway;
+                context.Response.ContentLength = null;
+                await WriteErrorAsync(context, status, "The upstream Responses stream did not complete.",
+                    status == StatusCodes.Status504GatewayTimeout ? "upstream_timeout" : "upstream_stream_incomplete").ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            try
+            {
+                await settleAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                // Gateway Abort also cancels RequestAborted. Settle first so a provider failure
+                // is not incorrectly recorded as a client cancellation.
+                if (abortAfterSettlement && !context.RequestAborted.IsCancellationRequested)
+                    context.Abort();
+            }
         }
     }
 
