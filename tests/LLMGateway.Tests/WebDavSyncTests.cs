@@ -865,6 +865,56 @@ public sealed class WebDavSyncTests
     }
 
     [Fact]
+    public async Task SyncImportWriter_RestoresExistingFileWhenLaterPublishFails()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-file-rollback-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+            var options = new DbContextOptionsBuilder<GatewayDbContext>()
+                .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+                .Options;
+            const string itemId = "item_file_rollback";
+            var content = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 };
+            var hash = SyncMergeEngine.ComputeSha256(content);
+            var first = new PortableInspirationAttachment("att_first", "first.png", "image/png", content.Length, hash, DateTime.UtcNow);
+            var second = new PortableInspirationAttachment("att_second", "second.png", "image/png", content.Length, hash, DateTime.UtcNow);
+            var item = new PortableInspiration(itemId, InspirationWorkspace.Local, "Attached", "Body", InspirationPriority.P1,
+                false, "user", DateTime.UtcNow, DateTime.UtcNow, null, false, null, [first, second]);
+            var snapshot = new LocalSyncSnapshot(1, null, [], [item], [], [], new SyncScopeOptions(false, false, false, true, false))
+            {
+                AttachmentObjects = new Dictionary<string, byte[]> { [hash] = content }
+            };
+            var firstPath = directories.GetFilePath($"inspirations/{itemId}/att_first-{hash[..16]}.png");
+            var secondPath = directories.GetFilePath($"inspirations/{itemId}/att_second-{hash[..16]}.png");
+            // The second destination is a directory so staging succeeds but its final move cannot.
+            Directory.CreateDirectory(secondPath);
+            await File.WriteAllTextAsync(firstPath, "pre-existing attachment");
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 1 });
+                await db.SaveChangesAsync();
+                var error = await Record.ExceptionAsync(() => SyncImportWriter.TryApplySnapshotAsync(
+                    db, snapshot, new FakeSecretProtector(), 1, dataDirectories: directories));
+                Assert.True(error is IOException or UnauthorizedAccessException, error?.ToString());
+            }
+
+            Assert.Equal("pre-existing attachment", await File.ReadAllTextAsync(firstPath));
+            Assert.True(Directory.Exists(secondPath));
+            Assert.Empty(Directory.EnumerateFiles(root, ".sync-*", SearchOption.AllDirectories));
+            await using var verify = new GatewayDbContext(options);
+            Assert.Empty(await verify.InspirationAttachments.ToListAsync());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task ImportedProject_BindsToLocalFolderWithoutPuttingPathInPortableProject()
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-projects-" + Guid.NewGuid().ToString("N"));

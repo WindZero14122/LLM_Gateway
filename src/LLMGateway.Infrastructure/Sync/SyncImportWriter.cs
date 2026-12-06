@@ -579,25 +579,58 @@ public static class SyncImportWriter
         // for the same rows written above. Manually setting this tracked value
         // would overwrite those increments with an EF stale snapshot.
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        var createdFiles = new List<string>();
+        var publishedFiles = new List<(string Path, string? Previous)>();
         try
         {
             foreach (var (temporaryPath, finalPath) in stagedAttachmentFiles.Files)
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
-                File.Move(temporaryPath, finalPath, overwrite: true);
-                createdFiles.Add(finalPath);
+                cancellationToken.ThrowIfCancellationRequested();
+                var directory = Path.GetDirectoryName(finalPath)!;
+                Directory.CreateDirectory(directory);
+                string? previous = null;
+                if (File.Exists(finalPath))
+                {
+                    previous = Path.Combine(directory, $".sync-{Guid.NewGuid():N}.bak");
+                    File.Replace(temporaryPath, finalPath, previous);
+                }
+                else
+                {
+                    File.Move(temporaryPath, finalPath, overwrite: false);
+                }
+                publishedFiles.Add((finalPath, previous));
             }
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
         {
-            await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-            foreach (var path in createdFiles)
+            try
             {
-                try { if (File.Exists(path)) File.Delete(path); } catch { }
+                await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            finally
+            {
+                for (var index = publishedFiles.Count - 1; index >= 0; index--)
+                {
+                    var (path, previous) = publishedFiles[index];
+                    try
+                    {
+                        if (previous is null)
+                            File.Delete(path);
+                        else
+                            File.Move(previous, path, overwrite: true);
+                    }
+                    catch (IOException) { /* Keep any backup that could not be restored. */ }
+                    catch (UnauthorizedAccessException) { /* Keep any backup that could not be restored. */ }
+                }
             }
             throw;
+        }
+
+        // There is no remaining rollback after the database commit.
+        foreach (var (_, previous) in publishedFiles)
+        {
+            if (previous is null) continue;
+            try { File.Delete(previous); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
 
         if (dataDirectories is not null)
