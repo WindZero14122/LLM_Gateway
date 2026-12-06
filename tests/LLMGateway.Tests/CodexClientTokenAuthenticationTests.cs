@@ -468,6 +468,9 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     [Fact]
     public async Task Missing_database_key_releases_its_usage_throttle_state()
     {
+        // Deliberately diverge the persisted key and runtime snapshot while testing telemetry.
+        // Let the production watcher finish before deleting the key so it cannot reload mid-test.
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
         await _configurationRepository.DeleteLocalApiKeyAsync("auth-test-key");
 
         var authenticator = _app.Services.GetRequiredService<GatewayAuthenticator>();

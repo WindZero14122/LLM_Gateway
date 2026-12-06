@@ -219,11 +219,15 @@ class Workspace:
             narration = (self.path(meta), meta["audio_stream"], start)
         return resolved, captions, narration, total
 
-    def save_timeline(self, source):
-        doc = read_json(Path(source))
+    def apply_timeline(self, doc):
         _, _, _, total = self.prepare_timeline(doc)
+        require(len(json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")) + 1 <= MAX_JSON,
+                "Timeline JSON exceeds the size limit.")
         atomic_json(self.timeline, doc)
         return {"duration_ms": total, "clips": len(doc["clips"])}
+
+    def save_timeline(self, source):
+        return self.apply_timeline(read_json(Path(source)))
 
 
 def seconds(milliseconds):

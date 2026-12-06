@@ -25,7 +25,7 @@ ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并�
 
 阿里云百炼 Token Plan 可通过网关的 [本地转写接口](docs/bailian-token-plan-transcription.md) 接收短 WAV；也可通过 [本地配音接口](docs/bailian-token-plan-speech.md) 将文案合成为 WAV 或 MP3。[本地文生图接口](docs/bailian-token-plan-image.md)可用万相生成封面或镜头首帧。[异步文生视频接口](docs/bailian-token-plan-video.md)可提交、查询并获取万相静音短片。普通百炼配置独立保存，不作自动回退。
 
-[本地剪辑工作区](docs/local-media-workspace.md)可导入已保存的素材、编辑时间线，并用 FFmpeg 预览或导出；不依赖云端调用。
+[本地剪辑工作区](docs/local-media-workspace.md)可导入已保存的素材、编辑时间线，并用 FFmpeg 预览或导出；不依赖云端调用。[本地剪辑 MCP](docs/local-media-mcp.md)可让 Agent 操作同一工作区，并按需调用网关转写。
 
 ## 核心设计原则
 
