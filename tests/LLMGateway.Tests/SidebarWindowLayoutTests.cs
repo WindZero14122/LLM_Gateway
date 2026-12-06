@@ -444,6 +444,22 @@ public sealed class SidebarWindowLayoutTests
         Assert.DoesNotContain("Background=\"{x:Bind CardBackground", template, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Invalid_port_keeps_dialog_open_and_reports_a_readable_message()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var start = source.IndexOf("private void ChangeGatewayPortButton_Click", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = source.IndexOf("private void GatewayStartStopButton_Click", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var dialog = source[start..end];
+        Assert.Contains("ValidationMode = NumberBoxValidationMode.Disabled", dialog, StringComparison.Ordinal);
+        Assert.Contains("parsed is >= 1 and <= 65_535", dialog, StringComparison.Ordinal);
+        Assert.Contains("args.Cancel = true;", dialog, StringComparison.Ordinal);
+        Assert.Contains("error.IsOpen = true;", dialog, StringComparison.Ordinal);
+        Assert.Contains("AutomationLiveSetting.Assertive", dialog, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = AppContext.BaseDirectory;

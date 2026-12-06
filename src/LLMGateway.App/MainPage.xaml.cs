@@ -679,9 +679,17 @@ private void UpdateGatewayStatus()
             Value = app.GatewayPort,
             Minimum = 1,
             Maximum = 65_535,
+            ValidationMode = NumberBoxValidationMode.Disabled,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
             Description = "修改后会自动重启网关；如果端口被占用，将自动恢复原端口。"
         };
+        var error = new InfoBar
+        {
+            IsClosable = false,
+            Severity = InfoBarSeverity.Error,
+            Message = "请输入 1 到 65535 之间的整数端口。"
+        };
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -689,20 +697,27 @@ private void UpdateGatewayStatus()
             PrimaryButtonText = "保存并重启",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = portBox
+            Content = new StackPanel { Spacing = 8, Children = { portBox, error } }
         };
 
-        if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary ||
-            double.IsNaN(portBox.Value) ||
-            portBox.Value < 1 ||
-            portBox.Value > 65_535 ||
-            portBox.Value != Math.Truncate(portBox.Value))
+        var newPort = app.GatewayPort;
+        dialog.PrimaryButtonClick += (_, args) =>
         {
-            return;
-        }
+            if (int.TryParse(portBox.Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) &&
+                parsed is >= 1 and <= 65_535)
+            {
+                newPort = parsed;
+                return;
+            }
+
+            args.Cancel = true;
+            error.IsOpen = true;
+            portBox.Focus(FocusState.Programmatic);
+        };
+
+        if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary) return;
 
         var oldPort = app.GatewayPort;
-        var newPort = (int)portBox.Value;
         if (newPort == oldPort)
         {
             return;
