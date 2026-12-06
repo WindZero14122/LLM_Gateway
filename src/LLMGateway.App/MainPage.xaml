@@ -1478,24 +1478,21 @@
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind ContextText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <Grid ColumnSpacing="8" Margin="0,4,0,0">
-                                                                <Grid.ColumnDefinitions>
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                    <ColumnDefinition Width="Auto" />
-                                                                </Grid.ColumnDefinitions>
-                                                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                                                    <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
-                                                                </StackPanel>
-                                                                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                    <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
-                                                                    <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
-                                                                </StackPanel>
-                                                                <ToggleSwitch Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
-                                                            </Grid>
+                                                            <StackPanel Spacing="4" Margin="0,4,0,0">
+                                                                <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="4">
+                                                                    <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Button Grid.Column="1" Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Button Grid.Column="2" Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Button Grid.Column="3" Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" AutomationProperties.Name="编辑模型" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                </Grid>
+                                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
+                                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
+                                                                        <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
+                                                                        <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
+                                                                    </StackPanel>
+                                                                    <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
+                                                                </Grid>
+                                                            </StackPanel>
                                                     </StackPanel>
                                                 </Border>
                                             </DataTemplate>

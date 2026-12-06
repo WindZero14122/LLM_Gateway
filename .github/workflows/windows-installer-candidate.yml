@@ -2,7 +2,7 @@ name: Windows EXE Installer Candidate
 
 on:
   push:
-    branches: ['codex/release-1.0.0']
+    branches: ['codex/release-1.0.0', 'codex/publish-v1.0.0']
   workflow_dispatch:
 
 permissions:
@@ -253,3 +253,36 @@ jobs:
         shell: powershell
         run: |
           & ./eng/Smoke-InstallerDraft.ps1
+
+      - name: Preserve the installer that passed native acceptance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/codex/publish-v1.0.0' && matrix.smoke == 'clean'
+        uses: actions/upload-artifact@v4
+        with:
+          name: verified-exe-${{ matrix.architecture }}
+          path: Release/LLMGateway-Setup-1.0.0-${{ matrix.architecture }}.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  publish-1-0-0:
+    name: Publish verified v1.0.0 EXE files
+    if: github.repository == 'WindZero14122/LLM_Gateway' && github.event_name == 'push' && github.ref == 'refs/heads/codex/publish-v1.0.0'
+    needs: build-installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: verified-exe-*
+          path: verified
+          merge-multiple: true
+      - name: Verify release tests and publish both accepted files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash eng/Publish-VerifiedRelease100.sh
