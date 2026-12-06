@@ -87,7 +87,7 @@ public sealed class AnthropicMessagesProxy(
                     .ForwardAsync(synthetic).ConfigureAwait(false);
                 if (context.RequestAborted.IsCancellationRequested)
                 {
-                    context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+                    if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
                     return;
                 }
                 await bridge.CompleteAsync(context.RequestAborted).ConfigureAwait(false);
@@ -116,7 +116,7 @@ public sealed class AnthropicMessagesProxy(
                     .ForwardAsync(synthetic).ConfigureAwait(false);
                 if (context.RequestAborted.IsCancellationRequested)
                 {
-                    context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+                    if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
                     return;
                 }
                 context.Response.StatusCode = synthetic.Response.StatusCode;
@@ -152,7 +152,7 @@ public sealed class AnthropicMessagesProxy(
         }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
-            context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
+            if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status499ClientClosedRequest;
             return;
         }
         catch (Exception exception) when (!context.Response.HasStarted)
@@ -266,13 +266,14 @@ public sealed class AnthropicMessagesProxy(
         {
             status = StatusCodes.Status499ClientClosedRequest;
             failureReason = "client_cancelled";
-            context.Response.StatusCode = status;
+            if (!context.Response.HasStarted) context.Response.StatusCode = status;
         }
         catch (OperationCanceledException) when (timeout.IsTimedOut)
         {
             status = StatusCodes.Status504GatewayTimeout;
             failureReason = "upstream_timeout";
-            if (!context.Response.HasStarted) await WriteErrorAsync(context, status, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
+            if (context.Response.HasStarted) context.Abort();
+            else await WriteErrorAsync(context, status, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is IOException or DecoderFallbackException or UpstreamResponseTooLargeException)
         {
@@ -294,8 +295,8 @@ public sealed class AnthropicMessagesProxy(
         {
             status = StatusCodes.Status504GatewayTimeout;
             failureReason = "upstream_timeout";
-            if (!context.Response.HasStarted)
-                await WriteErrorAsync(context, status, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
+            if (context.Response.HasStarted) context.Abort();
+            else await WriteErrorAsync(context, status, "The upstream provider request timed out.", "upstream_timeout").ConfigureAwait(false);
         }
         catch (JsonException) when (upstreamRequestStarted)
         {
