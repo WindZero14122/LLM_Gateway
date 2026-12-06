@@ -23,7 +23,7 @@ public static class SyncImportWriter
         ArgumentNullException.ThrowIfNull(secretProtector);
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var stagedAttachmentFiles = new List<(string TemporaryPath, string FinalPath)>();
+        using var stagedAttachmentFiles = new AttachmentStaging();
         var filesToDelete = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var currentState = await db.SyncDatabaseStates.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
@@ -512,7 +512,7 @@ public static class SyncImportWriter
                 if (!item.IsDeleted)
                 {
                     await ApplyAttachmentsAsync(db, item, existingAttachments, mergedSnapshot.AttachmentObjects,
-                        dataDirectories, stagedAttachmentFiles, filesToDelete, cancellationToken).ConfigureAwait(false);
+                        dataDirectories, stagedAttachmentFiles.Files, filesToDelete, cancellationToken).ConfigureAwait(false);
                 }
             }
 
@@ -582,7 +582,7 @@ public static class SyncImportWriter
         var createdFiles = new List<string>();
         try
         {
-            foreach (var (temporaryPath, finalPath) in stagedAttachmentFiles)
+            foreach (var (temporaryPath, finalPath) in stagedAttachmentFiles.Files)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(finalPath)!);
                 File.Move(temporaryPath, finalPath, overwrite: true);
@@ -593,10 +593,6 @@ public static class SyncImportWriter
         catch
         {
             await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
-            foreach (var temporaryPath in stagedAttachmentFiles.Select(static item => item.TemporaryPath))
-            {
-                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); } catch { }
-            }
             foreach (var path in createdFiles)
             {
                 try { if (File.Exists(path)) File.Delete(path); } catch { }
@@ -687,8 +683,25 @@ public static class SyncImportWriter
                     ?? throw new InvalidOperationException("灵感附件目标路径无效。");
                 Directory.CreateDirectory(directory);
                 var temporaryPath = Path.Combine(directory, $".sync-{Guid.NewGuid():N}.tmp");
-                await File.WriteAllBytesAsync(temporaryPath, bytes, cancellationToken).ConfigureAwait(false);
+                await using var staged = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write,
+                    FileShare.None, bufferSize: 4096, useAsync: true);
+                // Claim ownership before writing, so cancellation or partial writes are cleaned up.
                 stagedFiles.Add((temporaryPath, finalPath));
+                await staged.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private sealed class AttachmentStaging : IDisposable
+    {
+        public List<(string TemporaryPath, string FinalPath)> Files { get; } = new();
+
+        public void Dispose()
+        {
+            foreach (var (temporaryPath, _) in Files)
+            {
+                // Moved files no longer exist at their staging path. Never remove a final path here.
+                try { File.Delete(temporaryPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             }
         }
     }
