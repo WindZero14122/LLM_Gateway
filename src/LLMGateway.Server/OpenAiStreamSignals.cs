@@ -84,6 +84,7 @@ internal static class OpenAiStreamSignals
            root.TryGetProperty("choices", out var choices) &&
            choices.ValueKind == JsonValueKind.Array &&
            choices.EnumerateArray().Any(choice =>
+               choice.ValueKind == JsonValueKind.Object &&
                choice.TryGetProperty("finish_reason", out var finishReason) &&
                (requireStringValue
                    ? finishReason.ValueKind == JsonValueKind.String

@@ -12,6 +12,7 @@ using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Tests;
@@ -367,6 +368,60 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.Equal(StatusCodes.Status400BadRequest, context.Response.StatusCode);
         Assert.Contains("invalid_request_body", await ReadResponseAsync(context), StringComparison.Ordinal);
         Assert.Empty(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Native_chat_records_partial_usage_and_aborts_only_an_incomplete_committed_stream(bool terminal)
+    {
+        var catalog = new GatewayCatalog();
+        var provider = new Provider("provider", "Native Chat", "https://provider.example/v1");
+        var model = new ProviderModel("provider-model", provider.Id, "upstream-model", publicModelId: "public-model");
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var body = "data: " + """{"choices":[{"delta":{"content":"partial"},"finish_reason":null}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7}}""" + "\n\n";
+        if (terminal) body += "data: [DONE]\n\n";
+        var executor = new ThrowingExecutor(new InvalidOperationException("OAuth must not run"));
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger, upstreamClient: new NativeSseUpstream(body));
+        var context = NewChatContext("""{"model":"public-model","messages":[{"role":"user","content":"Hi"}],"stream":true}""");
+        context.Features.Set<IHttpResponseFeature>(new CommittedChatResponseFeature());
+        var lifetime = new ChatRequestLifetimeFeature();
+        context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(terminal ? 0 : 1, lifetime.AbortCount);
+        Assert.Contains("partial", await ReadResponseAsync(context), StringComparison.Ordinal);
+        var record = Assert.Single(await ledger.GetRecentAsync());
+        Assert.Equal(terminal ? 200 : 502, record.FinalStatusCode);
+        Assert.Equal(terminal ? LogicalRequestStatus.Succeeded : LogicalRequestStatus.Failed, record.FinalStatus);
+        Assert.Equal(7L, Assert.Single(record.Attempts).Tokens.TotalTokens);
+    }
+
+    private sealed class NativeSseUpstream(string body) : IUpstreamClient
+    {
+        public Task<UpstreamResponse> SendAsync(UpstreamRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, Encoding.UTF8, "text/event-stream")
+            }));
+    }
+
+    private sealed class CommittedChatResponseFeature : HttpResponseFeature
+    {
+        public override bool HasStarted => true;
+    }
+
+    private sealed class ChatRequestLifetimeFeature : IHttpRequestLifetimeFeature
+    {
+        public CancellationToken RequestAborted { get; set; }
+        public int AbortCount { get; private set; }
+        public void Abort()
+        {
+            AbortCount++;
+            RequestAborted = new CancellationToken(canceled: true);
+        }
     }
 
     private static CodexChatCompletionsAdapter CreateAdapter(ICodexResponsesExecutor executor)
