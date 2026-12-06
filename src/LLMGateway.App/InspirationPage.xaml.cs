@@ -58,7 +58,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private const string AutoReviewPendingIdsSettingKey = "Inspiration.AutoReview.PendingIds";
     private const long MaximumMergeImageBytes = 20L * 1024 * 1024;
     private static readonly TimeSpan ArchivePurgeCheckInterval = TimeSpan.FromHours(1);
-    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _archivePurgeTimer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _archivePurgeTimer;
+    private App? _subscribedApp;
+    private bool _pageLoaded;
+    private bool _shutDown;
     private DateTime _lastArchivePurgeUtc = DateTime.MinValue;
     private bool _initialized;
     private bool _loadingSettings;
@@ -223,8 +226,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _archivePurgeTimer = DispatcherQueue.CreateTimer();
         _archivePurgeTimer.Interval = ArchivePurgeCheckInterval;
         _archivePurgeTimer.IsRepeating = true;
-        _archivePurgeTimer.Tick += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(() => PurgeExpiredArchivesOnlyAsync(), "InspirationPage.ArchivePurgeTimer", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
-        _archivePurgeTimer.Start();
+        _archivePurgeTimer.Tick += OnArchivePurgeTick;
     }
 
     public void Initialize(
@@ -236,11 +238,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         _projectRepository = projectRepository ?? throw new ArgumentNullException(nameof(projectRepository));
         _directories = directories ?? throw new ArgumentNullException(nameof(directories));
         _settingsRepository = new SqliteGatewayConfigurationRepository(directories);
-        if (Application.Current is App app)
-        {
-            app.GatewayStatusChanged += OnGatewayStatusChanged;
-            app.InspirationReviewModelChanged += OnInspirationReviewModelChanged;
-        }
     }
 
     public string CurrentWorkspaceId => _currentWorkspaceId;
@@ -373,6 +370,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private async Task RefreshPageAsync()
     {
+        if (_shutDown) return;
         if (_initialized)
         {
             await LoadReviewModelsAsync();
@@ -382,12 +380,54 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         await LoadItemsAsync();
     }
 
-    private void OnLoaded(object sender, RoutedEventArgs e) => Refresh();
-
-    private void OnUnloaded(object sender, RoutedEventArgs e)
+    private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (_shutDown || _pageLoaded) return;
+        _pageLoaded = true;
+        if (Application.Current is App app)
+        {
+            _subscribedApp = app;
+            app.GatewayStatusChanged += OnGatewayStatusChanged;
+            app.InspirationReviewModelChanged += OnInspirationReviewModelChanged;
+        }
+
+        _archivePurgeTimer.Start();
+        Refresh();
+    }
+
+    private void OnUnloaded(object sender, RoutedEventArgs e) => StopObserving();
+
+    internal void Shutdown()
+    {
+        if (_shutDown) return;
+        _shutDown = true;
+        Loaded -= OnLoaded;
+        Unloaded -= OnUnloaded;
+        _archivePurgeTimer.Tick -= OnArchivePurgeTick;
+        StopObserving();
+    }
+
+    private void StopObserving()
+    {
+        if (!_pageLoaded) return;
+        _pageLoaded = false;
+        Interlocked.Increment(ref _loadVersion);
+        _archivePurgeTimer.Stop();
+        if (_subscribedApp is { } app)
+        {
+            app.GatewayStatusChanged -= OnGatewayStatusChanged;
+            app.InspirationReviewModelChanged -= OnInspirationReviewModelChanged;
+            _subscribedApp = null;
+        }
+
         AttachmentGestureController.CancelPendingForPage();
         _imageCopyToast?.Hide();
+    }
+
+    private void OnArchivePurgeTick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args)
+    {
+        if (!_pageLoaded) return;
+        _ = UiAsyncEventGuard.RunSafeAsync(PurgeExpiredArchivesOnlyAsync, "InspirationPage.ArchivePurgeTimer");
     }
 
     private async Task LoadReviewSettingsAsync()
@@ -495,6 +535,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             DispatcherQueue.TryEnqueue(OnGatewayStatusChanged);
             return;
         }
+        if (!_pageLoaded) return;
         if (Application.Current is App app && app.GatewayRunning)
             _ = ReloadModelsAndResumeAsync();
         else
@@ -508,12 +549,13 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             DispatcherQueue.TryEnqueue(OnInspirationReviewModelChanged);
             return;
         }
-        _ = ReloadModelsAndResumeAsync();
+        if (_pageLoaded) _ = ReloadModelsAndResumeAsync();
     }
 
     private async Task ReloadModelsAndResumeAsync()
     {
         await LoadReviewModelsAsync();
+        if (!_pageLoaded) return;
         if (_reviewReady)
             _deferredAutoReviewIds.Clear();
         await LoadItemsAsync();
@@ -549,10 +591,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private async Task PurgeExpiredArchivesOnlyAsync()
     {
         var repository = _repository;
-        if (repository is null) return;
+        if (repository is null || !_pageLoaded) return;
         await _archivePurgeLock.WaitAsync();
         try
         {
+            if (!_pageLoaded) return;
             var now = DateTime.UtcNow;
             if (now - _lastArchivePurgeUtc >= ArchivePurgeCheckInterval)
             {
@@ -562,6 +605,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 {
                     DispatcherQueue.TryEnqueue(() =>
                     {
+                        if (!_pageLoaded) return;
                         ShowStatus($"已自动删除超过 7 天的归档灵感（{purged} 条）。", InfoBarSeverity.Informational);
                         _ = LoadItemsAsync();
                     });
@@ -571,7 +615,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         catch (Exception exception)
         {
             DispatcherQueue.TryEnqueue(() =>
-                ShowStatus("自动清理过期归档失败：" + exception.Message, InfoBarSeverity.Warning));
+            {
+                if (_pageLoaded)
+                    ShowStatus("自动清理过期归档失败：" + exception.Message, InfoBarSeverity.Warning);
+            });
         }
         finally
         {
@@ -581,6 +628,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private async Task LoadItemsAsync()
     {
+        if (_shutDown) return;
         var repository = _repository;
         if (repository is null) return;
         var version = Interlocked.Increment(ref _loadVersion);
