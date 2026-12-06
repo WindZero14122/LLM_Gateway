@@ -2,6 +2,8 @@ using System.Text;
 using LLMGateway.Core.Usage;
 using LLMGateway.Server;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Tests;
 
@@ -158,6 +160,73 @@ public sealed class ResponsesDeliveryTrackerTests
         Assert.False(capture.Delivery!.Completed);
         Assert.Equal(UsageTokens.Unknown, capture.Tokens);
         Assert.Equal(502, capture.Delivery.ResolveStatus(200, false, 502));
+    }
+
+    [Theory]
+    [InlineData(null, 504, 1)]
+    [InlineData("response.completed", 200, 0)]
+    [InlineData("response.failed", 502, 0)]
+    public async Task Finalize_committed_stream_settles_provider_outcome_before_any_gateway_abort(string? terminal, int expected, int abortCount)
+    {
+        var tracker = new ResponsesDeliveryTracker(true);
+        var frame = terminal switch
+        {
+            "response.completed" => Complete,
+            "response.failed" => "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n",
+            _ => "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
+        };
+        tracker.Append(Encoding.UTF8.GetBytes(frame));
+        var capture = new ResponsesEndpoint.UsageCapture { Delivery = tracker, TransportFailureCode = 504 };
+        var context = new DefaultHttpContext();
+        context.Features.Set<IHttpResponseFeature>(new CommittedStreamResponse());
+        var lifetime = new AbortingStreamLifetime();
+        context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+        var settled = 0;
+
+        await ResponsesEndpoint.FinalizeDirectStreamingDeliveryAsync(context, capture, directDelivery: true, () =>
+        {
+            settled = tracker.ResolveStatus(context.Response.StatusCode, context.RequestAborted.IsCancellationRequested,
+                capture.TransportFailureCode);
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(expected, settled);
+        Assert.Equal(abortCount, lifetime.AbortCount);
+    }
+
+    [Fact]
+    public async Task Finalize_uncommitted_empty_stream_returns_a_safe_json_error()
+    {
+        using var services = new ServiceCollection().AddLogging().BuildServiceProvider();
+        using var body = new MemoryStream();
+        var context = new DefaultHttpContext { RequestServices = services, Response = { Body = body } };
+        var capture = new ResponsesEndpoint.UsageCapture { Delivery = new ResponsesDeliveryTracker(true) };
+        var settled = 0;
+
+        await ResponsesEndpoint.FinalizeDirectStreamingDeliveryAsync(context, capture, directDelivery: true, () =>
+        {
+            settled = context.Response.StatusCode;
+            return Task.CompletedTask;
+        });
+
+        Assert.Equal(502, settled);
+        Assert.Contains("upstream_stream_incomplete", Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
+    }
+
+    private sealed class CommittedStreamResponse : HttpResponseFeature
+    {
+        public override bool HasStarted => true;
+    }
+
+    private sealed class AbortingStreamLifetime : IHttpRequestLifetimeFeature
+    {
+        public CancellationToken RequestAborted { get; set; }
+        public int AbortCount { get; private set; }
+        public void Abort()
+        {
+            AbortCount++;
+            RequestAborted = new CancellationToken(canceled: true);
+        }
     }
 
     private sealed class InterruptedStream(byte[] bytes) : MemoryStream(bytes)
