@@ -15,6 +15,7 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
         if (context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianTranscriptionEndpoints.Route) ||
             context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianSynthesisEndpoints.Route) ||
             context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianImageGenerationEndpoints.Route) ||
+            context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianVideoGenerationEndpoints.Route) ||
             !runtime.DiagnosticsEnabled || !(context.Request.Path.StartsWithSegments("/v1") || context.Request.Path.StartsWithSegments("/mcp")))
         { await next(context).ConfigureAwait(false); return; }
         var previous = DiagnosticExecution.Current;

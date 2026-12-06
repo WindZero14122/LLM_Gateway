@@ -279,6 +279,16 @@ public static class GatewayHost
                 ConnectTimeout = TimeSpan.FromSeconds(10)
             });
         builder.Services.AddSingleton<BailianImageGenerationService>();
+        builder.Services.AddHttpClient(BailianVideoGenerationService.HttpClientName, static client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .RemoveAllLoggers()
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                ConnectTimeout = TimeSpan.FromSeconds(10)
+            });
+        builder.Services.AddSingleton<BailianVideoJobs>();
+        builder.Services.AddSingleton<BailianVideoGenerationService>();
         builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .AddHttpMessageHandler<Diagnostics.DiagnosticDecompressionHandler>()
             .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
@@ -324,6 +334,7 @@ public static class GatewayHost
         app.MapBailianTranscriptionEndpoints();
         app.MapBailianSynthesisEndpoints();
         app.MapBailianImageGenerationEndpoints();
+        app.MapBailianVideoGenerationEndpoints();
         app.MapCodexModelCatalogEndpoint();
         app.MapResponsesEndpoint();
         app.MapAnthropicMessagesEndpoints();
