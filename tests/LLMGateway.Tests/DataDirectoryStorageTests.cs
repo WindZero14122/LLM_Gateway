@@ -8,6 +8,30 @@ public sealed class DataDirectoryStorageTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "llmgw-storage-tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public void Application_resolves_the_data_root_in_guarded_primary_startup_not_before_installer_signal()
+    {
+        for (DirectoryInfo? directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var sourceFile = Path.Combine(directory.FullName, "src", "LLMGateway.App", "App.xaml.cs");
+            if (!File.Exists(sourceFile)) continue;
+
+            var source = File.ReadAllText(sourceFile);
+            var launch = source.IndexOf("protected override void OnLaunched", StringComparison.Ordinal);
+            var startupSignal = source.IndexOf("SignalInstallerExitAndWait", StringComparison.Ordinal);
+            var primary = source.IndexOf("if (!_singleInstance.IsFirstInstance)", StringComparison.Ordinal);
+            var resolve = source.IndexOf("_dataDirectories = GatewayDataDirectories.Default", StringComparison.Ordinal);
+            var error = source.IndexOf("ReportDataDirectoryStartupFailure(exception);", StringComparison.Ordinal);
+            var createWindow = source.IndexOf("_window = new MainWindow();", StringComparison.Ordinal);
+            Assert.True(launch >= 0 && launch < startupSignal && startupSignal < primary
+                && primary < resolve && resolve < error && error < createWindow);
+            Assert.DoesNotContain("GatewayDataDirectories.Default", source[..launch], StringComparison.Ordinal);
+            return;
+        }
+
+        throw new DirectoryNotFoundException("Repository source is not available for the startup contract test.");
+    }
+
+    [Fact]
     public void New_install_uses_install_data_directory_when_legacy_root_is_missing_or_empty()
     {
         var install = Path.Combine(_root, "install");

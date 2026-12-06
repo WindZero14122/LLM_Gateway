@@ -32,10 +32,10 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private volatile bool _mainWindowVisible = true;
     private bool _isExiting;
     private readonly SemaphoreSlim _gatewayLock = new(1, 1);
-    private readonly IDataDirectoryProvider _dataDirectories = GatewayDataDirectories.Default;
-    private readonly SqliteGatewayConfigurationRepository _configurationRepository =
-        new(GatewayDataDirectories.Default);
-    private readonly CodexQuotaProtectionCoordinator _codexQuotaProtectionCoordinator;
+    // Initialized only by the primary interactive application before constructing its windows.
+    private IDataDirectoryProvider _dataDirectories = null!;
+    private SqliteGatewayConfigurationRepository _configurationRepository = null!;
+    private CodexQuotaProtectionCoordinator _codexQuotaProtectionCoordinator = null!;
     private volatile bool _codexQuotaProtectionEnabled = true;
     private long _codexQuotaProtectionIntentRevision;
     private int _codexQuotaProtectionWritesInFlight;
@@ -130,19 +130,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     public App()
     {
         InitializeComponent();
-        MicrosoftToDoAccount = new MicrosoftToDoAccountService(
-            _configurationRepository,
-            new WindowsDpapiSecretProtector(),
-            MicrosoftToDoClientConfiguration.DefaultClientId);
-        _codexQuotaProtectionCoordinator = new CodexQuotaProtectionCoordinator(
-            (key, cancellationToken) => _configurationRepository.GetAppSettingAsync(key, cancellationToken),
-            (key, value, cancellationToken) => _configurationRepository.SetAppSettingAsync(key, value, cancellationToken),
-            (settings, cancellationToken) => _configurationRepository.SetAppSettingsAsync(settings, cancellationToken));
         UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.ExceptionObject as Exception);
     }
 
-    public MicrosoftToDoAccountService MicrosoftToDoAccount { get; }
+    public MicrosoftToDoAccountService MicrosoftToDoAccount { get; private set; } = null!;
 
     protected override void OnLaunched(Microsoft.UI.Xaml.LaunchActivatedEventArgs args)
     {
@@ -174,6 +166,29 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
         _singleInstance.ActivateRequested += OnSecondInstanceActivation;
         _singleInstance.InstallerExitRequested += OnInstallerExitRequested;
+
+        try
+        {
+            _dataDirectories = GatewayDataDirectories.Default;
+            _configurationRepository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+            MicrosoftToDoAccount = new MicrosoftToDoAccountService(
+                _configurationRepository,
+                new WindowsDpapiSecretProtector(),
+                MicrosoftToDoClientConfiguration.DefaultClientId);
+            _codexQuotaProtectionCoordinator = new CodexQuotaProtectionCoordinator(
+                (key, cancellationToken) => _configurationRepository.GetAppSettingAsync(key, cancellationToken),
+                (key, value, cancellationToken) => _configurationRepository.SetAppSettingAsync(key, value, cancellationToken),
+                (settings, cancellationToken) => _configurationRepository.SetAppSettingsAsync(settings, cancellationToken));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            ReportDataDirectoryStartupFailure(exception);
+            _singleInstance.Dispose();
+            _singleInstance = null;
+            this.Exit();
+            Environment.Exit(1);
+            return;
+        }
 
         try
         {
@@ -222,6 +237,25 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _pendingInstallerExit = false;
             _window.DispatcherQueue.TryEnqueue(ExitApp);
         }
+    }
+
+    private static void ReportDataDirectoryStartupFailure(Exception exception)
+    {
+        var details = "无法打开 LLM Gateway 的数据目录。请检查安装目录的 data 文件夹与旧版 %LOCALAPPDATA%\\LLMGateway 是否冲突，以及迁移标记和目录写入权限。"
+            + "\n\n请先备份并确认哪一份数据是正确的，不要删除数据库。必要时，将 LLMGATEWAY_DATA_DIRECTORY 设为已确认的可写绝对路径，再重新启动。";
+        try
+        {
+            // The usual rolling log cannot open if the data root failed to initialize.
+            // Never put the exception's message, paths or other raw contents in the log.
+            var diagnostic = Path.GetTempFileName();
+            File.WriteAllText(diagnostic, GatewayLogPrivacy.FormatException(GatewayLogEvent.ApplicationFailure, exception));
+            details += $"\n\n启动诊断：{diagnostic}";
+        }
+        catch
+        {
+            // Diagnostics are optional. The startup error still needs to be visible.
+        }
+        MessageBoxW(IntPtr.Zero, details, "LLM Gateway 启动失败", 0x10 /*MB_ICONERROR*/);
     }
 
     private void OnSecondInstanceActivation()
