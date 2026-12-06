@@ -349,7 +349,7 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
         var repository = new SqliteGatewayConfigurationRepository(directories);
         await repository.InitializeAsync();
-        await repository.UpsertProviderAsync(new StoredProvider("p1", "Example", "https://example.test/v1", null, true, 0));
+        await repository.UpsertProviderAsync(new StoredProvider("p1", "Example", "https://example.test/v1", "dpapi:v1:test", true, 0));
         await repository.UpsertProviderModelAsync(new StoredProviderModel("m1", "p1", "asr", "ASR", "{}", true, 0));
 
         var model = Assert.Single((await repository.LoadAsync()).ProviderModels);
