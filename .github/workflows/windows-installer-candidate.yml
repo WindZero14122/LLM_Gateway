@@ -15,14 +15,24 @@ concurrency:
 jobs:
   build-installer:
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
+    name: ${{ matrix.architecture }} (${{ matrix.smoke }})
     strategy:
       fail-fast: false
       matrix:
-        architecture: [x64, arm64]
+        include:
+          - { architecture: x64, smoke: clean }
+          - { architecture: arm64, smoke: build-only }
+          - { architecture: x64, smoke: upgrade }
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.smoke == 'upgrade'
+        with:
+          ref: 16eaea32b045455065d2e6424f0a933461d4f2da
+          path: .installer-baseline
           persist-credentials: false
       - uses: actions/setup-dotnet@v4
         with:
@@ -31,6 +41,7 @@ jobs:
         shell: pwsh
         env:
           CANDIDATE_ARCH: ${{ matrix.architecture }}
+          CANDIDATE_SMOKE: ${{ matrix.smoke }}
         run: |
           $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
           if (-not $compiler) {
@@ -40,11 +51,11 @@ jobs:
             }
             $env:Path = "$innoDirectory;$env:Path"
           }
-          & ./eng/Build-Installer.ps1 -Architecture $env:CANDIDATE_ARCH
+          & ./eng/Build-Installer.ps1 -Architecture $env:CANDIDATE_ARCH -KeepStaging:($env:CANDIDATE_SMOKE -eq 'upgrade')
           $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
           $installer = Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe" -ErrorAction Stop
           Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256
-          if ($env:CANDIDATE_ARCH -eq 'x64') {
+          if ($env:CANDIDATE_SMOKE -eq 'clean') {
             $testDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
             $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install.log'
             if (Test-Path -LiteralPath $testDirectory) { throw 'Clean-install destination already exists.' }
@@ -59,3 +70,73 @@ jobs:
             }
             Write-Host 'Clean install completed on x64. No application or upgrade was exercised.'
           }
+      - name: Upgrade pinned 0.97.6 EXE with synthetic data
+        if: matrix.smoke == 'upgrade'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $compiler) {
+            $env:Path = "$(Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6');$env:Path"
+          }
+
+          function Invoke-SilentInstaller($installer, $step, $directory) {
+            $log = Join-Path $env:RUNNER_TEMP "LLMGateway-$step.log"
+            $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`""
+            if ($directory) { $arguments += " /DIR=`"$directory`"" }
+            $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              if (Test-Path -LiteralPath $log -PathType Leaf) { Get-Content -LiteralPath $log -Tail 60 }
+              throw "$step installer exit code: $($process.ExitCode)"
+            }
+          }
+
+          $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
+          $candidate = (Get-Item "./Release/LLMGateway-Setup-$version-x64.exe").FullName
+          $payload = @(Get-ChildItem -LiteralPath ./artifacts/installer-staging -Filter LLMGateway.dll -File -Recurse)
+          if ($payload.Count -ne 1) { throw 'Expected exactly one retained candidate payload.' }
+          $expectedHash = (Get-FileHash -LiteralPath $payload[0].FullName).Hash
+          Push-Location .installer-baseline
+          try {
+            # Match the legacy publish configuration without editing its source or installer definition.
+            dotnet restore ./src/LLMGateway.App/LLMGateway.App.csproj --configfile ./NuGet.Config -r win-x64  `
+              -p:Configuration=Release -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None  `
+              -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true  `
+              -p:PublishTrimmed=false -p:EnableMsixTooling=false
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned 0.97.6 restore failed.' }
+            & ./eng/Build-Installer.ps1 -Architecture x64 -SkipRestore
+            $baseline = (Get-Item ./Release/LLMGateway-Setup-0.97.6-x64.exe).FullName
+          } finally {
+            Pop-Location
+          }
+
+          $target = Join-Path $env:RUNNER_TEMP 'LLMGateway-previous-custom-dir'
+          if (Test-Path -LiteralPath $target) { throw 'Upgrade fixture destination already exists.' }
+          Invoke-SilentInstaller $baseline 'install-0.97.6' $target
+          $program = Join-Path $target 'LLMGateway.dll'
+          if ((Get-FileHash -LiteralPath $program).Hash -eq $expectedHash) {
+            throw 'Baseline and candidate app payloads must differ for this smoke test.'
+          }
+          $dataRoot = Join-Path $target 'data'
+          New-Item -ItemType Directory -Path $dataRoot -Force | Out-Null
+          $db = Join-Path $dataRoot 'gateway.db'
+          $attachment = Join-Path $dataRoot 'fixture.txt'
+          python -c "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); con.execute('CREATE TABLE upgrade_fixture (value TEXT)'); con.execute('INSERT INTO upgrade_fixture VALUES (?)', ('synthetic',)); con.commit(); con.close()" $db
+          if ($LASTEXITCODE -ne 0) { throw 'Could not create synthetic SQLite fixture.' }
+          Set-Content -LiteralPath $attachment -Value 'synthetic companion file'
+          $databaseHash = (Get-FileHash -LiteralPath $db).Hash
+          $attachmentHash = (Get-FileHash -LiteralPath $attachment).Hash
+
+          # No /DIR: the shared AppId must find and replace the original installation.
+          Invoke-SilentInstaller $candidate 'upgrade' $null
+          if ((Get-FileHash -LiteralPath $program).Hash -ne $expectedHash) {
+            throw 'Upgrade did not replace the program in the previous custom directory.'
+          }
+          if ((Get-FileHash -LiteralPath $db).Hash -ne $databaseHash -or
+              (Get-FileHash -LiteralPath $attachment).Hash -ne $attachmentHash) {
+            throw 'Upgrade changed fixture data.'
+          }
+          if (@(Get-ChildItem -LiteralPath $target -Filter 'unins*.exe' -File).Count -ne 1) {
+            throw 'Expected one in-place uninstaller.'
+          }
+          Write-Host 'In-place x64 installer upgrade preserved custom install path and fixture data. The app was not launched.'
