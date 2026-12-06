@@ -246,6 +246,7 @@ public sealed partial class MainPage : Page
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        InitializeNavReorderMenus();
         _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
@@ -1339,12 +1340,48 @@ private void UpdateGatewayStatus()
         e.Handled = true;
         ClearNavDragPreview();
         _draggingNavItem = null;
-        if (fromIndex == toIndex)
+        await MoveNavItemAsync(dragged, toIndex, restoreKeyboardFocus: false);
+    }, nameof(NavItem_Drop), ShowAsyncEventFailure);
+
+    private void InitializeNavReorderMenus()
+    {
+        foreach (var item in RootNavView.MenuItems.OfType<NavigationViewItem>())
+        {
+            if (!item.CanDrag || item.ContextFlyout is not null) continue;
+            var moveUp = new MenuFlyoutItem { Text = "上移" };
+            var moveDown = new MenuFlyoutItem { Text = "下移" };
+            AutomationProperties.SetName(moveUp, $"上移{item.Content}");
+            AutomationProperties.SetName(moveDown, $"下移{item.Content}");
+            var menu = new MenuFlyout();
+            menu.Items.Add(moveUp);
+            menu.Items.Add(moveDown);
+            menu.Opening += (_, _) =>
+            {
+                var index = RootNavView.MenuItems.IndexOf(item);
+                moveUp.IsEnabled = index > 0;
+                moveDown.IsEnabled = index >= 0 && index < RootNavView.MenuItems.Count - 1;
+            };
+            moveUp.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(
+                () => MoveNavItemAsync(item, RootNavView.MenuItems.IndexOf(item) - 1, restoreKeyboardFocus: true),
+                "NavigationMoveUp", ShowAsyncEventFailure);
+            moveDown.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(
+                () => MoveNavItemAsync(item, RootNavView.MenuItems.IndexOf(item) + 1, restoreKeyboardFocus: true),
+                "NavigationMoveDown", ShowAsyncEventFailure);
+            item.ContextFlyout = menu;
+        }
+    }
+
+    private async Task MoveNavItemAsync(NavigationViewItem item, int toIndex, bool restoreKeyboardFocus)
+    {
+        var items = RootNavView.MenuItems;
+        var fromIndex = items.IndexOf(item);
+        if (fromIndex < 0 || toIndex < 0 || toIndex >= items.Count || fromIndex == toIndex)
             return;
         var selected = RootNavView.SelectedItem;
         items.RemoveAt(fromIndex);
-        items.Insert(toIndex, dragged);
+        items.Insert(toIndex, item);
         if (selected is not null && items.Contains(selected)) RootNavView.SelectedItem = selected;
+        if (restoreKeyboardFocus) item.Focus(FocusState.Keyboard);
         try
         {
             await SaveNavOrderAsync();
@@ -1353,7 +1390,7 @@ private void UpdateGatewayStatus()
         {
             await ShowMessageAsync("导航排序未保存", "排序已生效但保存失败，重启后会恢复原顺序。", exception);
         }
-    }, nameof(NavItem_Drop), ShowAsyncEventFailure);
+    }
 
     private async Task SaveNavOrderAsync()
     {

@@ -415,6 +415,18 @@ public sealed class SidebarWindowLayoutTests
         Assert.Contains("DestroyIcon(icon);", app, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Drag_and_keyboard_accessible_menu_share_the_same_navigation_order_persistence()
+    {
+        var page = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        Assert.Contains("InitializeNavReorderMenus();", page, StringComparison.Ordinal);
+        Assert.Contains("item.ContextFlyout = menu;", page, StringComparison.Ordinal);
+        Assert.Contains("MoveNavItemAsync(item, RootNavView.MenuItems.IndexOf(item) - 1", page, StringComparison.Ordinal);
+        Assert.Contains("MoveNavItemAsync(item, RootNavView.MenuItems.IndexOf(item) + 1", page, StringComparison.Ordinal);
+        Assert.Contains("await MoveNavItemAsync(dragged, toIndex", page, StringComparison.Ordinal);
+        Assert.Contains("await SaveNavOrderAsync();", page, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = AppContext.BaseDirectory;
