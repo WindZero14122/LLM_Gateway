@@ -70,6 +70,51 @@ jobs:
             }
             Write-Host 'Clean install completed on x64. No application or upgrade was exercised.'
           }
+      - name: Launch installed x64 app and verify graceful installer exit
+        if: matrix.smoke == 'clean'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
+          $dataDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-runtime-data'
+          if (Test-Path -LiteralPath $dataDirectory) { throw 'Runtime fixture destination already exists.' }
+          $env:LLMGATEWAY_DATA_DIRECTORY = $dataDirectory
+          $exe = Join-Path $installDirectory 'LLMGateway.exe'
+          $app = Start-Process -FilePath $exe -WorkingDirectory $installDirectory -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(75)
+            $ready = $false
+            do {
+              $app.Refresh()
+              if ($app.HasExited) { throw "Installed app exited before readiness, code $($app.ExitCode)." }
+              $listener = Get-NetTCPConnection -LocalPort 8317 -State Listen -OwningProcess $app.Id -ErrorAction SilentlyContinue
+              if ($listener) {
+                try {
+                  $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8317/healthz' -TimeoutSec 2
+                  $ready = $health.status -eq 'ok'
+                } catch {}
+              }
+              if (-not $ready) { Start-Sleep -Milliseconds 500 }
+            } until ($ready -or [DateTime]::UtcNow -gt $deadline)
+            if (-not $ready) { throw 'Installed process did not serve its health endpoint.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $dataDirectory 'gateway.db') -PathType Leaf)) {
+              throw 'Installed app did not initialize its isolated database.'
+            }
+
+            # Use the same named event the installer uses, without extra processes or UI automation.
+            $event = [System.Threading.EventWaitHandle]::OpenExisting('Local\LLMGateway.SingleInstance.InstallerExit')
+            try {
+              if (-not $event.Set()) { throw 'Could not request a graceful installer exit.' }
+              if (-not $app.WaitForExit(30000)) { throw 'Installed app did not exit after the installer signal.' }
+              if ($app.ExitCode -ne 0) { throw "App returned exit code $($app.ExitCode) after the installer signal." }
+            } finally {
+              $event.Dispose()
+            }
+            Write-Host 'Installed x64 app started its gateway and exited normally via the installer signal.'
+          } finally {
+            $app.Refresh()
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
       - name: Upgrade pinned 0.97.6 EXE with synthetic data
         if: matrix.smoke == 'upgrade'
         shell: pwsh
