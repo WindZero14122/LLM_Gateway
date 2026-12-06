@@ -150,7 +150,7 @@ public sealed class CodexResponsesExecutorRefreshConcurrencyTests
             cancellationToken: CancellationToken.None));
 
         Assert.Equal("oauth_account_changed", exception.Code);
-        Assert.Equal(1, refreshProvider.RefreshCount);
+        Assert.Equal(0, refreshProvider.RefreshCount);
         Assert.Equal(1, usageReads);
         Assert.Equal(0, inferenceSends);
     }
@@ -314,6 +314,25 @@ public sealed class CodexResponsesExecutorRefreshConcurrencyTests
                 };
             }
             return Task.CompletedTask;
+        }
+
+        public Task<bool> TryCommitRefreshOutcomeAsync(
+            OAuthAccount expectedAccount, OAuthCredential expectedCredential, OAuthCredential? refreshedCredential,
+            OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null,
+            CancellationToken cancellationToken = default)
+        {
+            lock (_sync)
+            {
+                if (_account != expectedAccount || _credential != expectedCredential)
+                    return Task.FromResult(false);
+
+                if (refreshedCredential is not null)
+                    _credential = refreshedCredential;
+                _account = _account with { State = state, LastErrorCode = errorCode, CooldownUntilUtc = cooldownUntilUtc };
+            }
+            if (refreshedCredential is not null)
+                _credentialUpdated.TrySetResult();
+            return Task.FromResult(true);
         }
 
         public Task DeleteAsync(string accountId, CancellationToken cancellationToken = default)

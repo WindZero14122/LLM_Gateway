@@ -401,6 +401,10 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                 {
                     throw;
                 }
+                catch (OAuthTokenException exception) when (exception.Code == "oauth_account_changed")
+                {
+                    throw;
+                }
                 catch
                 {
                     return new(activeLease, CreateQuotaProtectionUnavailableResponse(executionCapture, "quota_token_refresh_failed"));
