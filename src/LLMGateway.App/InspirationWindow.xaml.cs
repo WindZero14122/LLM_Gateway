@@ -143,6 +143,13 @@ public sealed partial class InspirationWindow : Window
         {
             _windowClosed = true;
             _boundsDebounceTimer.Stop();
+            _projectPickerCloseTimer?.Stop();
+            foreach (var confirmation in _deleteConfirmations.Values)
+                confirmation.Timer.Stop();
+            _deleteConfirmations.Clear();
+            AppWindow.Changed -= OnAppWindowChanged;
+            AppWindow.Closing -= OnClosing;
+            PageContent.Shutdown();
             if (_nonClientPointerSource is not null)
                 _nonClientPointerSource.WindowRectChanging -= NonClientPointerSource_WindowRectChanging;
             _geometryGuard.Dispose();
