@@ -526,14 +526,17 @@ public sealed class AntigravityChatCompletionsAdapterTests
             };
         });
 
+        var coordinator = new FakeTokenCoordinator();
         var exception = await Assert.ThrowsAsync<AntigravityTransportException>(() =>
-            CreateAdapter(handler, new FakeTokenCoordinator()).ExecuteAsync(
+            CreateAdapter(handler, coordinator).ExecuteAsync(
                 CreateContext(), CreateProvider(),
                 """{"model":"m","stream":false,"messages":[{"role":"user","content":"hi"}]}""",
                 "m", streaming: false, executionCapture: capture));
 
         Assert.Equal(3, calls);
         Assert.Equal(3, exception.SendAttempts);
+        Assert.Equal("access-token", coordinator.RejectedLease?.AccessToken);
+        Assert.Equal(0, coordinator.InvalidationCount);
         Assert.Equal(new[] { 401, 429, 0 }, capture.Attempts.Attempts.Select(attempt => attempt.StatusCode));
     }
 
@@ -1132,6 +1135,7 @@ public sealed class AntigravityChatCompletionsAdapterTests
     {
         private int _acquireCount;
         public int InvalidationCount { get; private set; }
+        public OAuthAccessTokenLease? RejectedLease { get; private set; }
 
         public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
         {
@@ -1140,6 +1144,13 @@ public sealed class AntigravityChatCompletionsAdapterTests
             return Task.FromResult(new OAuthAccessTokenLease(accountId, token, DateTimeOffset.UtcNow.AddHours(1),
                 Metadata: new Dictionary<string, string> { ["projectId"] = "gateway-project" },
                 AccountSubjectId: "subject"));
+        }
+
+        public Task<OAuthAccessTokenLease> AcquireAfterRejectedAsync(
+            string accountId, OAuthAccessTokenLease rejectedLease, CancellationToken cancellationToken = default)
+        {
+            RejectedLease = rejectedLease;
+            return AcquireAsync(accountId, cancellationToken);
         }
 
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)

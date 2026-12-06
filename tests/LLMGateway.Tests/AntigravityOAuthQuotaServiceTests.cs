@@ -42,7 +42,7 @@ public sealed class AntigravityOAuthQuotaServiceTests : IDisposable
         var saved = await fixture.History.GetLatestAsync(ProviderId, AccountId, scopeKey);
 
         Assert.Equal(2, requests);
-        Assert.Equal(1, coordinator.InvalidationCount);
+        Assert.Equal("access-1", coordinator.RejectedLease?.AccessToken);
         Assert.Equal(new[] { "access-1", "access-2" }, tokens);
         using var body = JsonDocument.Parse(requestBody!);
         Assert.Equal("saved-project", body.RootElement.GetProperty("project").GetString());
@@ -55,7 +55,7 @@ public sealed class AntigravityOAuthQuotaServiceTests : IDisposable
     public async Task Read_stops_after_401_when_the_refreshed_lease_has_a_different_subject()
     {
         var fixture = await CreateFixtureAsync();
-        var coordinator = new TestTokenCoordinator("subject-a") { ChangeSubjectAfterInvalidation = true };
+        var coordinator = new TestTokenCoordinator("subject-a") { ChangeSubjectOnRetry = true };
         var requests = 0;
         using var http = new HttpClient(new StubHandler(_ =>
         {
@@ -139,8 +139,8 @@ public sealed class AntigravityOAuthQuotaServiceTests : IDisposable
     {
         private int _acquireCount;
         private string _subjectId = subjectId;
-        public int InvalidationCount { get; private set; }
-        public bool ChangeSubjectAfterInvalidation { get; init; }
+        public OAuthAccessTokenLease? RejectedLease { get; private set; }
+        public bool ChangeSubjectOnRetry { get; init; }
 
         public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
         {
@@ -153,12 +153,16 @@ public sealed class AntigravityOAuthQuotaServiceTests : IDisposable
                 AccountSubjectId: _subjectId));
         }
 
-        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+        public Task<OAuthAccessTokenLease> AcquireAfterRejectedAsync(
+            string accountId, OAuthAccessTokenLease rejectedLease, CancellationToken cancellationToken = default)
         {
-            InvalidationCount++;
-            if (ChangeSubjectAfterInvalidation) _subjectId = "subject-b";
-            return Task.CompletedTask;
+            RejectedLease = rejectedLease;
+            if (ChangeSubjectOnRetry) _subjectId = "subject-b";
+            return AcquireAsync(accountId, cancellationToken);
         }
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("A stale 401 must never invalidate the account.");
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler

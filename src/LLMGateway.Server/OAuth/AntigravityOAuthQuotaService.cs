@@ -84,8 +84,7 @@ public sealed class AntigravityOAuthQuotaService(
         catch (OAuthTokenException exception) when (exception.Code.EndsWith("_http_401", StringComparison.Ordinal))
         {
             await EnsureCurrentSubjectAsync(accountId, scopeKey, cancellationToken).ConfigureAwait(false);
-            await _tokenCoordinator.InvalidateAsync(accountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
-            lease = await _tokenCoordinator.AcquireAsync(accountId, cancellationToken).ConfigureAwait(false);
+            lease = await _tokenCoordinator.AcquireAfterRejectedAsync(accountId, lease, cancellationToken).ConfigureAwait(false);
             EnsureSameSubject(scopeKey, OAuthAccountScopeKey.FromAntigravitySubject(lease.AccountSubjectId));
             projectId = ReadProjectId(lease);
             snapshot = await _client.RetrieveQuotaSummaryAsync(lease.AccessToken, projectId, accountEmail, cancellationToken).ConfigureAwait(false);

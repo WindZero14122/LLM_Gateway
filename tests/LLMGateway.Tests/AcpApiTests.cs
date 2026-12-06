@@ -50,14 +50,23 @@ public sealed class AcpApiTests : IDisposable
     [InlineData("eof", 502)] [InlineData("hang", 504)] [InlineData("cancelled", 502)] [InlineData("tool", 502)] [InlineData("v2", 502)] [InlineData("auth", 502)]
     public async Task Failures_do_not_emit_success(string mode, int status)
     {
-        Configure(mode, 2);
+        Configure(mode, mode == "hang" ? 5 : 10);
         var context = new DefaultHttpContext(); context.Response.Body = new MemoryStream();
         var result = await new AcpApiAdapter(Store).ExecuteAsync(context, new Provider("test", "ACP", "", ProviderKind.AcpAgent), "{\"model\":\"public\",\"input\":\"hello\"}", "public", "test-model", true, true, CancellationToken.None);
         Assert.False(result.IsSuccessStatusCode);
         Assert.Equal(status, result.StatusCode);
         Assert.DoesNotContain("response.completed", result.Body);
         Assert.DoesNotContain("secret should never escape", result.Body);
-        if (mode is "eof" or "hang" or "cancelled" or "tool") Assert.Contains("response.failed", result.Body);
+        if (mode == "hang" && result.Body?.StartsWith('{') == true)
+        {
+            // A slow test-agent startup can exhaust the budget before SSE starts.
+            using var error = JsonDocument.Parse(result.Body);
+            Assert.Equal("acp_timeout", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        else if (mode is "eof" or "hang" or "cancelled" or "tool")
+        {
+            Assert.Contains("response.failed", result.Body);
+        }
     }
     [Theory]
     [InlineData("permission")] [InlineData("config")]

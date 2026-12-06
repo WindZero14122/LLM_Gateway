@@ -342,13 +342,15 @@ public sealed class AntigravityChatCompletionsAdapter(
             }
             var currentLease = await _accountResolver.ResolveAsync(provider, cancellationToken).ConfigureAwait(false);
             if (currentLease is null ||
+                !string.Equals(currentLease.AccountId, lease.AccountId, StringComparison.Ordinal) ||
                 !string.Equals(currentLease.AccountSubjectId, lease.AccountSubjectId, StringComparison.Ordinal))
             {
                 throw new OAuthTokenException("antigravity_account_changed", "The Antigravity account changed during the request.");
             }
-            lease = currentLease;
-            await _tokenCoordinator.InvalidateAsync(lease.AccountId, OAuthInvalidationReason.AccessTokenRejected, cancellationToken).ConfigureAwait(false);
-            lease = await _tokenCoordinator.AcquireAsync(lease.AccountId, cancellationToken).ConfigureAwait(false);
+            // Compare against the lease that actually got the 401. A newer lease may
+            // already have been installed while that upstream request was in flight.
+            lease = await _tokenCoordinator.AcquireAfterRejectedAsync(
+                lease.AccountId, lease, cancellationToken).ConfigureAwait(false);
             if (!string.Equals(lease.AccountSubjectId, currentLease.AccountSubjectId, StringComparison.Ordinal))
             {
                 throw new OAuthTokenException("antigravity_account_changed", "The Antigravity account changed during the request.");
