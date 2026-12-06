@@ -12,7 +12,8 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
 
     public async Task InvokeAsync(HttpContext context, GatewayRuntimeConfiguration runtime, IDiagnosticStore store)
     {
-        if (!runtime.DiagnosticsEnabled || !(context.Request.Path.StartsWithSegments("/v1") || context.Request.Path.StartsWithSegments("/mcp")))
+        if (context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianTranscriptionEndpoints.Route) ||
+            !runtime.DiagnosticsEnabled || !(context.Request.Path.StartsWithSegments("/v1") || context.Request.Path.StartsWithSegments("/mcp")))
         { await next(context).ConfigureAwait(false); return; }
         var previous = DiagnosticExecution.Current;
         var session = new DiagnosticSession(context, store);
