@@ -120,12 +120,7 @@ internal sealed class BailianSynthesisService(
         if (!TryGet(root, "output", JsonValueKind.Object, out var output) ||
             !TryGet(output, "audio", JsonValueKind.Object, out var audio) ||
             !TryGet(audio, "url", JsonValueKind.String, out var value) ||
-            value.GetString() is not { Length: > 0 and <= 8192 } url ||
-            url.Any(static c => char.IsControl(c) || char.IsWhiteSpace(c) || c == '\\') ||
-            !Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
-            uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort ||
-            uri.HostNameType != UriHostNameType.Dns || !uri.Host.Contains('.') ||
-            uri.UserInfo.Length != 0 || uri.Fragment.Length != 0)
+            BailianAssetUrl.Read(value.GetString()) is not { } url)
             return new(502, "bailian_synthesis_invalid_response");
 
         // Return this short-lived URL only to the authenticated requester. Never fetch it or log it here.
