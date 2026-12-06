@@ -69,12 +69,14 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             var (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
             EnsureUsable(account);
 
-            var rejectedCredentialIsCurrent = rejectedLease.CredentialRevision > 0
-                ? credential.Revision == rejectedLease.CredentialRevision
-                : string.Equals(
-                    _protector.Unprotect(credential.ProtectedAccessToken),
-                    rejectedLease.AccessToken,
-                    StringComparison.Ordinal);
+            if (!string.IsNullOrWhiteSpace(rejectedLease.AccountSubjectId) &&
+                !string.Equals(account.SubjectId, rejectedLease.AccountSubjectId, StringComparison.Ordinal))
+                throw AccountChanged();
+
+            // A deleted and re-created binding may start again at revision 1.
+            var rejectedCredentialIsCurrent = (rejectedLease.CredentialRevision <= 0 ||
+                credential.Revision == rejectedLease.CredentialRevision) &&
+                string.Equals(_protector.Unprotect(credential.ProtectedAccessToken), rejectedLease.AccessToken, StringComparison.Ordinal);
 
             return await AcquireUnderLockAsync(
                 accountId,
@@ -104,7 +106,10 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
 
         if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
         {
-            await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.LoginRequired, "oauth_refresh_token_missing", cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (!await _repository.TryCommitRefreshOutcomeAsync(
+                    account, credential, null, OAuthAccountState.LoginRequired, "oauth_refresh_token_missing",
+                    cancellationToken: cancellationToken).ConfigureAwait(false))
+                throw AccountChanged();
             throw new OAuthTokenException("oauth_refresh_token_missing", "The OAuth account requires login again.");
         }
 
@@ -113,25 +118,12 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             throw new OAuthTokenException("oauth_provider_unsupported", "The OAuth provider is not registered.");
         }
 
+        OAuthTokenSet refreshed;
         try
         {
-            var refreshed = await provider.RefreshAsync(
+            refreshed = await provider.RefreshAsync(
                 new OAuthRefreshContext(accountId, _protector.Unprotect(credential.ProtectedRefreshToken), credential.Scope, ParseMetadata(account.MetadataJson)),
                 cancellationToken).ConfigureAwait(false);
-            var next = credential with
-            {
-                ProtectedAccessToken = _protector.Protect(refreshed.AccessToken),
-                ProtectedRefreshToken = refreshed.RefreshToken is null ? credential.ProtectedRefreshToken : _protector.Protect(refreshed.RefreshToken),
-                ProtectedIdToken = refreshed.IdToken is null ? credential.ProtectedIdToken : _protector.Protect(refreshed.IdToken),
-                TokenType = refreshed.TokenType,
-                ExpiresAtUtc = refreshed.ExpiresAtUtc,
-                Scope = refreshed.Scope ?? credential.Scope,
-                Revision = checked(credential.Revision + 1)
-            };
-            await _repository.UpdateCredentialAsync(next, credential.Revision, cancellationToken).ConfigureAwait(false);
-            _forceRefresh.TryRemove(accountId, out _);
-            await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.Ready, cancellationToken: cancellationToken).ConfigureAwait(false);
-            return CreateLease(accountId, account, next);
         }
         catch (OAuthTokenException exception)
         {
@@ -141,10 +133,32 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
             DateTimeOffset? cooldownUntilUtc = state == OAuthAccountState.TemporarilyUnavailable
                 ? DateTimeOffset.UtcNow.Add(TransientFailureCooldown)
                 : null;
-            await _repository.UpdateAccountStateAsync(accountId, state, exception.Code, cooldownUntilUtc, cancellationToken).ConfigureAwait(false);
+            if (!await _repository.TryCommitRefreshOutcomeAsync(
+                    account, credential, null, state, exception.Code, cooldownUntilUtc, cancellationToken).ConfigureAwait(false))
+                throw AccountChanged();
             throw;
         }
+
+        var next = credential with
+        {
+            ProtectedAccessToken = _protector.Protect(refreshed.AccessToken),
+            ProtectedRefreshToken = refreshed.RefreshToken is null ? credential.ProtectedRefreshToken : _protector.Protect(refreshed.RefreshToken),
+            ProtectedIdToken = refreshed.IdToken is null ? credential.ProtectedIdToken : _protector.Protect(refreshed.IdToken),
+            TokenType = refreshed.TokenType,
+            ExpiresAtUtc = refreshed.ExpiresAtUtc,
+            Scope = refreshed.Scope ?? credential.Scope,
+            Revision = checked(credential.Revision + 1)
+        };
+        if (!await _repository.TryCommitRefreshOutcomeAsync(
+                account, credential, next, OAuthAccountState.Ready, cancellationToken: cancellationToken).ConfigureAwait(false))
+            throw AccountChanged();
+
+        _forceRefresh.TryRemove(accountId, out _);
+        return CreateLease(accountId, account, next);
     }
+
+    private static OAuthTokenException AccountChanged()
+        => new("oauth_account_changed", "The OAuth account changed during token refresh.");
 
     private OAuthAccessTokenLease CreateLease(string accountId, OAuthAccount account, OAuthCredential credential)
         => new(

@@ -69,8 +69,7 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
 
         var credentialRow = await db.OAuthCredentials.FindAsync([credential.AccountId], cancellationToken).ConfigureAwait(false)
             ?? new OAuthCredentialRow { AccountId = credential.AccountId };
-        if (account.Kind == OAuthProviderKind.Codex &&
-            db.Entry(credentialRow).State != EntityState.Detached)
+        if (db.Entry(credentialRow).State != EntityState.Detached)
         {
             credential = credential with
             {
@@ -112,6 +111,64 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
         {
             throw new DbUpdateConcurrencyException("The OAuth credential was changed by another operation.");
         }
+    }
+
+    public async Task<bool> TryCommitRefreshOutcomeAsync(
+        OAuthAccount expectedAccount,
+        OAuthCredential expectedCredential,
+        OAuthCredential? refreshedCredential,
+        OAuthAccountState state,
+        string? errorCode = null,
+        DateTimeOffset? cooldownUntilUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedAccount);
+        ArgumentNullException.ThrowIfNull(expectedCredential);
+        if (expectedAccount.Id != expectedCredential.AccountId ||
+            (refreshedCredential is not null &&
+                (refreshedCredential.AccountId != expectedAccount.Id || refreshedCredential.Revision <= expectedCredential.Revision)))
+            throw new ArgumentException("The refresh outcome does not match the credential revision and account.");
+        if (refreshedCredential is null
+            ? state is not (OAuthAccountState.LoginRequired or OAuthAccountState.TemporarilyUnavailable)
+            : state != OAuthAccountState.Ready)
+            throw new ArgumentOutOfRangeException(nameof(state));
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var expectedKind = expectedAccount.Kind.ToString();
+        var expectedState = expectedAccount.State.ToString();
+        var newState = state.ToString();
+        var safeCode = SafeLogFields.ErrorCode(errorCode);
+        var cooldown = cooldownUntilUtc?.UtcDateTime;
+        var now = DateTime.UtcNow;
+        var updated = await db.OAuthAccounts
+            .Where(row => row.Id == expectedAccount.Id && row.ProviderId == expectedAccount.ProviderId &&
+                row.Kind == expectedKind && row.SubjectId == expectedAccount.SubjectId &&
+                row.Enabled && row.State == expectedState && row.MetadataJson == expectedAccount.MetadataJson &&
+                db.OAuthCredentials.Any(credential => credential.AccountId == row.Id &&
+                    credential.Revision == expectedCredential.Revision &&
+                    credential.ProtectedAccessToken == expectedCredential.ProtectedAccessToken &&
+                    credential.ProtectedRefreshToken == expectedCredential.ProtectedRefreshToken))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(row => row.State, newState)
+                .SetProperty(row => row.LastErrorCode, safeCode)
+                .SetProperty(row => row.CooldownUntilUtc, cooldown)
+                .SetProperty(row => row.UpdatedAtUtc, now), cancellationToken)
+            .ConfigureAwait(false);
+        if (updated != 1)
+            return false;
+
+        if (refreshedCredential is not null)
+        {
+            var row = await db.OAuthCredentials.FindAsync([expectedAccount.Id], cancellationToken).ConfigureAwait(false);
+            if (row is null)
+                return false; // Roll back the account state as well.
+            Apply(row, refreshedCredential);
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     public async Task UpdateAccountStateAsync(string accountId, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default)

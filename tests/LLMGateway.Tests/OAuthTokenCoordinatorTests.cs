@@ -146,6 +146,16 @@ public sealed class OAuthTokenCoordinatorTests
         public Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default) { Account = account; Credential = credential; return Task.CompletedTask; }
         public Task UpdateCredentialAsync(OAuthCredential credential, long expectedRevision, CancellationToken cancellationToken = default) { Credential = credential; return Task.CompletedTask; }
         public Task UpdateAccountStateAsync(string accountId, OAuthAccountState state, string? errorCode = null, DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default) { Account = Account! with { State = state, Enabled = state != OAuthAccountState.Disabled, LastErrorCode = errorCode, CooldownUntilUtc = cooldownUntilUtc }; return Task.CompletedTask; }
+        public Task<bool> TryCommitRefreshOutcomeAsync(OAuthAccount expectedAccount, OAuthCredential expectedCredential,
+            OAuthCredential? refreshedCredential, OAuthAccountState state, string? errorCode = null,
+            DateTimeOffset? cooldownUntilUtc = null, CancellationToken cancellationToken = default)
+        {
+            if (Account != expectedAccount || Credential != expectedCredential)
+                return Task.FromResult(false);
+            if (refreshedCredential is not null) Credential = refreshedCredential;
+            Account = Account! with { State = state, LastErrorCode = errorCode, CooldownUntilUtc = cooldownUntilUtc };
+            return Task.FromResult(true);
+        }
         public Task DeleteAsync(string accountId, CancellationToken cancellationToken = default) { Account = null; Credential = null; return Task.CompletedTask; }
     }
 }

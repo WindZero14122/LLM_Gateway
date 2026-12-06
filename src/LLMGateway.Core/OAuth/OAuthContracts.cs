@@ -218,6 +218,17 @@ public interface IOAuthCredentialRepository
         DateTimeOffset? cooldownUntilUtc = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Commits a refresh outcome only for the unchanged account and credential that started it.</summary>
+    Task<bool> TryCommitRefreshOutcomeAsync(
+        OAuthAccount expectedAccount,
+        OAuthCredential expectedCredential,
+        OAuthCredential? refreshedCredential,
+        OAuthAccountState state,
+        string? errorCode = null,
+        DateTimeOffset? cooldownUntilUtc = null,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("The OAuth repository must support atomic refresh outcomes.");
+
     Task DeleteAsync(string accountId, CancellationToken cancellationToken = default);
 }
 
