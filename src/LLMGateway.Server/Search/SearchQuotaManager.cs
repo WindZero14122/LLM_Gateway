@@ -34,15 +34,19 @@ public sealed class SearchQuotaManager
         }
 
         public bool MarkStarted(DateTimeOffset startedAt, out AdmissionFailure failure)
+            => MarkStarted(startedAt, out failure, out _);
+
+        public bool MarkStarted(DateTimeOffset startedAt, out AdmissionFailure failure, out DateOnly dispatchDate)
         {
             var manager = Volatile.Read(ref _manager);
             if (manager is null)
             {
                 failure = AdmissionFailure.ReservationUnavailable;
+                dispatchDate = default;
                 return false;
             }
 
-            return manager.MarkStarted(_providerId, _reservationId, startedAt, out failure);
+            return manager.MarkStarted(_providerId, _reservationId, startedAt, out failure, out dispatchDate);
         }
 
         public bool CompleteSuccess()
@@ -157,7 +161,7 @@ public sealed class SearchQuotaManager
             var rpmSlot = config?.RequestsPerMinute is int
                 ? new RequestSlot(now)
                 : null;
-            var pending = new PendingReservation(dispatchDate, rpmSlot, state.CircuitGeneration);
+            var pending = new PendingReservation(dispatchDate, rpmSlot, state.CircuitGeneration, config);
             state.Reservations.Add(reservationId, pending);
             if (rpmSlot is not null)
             {
@@ -227,7 +231,11 @@ public sealed class SearchQuotaManager
     private ProviderState GetProviderState(string providerId, DateOnly today)
         => _providers.GetOrAdd(providerId, id => new ProviderState(new SearchQuotaUsage(id, 0, 0, 0, today)));
 
-    private static bool IsQuotaExceeded(ProviderState state, SearchQuotaConfig? config, DateOnly dispatchDate)
+    private static bool IsQuotaExceeded(
+        ProviderState state,
+        SearchQuotaConfig? config,
+        DateOnly dispatchDate,
+        Guid? excludedReservationId = null)
     {
         if (config is null)
         {
@@ -237,8 +245,9 @@ public sealed class SearchQuotaManager
         long reservedToday = 0;
         long reservedThisMonth = 0;
         long reservedTotal = 0;
-        foreach (var pending in state.Reservations.Values)
+        foreach (var (reservationId, pending) in state.Reservations)
         {
+            if (reservationId == excludedReservationId) continue;
             reservedTotal++;
             if (pending.DispatchDate == dispatchDate)
             {
@@ -264,8 +273,10 @@ public sealed class SearchQuotaManager
         string providerId,
         Guid reservationId,
         DateTimeOffset startedAt,
-        out AdmissionFailure failure)
+        out AdmissionFailure failure,
+        out DateOnly dispatchDate)
     {
+        dispatchDate = default;
         if (!_providers.TryGetValue(providerId, out var state))
         {
             failure = AdmissionFailure.ReservationUnavailable;
@@ -280,6 +291,14 @@ public sealed class SearchQuotaManager
                 return false;
             }
 
+            var actualDispatchDate = DateOnly.FromDateTime(startedAt.UtcDateTime);
+            state.Usage = EnsureReset(state.Usage, actualDispatchDate);
+            if (IsQuotaExceeded(state, pending.Config, actualDispatchDate, reservationId))
+            {
+                failure = AdmissionFailure.QuotaExceeded;
+                return false;
+            }
+
             var isProbe = state.HalfOpenProbeId == reservationId;
             if (state.HalfOpenProbeId.HasValue && !isProbe ||
                 !isProbe && state.Usage.CircuitBreakerUntilUtc.HasValue && pending.CircuitGeneration != state.CircuitGeneration ||
@@ -289,12 +308,14 @@ public sealed class SearchQuotaManager
                 return false;
             }
 
+            pending.DispatchDate = actualDispatchDate;
             pending.Started = true;
             if (pending.RpmSlot is not null)
             {
                 pending.RpmSlot.RequestedAt = startedAt;
                 pending.RpmSlot.Started = true;
             }
+            dispatchDate = actualDispatchDate;
             failure = AdmissionFailure.None;
             return true;
         }
@@ -324,7 +345,7 @@ public sealed class SearchQuotaManager
                     }
                     else if (isProbe)
                     {
-                        state.Usage = ApplySuccess(state.Usage, pending.DispatchDate);
+                        state.Usage = ClearCircuitAfterProbeSuccess(IncrementUsage(state.Usage, pending.DispatchDate));
                         state.CircuitGeneration++;
                     }
                     else if (!state.HalfOpenProbeId.HasValue && !state.Usage.CircuitBreakerUntilUtc.HasValue)
@@ -347,8 +368,10 @@ public sealed class SearchQuotaManager
                     }
 
                     var previousBreakerUntil = state.Usage.CircuitBreakerUntilUtc;
-                    state.Usage = ApplyFailure(state.Usage, pending.DispatchDate, failureAt, 3, TimeSpan.FromSeconds(60));
-                    if (state.Usage.CircuitBreakerUntilUtc != previousBreakerUntil)
+                    state.Usage = isProbe
+                        ? ApplyProbeFailure(state.Usage, pending.DispatchDate, failureAt, TimeSpan.FromSeconds(60))
+                        : ApplyFailure(state.Usage, pending.DispatchDate, failureAt, 3, TimeSpan.FromSeconds(60));
+                    if (isProbe || state.Usage.CircuitBreakerUntilUtc != previousBreakerUntil)
                     {
                         state.CircuitGeneration++;
                     }
@@ -408,6 +431,27 @@ public sealed class SearchQuotaManager
         {
             ConsecutiveFailures = 0,
             CircuitBreakerUntilUtc = null
+        };
+    }
+
+    private static SearchQuotaUsage ClearCircuitAfterProbeSuccess(SearchQuotaUsage usage)
+        => usage with
+        {
+            ConsecutiveFailures = 0,
+            CircuitBreakerUntilUtc = null
+        };
+
+    private static SearchQuotaUsage ApplyProbeFailure(
+        SearchQuotaUsage existing,
+        DateOnly occurredOn,
+        DateTimeOffset failureAt,
+        TimeSpan coolDown)
+    {
+        var incremented = IncrementUsage(existing, occurredOn);
+        return incremented with
+        {
+            ConsecutiveFailures = incremented.ConsecutiveFailures + 1,
+            CircuitBreakerUntilUtc = failureAt.Add(coolDown)
         };
     }
 
@@ -498,11 +542,16 @@ public sealed class SearchQuotaManager
         public long CircuitGeneration { get; set; }
     }
 
-    private sealed class PendingReservation(DateOnly dispatchDate, RequestSlot? rpmSlot, long circuitGeneration)
+    private sealed class PendingReservation(
+        DateOnly dispatchDate,
+        RequestSlot? rpmSlot,
+        long circuitGeneration,
+        SearchQuotaConfig? config)
     {
-        public DateOnly DispatchDate { get; } = dispatchDate;
+        public DateOnly DispatchDate { get; set; } = dispatchDate;
         public RequestSlot? RpmSlot { get; } = rpmSlot;
         public long CircuitGeneration { get; } = circuitGeneration;
+        public SearchQuotaConfig? Config { get; } = config;
         public bool Started { get; set; }
     }
 

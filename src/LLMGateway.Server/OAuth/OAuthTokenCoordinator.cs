@@ -33,13 +33,7 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
         EnsureUsable(account);
         if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId) && !IsWorkBuddyRefreshPlaceholder(account, credential))
         {
-            return new OAuthAccessTokenLease(
-                accountId,
-                _protector.Unprotect(credential.ProtectedAccessToken),
-                credential.ExpiresAtUtc,
-                CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
-                ParseMetadata(account.MetadataJson),
-                account.SubjectId);
+            return CreateLease(accountId, account, credential);
         }
 
         var gate = _locks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
@@ -48,71 +42,119 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
         {
             (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
             EnsureUsable(account);
-            if (!NeedsRefresh(credential.ExpiresAtUtc) && !_forceRefresh.ContainsKey(accountId) && !IsWorkBuddyRefreshPlaceholder(account, credential))
-            {
-                return new OAuthAccessTokenLease(
-                    accountId,
-                    _protector.Unprotect(credential.ProtectedAccessToken),
-                    credential.ExpiresAtUtc,
-                    CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
-                    ParseMetadata(account.MetadataJson),
-                    account.SubjectId);
-            }
-
-            if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
-            {
-                await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.LoginRequired, "oauth_refresh_token_missing", cancellationToken: cancellationToken).ConfigureAwait(false);
-                throw new OAuthTokenException("oauth_refresh_token_missing", "The OAuth account requires login again.");
-            }
-
-            if (!_providers.TryGetValue(account.Kind, out var provider))
-            {
-                throw new OAuthTokenException("oauth_provider_unsupported", "The OAuth provider is not registered.");
-            }
-
-            try
-            {
-                var refreshed = await provider.RefreshAsync(
-                    new OAuthRefreshContext(accountId, _protector.Unprotect(credential.ProtectedRefreshToken), credential.Scope, ParseMetadata(account.MetadataJson)),
-                    cancellationToken).ConfigureAwait(false);
-                var next = credential with
-                {
-                    ProtectedAccessToken = _protector.Protect(refreshed.AccessToken),
-                    ProtectedRefreshToken = refreshed.RefreshToken is null ? credential.ProtectedRefreshToken : _protector.Protect(refreshed.RefreshToken),
-                    ProtectedIdToken = refreshed.IdToken is null ? credential.ProtectedIdToken : _protector.Protect(refreshed.IdToken),
-                    TokenType = refreshed.TokenType,
-                    ExpiresAtUtc = refreshed.ExpiresAtUtc,
-                    Scope = refreshed.Scope ?? credential.Scope,
-                    Revision = checked(credential.Revision + 1)
-                };
-                await _repository.UpdateCredentialAsync(next, credential.Revision, cancellationToken).ConfigureAwait(false);
-                _forceRefresh.TryRemove(accountId, out _);
-                await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.Ready, cancellationToken: cancellationToken).ConfigureAwait(false);
-                return new OAuthAccessTokenLease(
-                    accountId,
-                    _protector.Unprotect(next.ProtectedAccessToken),
-                    next.ExpiresAtUtc,
-                    CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
-                    ParseMetadata(account.MetadataJson),
-                    account.SubjectId);
-            }
-            catch (OAuthTokenException exception)
-            {
-                var state = exception.Code is "invalid_grant" or "oauth_refresh_token_rejected"
-                    ? OAuthAccountState.LoginRequired
-                    : OAuthAccountState.TemporarilyUnavailable;
-                DateTimeOffset? cooldownUntilUtc = state == OAuthAccountState.TemporarilyUnavailable
-                    ? DateTimeOffset.UtcNow.Add(TransientFailureCooldown)
-                    : null;
-                await _repository.UpdateAccountStateAsync(accountId, state, exception.Code, cooldownUntilUtc, cancellationToken).ConfigureAwait(false);
-                throw;
-            }
+            return await AcquireUnderLockAsync(accountId, account, credential, forceRefresh: false, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             gate.Release();
         }
     }
+
+    public async Task<OAuthAccessTokenLease> AcquireAfterRejectedAsync(
+        string accountId,
+        OAuthAccessTokenLease rejectedLease,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        ArgumentNullException.ThrowIfNull(rejectedLease);
+        if (!string.Equals(accountId, rejectedLease.AccountId, StringComparison.Ordinal))
+        {
+            throw new OAuthTokenException("oauth_account_changed", "The rejected OAuth token belongs to a different account.");
+        }
+
+        var gate = _locks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var (account, credential) = await ReadStableAccountCredentialAsync(accountId, cancellationToken).ConfigureAwait(false);
+            EnsureUsable(account);
+
+            var rejectedCredentialIsCurrent = rejectedLease.CredentialRevision > 0
+                ? credential.Revision == rejectedLease.CredentialRevision
+                : string.Equals(
+                    _protector.Unprotect(credential.ProtectedAccessToken),
+                    rejectedLease.AccessToken,
+                    StringComparison.Ordinal);
+
+            return await AcquireUnderLockAsync(
+                accountId,
+                account,
+                credential,
+                forceRefresh: rejectedCredentialIsCurrent,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private async Task<OAuthAccessTokenLease> AcquireUnderLockAsync(
+        string accountId,
+        OAuthAccount account,
+        OAuthCredential credential,
+        bool forceRefresh,
+        CancellationToken cancellationToken)
+    {
+        if (!forceRefresh && !NeedsRefresh(credential.ExpiresAtUtc) &&
+            !_forceRefresh.ContainsKey(accountId) && !IsWorkBuddyRefreshPlaceholder(account, credential))
+        {
+            return CreateLease(accountId, account, credential);
+        }
+
+        if (string.IsNullOrWhiteSpace(credential.ProtectedRefreshToken))
+        {
+            await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.LoginRequired, "oauth_refresh_token_missing", cancellationToken: cancellationToken).ConfigureAwait(false);
+            throw new OAuthTokenException("oauth_refresh_token_missing", "The OAuth account requires login again.");
+        }
+
+        if (!_providers.TryGetValue(account.Kind, out var provider))
+        {
+            throw new OAuthTokenException("oauth_provider_unsupported", "The OAuth provider is not registered.");
+        }
+
+        try
+        {
+            var refreshed = await provider.RefreshAsync(
+                new OAuthRefreshContext(accountId, _protector.Unprotect(credential.ProtectedRefreshToken), credential.Scope, ParseMetadata(account.MetadataJson)),
+                cancellationToken).ConfigureAwait(false);
+            var next = credential with
+            {
+                ProtectedAccessToken = _protector.Protect(refreshed.AccessToken),
+                ProtectedRefreshToken = refreshed.RefreshToken is null ? credential.ProtectedRefreshToken : _protector.Protect(refreshed.RefreshToken),
+                ProtectedIdToken = refreshed.IdToken is null ? credential.ProtectedIdToken : _protector.Protect(refreshed.IdToken),
+                TokenType = refreshed.TokenType,
+                ExpiresAtUtc = refreshed.ExpiresAtUtc,
+                Scope = refreshed.Scope ?? credential.Scope,
+                Revision = checked(credential.Revision + 1)
+            };
+            await _repository.UpdateCredentialAsync(next, credential.Revision, cancellationToken).ConfigureAwait(false);
+            _forceRefresh.TryRemove(accountId, out _);
+            await _repository.UpdateAccountStateAsync(accountId, OAuthAccountState.Ready, cancellationToken: cancellationToken).ConfigureAwait(false);
+            return CreateLease(accountId, account, next);
+        }
+        catch (OAuthTokenException exception)
+        {
+            var state = exception.Code is "invalid_grant" or "oauth_refresh_token_rejected"
+                ? OAuthAccountState.LoginRequired
+                : OAuthAccountState.TemporarilyUnavailable;
+            DateTimeOffset? cooldownUntilUtc = state == OAuthAccountState.TemporarilyUnavailable
+                ? DateTimeOffset.UtcNow.Add(TransientFailureCooldown)
+                : null;
+            await _repository.UpdateAccountStateAsync(accountId, state, exception.Code, cooldownUntilUtc, cancellationToken).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private OAuthAccessTokenLease CreateLease(string accountId, OAuthAccount account, OAuthCredential credential)
+        => new(
+            accountId,
+            _protector.Unprotect(credential.ProtectedAccessToken),
+            credential.ExpiresAtUtc,
+            CodexReplayAccountBinding.ReadChatGptAccountId(account.MetadataJson),
+            ParseMetadata(account.MetadataJson),
+            account.SubjectId,
+            credential.Revision);
 
     // Older WorkBuddy imports stored the refresh token in both fields when no
     // access token was captured. Never send that placeholder as a bearer token.
@@ -236,6 +278,11 @@ public sealed class OAuthTokenCoordinator : IOAuthTokenCoordinator
 public interface IOAuthTokenCoordinator
 {
     Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default);
+    Task<OAuthAccessTokenLease> AcquireAfterRejectedAsync(
+        string accountId,
+        OAuthAccessTokenLease rejectedLease,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("The OAuth token coordinator must support atomic rejected-token refresh.");
     Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default);
 }
 
@@ -245,4 +292,5 @@ public sealed record OAuthAccessTokenLease(
     DateTimeOffset ExpiresAtUtc,
     string? ChatGptAccountId = null,
     IReadOnlyDictionary<string, string>? Metadata = null,
-    string? AccountSubjectId = null);
+    string? AccountSubjectId = null,
+    long CredentialRevision = 0);

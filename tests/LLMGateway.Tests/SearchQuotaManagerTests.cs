@@ -177,6 +177,99 @@ public sealed class SearchQuotaManagerTests
     }
 
     [Fact]
+    public void MarkStarted_MigratesReservationToActualUtcDateAndDoesNotCountItTwice()
+    {
+        var manager = new SearchQuotaManager();
+        var admissionAt = new DateTimeOffset(2026, 8, 30, 23, 59, 59, TimeSpan.Zero);
+        var startedAt = new DateTimeOffset(2026, 8, 31, 0, 0, 1, TimeSpan.Zero);
+        var config = new SearchQuotaConfig(DailyLimit: 1, MonthlyLimit: 1, TotalLimit: 1);
+        using var reservation = Reserve(manager, "p1", config, admissionAt);
+
+        Assert.True(reservation.MarkStarted(startedAt, out var failure, out var dispatchDate), failure.ToString());
+        Assert.Equal(new DateOnly(2026, 8, 31), dispatchDate);
+        Assert.True(reservation.CompleteSuccess());
+
+        var usage = manager.GetUsage("p1", dispatchDate);
+        Assert.Equal(dispatchDate, usage.LastResetDate);
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+    }
+
+    [Fact]
+    public void MarkStarted_RejectsFullNewCycleAndReleaseReturnsItsRpmSlot()
+    {
+        var manager = new SearchQuotaManager();
+        var admissionAt = new DateTimeOffset(2026, 1, 31, 23, 59, 59, TimeSpan.Zero);
+        var startedAt = new DateTimeOffset(2026, 2, 1, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(startedAt.UtcDateTime);
+        var config = new SearchQuotaConfig(DailyLimit: 1, MonthlyLimit: 1, TotalLimit: 5, RequestsPerMinute: 1);
+        manager.RecordSuccess("p1", dispatchDate);
+        var reservation = Reserve(manager, "p1", config, admissionAt);
+
+        Assert.False(reservation.MarkStarted(startedAt, out var failure, out _));
+        Assert.Equal(SearchQuotaManager.AdmissionFailure.QuotaExceeded, failure);
+        reservation.Dispose();
+
+        Assert.True(manager.TryReserveAttempt(
+            "p1",
+            new SearchQuotaConfig(RequestsPerMinute: 1),
+            dispatchDate,
+            startedAt,
+            out var afterRelease,
+            out var rpmFailure), rpmFailure.ToString());
+        afterRelease!.Dispose();
+
+        var usage = manager.GetUsage("p1", dispatchDate);
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+    }
+
+    [Fact]
+    public void StartedReservationSettlesOnItsDispatchDateForSuccessFailureAndCancellation()
+    {
+        var manager = new SearchQuotaManager();
+        var admissionAt = new DateTimeOffset(2026, 10, 1, 23, 59, 59, TimeSpan.Zero);
+        var startedAt = new DateTimeOffset(2026, 10, 2, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(startedAt.UtcDateTime);
+
+        using (var success = Reserve(manager, "success", null, admissionAt))
+        {
+            Assert.True(success.MarkStarted(startedAt, out _));
+            Assert.True(success.CompleteSuccess());
+        }
+        using (var failure = Reserve(manager, "failure", null, admissionAt))
+        {
+            Assert.True(failure.MarkStarted(startedAt, out _));
+            Assert.True(failure.CompleteFailure(startedAt.AddSeconds(2)));
+        }
+        using (var cancellation = Reserve(manager, "cancel", null, admissionAt))
+        {
+            Assert.True(cancellation.MarkStarted(startedAt, out _));
+            Assert.True(cancellation.CompleteCancellation());
+        }
+
+        var successUsage = manager.GetUsage("success", dispatchDate);
+        Assert.Equal(1, successUsage.UsedToday);
+        Assert.Equal(1, successUsage.UsedThisMonth);
+        Assert.Equal(1, successUsage.TotalUsed);
+        Assert.Equal(0, successUsage.ConsecutiveFailures);
+
+        var failureUsage = manager.GetUsage("failure", dispatchDate);
+        Assert.Equal(1, failureUsage.UsedToday);
+        Assert.Equal(1, failureUsage.UsedThisMonth);
+        Assert.Equal(1, failureUsage.TotalUsed);
+        Assert.Equal(1, failureUsage.ConsecutiveFailures);
+
+        var cancellationUsage = manager.GetUsage("cancel", dispatchDate);
+        Assert.Equal(1, cancellationUsage.UsedToday);
+        Assert.Equal(1, cancellationUsage.UsedThisMonth);
+        Assert.Equal(1, cancellationUsage.TotalUsed);
+        Assert.Equal(0, cancellationUsage.ConsecutiveFailures);
+    }
+
+    [Fact]
     public void ExpiredCircuitBreaker_AllowsExactlyOneProbeAndSuccessClosesIt()
     {
         var manager = new SearchQuotaManager();
@@ -296,6 +389,106 @@ public sealed class SearchQuotaManagerTests
         Assert.False(manager.TryReserveAttempt("p1", null, today, probeAt.AddSeconds(30), out _, out var failure));
         Assert.Equal(SearchQuotaManager.AdmissionFailure.CircuitOpen, failure);
         using var laterProbe = Reserve(manager, "p1", null, probeAt.AddSeconds(61));
+    }
+
+    [Fact]
+    public void HalfOpenProbeSuccessAfterDateAdvanceClosesBreakerWithoutRollingBackUsage()
+    {
+        var manager = new SearchQuotaManager();
+        var firstDay = new DateOnly(2026, 8, 30);
+        var probeDay = new DateOnly(2026, 8, 31);
+        var resetDay = new DateOnly(2026, 9, 1);
+        var failedAt = new DateTimeOffset(2026, 8, 30, 23, 0, 0, TimeSpan.Zero);
+        for (var index = 0; index < 3; index++) manager.RecordFailure("p1", firstDay, failedAt);
+
+        var probeAt = new DateTimeOffset(2026, 8, 31, 0, 2, 0, TimeSpan.Zero);
+        using var probe = Reserve(manager, "p1", null, probeAt);
+        Assert.True(probe.MarkStarted(probeAt, out _));
+        manager.GetUsage("p1", resetDay);
+
+        Assert.True(probe.CompleteSuccess());
+        var usage = manager.GetUsage("p1", resetDay);
+        Assert.Equal(resetDay, usage.LastResetDate);
+        Assert.Equal(0, usage.UsedToday);
+        Assert.Equal(0, usage.UsedThisMonth);
+        Assert.Equal(4, usage.TotalUsed);
+        Assert.Equal(0, usage.ConsecutiveFailures);
+        Assert.Null(usage.CircuitBreakerUntilUtc);
+
+        using var nextRequest = Reserve(manager, "p1", null, new DateTimeOffset(2026, 9, 1, 0, 3, 0, TimeSpan.Zero));
+    }
+
+    [Fact]
+    public void HalfOpenProbeFailureAfterDateAdvanceRestartsCooldownFromActualFailureTime()
+    {
+        var manager = new SearchQuotaManager();
+        var firstDay = new DateOnly(2026, 8, 30);
+        var resetDay = new DateOnly(2026, 9, 1);
+        var failedAt = new DateTimeOffset(2026, 8, 30, 23, 0, 0, TimeSpan.Zero);
+        for (var index = 0; index < 3; index++) manager.RecordFailure("p1", firstDay, failedAt);
+
+        var probeAt = new DateTimeOffset(2026, 8, 31, 0, 2, 0, TimeSpan.Zero);
+        using var probe = Reserve(manager, "p1", null, probeAt);
+        Assert.True(probe.MarkStarted(probeAt, out _));
+        manager.GetUsage("p1", resetDay);
+        var actualFailureAt = new DateTimeOffset(2026, 9, 1, 0, 5, 0, TimeSpan.Zero);
+
+        Assert.True(probe.CompleteFailure(actualFailureAt));
+        var usage = manager.GetUsage("p1", resetDay);
+        Assert.Equal(resetDay, usage.LastResetDate);
+        Assert.Equal(0, usage.UsedToday);
+        Assert.Equal(0, usage.UsedThisMonth);
+        Assert.Equal(4, usage.TotalUsed);
+        Assert.Equal(4, usage.ConsecutiveFailures);
+        Assert.Equal(actualFailureAt.AddSeconds(60), usage.CircuitBreakerUntilUtc);
+
+        Assert.False(manager.TryReserveAttempt("p1", null, resetDay, actualFailureAt.AddSeconds(30), out _, out var failure));
+        Assert.Equal(SearchQuotaManager.AdmissionFailure.CircuitOpen, failure);
+
+        var probes = new ConcurrentBag<SearchQuotaManager.Reservation>();
+        Parallel.For(0, 20, index =>
+        {
+            if (manager.TryReserveAttempt("p1", null, resetDay, actualFailureAt.AddSeconds(61), out var reservation, out _))
+            {
+                probes.Add(reservation!);
+            }
+        });
+        var nextProbe = Assert.Single(probes);
+        nextProbe.Dispose();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OldCircuitGenerationSettlementCannotRewriteCurrentBreaker(bool failOldRequest)
+    {
+        var manager = new SearchQuotaManager();
+        var firstDay = new DateOnly(2026, 8, 30);
+        var resetDay = new DateOnly(2026, 9, 1);
+        var start = new DateTimeOffset(2026, 8, 30, 22, 0, 0, TimeSpan.Zero);
+        using var oldRequest = Reserve(manager, "p1", null, start);
+        Assert.True(oldRequest.MarkStarted(start, out _));
+
+        for (var index = 0; index < 3; index++) manager.RecordFailure("p1", firstDay, start);
+        manager.GetUsage("p1", resetDay);
+        var resetAt = new DateTimeOffset(2026, 9, 1, 0, 30, 0, TimeSpan.Zero);
+        for (var index = 0; index < 3; index++) manager.RecordFailure("p1", resetDay, resetAt);
+        var currentBreaker = manager.GetUsage("p1", resetDay).CircuitBreakerUntilUtc;
+
+        Assert.True(failOldRequest
+            ? oldRequest.CompleteFailure(new DateTimeOffset(2026, 9, 1, 0, 30, 0, TimeSpan.Zero))
+            : oldRequest.CompleteSuccess());
+
+        var usage = manager.GetUsage("p1", resetDay);
+        Assert.Equal(resetDay, usage.LastResetDate);
+        Assert.Equal(3, usage.UsedToday);
+        Assert.Equal(3, usage.UsedThisMonth);
+        Assert.Equal(7, usage.TotalUsed);
+        Assert.Equal(6, usage.ConsecutiveFailures);
+        Assert.Equal(currentBreaker, usage.CircuitBreakerUntilUtc);
+
+        Assert.False(manager.TryReserveAttempt("p1", null, resetDay, resetAt.AddSeconds(30), out _, out var failure));
+        Assert.Equal(SearchQuotaManager.AdmissionFailure.CircuitOpen, failure);
     }
 
     [Fact]

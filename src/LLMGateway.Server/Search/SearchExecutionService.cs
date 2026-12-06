@@ -15,7 +15,8 @@ public sealed class SearchExecutionService(
     ISearchUsageStore? searchUsageStore = null,
     IStoredGatewayConfigurationRepository? configurationRepository = null,
     GatewayRuntimeSnapshotStore? runtimeSnapshots = null,
-    ISearchProviderCredentialDispatchValidator? credentialDispatchValidator = null)
+    ISearchProviderCredentialDispatchValidator? credentialDispatchValidator = null,
+    TimeProvider? timeProvider = null)
 {
     private readonly object _syncLock = new();
     private readonly SemaphoreSlim _quotaPersistenceLock = new(1, 1);
@@ -25,6 +26,7 @@ public sealed class SearchExecutionService(
     private readonly IStoredGatewayConfigurationRepository? _configurationRepository = configurationRepository;
     private readonly GatewayRuntimeSnapshotStore? _runtimeSnapshots = runtimeSnapshots;
     private readonly ISearchProviderCredentialDispatchValidator? _credentialDispatchValidator = credentialDispatchValidator;
+    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly SearchQuotaManager _quotaManager = quotaManager ?? throw new ArgumentNullException(nameof(quotaManager));
     private readonly IHttpClientFactory _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
     private readonly ILogger<SearchExecutionService> _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -55,7 +57,7 @@ public sealed class SearchExecutionService(
         SearchRequestChannel channel = SearchRequestChannel.Http)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query.Query);
-        var startedAtUtc = DateTimeOffset.UtcNow;
+        var startedAtUtc = _timeProvider.GetUtcNow();
         var stopwatch = Stopwatch.StartNew();
 
         try
@@ -108,8 +110,8 @@ public sealed class SearchExecutionService(
             }
         }
 
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var now = DateTimeOffset.UtcNow;
+        var now = _timeProvider.GetUtcNow();
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
         var usages = _quotaManager.GetAllUsages(today);
         var candidates = SearchRouter.SelectCandidates(currentProviders, usages, currentStrategy, today, now);
         if (query.MaxProviderAttempts is int maxAttempts)
@@ -376,12 +378,12 @@ public sealed class SearchExecutionService(
             return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
         }
 
-        var admittedAt = DateTimeOffset.UtcNow;
-        var dispatchDate = DateOnly.FromDateTime(admittedAt.UtcDateTime);
+        var admittedAt = _timeProvider.GetUtcNow();
+        var admissionDate = DateOnly.FromDateTime(admittedAt.UtcDateTime);
         if (!_quotaManager.TryReserveAttempt(
                 config.Id,
                 config.Quota,
-                dispatchDate,
+                admissionDate,
                 admittedAt,
                 out var reservation,
                 out var admissionFailure))
@@ -427,11 +429,17 @@ public sealed class SearchExecutionService(
                 return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, null, Task.CompletedTask);
             }
 
-            if (!reservation!.MarkStarted(DateTimeOffset.UtcNow, out var startFailure))
+            var dispatchStartedAt = _timeProvider.GetUtcNow();
+            if (!reservation!.MarkStarted(dispatchStartedAt, out var startFailure, out var dispatchDate))
             {
                 if (startFailure == SearchQuotaManager.AdmissionFailure.CircuitOpen)
                 {
                     return new SearchAttemptResult(candidate, SearchAttemptStatus.CircuitOpen, null, null, Task.CompletedTask);
+                }
+
+                if (startFailure == SearchQuotaManager.AdmissionFailure.QuotaExceeded)
+                {
+                    return new SearchAttemptResult(candidate, SearchAttemptStatus.QuotaExceeded, null, null, Task.CompletedTask);
                 }
 
                 return new SearchAttemptResult(
@@ -455,7 +463,7 @@ public sealed class SearchExecutionService(
             }
             catch (Exception exception)
             {
-                reservation.CompleteFailure(DateTimeOffset.UtcNow);
+                reservation.CompleteFailure(_timeProvider.GetUtcNow());
                 return new SearchAttemptResult(candidate, SearchAttemptStatus.Failed, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
             }
         }

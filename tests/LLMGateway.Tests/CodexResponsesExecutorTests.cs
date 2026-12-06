@@ -380,6 +380,14 @@ public sealed class CodexResponsesExecutorTests
                 identity.ChatGptAccountId,
                 AccountSubjectId: identity.SubjectId));
         }
+        public Task<OAuthAccessTokenLease> AcquireAfterRejectedAsync(
+            string accountId,
+            OAuthAccessTokenLease rejectedLease,
+            CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref _invalidateCount);
+            return AcquireAsync(accountId, cancellationToken);
+        }
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
         {
             Interlocked.Increment(ref _invalidateCount);
