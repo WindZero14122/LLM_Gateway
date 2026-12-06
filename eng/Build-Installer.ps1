@@ -106,12 +106,15 @@ if ($languageDefinition -notmatch ('(?m)^LanguageName=' + $simplifiedChineseName
 if ($installerDefinition -notmatch '(?m)^Filename:\s*"\{app\}\\LLMGateway\.exe";\s*Description:\s*"启动 Gateway";\s*Flags:\s*nowait postinstall skipifsilent\s*$') {
     throw 'Installer must offer the default-checked, silent-safe Launch Gateway run entry.'
 }
-if ($installerDefinition -notmatch '(?m)^CloseApplications=force\s*$' -or
+if ($installerDefinition -notmatch '(?m)^CloseApplications=yes\s*$' -or
     $installerDefinition -notmatch '(?m)^RestartApplications=no\s*$') {
-    throw 'Installer must close applications using files in [InstallDelete] and leave them closed after an upgrade.'
+    throw 'Installer must request normal closure, never force it, and leave applications closed after an upgrade.'
 }
 if ($installerDefinition -notmatch '(?ms)^\[Code\]\s*.*?function PrepareToInstall\(var NeedsRestart: Boolean\): String;.*?InstallerExit.*?SetEvent') {
     throw 'Installer must request an orderly application exit before replacing installed files.'
+}
+if ($installerDefinition -notmatch "(?ms)WaitForSingleObject\(InstanceMutex,\s*20000\);.*?else\s+begin\s+Result\s*:=\s*'[^']+';") {
+    throw 'Installer must return an error rather than continuing if the application is still running.'
 }
 if ($installerDefinition -match '\bExec\s*\(\s*ExpandConstant\s*\(\s*''\{app\}\\LLMGateway\.exe''') {
     throw 'Installer shutdown must not launch the installed executable: older versions do not recognize the shutdown argument.'

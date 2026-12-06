@@ -235,7 +235,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         if (_pendingInstallerExit)
         {
             _pendingInstallerExit = false;
-            _window.DispatcherQueue.TryEnqueue(ExitApp);
+            _window.DispatcherQueue.TryEnqueue(ExitForInstaller);
         }
     }
 
@@ -279,7 +279,15 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             return;
         }
 
-        window.DispatcherQueue.TryEnqueue(ExitApp);
+        window.DispatcherQueue.TryEnqueue(ExitForInstaller);
+    }
+
+    private void ExitForInstaller()
+    {
+        // Preserve the normal save/discard/cancel choice. A hidden prompt cannot be answered.
+        if (_window is MainWindow { CurrentPage: { } page } && page.HasProviderChangesBeforeExit())
+            ShowMainWindow();
+        ExitApp();
     }
 
     private void CreateTrayIcon()
