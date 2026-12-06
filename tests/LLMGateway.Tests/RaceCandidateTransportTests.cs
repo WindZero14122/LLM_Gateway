@@ -121,19 +121,25 @@ public sealed class RaceCandidateTransportTests
         Assert.Equal(900, Assert.Single(response.Usage!.Attempts).Tokens.CachedReadTokens);
     }
 
-    [Fact]
-    public async Task Codex_race_candidate_receives_session_and_turn_state_after_both_synthetic_hops()
+    [Theory]
+    [InlineData(true, "default", "default", false)]
+    [InlineData(true, "fast", "priority", false)]
+    [InlineData(false, "default", "priority", true)]
+    public async Task Codex_race_candidate_preserves_affinity_and_respects_the_caller_tier_after_both_hops(
+        bool codexClient, string requestedTier, string expectedTier, bool expectedGatewayOverride)
     {
         var provider = new Provider("codex", "Codex", string.Empty, ProviderKind.CodexOAuth);
         var model = new ProviderModel("member", provider.Id, "gpt-test",
-            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling));
+            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.ToolCalling), useFastMode: true);
         var executor = new CapturingCodexExecutor();
         var adapter = new CodexChatCompletionsAdapter(executor, new CodexAccountResolver(new CodexRaceAccounts()));
         var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, codexAdapter: adapter);
         using var services = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
         using var body = new MemoryStream();
         var context = new DefaultHttpContext { RequestServices = services, Response = { Body = body } };
-        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
+        context.Items[typeof(GatewayAuthenticationPartition)] = codexClient
+            ? GatewayAuthenticationPartition.ForCodexClientToken("synthetic-account")
+            : GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
         context.Request.Headers["x-codex-turn-state"] = "opaque-turn";
         context.Request.Headers["thread-id"] = "downstream-thread";
         context.Request.Headers["x-client-request-id"] = "client-request";
@@ -145,7 +151,11 @@ public sealed class RaceCandidateTransportTests
         context.Request.Headers.Authorization = "Bearer must-not-forward";
 
         await harness.Relay.ForwardAsync(context, harness.Race,
-            """{"model":"race","input":"hello","client_metadata":{"session_id":"session-from-original-json"}}""");
+            JsonSerializer.Serialize(new
+            {
+                model = "race", input = "hello", service_tier = requestedTier,
+                client_metadata = new { session_id = "session-from-original-json" }
+            }));
 
         var result = await ReadBodyAsync(context);
         var usage = (await harness.Ledger.GetRecentAsync()).SingleOrDefault();
@@ -153,6 +163,9 @@ public sealed class RaceCandidateTransportTests
         Assert.True(context.Response.StatusCode == StatusCodes.Status200OK,
             $"{result}; session={executor.SessionId}; attempts={attempts}");
         Assert.Equal("session-from-original-json", executor.SessionId);
+        Assert.Equal(expectedGatewayOverride, executor.GatewayFastOverride);
+        using var upstream = JsonDocument.Parse(executor.UpstreamJson!);
+        Assert.Equal(expectedTier, upstream.RootElement.GetProperty("service_tier").GetString());
         var headers = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(executor.Headers);
         Assert.Equal(7, headers.Count);
         Assert.Equal("opaque-turn", headers["x-codex-turn-state"]);
@@ -1193,6 +1206,8 @@ public sealed class RaceCandidateTransportTests
     private sealed class CapturingCodexExecutor : ICodexResponsesExecutor
     {
         public string? SessionId { get; private set; }
+        public bool GatewayFastOverride { get; private set; }
+        public string? UpstreamJson { get; private set; }
         public IReadOnlyDictionary<string, string>? Headers { get; private set; }
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
@@ -1205,6 +1220,8 @@ public sealed class RaceCandidateTransportTests
         {
             SessionId = sessionId;
             Headers = forwardedHeaders;
+            GatewayFastOverride = useFastMode;
+            UpstreamJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
             if (executionCapture is not null) executionCapture.UpstreamRequestSent = true;
             const string completed = """{"id":"resp-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}""";
             var response = new HttpResponseMessage(HttpStatusCode.OK)

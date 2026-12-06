@@ -1108,7 +1108,8 @@ public static class ResponsesEndpoint
         UpstreamResponse upstream;
         try
         {
-            upstream = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
+            var tier = CodexFastModeRequest.ForCaller(context, upstreamJson, useFastMode);
+            upstream = await executor.ExecuteAsync(provider, accountId, tier.Json, streaming, tier.GatewayOverride,
                 allowTransportRetry: true, executionCapture, sessionId,
                 ReadCodexForwardedHeaders(context.Request.Headers), cancellationToken).ConfigureAwait(false);
         }

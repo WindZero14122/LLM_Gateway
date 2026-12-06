@@ -252,6 +252,52 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Contains("model_not_found", body, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(true, null, null)]
+    [InlineData(true, "default", "default")]
+    [InlineData(true, "fast", "priority")]
+    [InlineData(true, "priority", "priority")]
+    [InlineData(false, "default", "priority")]
+    public async Task Responses_fast_mode_belongs_to_the_authenticated_client_or_the_gateway(
+        bool codexClient, string? requestedTier, string? expectedTier)
+    {
+        var catalog = _app.Services.GetRequiredService<GatewayCatalog>();
+        var model = Assert.Single(catalog.GetEnabledModels());
+        var providerModelId = model.DirectMapping!.ProviderModelId;
+        var providerModel = catalog.FindById(providerModelId)!;
+        var provider = catalog.FindProviderById(providerModel.ProviderId)!;
+        catalog.ReplaceAll([provider],
+            [new ProviderModel(providerModel.Id, provider.Id, providerModel.ModelId, useFastMode: true)],
+            [model]);
+
+        if (!codexClient)
+        {
+            // A normal downstream uses the account configured under the provider ID.
+            var existing = (await _oauthRepository.FindAccountAsync(CodexClientTokenFactory.AccountId))!;
+            await _oauthRepository.SaveAsync(existing with { Id = provider.Id }, new OAuthCredential(
+                provider.Id, new OAuthSecretProtector().Protect("synthetic-provider-token"),
+                null, null, "Bearer", DateTimeOffset.UtcNow.AddHours(1), null, 1));
+        }
+
+        var payload = new Dictionary<string, string> { ["model"] = model.PublicModelId, ["input"] = "hello" };
+        if (requestedTier is not null) payload["service_tier"] = requestedTier;
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")
+        {
+            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", codexClient ? _trustedToken : RawLocalApiKey);
+        // A client-controlled Codex-looking header must not override the authenticated caller class.
+        request.Headers.Add("chatgpt-account-id", CodexClientTokenFactory.AccountId);
+        using var response = await _client.SendAsync(request);
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        using var upstream = JsonDocument.Parse(Assert.Single(_executor.Requests));
+        if (expectedTier is null)
+            Assert.False(upstream.RootElement.TryGetProperty("service_tier", out _));
+        else
+            Assert.Equal(expectedTier, upstream.RootElement.GetProperty("service_tier").GetString());
+    }
+
     private async Task<HttpResponseMessage> PostResponsesAsync(string bearer, string? accountHeader)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")

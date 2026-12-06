@@ -403,7 +403,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Race_pool_advertises_fast_mode_when_an_oauth_member_has_it_enabled()
+    public async Task Race_pool_advertises_codex_fast_mode_independently_of_gateway_default()
     {
         var oauthProvider = new Provider("oauth-fast-race", "OpenAI OAuth", string.Empty, ProviderKind.CodexOAuth);
         var firstParty = new ProviderModel(
@@ -445,8 +445,9 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         using var regularDocument = JsonDocument.Parse(await regularResponse.Content.ReadAsStringAsync());
         var regularRace = regularDocument.RootElement.GetProperty("models").EnumerateArray()
             .Single(model => model.GetProperty("slug").GetString() == "oauth-regular-race");
-        Assert.Empty(regularRace.GetProperty("service_tiers").EnumerateArray());
-        Assert.Empty(regularRace.GetProperty("additional_speed_tiers").EnumerateArray());
+        Assert.Equal("priority", Assert.Single(regularRace.GetProperty("service_tiers").EnumerateArray())
+            .GetProperty("id").GetString());
+        Assert.Equal("fast", Assert.Single(regularRace.GetProperty("additional_speed_tiers").EnumerateArray()).GetString());
     }
 
     [Fact]

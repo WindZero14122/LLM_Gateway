@@ -131,9 +131,8 @@ public static class CodexModelCatalogEndpoint
                 allAntigravity ? CodexInstructionTemplates.AntigravityCompact : string.Empty,
                 exposedModel.StableId,
                 SupportsFastTier: members.Any(model =>
-                    model.UseFastMode &&
-                    catalog.FindProviderById(model.ProviderId)?.Kind is
-                        ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth));
+                    catalog.FindProviderById(model.ProviderId)?.Kind == ProviderKind.CodexOAuth ||
+                    (model.UseFastMode && catalog.FindProviderById(model.ProviderId)?.Kind == ProviderKind.AntigravityOAuth)));
         }
         if (exposedModel.DirectMapping is not { IsEnabled: true } mapping ||
             catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } providerModel ||

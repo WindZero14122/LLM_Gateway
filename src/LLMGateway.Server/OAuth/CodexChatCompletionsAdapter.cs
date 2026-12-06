@@ -54,13 +54,14 @@ public sealed class CodexChatCompletionsAdapter(
         }
 
         var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawJson, upstreamModelId);
+        var tier = CodexFastModeRequest.ForCaller(context, responsesJson, useFastMode);
         executionCapture ??= new CodexExecutionCapture();
         await using var response = await _executor.ExecuteAsync(
             provider,
             accountId,
-            responsesJson,
+            tier.Json,
             streaming,
-            useFastMode,
+            tier.GatewayOverride,
             allowTransportRetry,
             executionCapture,
             sessionId: CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault()),

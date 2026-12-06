@@ -1487,7 +1487,7 @@
                                                                     <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
                                                                 </StackPanel>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                    <TextBlock Text="1.5x" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
+                                                                    <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="仅控制普通 API 下游的 Fast 模式。通过网关内置集成连接的 Codex 由 Codex 模型选择卡控制速度。" />
                                                                     <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />
                                                                 </StackPanel>
                                                                 <ToggleSwitch Grid.Column="2" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" />

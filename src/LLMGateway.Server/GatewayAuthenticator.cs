@@ -24,6 +24,8 @@ public sealed record GatewayAuthenticationPartition(string Key)
     public static GatewayAuthenticationPartition ForLocalApiKey(string keyId)
         => new("local-api-key:" + keyId);
 
+    internal bool IsCodexClient => Key.StartsWith("codex-client:", StringComparison.Ordinal);
+
     public static GatewayAuthenticationPartition ForCodexClientToken(string accountId)
         => ForCodexClientToken(accountId, subjectId: null);
 
