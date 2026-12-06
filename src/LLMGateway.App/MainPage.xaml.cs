@@ -8912,7 +8912,8 @@ private void UpdateGatewayStatus()
                 return;
             }
             await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                "model-" + Guid.NewGuid().ToString("N"), provider.Id, id, id, "{}", true,
+                "model-" + Guid.NewGuid().ToString("N"), provider.Id, id, id,
+                GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.Empty.With(Capability.Audio, CapabilityState.Unsupported)), true,
                 snapshot.ProviderModels.Count * 10, Protocol: protocol,
                 ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
                 PrimaryModelType: ModelType.Decision));
@@ -9321,12 +9322,16 @@ private void UpdateGatewayStatus()
                             modelProtocol = ResolveCommandCodeProtocol(catalogEntry, provider.Protocol);
                         }
 
+                        var initialCapabilities = reasoningEfforts is { Count: > 0 }
+                            ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning)
+                            : CapabilityProfile.FromSupported(Capability.TextGeneration);
                         await _repository.UpsertProviderModelAsync(new StoredProviderModel(
                             "provider-model-" + Guid.NewGuid().ToString("N"),
                             provider.Id,
                             model.Id,
                             displayName,
-                            GatewayConfigurationJson.SerializeCapabilities(reasoningEfforts is { Count: > 0 } ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning) : CapabilityProfile.FromSupported(Capability.TextGeneration)),
+                            GatewayConfigurationJson.SerializeCapabilities(
+                                initialCapabilities.With(Capability.Audio, CapabilityState.Unsupported)),
                             true,
                             sortOrder,
                             ModelPricePresets.TryGet(model.Id) is { } preset
@@ -9454,6 +9459,12 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + DecisionModelProtocolPolicy.LabelFor(initialDecisionProtocol));
         decisionProtocolCombo.Visibility = Visibility.Collapsed;
         var modelTypeEditor = BuildModelTypeEditor(model);
+        var audioInputSwitch = CreateCapabilityToggle(
+            "ModelCapabilityAudio",
+            "音频输入",
+            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).GetState(Capability.Audio)
+                == CapabilityState.Supported);
+        ToolTipService.SetToolTip(audioInputSwitch, "仅标记模型是否支持独立音频输入，不会启用网关音频转发或转写。");
         var capabilityEditor = BuildCapabilityEditor(
             model,
             provider?.Kind ?? ProviderKind.OpenAiCompatibleApiKey);
@@ -9494,6 +9505,7 @@ private void UpdateGatewayStatus()
                 {
                     displayNameBox, protocolCombo, decisionProtocolCombo,
                     modelTypeEditor.Root,
+                    BuildToggleRow("音频输入", audioInputSwitch),
                     capabilitySection,
                     new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                     pricingPanel,
@@ -9540,7 +9552,8 @@ private void UpdateGatewayStatus()
             {
                 DisplayName = displayName,
                 CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
-                    ReadCapabilityEditor(capabilityEditor, model, primaryModelType)),
+                    ReadCapabilityEditor(capabilityEditor, model, primaryModelType)
+                        .With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
