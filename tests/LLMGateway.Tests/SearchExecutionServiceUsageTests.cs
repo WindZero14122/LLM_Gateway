@@ -4,6 +4,7 @@ using System.Reflection;
 using LLMGateway.Core.Search;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server;
 using LLMGateway.Server.Search;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -342,6 +343,229 @@ public sealed class SearchExecutionServiceUsageTests
     }
 
     [Fact]
+    public async Task Search_started_after_utc_midnight_uses_new_day_for_usage_and_persistence()
+    {
+        var provider = CreateRaceProvider(
+            "search-midnight",
+            "https://midnight.search.example.test/search",
+            priority: 1,
+            quota: new SearchQuotaConfig(DailyLimit: 1, MonthlyLimit: 1, TotalLimit: 1));
+        var admittedAt = new DateTimeOffset(2026, 8, 30, 23, 59, 59, TimeSpan.Zero);
+        var dispatchAt = new DateTimeOffset(2026, 8, 31, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(dispatchAt.UtcDateTime);
+        var timeProvider = new MutableTimeProvider(admittedAt);
+        var quotaManager = new SearchQuotaManager();
+        var validator = new DispatchValidator(() => timeProvider.SetUtcNow(dispatchAt));
+        var persistence = new CapturingQuotaPersistence();
+        persistence.ReleaseWrites();
+        var sendCount = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCount);
+            return SearchResponseMessage();
+        });
+        var service = CreateTimedService(quotaManager, provider, handler, timeProvider, validator, persistence.Repository);
+
+        var response = await service.ExecuteSearchAsync(new SearchQuery("midnight quota"));
+
+        Assert.Single(response.Results);
+        Assert.Equal(1, sendCount);
+        var usage = quotaManager.GetUsage(provider.Id, dispatchDate);
+        Assert.Equal(dispatchDate, usage.LastResetDate);
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+
+        var persisted = Assert.Single(persistence.Writes);
+        Assert.Equal(dispatchDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), persisted.LastResetDate);
+        Assert.Equal(1, persisted.UsedToday);
+        Assert.Equal(1, persisted.UsedThisMonth);
+        Assert.Equal(1, persisted.TotalUsed);
+    }
+
+    [Fact]
+    public async Task Search_started_after_month_end_uses_new_month_for_usage()
+    {
+        var provider = CreateRaceProvider(
+            "search-month-end",
+            "https://month-end.search.example.test/search",
+            priority: 1,
+            quota: new SearchQuotaConfig(DailyLimit: 1, MonthlyLimit: 1, TotalLimit: 1));
+        var admittedAt = new DateTimeOffset(2026, 1, 31, 23, 59, 59, TimeSpan.Zero);
+        var dispatchAt = new DateTimeOffset(2026, 2, 1, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(dispatchAt.UtcDateTime);
+        var timeProvider = new MutableTimeProvider(admittedAt);
+        var quotaManager = new SearchQuotaManager();
+        var validator = new DispatchValidator(() => timeProvider.SetUtcNow(dispatchAt));
+        var sendCount = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCount);
+            return SearchResponseMessage();
+        });
+        var service = CreateTimedService(quotaManager, provider, handler, timeProvider, validator);
+
+        var response = await service.ExecuteSearchAsync(new SearchQuery("month-end quota"));
+
+        Assert.Single(response.Results);
+        Assert.Equal(1, sendCount);
+        var usage = quotaManager.GetUsage(provider.Id, dispatchDate);
+        Assert.Equal(dispatchDate, usage.LastResetDate);
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+    }
+
+    [Theory]
+    [InlineData("failure")]
+    [InlineData("cancel")]
+    public async Task Failed_or_cancelled_started_search_uses_actual_dispatch_date(string outcome)
+    {
+        var provider = CreateRaceProvider("search-midnight-" + outcome, "https://midnight-outcome.search.example.test/search", 1);
+        var admittedAt = new DateTimeOffset(2026, 8, 30, 23, 59, 59, TimeSpan.Zero);
+        var dispatchAt = new DateTimeOffset(2026, 8, 31, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(dispatchAt.UtcDateTime);
+        var timeProvider = new MutableTimeProvider(admittedAt);
+        var quotaManager = new SearchQuotaManager();
+        var validator = new DispatchValidator(() => timeProvider.SetUtcNow(dispatchAt));
+        var persistence = new CapturingQuotaPersistence();
+        persistence.ReleaseWrites();
+        using var cancellation = new CancellationTokenSource();
+        var handler = new StubHandler(async (_, cancellationToken) =>
+        {
+            if (outcome == "cancel")
+            {
+                cancellation.Cancel();
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.BadGateway) { Content = new StringContent("upstream failed") };
+        });
+        var service = CreateTimedService(quotaManager, provider, handler, timeProvider, validator, persistence.Repository);
+
+        var execution = service.ExecuteSearchAsync(new SearchQuery("started failure or cancellation"), cancellation.Token);
+        if (outcome == "cancel")
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<HttpRequestException>(() => execution);
+        }
+
+        var usage = quotaManager.GetUsage(provider.Id, dispatchDate);
+        Assert.Equal(dispatchDate, usage.LastResetDate);
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+        Assert.Equal(outcome == "failure" ? 1 : 0, usage.ConsecutiveFailures);
+
+        var persisted = Assert.Single(persistence.Writes);
+        Assert.Equal(dispatchDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), persisted.LastResetDate);
+        Assert.Equal(1, persisted.UsedToday);
+        Assert.Equal(1, persisted.UsedThisMonth);
+        Assert.Equal(1, persisted.TotalUsed);
+        Assert.Equal(outcome == "failure" ? 1 : 0, persisted.ConsecutiveFailures);
+    }
+
+    [Fact]
+    public async Task Search_is_rejected_when_new_cycle_quota_fills_before_dispatch_and_releases_rpm()
+    {
+        var provider = CreateRaceProvider(
+            "search-full-new-cycle",
+            "https://full-cycle.search.example.test/search",
+            priority: 1,
+            quota: new SearchQuotaConfig(DailyLimit: 1, MonthlyLimit: 1, TotalLimit: 5, RequestsPerMinute: 1));
+        var admittedAt = new DateTimeOffset(2026, 9, 30, 23, 59, 59, TimeSpan.Zero);
+        var dispatchAt = new DateTimeOffset(2026, 10, 1, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(dispatchAt.UtcDateTime);
+        var timeProvider = new MutableTimeProvider(admittedAt);
+        var quotaManager = new SearchQuotaManager();
+        var validator = new DispatchValidator(() =>
+        {
+            timeProvider.SetUtcNow(dispatchAt);
+            quotaManager.RecordSuccess(provider.Id, dispatchDate);
+        });
+        var sendCount = 0;
+        var handler = new StubHandler(_ =>
+        {
+            Interlocked.Increment(ref sendCount);
+            return SearchResponseMessage();
+        });
+        var service = CreateTimedService(quotaManager, provider, handler, timeProvider, validator);
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => service.ExecuteSearchAsync(new SearchQuery("new cycle is full")));
+
+        Assert.Equal("no_search_providers_available", exception.Message);
+        Assert.Equal(0, sendCount);
+        var usage = quotaManager.GetUsage(provider.Id, dispatchDate);
+        Assert.Equal(dispatchDate, usage.LastResetDate);
+        Assert.Equal(1, usage.UsedToday);
+        Assert.Equal(1, usage.UsedThisMonth);
+        Assert.Equal(1, usage.TotalUsed);
+
+        Assert.True(quotaManager.TryReserveAttempt(
+            provider.Id,
+            new SearchQuotaConfig(RequestsPerMinute: 1),
+            dispatchDate,
+            dispatchAt,
+            out var afterRelease,
+            out var rpmFailure), rpmFailure.ToString());
+        afterRelease!.Dispose();
+    }
+
+    [Fact]
+    public async Task Late_search_settlement_does_not_roll_usage_back_to_dispatch_date()
+    {
+        var provider = CreateRaceProvider("search-late-settlement", "https://late.search.example.test/search", 1);
+        var dispatchAt = new DateTimeOffset(2026, 1, 31, 23, 59, 59, TimeSpan.Zero);
+        var nextDayAt = new DateTimeOffset(2026, 2, 1, 0, 0, 1, TimeSpan.Zero);
+        var dispatchDate = DateOnly.FromDateTime(dispatchAt.UtcDateTime);
+        var nextDate = DateOnly.FromDateTime(nextDayAt.UtcDateTime);
+        var timeProvider = new MutableTimeProvider(dispatchAt);
+        var quotaManager = new SearchQuotaManager();
+        var upstreamStarted = NewSignal();
+        var releaseUpstream = NewSignal();
+        var persistence = new CapturingQuotaPersistence();
+        persistence.ReleaseWrites();
+        var handler = new StubHandler(async (_, _) =>
+        {
+            upstreamStarted.TrySetResult(true);
+            await releaseUpstream.Task.ConfigureAwait(false);
+            return SearchResponseMessage();
+        });
+        var service = CreateTimedService(quotaManager, provider, handler, timeProvider, configurationRepository: persistence.Repository);
+
+        try
+        {
+            var execution = service.ExecuteSearchAsync(new SearchQuery("late settlement"));
+            await upstreamStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            timeProvider.SetUtcNow(nextDayAt);
+            quotaManager.GetUsage(provider.Id, nextDate);
+            releaseUpstream.TrySetResult(true);
+            var response = await execution.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Single(response.Results);
+            var usage = quotaManager.GetUsage(provider.Id, nextDate);
+            Assert.Equal(nextDate, usage.LastResetDate);
+            Assert.Equal(0, usage.UsedToday);
+            Assert.Equal(0, usage.UsedThisMonth);
+            Assert.Equal(1, usage.TotalUsed);
+
+            var persisted = Assert.Single(persistence.Writes);
+            Assert.Equal(nextDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), persisted.LastResetDate);
+            Assert.Equal(0, persisted.UsedToday);
+            Assert.Equal(0, persisted.UsedThisMonth);
+            Assert.Equal(1, persisted.TotalUsed);
+        }
+        finally
+        {
+            releaseUpstream.TrySetResult(true);
+        }
+    }
+
+    [Fact]
     public async Task OpenCircuitNeverSendsUpstreamRequest()
     {
         var provider = CreateRaceProvider("race-open-circuit", "https://open.search.example.test/search", 1);
@@ -417,6 +641,25 @@ public sealed class SearchExecutionServiceUsageTests
         return (service, quotaManager);
     }
 
+    private static SearchExecutionService CreateTimedService(
+        SearchQuotaManager quotaManager,
+        SearchProviderConfig provider,
+        StubHandler handler,
+        TimeProvider timeProvider,
+        ISearchProviderCredentialDispatchValidator? credentialDispatchValidator = null,
+        IStoredGatewayConfigurationRepository? configurationRepository = null)
+    {
+        var service = new SearchExecutionService(
+            quotaManager,
+            new StubHttpClientFactory(handler),
+            NullLogger<SearchExecutionService>.Instance,
+            configurationRepository: configurationRepository,
+            credentialDispatchValidator: credentialDispatchValidator,
+            timeProvider: timeProvider);
+        service.UpdateConfiguration([provider], new Dictionary<string, string?>(), SearchRoutingStrategy.PriorityFailover);
+        return service;
+    }
+
     private static SearchProviderConfig CreateRaceProvider(
         string id,
         string endpoint,
@@ -426,6 +669,36 @@ public sealed class SearchExecutionServiceUsageTests
 
     private static TaskCompletionSource<bool> NewSignal()
         => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        private readonly object _sync = new();
+        private DateTimeOffset _now = now;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_sync) return _now;
+        }
+
+        public void SetUtcNow(DateTimeOffset now)
+        {
+            lock (_sync) _now = now;
+        }
+    }
+
+    private sealed class DispatchValidator(Action onValidate) : ISearchProviderCredentialDispatchValidator
+    {
+        public ValueTask<string?> ValidateSearchProviderAsync(
+            string providerId,
+            string kind,
+            string? apiKey,
+            string endpointUrl,
+            CancellationToken cancellationToken = default)
+        {
+            onValidate();
+            return ValueTask.FromResult<string?>(null);
+        }
+    }
 
     private static HttpResponseMessage SearchResponseMessage()
         => new(HttpStatusCode.OK)
