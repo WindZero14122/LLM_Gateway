@@ -206,33 +206,38 @@ try {
     New-Item -ItemType Directory -Path $outputDirectory -Force | Out-Null
     Assert-InstallerOutputPath -RepositoryRoot $repo -ReleaseRoot $releaseRoot -OutputPath $resolvedOutput
 
-    if (-not $SkipRestore) {
-        $restoreArgs = @(
-            'restore', (Join-Path $repo 'LLMGateway.slnx'),
-            '--configfile', (Join-Path $repo 'NuGet.Config'),
-            '-r', $runtimeIdentifier,
-            '-p:EnableMsixTooling=false'
-        )
-        Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $restoreArgs
-    }
-
-    $publishArgs = @(
-        'publish', (Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj'),
-        '-c', 'Release',
-        '-r', $runtimeIdentifier,
-        '--no-restore',
+    $appProject = Join-Path $repo 'src\LLMGateway.App\LLMGateway.App.csproj'
+    # Restore and publish must agree on the build properties that select runtime packs.
+    $packageProperties = @(
+        '-p:Configuration=Release',
         "-p:Platform=$msBuildPlatform",
         "-p:PlatformTarget=$msBuildPlatform",
         '-p:WindowsPackageType=None',
         '-p:WindowsAppSDKSelfContained=true',
         '-p:SelfContained=true',
+        '-p:PublishReadyToRun=true',
         '-p:PublishTrimmed=false',
-        '-p:EnableMsixTooling=false',
-        "-o:$stageDirectory"
+        '-p:EnableMsixTooling=false'
     )
     if (-not [string]::IsNullOrWhiteSpace($MicrosoftToDoClientId)) {
-        $publishArgs += "-p:MicrosoftToDoClientId=$MicrosoftToDoClientId"
+        $packageProperties += "-p:MicrosoftToDoClientId=$MicrosoftToDoClientId"
     }
+
+    if (-not $SkipRestore) {
+        $restoreArgs = @(
+            'restore', $appProject,
+            '--configfile', (Join-Path $repo 'NuGet.Config'),
+            '-r', $runtimeIdentifier
+        ) + $packageProperties
+        Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $restoreArgs
+    }
+
+    $publishArgs = @(
+        'publish', $appProject,
+        '-r', $runtimeIdentifier,
+        '--no-restore',
+        "-o:$stageDirectory"
+    ) + $packageProperties
     Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $publishArgs
 
     foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri')) {
