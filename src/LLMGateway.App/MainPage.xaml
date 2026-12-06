@@ -1115,6 +1115,7 @@
                                         <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
                                         <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
                                         <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
+                                        <TextBlock x:Name="BailianProviderModeHint" TextWrapping="Wrap" Visibility="Collapsed" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
@@ -1450,7 +1451,7 @@
                                         </Grid.RowDefinitions>
                                         <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                         <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                            <Button Content="添加模型" Click="AddProviderModelButton_Click" />
+                                            <Button x:Name="AddProviderModelButton" Content="添加模型" Click="AddProviderModelButton_Click" />
                                             <Button x:Name="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>
                                     </Grid>

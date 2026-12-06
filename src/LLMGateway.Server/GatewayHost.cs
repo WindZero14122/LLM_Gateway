@@ -10,6 +10,7 @@ using LLMGateway.Providers;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Server.Mcp;
+using LLMGateway.Server.Media;
 using LLMGateway.Server.Logging;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Search;
@@ -252,6 +253,14 @@ public static class GatewayHost
             .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         // ResponsesEndpoint owns the provider deadline, including an explicit
         // unlimited timeout. A second header timeout would truncate thinking.
+        builder.Services.AddHttpClient(BailianTranscriptionService.HttpClientName, static client => client.Timeout = Timeout.InfiniteTimeSpan)
+            .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                ConnectTimeout = TimeSpan.FromSeconds(10)
+            });
+        builder.Services.AddSingleton<BailianTranscriptionService>();
         builder.Services.AddHttpClient("ResponsesProxy", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .AddHttpMessageHandler<Diagnostics.DiagnosticDecompressionHandler>()
             .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
@@ -294,6 +303,7 @@ public static class GatewayHost
         app.MapGatewayMetadataEndpoints();
         app.MapOpenAiGatewayEndpoints();
         app.MapSystemOneEndpoints();
+        app.MapBailianTranscriptionEndpoints();
         app.MapCodexModelCatalogEndpoint();
         app.MapResponsesEndpoint();
         app.MapAnthropicMessagesEndpoints();

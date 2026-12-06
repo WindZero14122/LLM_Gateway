@@ -51,6 +51,10 @@ public static class ProviderBalanceEndpoints
             return Error(StatusCodes.Status404NotFound, "provider_balance_provider_not_found", "The provider was not found.");
         }
 
+        if (BailianMediaProvider.IsNativeMedia(provider.Kind))
+        {
+            return Error(StatusCodes.Status400BadRequest, "provider_balance_unsupported", "Check Bailian credits in the official console.");
+        }
         if (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent)
         {
             return Error(StatusCodes.Status400BadRequest, "provider_balance_unsupported", "This OAuth provider has no verified account-balance API.");
