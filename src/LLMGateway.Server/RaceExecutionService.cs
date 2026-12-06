@@ -417,28 +417,26 @@ public sealed class RaceExecutionService(
             var capturedAttempts = session.TransportResponse?.Usage?.Attempts;
             if (capturedAttempts is { Count: > 0 })
             {
+                var winnerIndex = capturedAttempts.Count - 1;
+                for (var j = winnerIndex; j >= 0; j--)
+                {
+                    if (!capturedAttempts[j].IsWinner) continue;
+                    winnerIndex = j;
+                    break;
+                }
                 for (var i = 0; i < capturedAttempts.Count; i++)
                 {
                     var ca = capturedAttempts[i];
-                    var isAttemptWinner = isWinner && (ca.IsWinner || i == capturedAttempts.Count - 1);
-                    var tokens = isAttemptWinner ? session.Outcome.Tokens : UsageTokens.Unknown;
-                    var cost = isAttemptWinner ? CostCalculator.Calculate(tokens, pricing) : null;
-                    attempts.Add(new UsageAttempt(
-                        session.Candidate.Provider.Id,
-                        session.Candidate.RaceCandidate.ProviderModel.Id,
-                        session.Candidate.RaceCandidate.UpstreamModelId,
-                        ca.StatusCode,
-                        isAttemptWinner,
-                        ca.WasCancelled,
-                        tokens,
-                        isAttemptWinner ? session.Outcome.TimeToFirstMeaningfulOutputMilliseconds : null,
-                        ca.DurationMilliseconds,
-                        cost?.CalculatedCost,
-                        UsagePriceSnapshot.FromPricing(pricing),
-                        cost?.CostSource,
-                        session.Candidate.RaceCandidate.Member.Stage.ToString(),
-                        ca.FailureReason ?? session.Outcome.FailureReason,
-                        ProviderCredentialId: ca.ProviderCredentialId ?? session.Candidate.ProviderCredentialId));
+                    attempts.Add(ProjectCapturedAttempt(ca, isWinner && i == winnerIndex,
+                        session.Outcome.Tokens, session.Outcome.TimeToFirstMeaningfulOutputMilliseconds, pricing) with
+                    {
+                        ProviderId = session.Candidate.Provider.Id,
+                        ProviderModelId = session.Candidate.RaceCandidate.ProviderModel.Id,
+                        UpstreamModelId = session.Candidate.RaceCandidate.UpstreamModelId,
+                        PoolStage = session.Candidate.RaceCandidate.Member.Stage.ToString(),
+                        FailureReason = ca.FailureReason ?? session.Outcome.FailureReason,
+                        ProviderCredentialId = ca.ProviderCredentialId ?? session.Candidate.ProviderCredentialId
+                    });
                 }
             }
             else
@@ -471,6 +469,27 @@ public sealed class RaceExecutionService(
             return;
         }
         await PersistUsageAsync(record).ConfigureAwait(false);
+    }
+
+    internal static UsageAttempt ProjectCapturedAttempt(UsageAttempt captured, bool isWinner,
+        UsageTokens deliveredTokens, long? deliveredTtft, ProviderModelPricing? pricing)
+    {
+        // A candidate may have incurred cost even if the caller didn't see its response.
+        // Never copy another attempt's delivery statistics to a retry or cancelled loser.
+        var useDeliveredTokens = isWinner && !captured.Tokens.HasAnyValue && deliveredTokens.HasAnyValue;
+        var tokens = useDeliveredTokens ? deliveredTokens : captured.Tokens;
+        var cost = CostCalculator.Calculate(tokens, pricing);
+        return captured with
+        {
+            IsWinner = isWinner,
+            Tokens = tokens,
+            TimeToFirstMeaningfulOutputMilliseconds = isWinner
+                ? deliveredTtft ?? captured.TimeToFirstMeaningfulOutputMilliseconds
+                : null,
+            EstimatedCost = captured.EstimatedCost ?? cost?.CalculatedCost,
+            PriceSnapshot = captured.PriceSnapshot ?? UsagePriceSnapshot.FromPricing(pricing),
+            CostSource = captured.CostSource ?? cost?.CostSource
+        };
     }
 
     internal async Task PersistUsageAsync(UsageRecord record)

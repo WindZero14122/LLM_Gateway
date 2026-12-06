@@ -24,6 +24,37 @@ public sealed class RaceExecutionServiceTests
 
 
     [Fact]
+    public void Captured_race_usage_preserves_account_scope_and_real_loser_usage_without_inventing_cancelled_usage()
+    {
+        var pricing = new ProviderModelPricing(10m, 2m, null, 20m, "USD");
+        var billed = new UsageTokens(100, 60, null, 12, null, 112);
+        var delivered = new UsageTokens(200, null, null, 20, null, 220);
+        var loser = new UsageAttempt("p", "m", "upstream", 200, true, false, billed, 10, 50,
+            EstimatedCost: 0.004m, CostSource: "configured", OAuthAccountScopeKey: "fixture-account-a");
+        var retry = new UsageAttempt("p", "m", "upstream", 499, false, true, UsageTokens.Unknown, null, 25,
+            OAuthAccountScopeKey: "fixture-account-b");
+
+        var loserProjected = RaceExecutionService.ProjectCapturedAttempt(loser, false, delivered, 32, pricing);
+        Assert.False(loserProjected.IsWinner);
+        Assert.Equal("fixture-account-a", loserProjected.OAuthAccountScopeKey);
+        Assert.Equal(billed, loserProjected.Tokens);
+        Assert.Equal(0.004m, loserProjected.EstimatedCost);
+
+        var retryProjected = RaceExecutionService.ProjectCapturedAttempt(retry, false, delivered, 32, pricing);
+        Assert.True(retryProjected.WasCancelled);
+        Assert.Equal("fixture-account-b", retryProjected.OAuthAccountScopeKey);
+        Assert.False(retryProjected.Tokens.HasAnyValue);
+        Assert.Null(retryProjected.EstimatedCost);
+
+        var winnerProjected = RaceExecutionService.ProjectCapturedAttempt(retry with { StatusCode = 200, WasCancelled = false },
+            true, delivered, 32, pricing);
+        Assert.True(winnerProjected.IsWinner);
+        Assert.Equal("fixture-account-b", winnerProjected.OAuthAccountScopeKey);
+        Assert.Equal(delivered, winnerProjected.Tokens);
+        Assert.Equal(32L, winnerProjected.TimeToFirstMeaningfulOutputMilliseconds);
+    }
+
+    [Fact]
     public async Task First_meaningful_non_streaming_response_wins_and_cancels_the_loser()
     {
         var root = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
