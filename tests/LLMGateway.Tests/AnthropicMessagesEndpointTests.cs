@@ -12,6 +12,7 @@ using LLMGateway.Server;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Tests;
@@ -178,6 +179,41 @@ public sealed class AnthropicMessagesEndpointTests
         var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
         Assert.Equal(LogicalRequestStatus.Failed, record.FinalStatus);
         Assert.Equal(StatusCodes.Status502BadGateway, record.Attempts[0].StatusCode);
+    }
+
+    [Theory]
+    [InlineData(false, StatusCodes.Status504GatewayTimeout)]
+    [InlineData(true, StatusCodes.Status499ClientClosedRequest)]
+    public async Task Native_stream_cancellation_after_output_keeps_committed_status_and_records_failure(
+        bool clientCancelled, int finalStatus)
+    {
+        using var clientCancellation = new CancellationTokenSource();
+        var responseFeature = new CommittedResponseFeature();
+        var lifetime = new RecordingLifetimeFeature { RequestAborted = clientCancellation.Token };
+        var upstream = new RecordingUpstreamClient((_, _) =>
+        {
+            var content = new StreamContent(new CancelAfterOutputStream(
+                Encoding.UTF8.GetBytes(NativeTruncatedStream(withOutput: true)), () =>
+                {
+                    responseFeature.Committed = true;
+                    if (clientCancelled) clientCancellation.Cancel();
+                }));
+            content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK) { Content = content }));
+        });
+        var fixture = DirectFixture(upstream, timeoutSeconds: null);
+        var context = NewContext(Request(stream: true));
+        context.Features.Set<IHttpResponseFeature>(responseFeature);
+        context.Features.Set<IHttpRequestLifetimeFeature>(lifetime);
+
+        await fixture.Proxy.ForwardAsync(context, ReadRequest(context), "public-model");
+
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.Contains("native-text", ReadResponse(context), StringComparison.Ordinal);
+        Assert.Equal(!clientCancelled, lifetime.Aborted);
+        var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
+        Assert.Equal(finalStatus, record.FinalStatusCode);
+        Assert.Equal(clientCancelled ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed, record.FinalStatus);
     }
 
     [Fact]
@@ -424,6 +460,39 @@ public sealed class AnthropicMessagesEndpointTests
     private sealed class TestAuditSink : IAuditSink
     {
         public void Record(AuditEvent auditEvent) { }
+    }
+
+    private sealed class CommittedResponseFeature : HttpResponseFeature
+    {
+        public bool Committed { get; set; }
+        public override bool HasStarted => Committed;
+        public override int StatusCode
+        {
+            get => base.StatusCode;
+            set
+            {
+                if (Committed) throw new InvalidOperationException("Response headers already sent.");
+                base.StatusCode = value;
+            }
+        }
+    }
+
+    private sealed class RecordingLifetimeFeature : IHttpRequestLifetimeFeature
+    {
+        public CancellationToken RequestAborted { get; set; }
+        public bool Aborted { get; private set; }
+        public void Abort() => Aborted = true;
+    }
+
+    private sealed class CancelAfterOutputStream(byte[] content, Action commit) : MemoryStream(content)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var result = base.ReadAsync(buffer, cancellationToken);
+            if (!result.IsCompletedSuccessfully || result.Result != 0) return result;
+            commit();
+            return ValueTask.FromException<int>(new TaskCanceledException("Simulated cancellation after output."));
+        }
     }
 
     private sealed class TruncatedReadStream(byte[] content) : MemoryStream(content)
