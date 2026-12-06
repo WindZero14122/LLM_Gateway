@@ -274,6 +274,26 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("_repository.UpsertProviderModelAsync(updatedModel)", toggle, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Audio_input_declaration_is_editable_outside_text_settings_and_preserved_on_import()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelEdit_Click(");
+        Assert.Contains("GetState(Capability.Audio)", editor, StringComparison.Ordinal);
+        Assert.Matches(@"modelTypeEditor\.Root,\s+BuildToggleRow\(""音频输入"", audioInputSwitch\),\s+capabilitySection,", editor);
+        Assert.Contains(".With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)", editor, StringComparison.Ordinal);
+
+        var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
+        var existing = import.IndexOf("if (existingIds.Contains(model.Id))", StringComparison.Ordinal);
+        var insert = import.IndexOf("_repository.UpsertProviderModelAsync(new StoredProviderModel(", StringComparison.Ordinal);
+        Assert.True(existing >= 0 && insert > existing);
+        var existingBranch = import[existing..insert];
+        Assert.Contains("DeserializeCapabilities(existing.CapabilitiesJson)", existingBranch, StringComparison.Ordinal);
+        Assert.Contains("new Dictionary<Capability, CapabilityState>(capabilities.States)", existingBranch, StringComparison.Ordinal);
+        Assert.Contains("continue;", existingBranch, StringComparison.Ordinal);
+        Assert.Contains("initialCapabilities.With(Capability.Audio, CapabilityState.Unsupported)", import[insert..], StringComparison.Ordinal);
+    }
+
     private static string ExtractMethod(string source, string startMarker, string endMarker, int searchStart = 0)
     {
         var start = source.IndexOf(startMarker, searchStart, StringComparison.Ordinal);
