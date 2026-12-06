@@ -76,9 +76,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $installDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
-          $dataDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-runtime-data'
-          if (Test-Path -LiteralPath $dataDirectory) { throw 'Runtime fixture destination already exists.' }
-          $env:LLMGATEWAY_DATA_DIRECTORY = $dataDirectory
+          # Use the default install-local data path, as a fresh installation would.
+          # An explicit override would suffix the named event and not exercise Inno's default path.
+          $dataDirectory = Join-Path $installDirectory 'data'
+          $legacyDirectory = Join-Path $env:LOCALAPPDATA 'LLMGateway'
+          if ((Test-Path -LiteralPath $dataDirectory) -or (Test-Path -LiteralPath $legacyDirectory) -or
+              $env:LLMGATEWAY_DATA_DIRECTORY) {
+            throw 'The disposable runner is not clean for its default data-directory test.'
+          }
           $exe = Join-Path $installDirectory 'LLMGateway.exe'
           $app = Start-Process -FilePath $exe -WorkingDirectory $installDirectory -PassThru
           try {
@@ -101,16 +106,25 @@ jobs:
               throw 'Installed app did not initialize its isolated database.'
             }
 
-            # Use the same named event the installer uses, without extra processes or UI automation.
-            $event = [System.Threading.EventWaitHandle]::OpenExisting('Local\LLMGateway.SingleInstance.InstallerExit')
+            # Run the real installer while the app is idle. It must signal and wait for the
+            # existing process rather than replacing its files while the gateway is running.
+            $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
+            $installer = (Get-Item "./Release/LLMGateway-Setup-$version-x64.exe").FullName
+            $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-reinstall-while-running.log'
+            $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`""
+            $setup = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
             try {
-              if (-not $event.Set()) { throw 'Could not request a graceful installer exit.' }
-              if (-not $app.WaitForExit(30000)) { throw 'Installed app did not exit after the installer signal.' }
-              if ($app.ExitCode -ne 0) { throw "App returned exit code $($app.ExitCode) after the installer signal." }
+              if (-not $setup.WaitForExit(90000)) { throw 'Installer did not finish cleanly while the app was running.' }
+              if ($setup.ExitCode -ne 0) { throw "Installer returned exit code $($setup.ExitCode) while the app was running." }
+              if (-not $app.WaitForExit(10000)) { throw 'Installed app did not exit after the installer signaled it.' }
+              if ($app.ExitCode -ne 0) { throw "App returned exit code $($app.ExitCode) in the installer exit path." }
+            } catch {
+              if (Test-Path -LiteralPath $log -PathType Leaf) { Get-Content -LiteralPath $log -Tail 45 }
+              throw
             } finally {
-              $event.Dispose()
+              if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force }
             }
-            Write-Host 'Installed x64 app started its gateway and exited normally via the installer signal.'
+            Write-Host 'Installed x64 app served its gateway, and a real Inno run closed it normally.'
           } finally {
             $app.Refresh()
             if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
