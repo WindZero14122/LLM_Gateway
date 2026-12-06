@@ -7,6 +7,8 @@ public static class BailianMediaProvider
     public const string PayAsYouGoBaseUrl = "https://dashscope.aliyuncs.com";
     public const string TranscriptionPath = "/api/v1/services/aigc/multimodal-generation/generation";
     public const string TranscriptionModel = "qwen-audio-3.0-asr-flash";
+    public const string SynthesisPath = "/api/v1/services/audio/tts/SpeechSynthesizer";
+    public const string SynthesisModel = "qwen-audio-3.0-tts-plus";
 
     public static string TranscriptionModelId(string providerId) => providerId + "-asr";
 
