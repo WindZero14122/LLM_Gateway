@@ -460,6 +460,24 @@ public sealed class SidebarWindowLayoutTests
         Assert.Contains("AutomationLiveSetting.Assertive", dialog, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Sidebar_recalculates_minimum_size_when_monitor_dpi_changes()
+    {
+        var path = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "InspirationWindow.xaml.cs");
+        var source = File.ReadAllText(path);
+        Assert.Contains("_dpiRoot.Changed += OnSidebarXamlRootChanged;", source, StringComparison.Ordinal);
+        Assert.Contains("_dpiRoot.Changed -= OnSidebarXamlRootChanged;", source, StringComparison.Ordinal);
+        Assert.Contains("sender.RasterizationScale - _preferredMinimumScale", source, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void About_uses_the_active_data_directory_instead_of_a_fixed_legacy_path()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        Assert.Contains("Text=\"{x:Bind DataDirectorySummary}\"", File.ReadAllText(Path.Combine(app, "MainPage.xaml")), StringComparison.Ordinal);
+        Assert.Contains("DataDirectorySummary => $\"数据目录：{_dataDirectories.DirectoryPath}\"", File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs")), StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = AppContext.BaseDirectory;

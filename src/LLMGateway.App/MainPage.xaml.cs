@@ -227,6 +227,8 @@ public sealed partial class MainPage : Page
     private sealed record ProviderCredentialChoice(bool Accepted, string? CredentialId);
     private sealed record ProviderTestSuiteSelection(IReadOnlyCollection<string> TestKeys, string? CredentialId);
 
+    public string DataDirectorySummary => $"数据目录：{_dataDirectories.DirectoryPath}";
+
     public MainPage() : this(GatewayDataDirectories.Default, startGatewayOnLoad: true)
     {
     }
@@ -9819,7 +9821,7 @@ private void UpdateGatewayStatus()
 
     private void ProviderModelCopyId_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (sender is not Button { Tag: StoredProviderModel taggedModel })
+        if (sender is not Button { Tag: StoredProviderModel taggedModel } copyButton)
         {
             return;
         }
@@ -9849,7 +9851,12 @@ private void UpdateGatewayStatus()
             var package = new DataPackage();
             package.SetText(publicModelId);
             Clipboard.SetContent(package);
-            await ShowMessageAsync("已复制模型 ID", publicModelId, null);
+            if (Equals(copyButton.Content, "复制ID"))
+            {
+                copyButton.Content = "已复制";
+                await Task.Delay(TimeSpan.FromSeconds(1.2));
+                if (Equals(copyButton.Content, "已复制")) copyButton.Content = "复制ID";
+            }
         }
         catch (Exception exception)
         {
