@@ -199,6 +199,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
 
         _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories);
         await _app.StartAsync();
+        // These fixtures explicitly control reloads and can seed only the in-memory catalog.
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
         _catalog = _app.Services.GetRequiredService<GatewayCatalog>();
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
     }

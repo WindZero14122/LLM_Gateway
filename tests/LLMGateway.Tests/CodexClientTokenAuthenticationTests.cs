@@ -468,6 +468,8 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     [Fact]
     public async Task Missing_database_key_releases_its_usage_throttle_state()
     {
+        // Preserve the deliberate divergence of SQLite data and the runtime key snapshot.
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
         await _configurationRepository.DeleteLocalApiKeyAsync("auth-test-key");
 
         var authenticator = _app.Services.GetRequiredService<GatewayAuthenticator>();
