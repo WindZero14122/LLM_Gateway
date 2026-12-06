@@ -43,6 +43,8 @@ public sealed partial class InspirationWindow : Window
     private Task _initializationTask = Task.CompletedTask;
     private long _projectMenuRequestVersion;
     private bool _windowClosed;
+    private XamlRoot? _dpiRoot;
+    private double _preferredMinimumScale;
     private bool _layoutLocked;
     private bool _initialWindowSettingsRestored;
     private bool _restoringWindowSettings;
@@ -100,7 +102,7 @@ public sealed partial class InspirationWindow : Window
         _geometryGuard = new SidebarWindowGeometryGuard(
             WinRT.Interop.WindowNative.GetWindowHandle(this));
         ApplyPreferredMinimumSize(presenter);
-        PageContent.Loaded += (_, _) => ApplyPreferredMinimumSize(presenter);
+        PageContent.Loaded += OnPageLoadedForDpi;
         ContentHost.SizeChanged += (_, _) => UpdateProjectPickerLayout();
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
         _projectPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(300);
@@ -149,6 +151,9 @@ public sealed partial class InspirationWindow : Window
             _deleteConfirmations.Clear();
             AppWindow.Changed -= OnAppWindowChanged;
             AppWindow.Closing -= OnClosing;
+            PageContent.Loaded -= OnPageLoadedForDpi;
+            if (_dpiRoot is not null) _dpiRoot.Changed -= OnSidebarXamlRootChanged;
+            _dpiRoot = null;
             PageContent.Shutdown();
             if (_nonClientPointerSource is not null)
                 _nonClientPointerSource.WindowRectChanging -= NonClientPointerSource_WindowRectChanging;
@@ -729,12 +734,33 @@ public sealed partial class InspirationWindow : Window
         args.AllowRectChange = false;
     }
 
+    private void OnPageLoadedForDpi(object sender, RoutedEventArgs args)
+    {
+        if (_windowClosed || PageContent.XamlRoot is not { } root) return;
+        if (!ReferenceEquals(root, _dpiRoot))
+        {
+            if (_dpiRoot is not null) _dpiRoot.Changed -= OnSidebarXamlRootChanged;
+            _dpiRoot = root;
+            _dpiRoot.Changed += OnSidebarXamlRootChanged;
+        }
+        OnSidebarXamlRootChanged(root, null);
+    }
+
+    private void OnSidebarXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs? args)
+    {
+        if (_windowClosed || _layoutLocked || Math.Abs(sender.RasterizationScale - _preferredMinimumScale) < 0.001)
+            return;
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+            ApplyPreferredMinimumSize(presenter);
+    }
+
     private void ApplyPreferredMinimumSize(OverlappedPresenter presenter)
     {
         var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
         if (_layoutLocked) return;
         presenter.PreferredMinimumWidth = (int)Math.Ceiling(320 * scale);
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
+        _preferredMinimumScale = scale;
     }
 
     private void LayoutLockButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

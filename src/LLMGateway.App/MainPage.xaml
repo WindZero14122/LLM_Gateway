@@ -1007,7 +1007,9 @@
                             <StackPanel Spacing="8">
                                 <TextBlock Text="信息" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock x:Name="AboutApiBaseText" TextWrapping="Wrap" />
-                                <TextBlock Text="数据目录：%LOCALAPPDATA%\LLMGateway（API Key 已加密保存在本机）" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="{x:Bind DataDirectorySummary}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                <TextBlock Text="备份前请先退出网关。API Key 加密保存在本机，复制数据目录不能保证在其他账户或电脑上使用原密钥。"
+                                           TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <TextBlock Text="成本统计：按 1 USD = 6.8 CNY 折算为人民币" TextWrapping="Wrap" Opacity="0.72" />
                             </StackPanel>
                         </Border>
@@ -1485,7 +1487,7 @@
                                                                 <StackPanel Orientation="Horizontal" Spacing="6">
                                                                     <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" Padding="8,4" FontSize="12" />
                                                                     <Button Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" Padding="8,4" FontSize="12" />
-                                                                    <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" Padding="8,4" FontSize="12" />
+                                                                    <Button Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" Padding="8,4" FontSize="12" />
                                                                     <Button Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" Padding="8,4" FontSize="12" AutomationProperties.Name="编辑模型" />
                                                                 </StackPanel>
                                                                 <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
