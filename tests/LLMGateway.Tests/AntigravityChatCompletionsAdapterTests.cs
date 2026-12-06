@@ -446,7 +446,8 @@ public sealed class AntigravityChatCompletionsAdapterTests
 
         Assert.True(result.IsSuccessStatusCode);
         Assert.Equal(new[] { "access-token", "refreshed-token" }, seenTokens);
-        Assert.Equal(1, coordinator.InvalidationCount);
+        Assert.Equal("access-token", coordinator.RejectedLease?.AccessToken);
+        Assert.Equal(0, coordinator.InvalidationCount);
     }
 
     [Fact]

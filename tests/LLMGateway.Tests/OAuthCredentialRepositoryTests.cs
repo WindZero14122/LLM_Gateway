@@ -103,15 +103,18 @@ public sealed class OAuthCredentialRepositoryTests
         }
     }
 
-    [Fact]
-    public async Task Codex_relogin_advances_credential_revision_and_blocks_stale_refresh_cas()
+    [Theory]
+    [InlineData(OAuthProviderKind.Codex)]
+    [InlineData(OAuthProviderKind.Antigravity)]
+    [InlineData(OAuthProviderKind.WorkBuddy)]
+    public async Task Relogin_advances_credential_revision_and_blocks_stale_refresh_outcomes(OAuthProviderKind kind)
     {
         var root = Path.Combine(Path.GetTempPath(), "LLMGateway-OAuth-" + Guid.NewGuid().ToString("N"));
         var directories = new LocalDataDirectoryProvider(dataDirectory: root);
         var repository = new SqliteOAuthCredentialRepository(directories);
         var configuration = new SqliteGatewayConfigurationRepository(directories);
         var expiresAt = DateTimeOffset.UtcNow.AddHours(1);
-        var account = Account() with { Id = "provider", SubjectId = "old-subject", ExpiresAtUtc = expiresAt };
+        var account = Account() with { Id = "provider", Kind = kind, SubjectId = "old-subject", ExpiresAtUtc = expiresAt };
         var oldCredential = new OAuthCredential("provider", "old-access", "old-refresh", null, "Bearer", expiresAt, null, 1);
         var replacementCredential = oldCredential with
         {
@@ -135,9 +138,22 @@ public sealed class OAuthCredentialRepositoryTests
                 oldCredential with { ProtectedAccessToken = "stale-refresh-access", Revision = 2 },
                 expectedRevision: oldCredential.Revision));
 
+            Assert.False(await repository.TryCommitRefreshOutcomeAsync(account, oldCredential, null,
+                OAuthAccountState.LoginRequired, "invalid_grant"));
+            Assert.False(await repository.TryCommitRefreshOutcomeAsync(account, oldCredential,
+                oldCredential with { ProtectedAccessToken = "stale-refresh-access", Revision = 2 }, OAuthAccountState.Ready));
+            Assert.Equal(OAuthAccountState.Ready, (await repository.FindAccountAsync("provider"))!.State);
+            Assert.Equal("new-subject", (await repository.FindAccountAsync("provider"))!.SubjectId);
+
             persisted = await repository.GetCredentialAsync("provider");
             Assert.Equal(2, persisted!.Revision);
             Assert.Equal("new-access", persisted.ProtectedAccessToken);
+
+            var currentAccount = (await repository.FindAccountAsync("provider"))!;
+            var refreshed = persisted with { ProtectedAccessToken = "new-access-refreshed", Revision = 3 };
+            Assert.True(await repository.TryCommitRefreshOutcomeAsync(
+                currentAccount, persisted, refreshed, OAuthAccountState.Ready));
+            Assert.Equal(refreshed, await repository.GetCredentialAsync("provider"));
         }
         finally
         {
