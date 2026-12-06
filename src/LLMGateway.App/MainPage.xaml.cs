@@ -5897,6 +5897,7 @@ private void UpdateGatewayStatus()
             CloseButtonText = "继续编辑",
             DefaultButton = ContentDialogButton.Close
         };
+        AutomationProperties.SetAutomationId(dialog, "ProviderUnsavedChangesDialog");
         var result = await GatewayDialog.ShowWorkAsync(dialog, root);
         if (result == ContentDialogResult.Primary && _currentProvider is { } provider)
         {
@@ -6044,7 +6045,7 @@ private void UpdateGatewayStatus()
                 return false;
             }
             if (existing.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey &&
-                !OpenCodeApiKeyFormat.IsSingleToken(enteredKey))
+                !OpenCodeApiKeyFormat.IsSingleToken(enteredKey.Length == 0 ? oldKey : enteredKey))
             {
                 _providerAutoSaveError = "未保存：请填写单个 OpenCode API Key，不要包含空格或配置文字。";
                 return false;
