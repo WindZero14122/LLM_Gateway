@@ -466,15 +466,6 @@ public sealed class AnthropicMessagesEndpointTests
     {
         public bool Committed { get; set; }
         public override bool HasStarted => Committed;
-        public override int StatusCode
-        {
-            get => base.StatusCode;
-            set
-            {
-                if (Committed) throw new InvalidOperationException("Response headers already sent.");
-                base.StatusCode = value;
-            }
-        }
     }
 
     private sealed class RecordingLifetimeFeature : IHttpRequestLifetimeFeature
