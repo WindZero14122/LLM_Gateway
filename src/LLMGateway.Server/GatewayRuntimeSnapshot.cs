@@ -72,11 +72,11 @@ public sealed class GatewayRuntimeSnapshot
         CodexOAuth = codexOAuth ?? CodexOAuthRuntimeState.Unconfigured;
     }
 
-    private GatewayRuntimeSnapshot(GatewayRuntimeSnapshot source, long revision, CodexOAuthRuntimeState codexOAuth)
+    private GatewayRuntimeSnapshot(GatewayRuntimeSnapshot source, long revision, GatewayCatalogSnapshot catalog, CodexOAuthRuntimeState codexOAuth)
     {
         Revision = revision;
         SourceConfigurationRevision = source.SourceConfigurationRevision;
-        Catalog = source.Catalog;
+        Catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         AppSettings = source.AppSettings;
         Providers = source.Providers;
         NativeMediaModels = source.NativeMediaModels;
@@ -160,27 +160,13 @@ public sealed class GatewayRuntimeSnapshot
             []);
 
     internal GatewayRuntimeSnapshot WithRevision(long revision)
-        => new(
-            revision, SourceConfigurationRevision, Catalog, AppSettings, Providers.Values,
-            ProviderCredentials.Select(static pair => new KeyValuePair<string, IEnumerable<StoredProviderCredential>>(pair.Key, pair.Value)),
-            LocalApiKeys, DiagnosticsEnabled, DetailedRequestLoggingEnabled, McpEnabled,
-            McpVisionModelPublicId, ProjectMemoryEmbeddingModelPublicId, VideoAnalysisSettings,
-            VideoAnalysisSettingsError, SearchEnabled, SearchStrategy, SearchProviders,
-            SearchApiKeys, ThinkingReplayHosts, AcceptCodexClientToken, PortableContextEnabled,
-            CodexContextWindowSettings, CodexModelSelectorOrder, QuotaProtection, SearchQuotas, CodexOAuth);
+        => new(this, revision, Catalog, CodexOAuth);
 
     internal GatewayRuntimeSnapshot WithCatalog(GatewayCatalogSnapshot catalog, long revision)
-        => new(
-            revision, SourceConfigurationRevision, catalog, AppSettings, Providers.Values,
-            ProviderCredentials.Select(static pair => new KeyValuePair<string, IEnumerable<StoredProviderCredential>>(pair.Key, pair.Value)),
-            LocalApiKeys, DiagnosticsEnabled, DetailedRequestLoggingEnabled, McpEnabled,
-            McpVisionModelPublicId, ProjectMemoryEmbeddingModelPublicId, VideoAnalysisSettings,
-            VideoAnalysisSettingsError, SearchEnabled, SearchStrategy, SearchProviders,
-            SearchApiKeys, ThinkingReplayHosts, AcceptCodexClientToken, PortableContextEnabled,
-            CodexContextWindowSettings, CodexModelSelectorOrder, QuotaProtection, SearchQuotas, CodexOAuth);
+        => new(this, revision, catalog, CodexOAuth);
 
     internal GatewayRuntimeSnapshot WithCodexOAuth(CodexOAuthRuntimeState oauth, long revision)
-        => new(this, revision, oauth);
+        => new(this, revision, Catalog, oauth);
 }
 
 /// <summary>Publishes one runtime snapshot reference and pins it for each HTTP request.</summary>
