@@ -48,7 +48,7 @@ py -3 tools/media-workspace/media_workspace.py --project .\my-edit preview
 py -3 tools/media-workspace/media_workspace.py --project .\my-edit export
 ```
 
-两者使用同一份时间线，输出 16:9、30 fps、H.264/AAC MP4；预览 360p，导出 720p。源画面按比例补边而不是拉伸，没声音的片段补静音。命令返回项目内的相对输出路径。项目原件、剪辑描述和既有输出均不被覆盖；失败会清理临时渲染文件。操作在本地执行，不对外发送素材。阶段七再接剪辑 MCP 和真实工作流验收。
+两者使用同一份时间线，输出 16:9、30 fps、H.264/AAC MP4；预览 360p，导出 720p。源画面按比例补边而不是拉伸，没声音的片段补静音。命令返回项目内的相对输出路径。项目原件、剪辑描述和既有输出均不被覆盖；失败会清理临时渲染文件。操作在本地执行，不对外发送素材。也可用[本地剪辑 MCP](local-media-mcp.md)让 Agent 操作同一工作区。
 
 ## 开发验收
 
