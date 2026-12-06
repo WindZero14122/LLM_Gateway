@@ -11,6 +11,9 @@ public static class BailianMediaProvider
     public const string SynthesisModel = "qwen-audio-3.0-tts-plus";
     public const string ImageGenerationPath = TranscriptionPath;
     public const string ImageGenerationModel = "wan2.7-image";
+    public const string VideoGenerationPath = "/api/v1/services/aigc/video-generation/video-synthesis";
+    public const string VideoTaskPath = "/api/v1/tasks/";
+    public const string VideoGenerationModel = "wan3.0-video";
 
     public static string TranscriptionModelId(string providerId) => providerId + "-asr";
 
