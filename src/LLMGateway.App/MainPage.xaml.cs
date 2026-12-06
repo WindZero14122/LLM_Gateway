@@ -12806,19 +12806,18 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
                     : string.Empty;
     public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
     public string Name => BuiltInProviderCatalog.ResolveDisplayName(_source, IsPersisted);
-    public Brush CardBackground => _source.Enabled
-        ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
+    public string StateText => !IsPersisted ? "未配置" : _source.Enabled ? "已启用" : "已停用";
+    public string StateControlName => $"{Name} 启用状态";
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
     internal void ApplySortOrder(int sortOrder) => _source = _source with { SortOrder = sortOrder };
 
-    /// <summary>开关切换后更新状态并通知视觉绑定（卡片变红/恢复），不重建集合。</summary>
+    /// <summary>开关切换后更新状态文字，不重建集合。</summary>
     public void ApplyEnabled(bool enabled)
     {
         _source = _source with { Enabled = enabled };
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
     }
 }
 
@@ -12876,12 +12875,8 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     }
     public string StateText => _source.Enabled ? "已启用" : "已停用";
     public string ToggleText => _source.Enabled ? "停用" : "启用";
-    public Brush CardBackground => _source.Enabled
-        ? (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
-    public Brush StateBrush => _source.Enabled
-        ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 96, 190, 120))
-        : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 128, 128));
+    public string StateControlName => $"{DisplayName} 启用状态";
+    public string FastModeControlName => $"{DisplayName} Fast 模式";
     public string TestSummaryText
     {
         get => ProviderBasicTestSummary.Format(GatewayConfigurationJson.DeserializeTestResults(_source.TestResultsJson));
@@ -12891,14 +12886,12 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
 
     internal void ApplySortOrder(int sortOrder) => _source = _source with { SortOrder = sortOrder };
 
-    /// <summary>开关切换后更新状态并通知视觉绑定（卡片变红/恢复），不重建集合。</summary>
+    /// <summary>开关切换后更新状态文字，不重建集合。</summary>
     public void ApplyEnabled(bool enabled)
     {
         _source = _source with { Enabled = enabled };
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateBrush)));
     }
 
     public void ApplyUseFastMode(bool enabled)
