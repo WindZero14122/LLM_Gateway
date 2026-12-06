@@ -269,7 +269,10 @@ public sealed class VideoAnalysisIntegrationTests
         Assert.Equal("video_analysis_timeout", timeout.Code);
         Assert.Single(fixture.Requests);
         fixture.BeforeResponse = null;
-        await fixture.Service.AnalyzeAsync(request);
+        // Reuse the same service and admission gate. The follow-up verifies the
+        // released slot, not whether a full local round trip fits a 1-second CI budget.
+        await fixture.SetTimeoutAsync("20");
+        await fixture.Service.AnalyzeAsync(request).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(2, fixture.Requests.Count);
         var records = await fixture.Ledger.GetRecentAsync();
         Assert.Contains(records, record => record.Attempts.Any(attempt => attempt.Tokens.TotalTokens == 18));
@@ -298,6 +301,13 @@ public sealed class VideoAnalysisIntegrationTests
         public Func<HttpContext, Task>? BeforeResponse { get; set; }
         public VideoAnalysisService Service => _gateway.Services.GetRequiredService<VideoAnalysisService>();
         public IUsageLedger Ledger => _gateway.Services.GetRequiredService<IUsageLedger>();
+
+        public async Task SetTimeoutAsync(string seconds)
+        {
+            var repository = _gateway.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+            await repository.SetAppSettingAsync("Video.TimeoutSeconds", seconds);
+            await _gateway.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+        }
 
         public VideoAnalysisService CreateServiceWithSyntheticAudioMetadata() => new(
             _gateway.Services.GetRequiredService<InternalModelExecutionService>(),
