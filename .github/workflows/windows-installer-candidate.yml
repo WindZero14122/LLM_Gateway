@@ -14,16 +14,16 @@ concurrency:
 
 jobs:
   build-installer:
-    runs-on: windows-2025
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     name: ${{ matrix.architecture }} (${{ matrix.smoke }})
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { architecture: x64, smoke: clean }
-          - { architecture: arm64, smoke: build-only }
-          - { architecture: x64, smoke: upgrade }
+          - { architecture: x64, runner: windows-2025, smoke: clean }
+          - { architecture: arm64, runner: windows-11-arm, smoke: clean }
+          - { architecture: x64, runner: windows-2025, smoke: upgrade }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,10 +43,18 @@ jobs:
           CANDIDATE_ARCH: ${{ matrix.architecture }}
           CANDIDATE_SMOKE: ${{ matrix.smoke }}
         run: |
+          if ($env:CANDIDATE_ARCH -eq 'arm64' -and
+              [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+            throw 'An ARM64 Windows host is required for this candidate matrix row.'
+          }
           $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
           if (-not $compiler) {
-            $innoDirectory = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6'
-            if (-not (Test-Path -LiteralPath (Join-Path $innoDirectory 'ISCC.exe') -PathType Leaf)) {
+            $innoDirectory = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
+              Where-Object { $_ } |
+              ForEach-Object { Join-Path $_ 'Inno Setup 6' } |
+              Where-Object { Test-Path -LiteralPath (Join-Path $_ 'ISCC.exe') -PathType Leaf } |
+              Select-Object -First 1
+            if (-not $innoDirectory) {
               throw 'The GitHub-hosted image is missing its Inno Setup compiler.'
             }
             $env:Path = "$innoDirectory;$env:Path"
@@ -68,11 +76,13 @@ jobs:
             if (-not (Test-Path -LiteralPath (Join-Path $testDirectory 'LLMGateway.exe') -PathType Leaf)) {
               throw 'Clean install did not create the expected program.'
             }
-            Write-Host 'Clean install completed on x64. No application or upgrade was exercised.'
+            Write-Host "Clean install completed on $env:CANDIDATE_ARCH."
           }
-      - name: Launch installed x64 app and verify graceful installer exit
+      - name: Launch installed app and verify graceful installer exit
         if: matrix.smoke == 'clean'
         shell: pwsh
+        env:
+          CANDIDATE_ARCH: ${{ matrix.architecture }}
         run: |
           $ErrorActionPreference = 'Stop'
           $installDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
@@ -109,7 +119,7 @@ jobs:
             # Run the real installer while the app is idle. It must signal and wait for the
             # existing process rather than replacing its files while the gateway is running.
             $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
-            $installer = (Get-Item "./Release/LLMGateway-Setup-$version-x64.exe").FullName
+            $installer = (Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe").FullName
             $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-reinstall-while-running.log'
             $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`""
             $setup = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
@@ -124,7 +134,7 @@ jobs:
             } finally {
               if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force }
             }
-            Write-Host 'Installed x64 app served its gateway, and a real Inno run closed it normally.'
+            Write-Host "Installed $env:CANDIDATE_ARCH app served its gateway, and a real Inno run closed it normally."
           } finally {
             $app.Refresh()
             if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
