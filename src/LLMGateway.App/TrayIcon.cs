@@ -39,13 +39,18 @@ public sealed class TrayIcon : IDisposable
     private readonly IntPtr _hWnd;
     private readonly GCHandle _ownerHandle;
     private readonly SubclassProc _subclassDelegate;
+    private readonly uint _taskbarCreatedMessage;
+    private readonly Action _onUnavailable;
     private NotifyIconData _data;
+    private bool _registered;
     private bool _disposed;
     private long _lastOpenTick;
 
-    public TrayIcon(IntPtr windowHandle, IntPtr icon, string tooltip, Action onOpen, Action onInspiration, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow)
+    public TrayIcon(IntPtr windowHandle, IntPtr icon, string tooltip, Action onOpen, Action onInspiration, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow, Action? onUnavailable = null)
     {
         _hWnd = windowHandle;
+        _onUnavailable = onUnavailable ?? onOpen;
+        _taskbarCreatedMessage = RegisterWindowMessage("TaskbarCreated");
         _data = new NotifyIconData
         {
             cbSize = Marshal.SizeOf<NotifyIconData>(),
@@ -66,12 +71,20 @@ public sealed class TrayIcon : IDisposable
             throw new InvalidOperationException("无法挂钩托盘消息窗口。");
         }
 
-        if (!Shell_NotifyIcon(NimAdd, ref _data))
+        if (!TryRegisterIcon())
         {
             RemoveWindowSubclass(_hWnd, Marshal.GetFunctionPointerForDelegate(_subclassDelegate), new UIntPtr(1));
             _ownerHandle.Free();
             throw new InvalidOperationException("无法创建系统托盘图标。");
         }
+    }
+
+    public bool IsAvailable => !_disposed && _registered;
+
+    private bool TryRegisterIcon()
+    {
+        _registered = Shell_NotifyIcon(NimAdd, ref _data) || Shell_NotifyIcon(NimModify, ref _data);
+        if (!_registered) return false;
 
         // Version 4 changes the callback lParam to pack the icon ID and mouse
         // notification. Prefer it for modern Explorer, but fall back to version
@@ -82,12 +95,17 @@ public sealed class TrayIcon : IDisposable
             _data.uTimeoutOrVersion = NotifyIconVersion3;
             Shell_NotifyIcon(NimSetVersion, ref _data);
         }
+        return true;
     }
 
     public void UpdateTip(string tooltip)
     {
+        if (_disposed) return;
         _data.szTip = tooltip;
-        Shell_NotifyIcon(NimModify, ref _data);
+        if (Shell_NotifyIcon(NimModify, ref _data))
+            _registered = true;
+        else if (!TryRegisterIcon())
+            _onUnavailable();
     }
 
     public void Dispose()
@@ -98,6 +116,7 @@ public sealed class TrayIcon : IDisposable
         }
 
         _disposed = true;
+        _registered = false;
         Shell_NotifyIcon(NimDelete, ref _data);
         RemoveWindowSubclass(_hWnd, Marshal.GetFunctionPointerForDelegate(_subclassDelegate), new UIntPtr(1));
         if (_ownerHandle.IsAllocated)
@@ -108,6 +127,13 @@ public sealed class TrayIcon : IDisposable
 
     private IntPtr TrayWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData)
     {
+        if (!_disposed && _taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)
+        {
+            // Explorer discards notification icons when it recreates the taskbar.
+            if (!TryRegisterIcon()) _onUnavailable();
+            return DefSubclassProc(hWnd, msg, wParam, lParam);
+        }
+
         if (msg == WmClose)
         {
             var owner = GCHandle.FromIntPtr((nint)dwRefData);
@@ -281,6 +307,9 @@ public sealed class TrayIcon : IDisposable
 
     [DllImport("comctl32.dll")]
     private static extern IntPtr DefSubclassProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint RegisterWindowMessage(string message);
 
     [DllImport("user32.dll")]
     private static extern IntPtr CreatePopupMenu();

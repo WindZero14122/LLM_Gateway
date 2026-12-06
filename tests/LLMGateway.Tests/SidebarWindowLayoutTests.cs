@@ -402,6 +402,19 @@ public sealed class SidebarWindowLayoutTests
         Assert.True(exitStart >= 0 && stop > exitStart && close > stop);
     }
 
+    [Fact]
+    public void Main_window_does_not_hide_when_explorer_drops_the_tray_icon()
+    {
+        var appRoot = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var tray = File.ReadAllText(Path.Combine(appRoot, "TrayIcon.cs"));
+        var app = File.ReadAllText(Path.Combine(appRoot, "App.xaml.cs"));
+        Assert.Contains("RegisterWindowMessage(\"TaskbarCreated\")", tray, StringComparison.Ordinal);
+        Assert.Contains("if (!TryRegisterIcon()) _onUnavailable();", tray, StringComparison.Ordinal);
+        Assert.Contains("_trayIcon?.IsAvailable != true", app, StringComparison.Ordinal);
+        Assert.Contains("onUnavailable: RestoreWindowIfTrayUnavailable", app, StringComparison.Ordinal);
+        Assert.Contains("DestroyIcon(icon);", app, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = AppContext.BaseDirectory;

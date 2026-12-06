@@ -25,6 +25,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private InspirationWindow? _inspirationWindow;
     private WebApplication? _gateway;
     private TrayIcon? _trayIcon;
+    private IntPtr _ownedTrayIconHandle;
     private SingleInstanceGuard? _singleInstance;
     private bool _pendingActivate;
     private bool _pendingInstallerExit;
@@ -296,10 +297,10 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
             _mainWindowHandle = hwnd;
-            var icon = ExtractAppIcon();
+            _ownedTrayIconHandle = ExtractAppIcon();
             _trayIcon = new TrayIcon(
                 hwnd,
-                icon,
+                _ownedTrayIconHandle,
                 "LLM Gateway",
                 onOpen: ShowMainWindow,
                 onInspiration: ShowInspirationWindow,
@@ -307,12 +308,29 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 isGatewayRunning: () => GatewayRunning,
                 startGateway: StartGatewayAsync,
                 stopGateway: StopAndRefreshAsync,
-                hideWindow: HideToTray);
+                hideWindow: HideToTray,
+                onUnavailable: RestoreWindowIfTrayUnavailable);
         }
         catch (Exception exception)
         {
+            DisposeTrayIcon();
             WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception);
         }
+    }
+
+    private void RestoreWindowIfTrayUnavailable()
+    {
+        if (!_isExiting && !_mainWindowVisible)
+            ShowMainWindow();
+    }
+
+    private void DisposeTrayIcon()
+    {
+        _trayIcon?.Dispose();
+        _trayIcon = null;
+        var icon = _ownedTrayIconHandle;
+        _ownedTrayIconHandle = IntPtr.Zero;
+        if (icon != IntPtr.Zero) DestroyIcon(icon);
     }
 
     /// <summary>Applies sidebar dimensions live, or persists the unlocked preference when it is closed.</summary>
@@ -622,7 +640,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private IntPtr ExtractAppIcon()
     {
         var path = Environment.ProcessPath ?? string.Empty;
-        ExtractIconEx(path, 0, out var large, out _, 1);
+        ExtractIconEx(path, 0, out var large, out var small, 1);
+        if (large == IntPtr.Zero) return small;
+        if (small != IntPtr.Zero && small != large) DestroyIcon(small);
         return large;
     }
 
@@ -695,7 +715,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             return false; // 放行：进程正在退出。
         }
 
-        if (!CloseToTrayEnabled || _trayIcon is null || _mainWindowHandle == IntPtr.Zero)
+        if (!CloseToTrayEnabled || _trayIcon?.IsAvailable != true || _mainWindowHandle == IntPtr.Zero)
         {
             return false; // 只有托盘可用时才隐藏窗口，避免把用户困在后台。
         }
@@ -730,8 +750,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _resolvingProviderChangesForExit = false;
         }
         _isExiting = true;
-        _trayIcon?.Dispose();
-        _trayIcon = null;
+        DisposeTrayIcon();
         try
         {
             await StopGatewayAsync();
@@ -941,8 +960,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         finally
         {
             _inspirationWindow = null;
-            _trayIcon?.Dispose();
-            _trayIcon = null;
+            DisposeTrayIcon();
             _singleInstance?.Dispose();
             _singleInstance = null;
             _ = StopGatewayAsync();
@@ -951,6 +969,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int ExtractIconEx(string fileName, int iconIndex, out IntPtr phiconLarge, out IntPtr phiconSmall, int nIcons);
+
+    [DllImport("user32.dll")]
+    private static extern bool DestroyIcon(IntPtr icon);
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
