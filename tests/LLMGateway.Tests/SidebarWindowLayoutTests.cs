@@ -427,6 +427,23 @@ public sealed class SidebarWindowLayoutTests
         Assert.Contains("await SaveNavOrderAsync();", page, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("ProviderCard")]
+    [InlineData("ProviderModelCard")]
+    public void Provider_cards_use_theme_background_and_textual_state(string cardType)
+    {
+        var markup = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));
+        var start = markup.IndexOf($"<DataTemplate x:DataType=\"local:{cardType}\">", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        var end = markup.IndexOf("</DataTemplate>", start, StringComparison.Ordinal);
+        Assert.True(end > start);
+        var template = markup[start..end];
+        Assert.Contains("Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\"", template, StringComparison.Ordinal);
+        Assert.Contains("Text=\"{x:Bind StateText, Mode=OneWay}\"", template, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.Name=\"{x:Bind StateControlName}\"", template, StringComparison.Ordinal);
+        Assert.DoesNotContain("Background=\"{x:Bind CardBackground", template, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         var current = AppContext.BaseDirectory;
