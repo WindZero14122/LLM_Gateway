@@ -327,7 +327,7 @@ public sealed class AcpApiTests : IDisposable
     [InlineData(true)]
     public async Task Backpressured_stream_times_out_without_holding_the_provider_slot(bool responses)
     {
-        Configure("ok", timeout: 2, concurrency: 1);
+        Configure("ok", timeout: 5, concurrency: 1);
         var adapter = new AcpApiAdapter(Store);
         var provider = new Provider("test", "ACP", "", ProviderKind.AcpAgent);
         await using var blocked = new BackpressuredStream();
@@ -336,21 +336,28 @@ public sealed class AcpApiTests : IDisposable
         var capture = new AcpExecutionCapture();
 
         var result = await adapter.ExecuteAsync(context, provider, raw, "public", "test-model", true, responses, CancellationToken.None, capture)
-            .WaitAsync(TimeSpan.FromSeconds(12));
+            .WaitAsync(TimeSpan.FromSeconds(20));
 
         Assert.Equal(504, result.StatusCode);
         Assert.Equal("acp_timeout", capture.FailureCode);
         Assert.True(capture.PromptSent);
         Assert.False(capture.Completed);
+        Assert.True(blocked.WriteAttempted);
         Assert.False(blocked.ConcurrentWrite);
+        // The independent recovery call launches another test agent process. Give it
+        // its own startup budget without changing the adapter, provider, or slot count.
+        Configure("ok", timeout: 20, concurrency: 1);
         var next = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
-        var recovered = await adapter.ExecuteAsync(next, provider, raw, "public", "test-model", false, responses, CancellationToken.None);
+        var recovered = await adapter.ExecuteAsync(next, provider, raw, "public", "test-model", false, responses, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(25));
         Assert.True(recovered.IsSuccessStatusCode, recovered.Body);
     }
 
     private sealed class BackpressuredStream : MemoryStream
     {
         private int _writes;
+        private int _writeAttempts;
+        public bool WriteAttempted => Volatile.Read(ref _writeAttempts) > 0;
         public bool ConcurrentWrite { get; private set; }
 
         public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
@@ -358,6 +365,7 @@ public sealed class AcpApiTests : IDisposable
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            Interlocked.Increment(ref _writeAttempts);
             if (Interlocked.Increment(ref _writes) > 1) ConcurrentWrite = true;
             try { await Task.Delay(Timeout.Infinite, cancellationToken); }
             finally { Interlocked.Decrement(ref _writes); }
