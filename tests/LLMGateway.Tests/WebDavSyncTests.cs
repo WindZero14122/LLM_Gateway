@@ -817,6 +817,54 @@ public sealed class WebDavSyncTests
     }
 
     [Fact]
+    public async Task SyncImportWriter_CleansEarlierStagingWhenLaterAttachmentFailsValidation()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try
+        {
+            var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
+            var options = new DbContextOptionsBuilder<GatewayDbContext>()
+                .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+                .Options;
+            Directory.CreateDirectory(directories.DirectoryPath);
+            var existing = directories.GetFilePath("existing.txt");
+            await File.WriteAllTextAsync(existing, "untouched");
+            var content = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4 };
+            var hash = SyncMergeEngine.ComputeSha256(content);
+            var valid = new PortableInspirationAttachment("att_first", "first.png", "image/png", content.Length, hash, DateTime.UtcNow);
+            var missingHash = SyncMergeEngine.ComputeSha256(new byte[] { 0 });
+            var missing = new PortableInspirationAttachment("att_second", "second.png", "image/png", 1, missingHash, DateTime.UtcNow);
+            var item = new PortableInspiration("item_bad_attachment", InspirationWorkspace.Local, "Attached", "Body", InspirationPriority.P1,
+                false, "user", DateTime.UtcNow, DateTime.UtcNow, null, false, null, [valid, missing]);
+            var snapshot = new LocalSyncSnapshot(1, null, [], [item], [], [], new SyncScopeOptions(false, false, false, true, false))
+            {
+                AttachmentObjects = new Dictionary<string, byte[]> { [hash] = content }
+            };
+
+            await using (var db = new GatewayDbContext(options))
+            {
+                await db.Database.EnsureCreatedAsync();
+                db.SyncDatabaseStates.Add(new SyncDatabaseStateRow { Id = 1, DataRevision = 1 });
+                await db.SaveChangesAsync();
+                var error = await Assert.ThrowsAsync<InvalidDataException>(() => SyncImportWriter.TryApplySnapshotAsync(
+                    db, snapshot, new FakeSecretProtector(), 1, dataDirectories: directories));
+                Assert.Contains(missingHash, error.Message);
+            }
+
+            Assert.Empty(Directory.EnumerateFiles(root, ".sync-*.tmp", SearchOption.AllDirectories));
+            Assert.Empty(Directory.EnumerateFiles(root, "*.png", SearchOption.AllDirectories));
+            Assert.Equal("untouched", await File.ReadAllTextAsync(existing));
+            await using var verify = new GatewayDbContext(options);
+            Assert.Empty(await verify.InspirationAttachments.ToListAsync());
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
+    }
+
+    [Fact]
     public async Task ImportedProject_BindsToLocalFolderWithoutPuttingPathInPortableProject()
     {
         var root = Path.Combine(Path.GetTempPath(), "llmgateway-sync-projects-" + Guid.NewGuid().ToString("N"));
