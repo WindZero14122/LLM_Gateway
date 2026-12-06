@@ -2498,6 +2498,8 @@ private void UpdateGatewayStatus()
         IReadOnlyCollection<string> testKeys,
         string? providerCredentialId = null)
     {
+        if (BailianMediaProvider.IsNativeMedia(provider.Kind))
+            throw new InvalidOperationException("百炼转写不使用通用聊天模型测试。");
         var results = provider.Kind == ProviderKind.AcpAgent
             ? await RunAcpModelTestsAsync(provider, model, testKeys)
             : IsOAuthProviderKind(provider.Kind)
@@ -2888,6 +2890,34 @@ private void UpdateGatewayStatus()
             PlaceholderText = "https://api.example.com/v1"
         };
         var keyBox = new PasswordBox { Header = "API Key", PlaceholderText = "仅加密保存到本机" };
+        var kindBox = new ComboBox { Header = "供应商类型", HorizontalAlignment = HorizontalAlignment.Stretch };
+        kindBox.Items.Add("OpenAI 兼容 API");
+        kindBox.Items.Add("阿里云百炼");
+        kindBox.SelectedIndex = 0;
+        var modeBox = new ComboBox { Header = "百炼计费模式", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
+        modeBox.Items.Add("Token Plan（套餐 Credits）");
+        modeBox.Items.Add("普通百炼（按量）");
+        modeBox.SelectedIndex = 0;
+        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(kindBox, "ProviderAddType");
+        AutomationProperties.SetAutomationId(modeBox, "ProviderAddBailianMode");
+        bool IsBailian() => kindBox.SelectedIndex == 1;
+        ProviderKind BailianKind() => modeBox.SelectedIndex == 1
+            ? ProviderKind.BailianPayAsYouGo : ProviderKind.BailianTokenPlan;
+        void UpdateBailianFields()
+        {
+            keyBox.Password = string.Empty;
+            var bailian = IsBailian();
+            modeBox.Visibility = hint.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
+            urlBox.Visibility = bailian ? Visibility.Collapsed : Visibility.Visible;
+            nameBox.PlaceholderText = bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official";
+            if (bailian)
+                hint.Text = (BailianKind() == ProviderKind.BailianTokenPlan
+                    ? "使用套餐 Credits，不回退到按量。填入 sk-sp- 密钥或留空保存停用配置。"
+                    : "当前仅保存普通百炼配置，不发送按量请求。") + "\n端点：" + BailianMediaProvider.BaseUrl(BailianKind());
+        }
+        kindBox.SelectionChanged += (_, _) => UpdateBailianFields();
+        modeBox.SelectionChanged += (_, _) => UpdateBailianFields();
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetAutomationId(status, "ProviderAddStatus");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -2908,7 +2938,7 @@ private void UpdateGatewayStatus()
                 Content = new StackPanel
                 {
                     Spacing = 8,
-                    Children = { nameBox, urlBox, keyBox, status }
+                    Children = { kindBox, modeBox, nameBox, urlBox, hint, keyBox, status }
                 }
             }
         };
@@ -2927,10 +2957,17 @@ private void UpdateGatewayStatus()
             }
 
             var name = nameBox.Text.Trim();
-            var baseUrl = urlBox.Text.Trim();
+            var bailian = IsBailian();
+            var baseUrl = bailian ? BailianMediaProvider.BaseUrl(BailianKind()) : urlBox.Text.Trim();
             var key = keyBox.Password.Trim();
-            var isSystemOne = BailianSystemOneProtocol.IsEndpoint(baseUrl);
-            if (name.Length == 0 || key.Length == 0 || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+            var isSystemOne = !bailian && BailianSystemOneProtocol.IsEndpoint(baseUrl);
+            if (bailian && key.Length > 0 && !BailianMediaProvider.AcceptsApiKey(BailianKind(), key))
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "密钥与计费模式不匹配：Token Plan 需用 sk-sp- 专属密钥，普通百炼不能使用套餐密钥。");
+                return;
+            }
+            if (name.Length == 0 || (!bailian && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
             {
                 args.Cancel = true;
                 ReportProviderAddStatus(status, "名称、有效的 URL 和 API Key 都是必填项。");
@@ -2951,11 +2988,12 @@ private void UpdateGatewayStatus()
             try
             {
                 var snapshot = await _repository.LoadAsync();
-                var effectiveKind = CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
+                var effectiveKind = bailian ? BailianKind() : CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
                     ? ProviderKind.CommandCodeApiKey : ProviderKind.OpenAiCompatibleApiKey;
+                var protectedKey = _secretProtector.Protect(key.Length == 0 ? UnconfiguredProviderApiKeyMarker : key);
                 var provider = new StoredProvider(
-                    "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, _secretProtector.Protect(key), true,
-                    snapshot.Providers.Count * 10, 20, 30, effectiveKind,
+                    "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, key.Length != 0,
+                    snapshot.Providers.Count * 10, 20, bailian ? 120 : 30, effectiveKind,
                     Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null);
                 await _repository.UpsertProviderAsync(provider);
                 saved = provider;
@@ -4244,14 +4282,19 @@ private void UpdateGatewayStatus()
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
-        DetailUrlBox.Header = provider.Kind == ProviderKind.AcpAgent ? "ACP 本机程序（在配置中管理）" : isCodexOAuth
+        var isBailianMedia = BailianMediaProvider.IsNativeMedia(provider.Kind);
+        BailianProviderModeHint.Visibility = isBailianMedia ? Visibility.Visible : Visibility.Collapsed;
+        BailianProviderModeHint.Text = provider.Kind == ProviderKind.BailianTokenPlan
+            ? "阿里云百炼 · Token Plan（套餐 Credits）\n已接入转写；账号需另行实测。不会回退到按量。\n本地转写入口：POST /v1/media/transcriptions\n供应商 ID：" + provider.Id
+            : isBailianMedia ? "阿里云百炼 · 普通百炼（按量）\n仅保存配置，暂不调用。换计费模式请新建独立实例。" : string.Empty;
+        DetailUrlBox.Header = isBailianMedia ? "百炼官方端点（固定）" : provider.Kind == ProviderKind.AcpAgent ? "ACP 本机程序（在配置中管理）" : isCodexOAuth
             ? "Codex 服务地址（可留空，默认使用内置配置）"
             : provider.Kind == ProviderKind.AntigravityOAuth
                 ? "Google 服务地址（自动管理）"
             : isWorkBuddy
                 ? "WorkBuddy 服务地址（https://copilot.tencent.com）"
             : provider.Protocol == UpstreamProtocol.SystemOne ? "System One URL" : "OpenAI Compatible Base URL";
-        DetailUrlBox.IsEnabled = !isOAuth;
+        DetailUrlBox.IsEnabled = !isOAuth && !isBailianMedia;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
         DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) switch
         {
@@ -4260,9 +4303,11 @@ private void UpdateGatewayStatus()
             UpstreamProtocol.SystemOne => 3,
             _ => 0
         };
-        DetailProtocolBox.IsEnabled = !isOAuth && !isFixedResponses && provider.Protocol != UpstreamProtocol.SystemOne;
+        DetailProtocolBox.Visibility = isBailianMedia ? Visibility.Collapsed : Visibility.Visible;
+        DetailProtocolBox.IsEnabled = !isOAuth && !isBailianMedia && !isFixedResponses && provider.Protocol != UpstreamProtocol.SystemOne;
         SystemOneModelCatalogHint.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
-        ProviderTestAllModelsButton.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
+        ProviderTestAllModelsButton.Visibility = isBailianMedia || provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
+        AddProviderModelButton.Visibility = isBailianMedia ? Visibility.Collapsed : Visibility.Visible;
         var supportsMultipleProviderKeys = provider.Kind == ProviderKind.OpenAiCompatibleApiKey;
         ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys && provider.Protocol != UpstreamProtocol.SystemOne
             ? Visibility.Visible : Visibility.Collapsed;
@@ -5958,6 +6003,8 @@ private void UpdateGatewayStatus()
         var baseUrl = DetailUrlBox.Text.Trim();
         var isOAuth = IsOAuthProviderKind(existing.Kind) || existing.Kind == ProviderKind.AcpAgent;
         var isApiKey = !isOAuth && existing.Kind != ProviderKind.AcpAgent;
+        var isBailianMedia = BailianMediaProvider.IsNativeMedia(existing.Kind);
+        if (isBailianMedia) baseUrl = BailianMediaProvider.BaseUrl(existing.Kind);
         var isMultikey = isApiKey && existing.Kind == ProviderKind.OpenAiCompatibleApiKey;
         var strategy = GetProviderCredentialDraftStrategy();
         if (isMultikey) SynchronizeProviderCredentialDraftFromRows();
@@ -5986,7 +6033,13 @@ private void UpdateGatewayStatus()
             try { oldKey = _secretProtector.Unprotect(existing.ProtectedApiKey); }
             catch { oldKey = string.Empty; }
             if (string.Equals(oldKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)) oldKey = string.Empty;
-            if (string.IsNullOrWhiteSpace(oldKey) && string.IsNullOrWhiteSpace(enteredKey))
+            if (isBailianMedia && enteredKey.Length > 0 && !BailianMediaProvider.AcceptsApiKey(existing.Kind, enteredKey))
+            {
+                _providerAutoSaveError = "未保存：密钥与百炼计费模式不匹配。";
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(oldKey) && string.IsNullOrWhiteSpace(enteredKey) &&
+                (!isBailianMedia || DetailEnabledBox.IsOn))
             {
                 _providerAutoSaveError = "未保存：请先填写 API Key。";
                 return false;
@@ -6012,7 +6065,7 @@ private void UpdateGatewayStatus()
                 : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
             Protocol = existing.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
                 ? UpstreamProtocol.Responses
-                : isOAuth
+                : isOAuth || isBailianMedia
                     ? existing.Protocol ?? UpstreamProtocol.ChatCompletions
                     : GetProviderCredentialEditorProtocol()
         };
@@ -7879,7 +7932,8 @@ private void UpdateGatewayStatus()
 
         // OAuth 没有本地 CNY 方案开关，直接展开已有圆环；API 供应商仍按原配置控制展开状态。
         QuotaPlansPanel.Visibility = isOAuth || QuotaMasterToggle.IsOn ? Visibility.Visible : Visibility.Collapsed;
-        ProviderBalancePanel.Visibility = !IsOAuthProviderKind(provider.Kind) && QuotaMasterToggle.IsOn
+        ProviderBalancePanel.Visibility = !BailianMediaProvider.IsNativeMedia(provider.Kind) &&
+            !IsOAuthProviderKind(provider.Kind) && QuotaMasterToggle.IsOn
             ? Visibility.Visible
             : Visibility.Collapsed;
         QuotaFiveHourBody.Visibility = isCodexOAuth || (!isAntigravityOAuth && QuotaFiveHourToggle.IsOn) ? Visibility.Visible : Visibility.Collapsed;
@@ -8471,6 +8525,14 @@ private void UpdateGatewayStatus()
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
     private async Task TestProviderConnectionAsync(StoredProvider provider, string? providerCredentialId = null, bool showDialog = true)
     {
+        if (BailianMediaProvider.IsNativeMedia(provider.Kind))
+        {
+            if (showDialog)
+                await ShowMessageAsync("百炼账号未实测", provider.Kind == ProviderKind.BailianTokenPlan
+                    ? "请用本地转写接口和获准上传的短 WAV 验证账号；真实调用可能消耗套餐 Credits。"
+                    : "普通百炼当前仅保存配置，不运行按量测试。", null);
+            return;
+        }
         if (provider.Protocol == UpstreamProtocol.SystemOne)
         {
             await TestSystemOneAsync(provider, null, providerCredentialId, showDialog);
@@ -8857,7 +8919,9 @@ private void UpdateGatewayStatus()
 
     /// <summary>同步模型：调用供应商 GET /models 拉取列表，勾选后导入；也可在此手动输入。</summary>
     private Task AddProviderModelsFromProviderAsync(StoredProvider provider)
-        => provider.Protocol == UpstreamProtocol.SystemOne || ProviderHasOpenAiDecisionModel(provider)
+        => BailianMediaProvider.IsNativeMedia(provider.Kind)
+            ? ShowMessageAsync("百炼原生模型", "套餐转写模型随供应商添加；此处不导入聊天模型。", null)
+            : provider.Protocol == UpstreamProtocol.SystemOne || ProviderHasOpenAiDecisionModel(provider)
             ? AddSystemOneModelAsync(provider)
             : RunProviderModelImportAsync(provider, ModelImportSession.Empty);
 
@@ -9435,7 +9499,7 @@ private void UpdateGatewayStatus()
             UpstreamProtocol.AnthropicMessages => 3,
             _ => 0
         };
-        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey;
+        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.BailianTokenPlan or ProviderKind.BailianPayAsYouGo;
         if (protocolControlsFixed)
         {
             // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
@@ -9737,6 +9801,11 @@ private void UpdateGatewayStatus()
             !await ResolveProviderCredentialDraftAsync("测试模型")) return;
         if (provider is not null)
             provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
+        if (provider is not null && BailianMediaProvider.IsNativeMedia(provider.Kind))
+        {
+            await TestProviderConnectionAsync(provider);
+            return;
+        }
         if (provider is not null && !HasConfiguredApiKey(provider))
         {
             await ShowMessageAsync("尚未配置 API Key", "请先打开供应商详情并保存有效的 API Key，再运行模型测试。", null);
@@ -12047,6 +12116,8 @@ private void UpdateGatewayStatus()
     private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider, string? providerCredentialId = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (BailianMediaProvider.IsNativeMedia(provider.Kind))
+            throw new InvalidOperationException("百炼原生媒体不调用通用模型列表；尚未进行账号实测。");
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
             throw new InvalidOperationException("OAuth 供应商不支持自动获取模型，请手动添加模型 ID。");

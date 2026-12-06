@@ -37,13 +37,15 @@ public sealed class GatewayRuntimeSnapshot
         string? codexModelSelectorOrder,
         CodexQuotaProtectionSettings quotaProtection,
         IEnumerable<StoredSearchQuota> searchQuotas,
-        CodexOAuthRuntimeState? codexOAuth = null)
+        CodexOAuthRuntimeState? codexOAuth = null,
+        IEnumerable<StoredProviderModel>? nativeMediaModels = null)
     {
         Revision = revision;
         SourceConfigurationRevision = sourceConfigurationRevision;
         Catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         AppSettings = appSettings.ToImmutableDictionary(static pair => pair.Key, static pair => pair.Value, StringComparer.Ordinal);
         Providers = providers.ToImmutableDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        NativeMediaModels = (nativeMediaModels ?? []).ToImmutableDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
         ProviderCredentials = credentialsByProvider.ToImmutableDictionary(
             static pair => pair.Key,
             static pair => pair.Value.ToImmutableArray(),
@@ -77,6 +79,7 @@ public sealed class GatewayRuntimeSnapshot
         Catalog = source.Catalog;
         AppSettings = source.AppSettings;
         Providers = source.Providers;
+        NativeMediaModels = source.NativeMediaModels;
         ProviderCredentials = source.ProviderCredentials;
         LocalApiKeys = source.LocalApiKeys;
         DiagnosticsEnabled = source.DiagnosticsEnabled;
@@ -103,6 +106,7 @@ public sealed class GatewayRuntimeSnapshot
     public long Revision { get; }
     public long SourceConfigurationRevision { get; }
     internal GatewayCatalogSnapshot Catalog { get; }
+    internal ImmutableDictionary<string, StoredProviderModel> NativeMediaModels { get; }
     internal ImmutableDictionary<string, string?> AppSettings { get; }
     internal ImmutableDictionary<string, StoredProvider> Providers { get; }
     internal ImmutableDictionary<string, ImmutableArray<StoredProviderCredential>> ProviderCredentials { get; }
