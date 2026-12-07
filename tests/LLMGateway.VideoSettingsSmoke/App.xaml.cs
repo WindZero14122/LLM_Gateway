@@ -77,6 +77,12 @@ public partial class App : Application
             var bounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
             await CheckWorkDialogBoundsAsync(background, scroll, bounds, "初始");
             await CheckWorkDialogCenteredAsync(background, root, "初始");
+            var primary = Find<Button>(editor.Dialog, "PrimaryButton") ?? throw new InvalidOperationException("Missing dialog button");
+            var center = primary.TransformToVisual(null).TransformPoint(
+                new Windows.Foundation.Point(primary.ActualWidth / 2, primary.ActualHeight / 2));
+            Check(ElementMarker.TryHit(center, editor.Dialog, out var target) &&
+                  ReferenceEquals(primary, target.Element) && target.Bounds.Width > 0,
+                "标记模式在实际模态窗口命中原生按钮");
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(560, 480));
             await UntilAsync(() => root.XamlRoot.Size.Width <= 560 && root.XamlRoot.Size.Height <= 480, "宿主缩放");
             var resizedBounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
