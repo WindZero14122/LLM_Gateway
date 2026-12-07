@@ -661,6 +661,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         }
         await using var db = new GatewayDbContext(_options);
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
+        ValidateBailianProviderBinding(row, provider, db.Entry(row).State != EntityState.Detached);
         await RebindProviderCredentialsAsync(db, row, provider, cancellationToken).ConfigureAwait(false);
         row.Name = Required(provider.Name);
         row.BaseUrl = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent || systemOneWithoutKey
@@ -682,8 +683,43 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         if (row.CredentialStrategy == ProviderCredentialStrategy.LegacySingle && string.IsNullOrWhiteSpace(row.PrimaryCredentialId))
             row.PrimaryCredentialId = Guid.NewGuid().ToString("N");
         row.UpdatedAtUtc = DateTime.UtcNow;
-        if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);
+        if (db.Entry(row).State == EntityState.Detached)
+        {
+            db.Providers.Add(row);
+            if (provider.Kind == ProviderKind.BailianTokenPlan)
+            {
+                var model = new ProviderModelRow
+                {
+                    Id = BailianMediaProvider.TranscriptionModelId(provider.Id),
+                    ProviderId = provider.Id,
+                    UpstreamModelId = BailianMediaProvider.TranscriptionModel,
+                    DisplayName = BailianMediaProvider.TranscriptionModel,
+                    CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(
+                        new Dictionary<Capability, CapabilityState>
+                        {
+                            [Capability.TextGeneration] = CapabilityState.Unsupported,
+                            [Capability.Audio] = CapabilityState.Supported
+                        })),
+                    ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes([ModelType.SpeechRecognition]),
+                    PrimaryModelType = ModelType.SpeechRecognition,
+                    CreatedAtUtc = DateTime.UtcNow,
+                    UpdatedAtUtc = DateTime.UtcNow
+                };
+                db.ProviderModels.Add(model);
+            }
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static void ValidateBailianProviderBinding(ProviderRow row, StoredProvider provider, bool exists)
+    {
+        if (exists && row.Kind != provider.Kind &&
+            (BailianMediaProvider.IsNativeMedia(row.Kind) || BailianMediaProvider.IsNativeMedia(provider.Kind)))
+            throw new ArgumentException("Create a separate Bailian instance to change billing mode.", nameof(provider));
+        if (BailianMediaProvider.IsNativeMedia(provider.Kind) &&
+            (!BailianMediaProvider.HasFixedEndpoint(provider.Kind, provider.BaseUrl) ||
+             provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle))
+            throw new ArgumentException("Bailian media providers require their fixed endpoint and a dedicated single key.", nameof(provider));
     }
 
     public async Task SaveProviderAndAppSettingAsync(StoredProvider provider, string settingKey, string settingValue, CancellationToken cancellationToken = default)
@@ -705,6 +741,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         var now = DateTime.UtcNow;
         var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false)
             ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = now };
+        ValidateBailianProviderBinding(row, provider, db.Entry(row).State != EntityState.Detached);
         await RebindProviderCredentialsAsync(db, row, provider, cancellationToken).ConfigureAwait(false);
         ApplyProvider(row, provider, now);
         if (db.Entry(row).State == EntityState.Detached) db.Providers.Add(row);

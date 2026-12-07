@@ -159,6 +159,7 @@ public sealed class GatewayRuntimeConfiguration(
                   string.IsNullOrWhiteSpace(provider.BaseUrl)))
             .ToArray();
         var providers = runtimeProviders
+            .Where(static provider => !BailianMediaProvider.IsNativeMedia(provider.Kind))
             .Select(provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled,
                 provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol)
             {
@@ -166,9 +167,18 @@ public sealed class GatewayRuntimeConfiguration(
             })
             .ToArray();
         var providersById = providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var nativeMediaProviderIds = runtimeProviders
+            .Where(static provider => BailianMediaProvider.IsNativeMedia(provider.Kind))
+            .Select(static provider => provider.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var nativeMediaModelIds = stored.ProviderModels
+            .Where(model => nativeMediaProviderIds.Contains(model.ProviderId))
+            .Select(static model => model.Id)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var providerModels = new List<ProviderModel>();
         foreach (var model in stored.ProviderModels)
         {
+            if (nativeMediaModelIds.Contains(model.Id)) continue;
             if (!providersById.TryGetValue(model.ProviderId, out var provider))
             {
                 _logger.LogWarning("Ignoring provider model {ProviderModelId} because provider {ProviderId} is retired or missing.", model.Id, model.ProviderId);
@@ -193,8 +203,9 @@ public sealed class GatewayRuntimeConfiguration(
         var pools = new Dictionary<string, RaceModelConfig>(StringComparer.OrdinalIgnoreCase);
         foreach (var pool in stored.RacePools)
         {
-            var members = pool.Members.Select(member => new RaceModelMember(
+            var members = pool.Members.Where(member => !nativeMediaModelIds.Contains(member.ProviderModelId)).Select(member => new RaceModelMember(
                 member.ProviderModelId, member.Priority, member.IsEnabled, stage: member.Stage)).ToArray();
+            if (members.Length == 0 && pool.Members.Any(member => nativeMediaModelIds.Contains(member.ProviderModelId))) continue;
             pools.Add(pool.Id, new RaceModelConfig(members, pool.AllowUnknownCapabilities, pool.FallbackMode,
                 pool.EnableInternalReuse, pool.CompetitionFirstOutputTimeoutSeconds, pool.FallbackFirstOutputTimeoutSeconds));
         }
@@ -225,6 +236,7 @@ public sealed class GatewayRuntimeConfiguration(
                     _logger.LogWarning("Ignoring race exposed model {PublicModelId} because its pool is not configured.", model.PublicModelId);
                     continue;
                 }
+                if (config.Members.Any(member => nativeMediaModelIds.Contains(member.ProviderModelId))) continue;
                 exposedModels.Add(ExposedModel.Race(model.PublicModelId, model.DisplayName, config, model.Enabled, stableId: model.Id));
                 continue;
             }
@@ -312,7 +324,8 @@ public sealed class GatewayRuntimeConfiguration(
             codexModelSelectorOrder: Setting(CodexModelSelectorOrderSettingKey),
             quotaProtection: quotaProtection,
             searchQuotas: stored.SearchQuotas ?? Array.Empty<StoredSearchQuota>(),
-            codexOAuth: _codexOAuthConfiguration.Prepare(settings));
+            codexOAuth: _codexOAuthConfiguration.Prepare(settings),
+            nativeMediaModels: stored.ProviderModels.Where(model => nativeMediaModelIds.Contains(model.Id)));
     }
 
     private static string? NormalizeSetting(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

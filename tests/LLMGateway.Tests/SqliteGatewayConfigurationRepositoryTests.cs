@@ -341,6 +341,40 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         Assert.NotNull((await repository.LoadAsync()).LocalApiKeys.Single().LastUsedAtUtc);
     }
 
+    [Theory]
+    [InlineData(CapabilityState.Supported)]
+    [InlineData(CapabilityState.Unsupported)]
+    public async Task Audio_input_edit_persists_after_reopening(CapabilityState audioState)
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new StoredProvider("p1", "Example", "https://example.test/v1", "dpapi:v1:test", true, 0));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel("m1", "p1", "asr", "ASR", "{}", true, 0));
+
+        var model = Assert.Single((await repository.LoadAsync()).ProviderModels);
+        var legacyProfile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
+        Assert.Equal(CapabilityState.Unknown, legacyProfile.GetState(Capability.Audio));
+
+        var editedProfile = ModelCapabilityEditorDefaults.ResolveEditedCapabilities(
+            legacyProfile,
+            ModelType.SpeechRecognition,
+            new Dictionary<Capability, CapabilityState>(),
+            visionEnabled: false).With(Capability.Audio, audioState);
+        await repository.UpsertProviderModelAsync(model with
+        {
+            CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(editedProfile),
+            PrimaryModelType = ModelType.SpeechRecognition
+        });
+
+        var reopened = new SqliteGatewayConfigurationRepository(directories);
+        await reopened.InitializeAsync();
+        var saved = Assert.Single((await reopened.LoadAsync()).ProviderModels);
+        var savedProfile = GatewayConfigurationJson.DeserializeCapabilities(saved.CapabilitiesJson);
+        Assert.Equal(audioState, savedProfile.GetState(Capability.Audio));
+        Assert.Equal(ModelType.SpeechRecognition, saved.PrimaryModelType);
+    }
+
     [Fact]
     public async Task Provider_rejects_unprotected_api_key()
     {
