@@ -8841,20 +8841,8 @@ private void UpdateGatewayStatus()
             Opacity = 0.72
         });
         panel.Children.Add(suiteOptions.Row);
-        var credentialChoices = (_snapshot?.ProviderCredentials ?? [])
-            .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(static credential => credential.SortOrder)
-            .ToArray();
-        var credentialCombo = new ComboBox { Header = "本次使用的 API Key", HorizontalAlignment = HorizontalAlignment.Stretch };
-        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
-        {
-            foreach (var credential in credentialChoices)
-                credentialCombo.Items.Add(new ComboBoxItem { Content = $"{credential.Alias} · {GetProviderCredentialMask(credential.ProtectedApiKey)}{(credential.Enabled ? string.Empty : " · 已停用，仅测试使用")}", Tag = credential.Id });
-            credentialCombo.SelectedIndex = Array.FindIndex(credentialChoices,
-                credential => string.Equals(credential.Id, provider.PrimaryCredentialId, StringComparison.OrdinalIgnoreCase));
-            if (credentialCombo.SelectedIndex < 0 && credentialCombo.Items.Count > 0) credentialCombo.SelectedIndex = 0;
-            panel.Children.Add(credentialCombo);
-        }
+        var credentialCombo = BuildModelTestCredentialCombo(provider);
+        if (credentialCombo is not null) panel.Children.Add(credentialCombo);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -8862,17 +8850,29 @@ private void UpdateGatewayStatus()
             PrimaryButtonText = "开始测试",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = credentialCombo is null || credentialCombo.SelectedItem is not null,
             Content = panel
         };
         if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
         {
             return null;
         }
-        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialCombo.SelectedItem is not ComboBoxItem { Tag: string })
-            return null;
-        var credentialId = (credentialCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var credentialId = ModelTestPresentation.GetSelectedCredential(credentialCombo)?.Id;
+        if (credentialCombo is not null && credentialId is null) return null;
         return new ProviderTestSuiteSelection(
             (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray(), credentialId);
+    }
+
+    private ComboBox? BuildModelTestCredentialCombo(StoredProvider provider)
+    {
+        if (provider.CredentialStrategy == ProviderCredentialStrategy.LegacySingle) return null;
+        var choices = (_snapshot?.ProviderCredentials ?? [])
+            .Where(credential => string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(static credential => credential.SortOrder)
+            .Select(credential => new ModelTestPresentation.CredentialOption(
+                credential.Id, credential.Alias, GetProviderCredentialMask(credential.ProtectedApiKey), credential.Enabled))
+            .ToArray();
+        return ModelTestPresentation.CreateCredentialCombo(choices, provider.PrimaryCredentialId);
     }
 
     private static readonly string[] BasicTestKeys =
@@ -9877,22 +9877,26 @@ private void UpdateGatewayStatus()
         button.Content = "测试中…";
         try
         {
-            var credentialId = await ChooseProviderCredentialForTestAsync(provider);
-            if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null)
-                return;
             var modelProtocol = provider.Protocol == UpstreamProtocol.SystemOne
                 ? UpstreamProtocol.SystemOne
                 : (model.Protocol ?? provider.Protocol) ?? UpstreamProtocol.ChatCompletions;
             var isDecisionModel = DecisionModelProtocolPolicy.IsDecisionModel(
                 GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType) ||
                 DecisionModelProtocolPolicy.IsSupported(modelProtocol);
-            if (provider.Protocol == UpstreamProtocol.SystemOne || isDecisionModel &&
-                modelProtocol == UpstreamProtocol.SystemOne)
+            if (!isDecisionModel || !DecisionModelProtocolPolicy.IsSupported(modelProtocol))
+            {
+                await ShowModelTestCenterAsync(model, provider);
+                return;
+            }
+
+            // Native decision tests have no test suite picker.
+            var credentialId = await ChooseProviderCredentialForTestAsync(provider);
+            if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle && credentialId is null)
+                return;
+            if (modelProtocol == UpstreamProtocol.SystemOne)
                 await TestSystemOneAsync(provider, model, credentialId, showDialog: true);
-            else if (isDecisionModel && modelProtocol == UpstreamProtocol.OpenAiDecisions)
-                await TestDecisionModelAsync(provider, model, credentialId, showDialog: true);
             else
-                await ShowModelTestCenterAsync(model, credentialId);
+                await TestDecisionModelAsync(provider, model, credentialId, showDialog: true);
         }
         finally
         {
@@ -9947,21 +9951,9 @@ private void UpdateGatewayStatus()
     }, nameof(ProviderModelCopyId_Click), ShowAsyncEventFailure);
 
     /// <summary>模型测试中心：选择测试项运行，结果写回模型（冲突时让用户选择）。</summary>
-    private async Task ShowModelTestCenterAsync(StoredProviderModel model, string? providerCredentialId = null)
+    private async Task ShowModelTestCenterAsync(StoredProviderModel model, StoredProvider provider)
     {
-        if (_snapshot is null)
-        {
-            await ReloadAsync();
-        }
-
-        var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
-        if (provider is null)
-        {
-            await ShowMessageAsync("无法测试", "所属供应商不存在。", null);
-            return;
-        }
-        var credentialAlias = _snapshot?.ProviderCredentials?.FirstOrDefault(credential =>
-            string.Equals(credential.Id, providerCredentialId, StringComparison.OrdinalIgnoreCase))?.Alias;
+        var credentialCombo = BuildModelTestCredentialCombo(provider);
 
         var checks = new Dictionary<string, CheckBox>
         {
@@ -10003,37 +9995,19 @@ private void UpdateGatewayStatus()
             panel.Children.Add(check);
         }
 
-        var basicSuite = new RadioButton
-        {
-            Content = "基础测试",
-            IsChecked = true,
-            GroupName = "SingleModelTestSuite"
-        };
-        var detailedSuite = new RadioButton
-        {
-            Content = "详细测试",
-            GroupName = "SingleModelTestSuite"
-        };
-        var suiteRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 20,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Margin = new Thickness(0)
-        };
-        suiteRow.Children.Add(basicSuite);
-        suiteRow.Children.Add(detailedSuite);
-
-        panel.Children.Insert(0, suiteRow);
+        var suiteOptions = ModelTestPresentation.CreateSuiteOptions();
+        panel.Children.Insert(0, suiteOptions.Row);
+        if (credentialCombo is not null) panel.Children.Insert(1, credentialCombo);
         panel.Children.Add(resultText);
         panel.Children.Add(resultDetails);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = model.DisplayName + (credentialAlias is null ? string.Empty : $" · {credentialAlias}"),
+            Title = model.DisplayName,
             PrimaryButtonText = "运行测试",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = credentialCombo is null || credentialCombo.SelectedItem is not null,
             Content = new ScrollViewer
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -10052,30 +10026,49 @@ private void UpdateGatewayStatus()
             peer?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
         }
 
+        void SetTestControlsEnabled(bool enabled)
+        {
+            suiteOptions.Basic.IsEnabled = enabled;
+            suiteOptions.Detailed.IsEnabled = enabled;
+            if (credentialCombo is not null) credentialCombo.IsEnabled = enabled;
+            dialog.IsPrimaryButtonEnabled = enabled &&
+                (credentialCombo is null || ModelTestPresentation.GetSelectedCredential(credentialCombo) is not null);
+        }
+
+        if (credentialCombo is { Items.Count: 0 })
+            SetTestStatus("没有可用于测试的 API Key，请先在供应商详情中导入并保存。");
+
         dialog.PrimaryButtonClick += (sender, args) =>
         {
+            // Keep progress and results in this dialog, and capture the current selection once.
+            args.Cancel = true;
             _ = UiAsyncEventGuard.RunSafeAsync(async () =>
             {
             if (_modelTestRunning)
             {
-                args.Cancel = true;
                 SetTestStatus("正在测试中，请等待当前流程完成。");
                 return;
             }
 
-            var keys = (detailedSuite.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
+            var selectedCredential = ModelTestPresentation.GetSelectedCredential(credentialCombo);
+            if (credentialCombo is not null && selectedCredential is null)
+            {
+                SetTestStatus("请先选择本次使用的 API Key。");
+                return;
+            }
+            var providerCredentialId = selectedCredential?.Id;
+            var credentialAlias = selectedCredential?.Alias;
+            var keys = (suiteOptions.Detailed.IsChecked == true ? ModelTestService.AllTestKeys : BasicTestKeys).ToArray();
             if (keys.Length == 0)
             {
-                args.Cancel = true;
                 SetTestStatus("请至少选择一个测试项。");
                 return;
             }
 
-            args.Cancel = true;
+            dialog.Title = model.DisplayName + (credentialAlias is null ? string.Empty : $" · {credentialAlias}");
             SetTestStatus("准备测试…");
             _modelTestRunning = true;
-            // 测试进行中禁用「运行测试」按钮，避免误触重复测试（v0.8.5）。
-            dialog.IsPrimaryButtonEnabled = false;
+            SetTestControlsEnabled(false);
             var allResults = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
             resultDetails.Children.Clear();
             try
@@ -10123,15 +10116,14 @@ private void UpdateGatewayStatus()
             finally
             {
                 _modelTestRunning = false;
-                dialog.IsPrimaryButtonEnabled = true;
+                SetTestControlsEnabled(true);
             }
 
             }, "MainPage.ModelTestDialogClosing", exception =>
             {
-                args.Cancel = true;
                 SetTestStatus("测试失败，请重试。详情已写入诊断日志。");
                 _modelTestRunning = false;
-                dialog.IsPrimaryButtonEnabled = true;
+                SetTestControlsEnabled(true);
             });
         };
 

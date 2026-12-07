@@ -34,6 +34,31 @@ internal static class ModelTestPresentation
         return new SuiteOptions(row, basic, detailed);
     }
 
+    internal sealed record CredentialOption(string Id, string Alias, string Mask, bool Enabled);
+
+    internal static ComboBox CreateCredentialCombo(IReadOnlyList<CredentialOption> choices, string? primaryId)
+    {
+        const string header = "本次使用的 API Key";
+        var combo = new ComboBox { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetName(combo, header);
+        AutomationProperties.SetAutomationId(combo, "ModelTestCredentialPicker");
+        var selectedIndex = -1;
+        foreach (var option in choices)
+        {
+            if (string.Equals(option.Id, primaryId, StringComparison.OrdinalIgnoreCase)) selectedIndex = combo.Items.Count;
+            combo.Items.Add(new ComboBoxItem
+            {
+                Content = $"{option.Alias} · {option.Mask}{(option.Enabled ? string.Empty : " · 已停用，仅测试使用")}",
+                Tag = option
+            });
+        }
+        combo.SelectedIndex = selectedIndex >= 0 ? selectedIndex : combo.Items.Count > 0 ? 0 : -1;
+        return combo;
+    }
+
+    internal static CredentialOption? GetSelectedCredential(ComboBox? combo)
+        => (combo?.SelectedItem as ComboBoxItem)?.Tag as CredentialOption;
+
     internal static ScrollViewer CreateBatchResultsViewer(TextBlock statusText, StackPanel resultDetails)
     {
         return new ScrollViewer
