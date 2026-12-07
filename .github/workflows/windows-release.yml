@@ -36,6 +36,9 @@ jobs:
       - name: Release tests
         run: dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
 
+      - name: Check WinUI dialog layout and resize
+        run: pwsh -NoProfile -File eng/Validate-VideoSettingsUi.ps1
+
       - name: Validate project version and packaging metadata
         run: pwsh -NoProfile -File eng/Validate-Project.ps1
 

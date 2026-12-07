@@ -76,11 +76,13 @@ public partial class App : Application
             var background = Find<Border>(editor.Dialog, "BackgroundElement") ?? throw new InvalidOperationException("Missing ContentDialog BackgroundElement");
             var bounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
             await CheckWorkDialogBoundsAsync(background, scroll, bounds, "初始");
+            await CheckWorkDialogCenteredAsync(background, root, "初始");
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(560, 480));
             await UntilAsync(() => root.XamlRoot.Size.Width <= 560 && root.XamlRoot.Size.Height <= 480, "宿主缩放");
             var resizedBounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
             Check(resizedBounds.Width < bounds.Width && resizedBounds.Height < bounds.Height, "宿主缩放后工作对话框收缩");
             await CheckWorkDialogBoundsAsync(background, scroll, resizedBounds, "缩放后");
+            await CheckWorkDialogCenteredAsync(background, root, "缩放后");
             InvokeButton(editor, "PrimaryButton");
             var draft = await showing ?? throw new InvalidOperationException("保存没有返回draft");
             Check(draft.ModelPublicId == "qwen" && draft.MaxInlineBytes == 3 * 1024 * 1024 && draft.MaxConcurrentRequests == 2 && draft.TimeoutSeconds == 180, "保存返回真实编辑值");
@@ -183,6 +185,30 @@ public partial class App : Application
         Check(Math.Abs(background.ActualHeight - bounds.Height) < 1, $"{phase}工作对话框统一高度（实际 {background.ActualHeight:F1}，期望 {bounds.Height:F1}）");
         Check(scroll.ActualHeight <= bounds.ContentHeight + 1, $"{phase}滚动容器布局有界");
     }
+    private async Task CheckWorkDialogCenteredAsync(Border background, FrameworkElement host, string phase)
+    {
+        double deltaX = double.NaN, deltaY = double.NaN;
+        try
+        {
+            await UntilAsync(() =>
+            {
+                // Transform both visuals to their shared XAML-root coordinates,
+                // rather than comparing the dialog with its own popup origin.
+                var panelCenter = background.TransformToVisual(null).TransformPoint(
+                    new Windows.Foundation.Point(background.ActualWidth / 2, background.ActualHeight / 2));
+                var hostCenter = host.TransformToVisual(null).TransformPoint(
+                    new Windows.Foundation.Point(host.ActualWidth / 2, host.ActualHeight / 2));
+                deltaX = panelCenter.X - hostCenter.X;
+                deltaY = panelCenter.Y - hostCenter.Y;
+                return Math.Abs(deltaX) < 2 && Math.Abs(deltaY) < 2;
+            }, $"{phase}工作对话框相对窗口水平和垂直居中");
+        }
+        catch (TimeoutException)
+        {
+            throw new InvalidOperationException($"{phase}对话框中心偏移：X={deltaX:F1} DIP，Y={deltaY:F1} DIP");
+        }
+    }
+
     private void Check(bool condition, string name)
     {
         if (!condition) throw new InvalidOperationException(name + "失败");
