@@ -30,6 +30,7 @@
     <Compile Include="..\..\src\LLMGateway.App\UiAsyncEventGuard.cs" Link="App\UiAsyncEventGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ModelTestPayloadFormatter.cs" Link="App\ModelTestPayloadFormatter.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ModelCardModalityLabels.cs" Link="App\ModelCardModalityLabels.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AutoStartManager.cs" Link="App\AutoStartManager.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SingleInstanceGuard.cs" Link="App\SingleInstanceGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexModelCatalogSyncService.cs" Link="Codex\CodexModelCatalogSyncService.cs" />

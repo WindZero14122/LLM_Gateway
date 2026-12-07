@@ -9578,12 +9578,6 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + DecisionModelProtocolPolicy.LabelFor(initialDecisionProtocol));
         decisionProtocolCombo.Visibility = Visibility.Collapsed;
         var modelTypeEditor = BuildModelTypeEditor(model);
-        var audioInputSwitch = CreateCapabilityToggle(
-            "ModelCapabilityAudio",
-            "音频输入",
-            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).GetState(Capability.Audio)
-                == CapabilityState.Supported);
-        ToolTipService.SetToolTip(audioInputSwitch, "仅标记模型是否支持独立音频输入，不会启用网关音频转发或转写。");
         var capabilityEditor = BuildCapabilityEditor(
             model,
             provider?.Kind ?? ProviderKind.OpenAiCompatibleApiKey);
@@ -9593,7 +9587,8 @@ private void UpdateGatewayStatus()
         void UpdateModelEditorVisibility()
         {
             var isDecision = ReadModelType(modelTypeEditor) == ModelType.Decision;
-            capabilitySection.Visibility = !isDecision && ReadModelType(modelTypeEditor) == ModelType.TextGeneration
+            var isTextGeneration = ReadModelType(modelTypeEditor) == ModelType.TextGeneration;
+            capabilitySection.Visibility = capabilityEditor.TextGenerationExtras.Visibility = isTextGeneration
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             decisionProtocolCombo.Visibility = isDecision && !protocolControlsFixed
@@ -9624,8 +9619,8 @@ private void UpdateGatewayStatus()
                 {
                     displayNameBox, protocolCombo, decisionProtocolCombo,
                     modelTypeEditor.Root,
-                    BuildToggleRow("音频输入", audioInputSwitch),
                     capabilitySection,
+                    capabilityEditor.OtherCapabilities,
                     new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                     pricingPanel,
                     reasoningPolicyCombo,
@@ -9672,7 +9667,7 @@ private void UpdateGatewayStatus()
                 DisplayName = displayName,
                 CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
                     ReadCapabilityEditor(capabilityEditor, model, primaryModelType)
-                        .With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)),
+                        .With(Capability.Audio, capabilityEditor.AudioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
@@ -12540,6 +12535,9 @@ private void UpdateGatewayStatus()
         StackPanel Root,
         IReadOnlyDictionary<Capability, ComboBox> CapabilityCombos,
         ToggleSwitch VisionSwitch,
+        ToggleSwitch AudioInputSwitch,
+        Expander OtherCapabilities,
+        Grid TextGenerationExtras,
         ToggleSwitch ReasoningSwitch,
         IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
         ComboBox ContextWindowCombo);
@@ -12657,18 +12655,31 @@ private void UpdateGatewayStatus()
         }
 
         panel.Children.Add(contextWindowCombo);
-        panel.Children.Add(new Expander
+        var audioInputSwitch = CreateCapabilityToggle(
+            "ModelCapabilityAudio", "音频输入", profile.GetState(Capability.Audio) == CapabilityState.Supported);
+        ToolTipService.SetToolTip(audioInputSwitch, "仅标记模型是否支持独立音频输入，不会启用网关音频转发或转写。");
+        var textGenerationExtras = BuildCapabilityComboGrid(AdditionalCapabilityLabels, profile, capabilityCombos);
+        var otherCapabilities = new Expander
         {
             Header = "其他能力",
             IsExpanded = false,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = BuildCapabilityComboGrid(AdditionalCapabilityLabels, profile, capabilityCombos)
-        });
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new StackPanel
+            {
+                Spacing = 4,
+                Children = { textGenerationExtras, BuildToggleRow("音频输入", audioInputSwitch) }
+            }
+        };
+        AutomationProperties.SetAutomationId(otherCapabilities, "ModelOtherCapabilitiesExpander");
 
         return new ModelCapabilityEditor(
             panel,
             capabilityCombos,
             visionSwitch,
+            audioInputSwitch,
+            otherCapabilities,
+            textGenerationExtras,
             reasoningSwitch,
             reasoningSwitches,
             contextWindowCombo);
@@ -12957,7 +12968,9 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         GatewayConfigurationJson.DeserializeModelTypes(_source.ModelTypesJson), _source.PrimaryModelType)
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string ContextText => $"上下文：{_contextWindowTokens / 1000}k";
+    public string ModalitiesAndContextText => ModelCardModalityLabels.WithContext(
+        GatewayConfigurationJson.DeserializeCapabilities(_source.CapabilitiesJson),
+        $"上下文：{_contextWindowTokens / 1000}k");
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";
@@ -12972,8 +12985,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
                 : "综合成本：未知";
         }
     }
-    public string StateText => _source.Enabled ? "已启用" : "已停用";
-    public string ToggleText => _source.Enabled ? "停用" : "启用";
+    public bool IsEnabled => _source.Enabled;
     public string StateControlName => $"{DisplayName} 启用状态";
     public string FastModeControlName => $"{DisplayName} Fast 模式";
     public string TestSummaryText
@@ -12985,12 +12997,12 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
 
     internal void ApplySortOrder(int sortOrder) => _source = _source with { SortOrder = sortOrder };
 
-    /// <summary>开关切换后更新状态文字，不重建集合。</summary>
+    /// <summary>开关切换后更新绑定，不重建集合。</summary>
     public void ApplyEnabled(bool enabled)
     {
+        if (_source.Enabled == enabled) return;
         _source = _source with { Enabled = enabled };
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
     }
 
     public void ApplyUseFastMode(bool enabled)

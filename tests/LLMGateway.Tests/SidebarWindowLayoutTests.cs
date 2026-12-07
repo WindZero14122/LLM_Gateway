@@ -430,7 +430,7 @@ public sealed class SidebarWindowLayoutTests
     [Theory]
     [InlineData("ProviderCard")]
     [InlineData("ProviderModelCard")]
-    public void Provider_cards_use_theme_background_and_textual_state(string cardType)
+    public void Provider_cards_use_theme_background_and_accessible_state(string cardType)
     {
         var markup = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));
         var start = markup.IndexOf($"<DataTemplate x:DataType=\"local:{cardType}\">", StringComparison.Ordinal);
@@ -439,7 +439,26 @@ public sealed class SidebarWindowLayoutTests
         Assert.True(end > start);
         var template = markup[start..end];
         Assert.Contains("Background=\"{ThemeResource CardBackgroundFillColorDefaultBrush}\"", template, StringComparison.Ordinal);
-        Assert.Contains("Text=\"{x:Bind StateText, Mode=OneWay}\"", template, StringComparison.Ordinal);
+        if (cardType == "ProviderCard")
+        {
+            Assert.Contains("Text=\"{x:Bind StateText, Mode=OneWay}\"", template, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.DoesNotContain("StateText", template, StringComparison.Ordinal);
+            Assert.Contains("ModalitiesAndContextText", template, StringComparison.Ordinal);
+            var actionsStart = template.IndexOf("AutomationProperties.AutomationId=\"ProviderModelActions\"", StringComparison.Ordinal);
+            Assert.True(actionsStart >= 0);
+            var actions = template[actionsStart..template.IndexOf("</Grid>", actionsStart, StringComparison.Ordinal)];
+            var previous = -1;
+            foreach (var handler in new[] { "ProviderModelTest_Click", "ProviderModelEdit_Click",
+                "ProviderModelCopyId_Click", "ProviderModelDelete_Click", "ProviderModelToggleSwitch_Toggled" })
+            {
+                var position = actions.IndexOf(handler, StringComparison.Ordinal);
+                Assert.True(position > previous, $"{handler} must appear in the same action row, in order.");
+                previous = position;
+            }
+        }
         Assert.Contains("AutomationProperties.Name=\"{x:Bind StateControlName}\"", template, StringComparison.Ordinal);
         Assert.DoesNotContain("Background=\"{x:Bind CardBackground", template, StringComparison.Ordinal);
     }
