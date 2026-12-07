@@ -275,13 +275,25 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
-    public void Audio_input_declaration_is_editable_outside_text_settings_and_preserved_on_import()
+    public void Other_capabilities_use_switches_and_audio_stays_editable_outside_text_settings()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelEdit_Click(");
-        Assert.Contains("GetState(Capability.Audio)", editor, StringComparison.Ordinal);
-        Assert.Matches(@"modelTypeEditor\.Root,\s+BuildToggleRow\(""音频输入"", audioInputSwitch\),\s+capabilitySection,", editor);
-        Assert.Contains(".With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)", editor, StringComparison.Ordinal);
+        Assert.Matches(@"capabilitySection,\s+capabilityEditor\.OtherCapabilities,", editor);
+        Assert.Contains("capabilityEditor.TextGenerationExtras.Visibility", editor, StringComparison.Ordinal);
+        Assert.DoesNotContain("capabilityEditor.OtherCapabilities.Visibility", editor, StringComparison.Ordinal);
+        Assert.Contains("ReadCapabilityEditor(capabilityEditor, model, primaryModelType)", editor, StringComparison.Ordinal);
+
+        var layout = ExtractMethod(source, "private static ModelCapabilityEditor BuildCapabilityEditor(", "private static ToggleSwitch CreateCapabilityToggle(");
+        Assert.Contains("foreach (var (capability, label) in AdditionalCapabilityLabels)", layout, StringComparison.Ordinal);
+        Assert.Contains("BuildOtherCapabilityToggle(", layout, StringComparison.Ordinal);
+        Assert.Contains("Capability.Audio, \"音频输入\", profile.GetState(Capability.Audio)", layout, StringComparison.Ordinal);
+        Assert.Contains("Header = \"其他能力\"", layout, StringComparison.Ordinal);
+        Assert.Contains("Children = { textGenerationExtras, audioRow }", layout, StringComparison.Ordinal);
+        var toggle = ExtractMethod(source, "private static Grid BuildOtherCapabilityToggle(", "private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(");
+        Assert.Contains("CreateCapabilityToggle(", toggle, StringComparison.Ordinal);
+        Assert.DoesNotContain("ComboBox", toggle, StringComparison.Ordinal);
+        Assert.Contains("ResolveOtherCapabilityToggle(stored, toggle.IsOn, changed)", toggle, StringComparison.Ordinal);
 
         var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
         var existing = import.IndexOf("if (existingIds.Contains(model.Id))", StringComparison.Ordinal);

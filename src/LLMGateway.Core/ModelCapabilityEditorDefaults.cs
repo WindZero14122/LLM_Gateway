@@ -50,6 +50,10 @@ public static class ModelCapabilityEditorDefaults
             _ => capability is not (Capability.Video or Capability.Reasoning)
         };
 
+    /// <summary>Preserves legacy declarations when saving without touching a two-state capability control.</summary>
+    public static CapabilityState ResolveOtherCapabilityToggle(CapabilityState stored, bool isOn, bool changed)
+        => changed ? isOn ? CapabilityState.Supported : CapabilityState.Unsupported : stored;
+
     /// <summary>
     /// Applies the editor's single model type and image switch. For non-text
     /// models, an existing text declaration is preserved because this editor

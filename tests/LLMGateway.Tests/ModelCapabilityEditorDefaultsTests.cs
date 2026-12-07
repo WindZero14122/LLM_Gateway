@@ -5,6 +5,20 @@ namespace LLMGateway.Tests;
 
 public sealed class ModelCapabilityEditorDefaultsTests
 {
+    [Theory]
+    [InlineData(CapabilityState.Unknown, false, false, CapabilityState.Unknown)]
+    [InlineData(CapabilityState.Unknown, true, true, CapabilityState.Supported)]
+    [InlineData(CapabilityState.Unknown, false, true, CapabilityState.Unsupported)]
+    [InlineData(CapabilityState.Unsupported, false, false, CapabilityState.Unsupported)]
+    [InlineData(CapabilityState.Unsupported, true, true, CapabilityState.Supported)]
+    [InlineData(CapabilityState.Supported, true, false, CapabilityState.Supported)]
+    [InlineData(CapabilityState.Supported, false, true, CapabilityState.Unsupported)]
+    public void Other_capability_switch_preserves_untouched_state(
+        CapabilityState stored, bool isOn, bool changed, CapabilityState expected)
+    {
+        Assert.Equal(expected, ModelCapabilityEditorDefaults.ResolveOtherCapabilityToggle(stored, isOn, changed));
+    }
+
     [Fact]
     public void Vision_switch_defaults_to_enabled_only_when_not_explicitly_unsupported()
     {

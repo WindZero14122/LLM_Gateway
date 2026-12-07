@@ -9666,8 +9666,7 @@ private void UpdateGatewayStatus()
             {
                 DisplayName = displayName,
                 CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
-                    ReadCapabilityEditor(capabilityEditor, model, primaryModelType)
-                        .With(Capability.Audio, capabilityEditor.AudioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)),
+                    ReadCapabilityEditor(capabilityEditor, model, primaryModelType)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
@@ -12533,11 +12532,10 @@ private void UpdateGatewayStatus()
 
     private sealed record ModelCapabilityEditor(
         StackPanel Root,
-        IReadOnlyDictionary<Capability, ComboBox> CapabilityCombos,
+        IReadOnlyDictionary<Capability, Func<CapabilityState>> ReadOtherCapabilities,
         ToggleSwitch VisionSwitch,
-        ToggleSwitch AudioInputSwitch,
         Expander OtherCapabilities,
-        Grid TextGenerationExtras,
+        StackPanel TextGenerationExtras,
         ToggleSwitch ReasoningSwitch,
         IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
         ComboBox ContextWindowCombo);
@@ -12548,13 +12546,6 @@ private void UpdateGatewayStatus()
         (Capability.ToolCalling, "工具调用"),
         (Capability.Video, "视频输入"),
         (Capability.StructuredOutput, "结构化输出")
-    ];
-
-    private static readonly (CapabilityState State, string Label)[] CapabilityStateOptions =
-    [
-        (CapabilityState.Unknown, "未知"),
-        (CapabilityState.Supported, "支持"),
-        (CapabilityState.Unsupported, "不支持")
     ];
 
     private static readonly (ReasoningEffort Effort, string Label)[] ReasoningEffortLabels =
@@ -12571,7 +12562,7 @@ private void UpdateGatewayStatus()
         ProviderKind providerKind)
     {
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
-        var capabilityCombos = new Dictionary<Capability, ComboBox>();
+        var readOtherCapabilities = new Dictionary<Capability, Func<CapabilityState>>();
         var panel = new StackPanel { Spacing = 8 };
         var visionSwitch = CreateCapabilityToggle(
             "ModelCapabilityVision",
@@ -12655,10 +12646,16 @@ private void UpdateGatewayStatus()
         }
 
         panel.Children.Add(contextWindowCombo);
-        var audioInputSwitch = CreateCapabilityToggle(
-            "ModelCapabilityAudio", "音频输入", profile.GetState(Capability.Audio) == CapabilityState.Supported);
-        ToolTipService.SetToolTip(audioInputSwitch, "仅标记模型是否支持独立音频输入，不会启用网关音频转发或转写。");
-        var textGenerationExtras = BuildCapabilityComboGrid(AdditionalCapabilityLabels, profile, capabilityCombos);
+        var textGenerationExtras = new StackPanel { Spacing = 4 };
+        foreach (var (capability, label) in AdditionalCapabilityLabels)
+        {
+            textGenerationExtras.Children.Add(BuildOtherCapabilityToggle(
+                capability, label, profile.GetState(capability), readOtherCapabilities));
+        }
+
+        var audioRow = BuildOtherCapabilityToggle(
+            Capability.Audio, "音频输入", profile.GetState(Capability.Audio), readOtherCapabilities,
+            "仅标记模型是否支持独立音频输入，不会启用网关音频转发或转写。");
         var otherCapabilities = new Expander
         {
             Header = "其他能力",
@@ -12668,16 +12665,15 @@ private void UpdateGatewayStatus()
             Content = new StackPanel
             {
                 Spacing = 4,
-                Children = { textGenerationExtras, BuildToggleRow("音频输入", audioInputSwitch) }
+                Children = { textGenerationExtras, audioRow }
             }
         };
         AutomationProperties.SetAutomationId(otherCapabilities, "ModelOtherCapabilitiesExpander");
 
         return new ModelCapabilityEditor(
             panel,
-            capabilityCombos,
+            readOtherCapabilities,
             visionSwitch,
-            audioInputSwitch,
             otherCapabilities,
             textGenerationExtras,
             reasoningSwitch,
@@ -12722,48 +12718,26 @@ private void UpdateGatewayStatus()
         return row;
     }
 
-    private static Grid BuildCapabilityComboGrid(
-        IReadOnlyList<(Capability Capability, string Label)> labels,
-        CapabilityProfile profile,
-        IDictionary<Capability, ComboBox> combos)
+    private static Grid BuildOtherCapabilityToggle(
+        Capability capability,
+        string label,
+        CapabilityState stored,
+        IDictionary<Capability, Func<CapabilityState>> readers,
+        string? description = null)
     {
-        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var index = 0; index < labels.Count; index++)
+        var toggle = CreateCapabilityToggle($"ModelCapability{capability}", label, stored == CapabilityState.Supported);
+        var changed = false;
+        // Unknown displays as off, but unrelated saves must not turn it into an explicit denial.
+        toggle.Toggled += (_, _) => changed = true;
+        readers[capability] = () => ModelCapabilityEditorDefaults.ResolveOtherCapabilityToggle(stored, toggle.IsOn, changed);
+        if (stored == CapabilityState.Unknown)
         {
-            var (capability, label) = labels[index];
-            var combo = new ComboBox
-            {
-                Header = label,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                MinWidth = 0
-            };
-            AutomationProperties.SetAutomationId(combo, $"ModelCapability{capability}");
-            AutomationProperties.SetName(combo, $"{label}能力状态");
-            foreach (var (state, stateLabel) in CapabilityStateOptions)
-            {
-                var item = new ComboBoxItem { Content = stateLabel, Tag = state };
-                combo.Items.Add(item);
-                if (state == profile.GetState(capability))
-                {
-                    combo.SelectedItem = item;
-                }
-            }
-
-            combos[capability] = combo;
-            var row = index / 2;
-            if (grid.RowDefinitions.Count <= row)
-            {
-                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
-
-            Grid.SetRow(combo, row);
-            Grid.SetColumn(combo, index % 2);
-            grid.Children.Add(combo);
+            const string unknownHelp = "此前未确认；不操作时保留原设置，切换后将保存开关状态。";
+            description = description is null ? unknownHelp : description + " " + unknownHelp;
+            AutomationProperties.SetHelpText(toggle, unknownHelp);
         }
-
-        return grid;
+        if (description is not null) ToolTipService.SetToolTip(toggle, description);
+        return BuildToggleRow(label, toggle);
     }
 
     private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(ModelCapabilityEditor editor)
@@ -12783,11 +12757,7 @@ private void UpdateGatewayStatus()
         StoredProviderModel model,
         ModelType modelType)
     {
-        var states = editor.CapabilityCombos.ToDictionary(
-            static pair => pair.Key,
-            static pair => pair.Value.SelectedItem is ComboBoxItem { Tag: CapabilityState state }
-                ? state
-                : CapabilityState.Unknown);
+        var states = editor.ReadOtherCapabilities.ToDictionary(static pair => pair.Key, static pair => pair.Value());
         states[Capability.Reasoning] = editor.ReasoningSwitch.IsOn
             ? CapabilityState.Supported
             : CapabilityState.Unsupported;
