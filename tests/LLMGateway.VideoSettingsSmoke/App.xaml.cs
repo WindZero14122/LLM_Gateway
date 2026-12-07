@@ -74,6 +74,8 @@ public partial class App : Application
             editor.InlineBox.Value = 3; editor.ConcurrencyBox.Value = 2; editor.TimeoutBox.Value = 180;
             var scroll = (ScrollViewer)editor.Dialog.Content;
             var background = Find<Border>(editor.Dialog, "BackgroundElement") ?? throw new InvalidOperationException("Missing ContentDialog BackgroundElement");
+            var largeHostBounds = GatewayDialog.MeasureWorkDialog(1440, 900);
+            Check(largeHostBounds is { Width: 680, Height: 720, ContentHeight: 540 }, "宽窗工作对话框变窄，完整保留原高度");
             var bounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
             await CheckWorkDialogBoundsAsync(background, scroll, bounds, "初始");
             await CheckWorkDialogCenteredAsync(background, root, "初始");
@@ -123,9 +125,41 @@ public partial class App : Application
             await UntilAsync(() => invalidNumber.ErrorText.Text.Length > 0, "非整数并发拒绝");
             InvokeButton(invalidNumber, "CloseButton");
             Check(await invalidNumberShowing is null, "校验失败后可取消");
+            await CheckStandardDialogWidthAsync(root);
             Finish(null);
         }
         catch (Exception exception) { Finish(exception); }
+    }
+
+    private async Task CheckStandardDialogWidthAsync(Grid root)
+    {
+        _window!.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
+        await UntilAsync(() => root.XamlRoot.Size.Width > 560, "普通弹窗宽窗初始态");
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root.XamlRoot,
+            Title = "普通对话框",
+            CloseButtonText = "关闭",
+            Content = new TextBlock { Text = new string('字', 100), TextWrapping = TextWrapping.Wrap }
+        };
+        var showing = GatewayDialog.ShowAsync(dialog);
+        Border? background = null;
+        await UntilAsync(() =>
+        {
+            background = Find<Border>(dialog, "BackgroundElement");
+            return background is { ActualWidth: > 0 and <= 521, MaxWidth: 520 };
+        }, "普通对话框内容最多 520 DIP");
+
+        _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(520, 480));
+        await UntilAsync(() => root.XamlRoot.Size.Width <= 520, "普通对话框宿主缩放");
+        var narrowWidth = root.XamlRoot.Size.Width - 48;
+        await UntilAsync(() => Math.Abs(background!.MaxWidth - narrowWidth) < 1 &&
+                               background.ActualWidth > 0 && background.ActualWidth <= narrowWidth + 1,
+            "普通对话框缩窗后保留两侧留白");
+        await CheckWorkDialogCenteredAsync(background!, root, "普通对话框缩放后");
+        var close = Find<Button>(dialog, "CloseButton") ?? throw new InvalidOperationException("Missing standard dialog CloseButton");
+        ((IInvokeProvider)new ButtonAutomationPeer(close).GetPattern(PatternInterface.Invoke)).Invoke();
+        Check(await showing == ContentDialogResult.None, "窄版普通对话框可关闭");
     }
 
     private async Task CheckModelTestCredentialPickerAsync(XamlRoot root)

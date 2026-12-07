@@ -11,30 +11,87 @@ internal static class GatewayDialog
     private static readonly DialogSerialGateCoordinator _showGate = new(exception =>
         App.WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, nameof(GatewayDialog)));
 
-    internal const double WorkDialogWidth = 760;
+    internal const double WorkDialogWidth = 680;
     internal const double WorkDialogHeight = 720;
     internal readonly record struct WorkDialogBounds(
         double Width,
         double Height,
         double ContentHeight);
 
+    private const double StandardDialogWidth = 520;
+    private const double StandardMinWidthScale = 0.95;
+    private const double CustomWideDialogScale = 0.90;
     private const double OuterMargin = 48;
     private const double ChromeHeight = 180;
     private const double MaximumContentHeight = 540;
 
     internal static WorkDialogBounds MeasureWorkDialog(double hostWidth, double hostHeight)
     {
-        var width = Math.Min(WorkDialogWidth, Math.Max(0, hostWidth - OuterMargin));
+        var width = MeasureDialogWidth(WorkDialogWidth, hostWidth);
         var height = Math.Min(WorkDialogHeight, Math.Max(0, hostHeight - OuterMargin));
         // Let scrollable content shrink with the host instead of enforcing a fixed minimum.
         var contentHeight = Math.Max(0, Math.Min(MaximumContentHeight, height - ChromeHeight));
         return new WorkDialogBounds(width, height, contentHeight);
     }
 
+    private static double MeasureDialogWidth(double ceiling, double hostWidth)
+        => Math.Min(ceiling, Math.Max(0, hostWidth - OuterMargin));
+
     internal static Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         ArgumentNullException.ThrowIfNull(dialog);
-        return ShowSerializedAsync(dialog.XamlRoot, async () => await dialog.ShowAsync());
+        var xamlRoot = dialog.XamlRoot;
+        return ShowSerializedAsync(xamlRoot, () => xamlRoot is null
+            ? ShowUnmeasuredAsync(dialog)
+            : ShowStandardCoreAsync(dialog, xamlRoot));
+    }
+
+    private static async Task<ContentDialogResult> ShowUnmeasuredAsync(ContentDialog dialog)
+        => await dialog.ShowAsync();
+
+    private static async Task<ContentDialogResult> ShowStandardCoreAsync(ContentDialog dialog, XamlRoot xamlRoot)
+    {
+        var ceiling = StandardDialogWidth;
+        if (dialog.Resources.TryGetValue("ContentDialogMaxWidth", out var resource) &&
+            resource is double configuredWidth && double.IsFinite(configuredWidth))
+        {
+            // Specialized layouts (e.g. the scrollable login window) retain their
+            // wider proportion. An already-smaller caller limit is never enlarged.
+            ceiling = configuredWidth > StandardDialogWidth
+                ? Math.Max(StandardDialogWidth, configuredWidth * CustomWideDialogScale)
+                : Math.Max(0, configuredWidth);
+        }
+
+        Border? surface = null;
+        double templateMinWidth = 0, templateMaxWidth = double.PositiveInfinity;
+
+        void UpdateWidth()
+        {
+            if (FindTemplateElement<Border>(dialog, "BackgroundElement") is not { } background) return;
+            if (!ReferenceEquals(surface, background))
+            {
+                surface = background;
+                templateMinWidth = background.MinWidth;
+                templateMaxWidth = background.MaxWidth;
+            }
+
+            var width = MeasureDialogWidth(Math.Min(ceiling, templateMaxWidth), xamlRoot.Size.Width);
+            background.MinWidth = Math.Min(templateMinWidth * StandardMinWidthScale, width);
+            background.MaxWidth = width;
+        }
+
+        try
+        {
+            return await ShowWithBoundsAsync(dialog, xamlRoot, UpdateWidth);
+        }
+        finally
+        {
+            if (surface is not null)
+            {
+                surface.MaxWidth = templateMaxWidth;
+                surface.MinWidth = templateMinWidth;
+            }
+        }
     }
 
     internal static Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot)
@@ -45,12 +102,10 @@ internal static class GatewayDialog
         return ShowSerializedAsync(xamlRoot, () => ShowWorkCoreAsync(dialog, xamlRoot));
     }
 
-    private static async Task<ContentDialogResult> ShowWorkCoreAsync(ContentDialog dialog, XamlRoot xamlRoot)
+    private static Task<ContentDialogResult> ShowWorkCoreAsync(ContentDialog dialog, XamlRoot xamlRoot)
     {
-        var active = true;
         void UpdateBounds()
         {
-            if (!active) return;
             var bounds = MeasureWorkDialog(xamlRoot.Size.Width, xamlRoot.Size.Height);
 
             // WinUI sizes the outer ContentDialog to the whole popup host so the
@@ -81,6 +136,17 @@ internal static class GatewayDialog
             {
                 scrollViewer.MaxHeight = bounds.ContentHeight;
             }
+        }
+
+        return ShowWithBoundsAsync(dialog, xamlRoot, UpdateBounds);
+    }
+
+    private static async Task<ContentDialogResult> ShowWithBoundsAsync(ContentDialog dialog, XamlRoot xamlRoot, Action applyBounds)
+    {
+        var active = true;
+        void UpdateBounds()
+        {
+            if (active) applyBounds();
         }
 
         TypedEventHandler<XamlRoot, XamlRootChangedEventArgs> resizeHandler = (_, _) =>
