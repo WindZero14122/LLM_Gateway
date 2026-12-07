@@ -61,6 +61,44 @@ public sealed class RequestBodyReaderTests
         Assert.Equal(Payload, await RequestBodyReader.ReadUtf8Async(request, 1024));
     }
 
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("zstd")]
+    public async Task Reads_a_large_compressed_body_without_changing_the_payload(string encoding)
+    {
+        var value = "{\"model\":\"m\",\"input\":\"" + new string('x', 2 * 1024 * 1024) + "\"}";
+        var bytes = Encoding.UTF8.GetBytes(value);
+        var compressed = encoding == "gzip" ? CompressGzip(bytes) : CompressZstd(bytes);
+        var request = CreateRequest(compressed, encoding, chunked: true);
+        using var body = new AsyncOnlyRequestBody(compressed);
+        request.Body = body;
+
+        var actual = await RequestBodyReader.ReadUtf8PayloadAsync(request, bytes.Length + 1L);
+
+        Assert.Equal(bytes, actual.ToArray());
+        Assert.InRange(body.LargestReadSize, 1, 256 * 1024);
+    }
+
+    [Theory]
+    [InlineData("gzip")]
+    [InlineData("zstd")]
+    public async Task Enforces_the_wire_limit_on_a_chunked_compressed_body(string encoding)
+    {
+        var uncompressed = new byte[16 * 1024];
+        new Random(1234).NextBytes(uncompressed);
+        var compressed = encoding == "gzip" ? CompressGzip(uncompressed) : CompressZstd(uncompressed);
+        Assert.True(compressed.Length > 4096);
+        var request = CreateRequest(compressed, encoding, contentLength: null, chunked: true);
+
+        var exception = await Assert.ThrowsAsync<RequestBodyTooLargeException>(
+            () => RequestBodyReader.ReadUtf8PayloadAsync(request, 4096));
+
+        Assert.Equal(RequestBodyTooLargeFailurePhase.RequestBody, exception.FailurePhase);
+        Assert.Equal(encoding, exception.ContentEncoding);
+        Assert.True(exception.IsChunked);
+        Assert.True(exception.ObservedBytesLowerBound > exception.MaxBytes);
+    }
+
     [Fact]
     public async Task Treats_the_identity_encoding_as_plain_text()
     {
@@ -161,5 +199,36 @@ public sealed class RequestBodyReaderTests
         }
 
         return result.ToArray();
+    }
+
+    private sealed class AsyncOnlyRequestBody(byte[] bytes) : Stream
+    {
+        private int _offset;
+        public int LargestReadSize { get; private set; }
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            LargestReadSize = Math.Max(LargestReadSize, buffer.Length);
+            var count = Math.Min(buffer.Length, bytes.Length - _offset);
+            bytes.AsMemory(_offset, count).CopyTo(buffer);
+            _offset += count;
+            return ValueTask.FromResult(count);
+        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

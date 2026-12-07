@@ -28,7 +28,10 @@ public static class OpenAiRequestJson
     }
 
     /// <summary>Rewrites the model field directly to UTF-8 for the upstream HTTP content.</summary>
-    public static ReadOnlyMemory<byte> ReplaceModelIdUtf8(JsonElement root, string upstreamModelId)
+    public static ReadOnlyMemory<byte> ReplaceModelIdUtf8(
+        JsonElement root,
+        string upstreamModelId,
+        bool matchModelNameIgnoringCase = false)
     {
         if (root.ValueKind != JsonValueKind.Object)
         {
@@ -46,15 +49,15 @@ public static class OpenAiRequestJson
             var foundModel = false;
             foreach (var property in root.EnumerateObject())
             {
-                writer.WritePropertyName(property.Name);
-                if (property.NameEquals("model"))
+                if (property.NameEquals("model") || (matchModelNameIgnoringCase &&
+                        string.Equals(property.Name, "model", StringComparison.OrdinalIgnoreCase)))
                 {
-                    writer.WriteStringValue(upstreamModelId);
+                    writer.WriteString("model", upstreamModelId);
                     foundModel = true;
                 }
                 else
                 {
-                    property.Value.WriteTo(writer);
+                    property.WriteTo(writer);
                 }
             }
 

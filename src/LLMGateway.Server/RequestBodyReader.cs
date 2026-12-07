@@ -50,44 +50,52 @@ internal static class RequestBodyReader
 
         var decompressor = ResolveDecompression(request);
 
-        await using var body = new MemoryStream();
+        await using var encoded = new RequestBodyLimitStream(request.Body, maxBytes, contentEncoding, isChunked);
+        await using var content = decompressor is null
+            ? encoded
+            : decompressor(encoded);
+
+        await using var normalized = new MemoryStream();
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         long total = 0;
         try
         {
             while (true)
             {
-                var read = await request.Body.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
+                var read = await content.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
                 if (read == 0)
                 {
                     break;
                 }
 
                 total += read;
-                if (total > maxBytes)
+                if (decompressor is not null && total > maxBytes)
                 {
+                    await DrainEncodedBodyAsync(encoded, buffer, cancellationToken).ConfigureAwait(false);
                     throw new RequestBodyTooLargeException(
                         maxBytes,
                         total,
-                        RequestBodyTooLargeFailurePhase.RequestBody,
+                        RequestBodyTooLargeFailurePhase.DecompressedBody,
                         contentEncoding,
                         isChunked);
                 }
 
-                await body.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                await normalized.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
             }
 
-            body.Position = 0;
-            await using var content = decompressor is null
-                ? body
-                : await DecompressAsync(
-                    body,
-                    decompressor,
-                    maxBytes,
-                    contentEncoding,
-                    isChunked,
-                    cancellationToken).ConfigureAwait(false);
-            return await NormalizeToUtf8Async(content, cancellationToken).ConfigureAwait(false);
+            if (decompressor is not null)
+            {
+                await DrainEncodedBodyAsync(encoded, buffer, cancellationToken).ConfigureAwait(false);
+            }
+
+            return await NormalizeToUtf8Async(normalized, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (decompressor is not null &&
+            (exception is InvalidDataException or ZstdSharp.ZstdException))
+        {
+            // Preserve the wire-size error if decoding failed before the end of an oversized request.
+            await DrainEncodedBodyAsync(encoded, buffer, cancellationToken).ConfigureAwait(false);
+            throw new DecoderFallbackException("The compressed request body could not be decompressed.", exception);
         }
         finally
         {
@@ -95,54 +103,32 @@ internal static class RequestBodyReader
         }
     }
 
-    private static async Task<ReadOnlyMemory<byte>> NormalizeToUtf8Async(Stream content, CancellationToken cancellationToken)
+    private static async Task<ReadOnlyMemory<byte>> NormalizeToUtf8Async(MemoryStream buffer, CancellationToken cancellationToken)
     {
-        MemoryStream? owned = null;
-        if (content is not MemoryStream buffer)
-        {
-            owned = new MemoryStream();
-            await content.CopyToAsync(owned, cancellationToken).ConfigureAwait(false);
-            buffer = owned;
-        }
-
-        try
+        var bytes = buffer.GetBuffer().AsMemory(0, checked((int)buffer.Length));
+        if (HasUtf16OrUtf32Bom(bytes.Span))
         {
             buffer.Position = 0;
-            if (!buffer.TryGetBuffer(out var segment))
-            {
-                owned = new MemoryStream();
-                buffer.Position = 0;
-                await buffer.CopyToAsync(owned, cancellationToken).ConfigureAwait(false);
-                owned.Position = 0;
-                buffer = owned;
-                buffer.TryGetBuffer(out segment);
-            }
-
-            var bytes = segment.AsMemory(0, checked((int)buffer.Length));
-            if (HasUtf16OrUtf32Bom(bytes.Span))
-            {
-                buffer.Position = 0;
-                using var reader = new StreamReader(buffer,
-                    new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
-                    detectEncodingFromByteOrderMarks: true, leaveOpen: true);
-                return Encoding.UTF8.GetBytes(await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false));
-            }
-
-            if (bytes.Length >= 3 && bytes.Span[0] == 0xEF && bytes.Span[1] == 0xBB && bytes.Span[2] == 0xBF)
-            {
-                bytes = bytes[3..];
-            }
-
-            _ = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                .GetCharCount(bytes.Span);
-            return bytes;
+            using var reader = new StreamReader(buffer,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true),
+                detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+            return Encoding.UTF8.GetBytes(await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false));
         }
-        finally
+
+        if (bytes.Length >= 3 && bytes.Span[0] == 0xEF && bytes.Span[1] == 0xBB && bytes.Span[2] == 0xBF)
         {
-            if (owned is not null)
-            {
-                await owned.DisposeAsync().ConfigureAwait(false);
-            }
+            bytes = bytes[3..];
+        }
+
+        _ = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+            .GetCharCount(bytes.Span);
+        return bytes;
+    }
+
+    private static async Task DrainEncodedBodyAsync(Stream encoded, byte[] buffer, CancellationToken cancellationToken)
+    {
+        while (await encoded.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false) != 0)
+        {
         }
     }
 
@@ -152,7 +138,7 @@ internal static class RequestBodyReader
            (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) ||
            (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF);
 
-    private static Func<Stream, long, Stream>? ResolveDecompression(HttpRequest request)
+    private static Func<Stream, Stream>? ResolveDecompression(HttpRequest request)
     {
         var encoding = request.Headers.ContentEncoding.ToString();
         if (string.IsNullOrWhiteSpace(encoding) || encoding.Equals("identity", StringComparison.OrdinalIgnoreCase))
@@ -165,69 +151,65 @@ internal static class RequestBodyReader
         // managed codec, so a self-contained publish needs no native library.
         if (encoding.Equals("gzip", StringComparison.OrdinalIgnoreCase))
         {
-            return static (source, _) => new GZipStream(source, CompressionMode.Decompress, leaveOpen: true);
+            return static source => new GZipStream(source, CompressionMode.Decompress, leaveOpen: true);
         }
 
         if (encoding.Equals("zstd", StringComparison.OrdinalIgnoreCase))
         {
-            return static (source, maxBytes) => new ZstdSharp.DecompressionStream(source, (int)maxBytes, leaveOpen: true);
+            // The codec's input-buffer size is independent of the gateway's body limits.
+            return static source => new ZstdSharp.DecompressionStream(source, leaveOpen: true);
         }
 
         throw new UnsupportedRequestBodyEncodingException(encoding);
     }
 
-    private static async Task<Stream> DecompressAsync(
-        Stream source,
-        Func<Stream, long, Stream> decompressor,
-        long maxBytes,
+    private sealed class RequestBodyLimitStream(
+        Stream inner,
+        long maximumBytes,
         string? contentEncoding,
-        bool isChunked,
-        CancellationToken cancellationToken)
+        bool isChunked) : Stream
     {
-        var result = new MemoryStream();
-        try
+        private long _totalBytes;
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count)
+            => CheckRead(inner.Read(buffer, offset, count));
+
+        public override int Read(Span<byte> buffer)
+            => CheckRead(inner.Read(buffer));
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => CheckRead(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => CheckRead(await inner.ReadAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false));
+
+        private int CheckRead(int read)
         {
-            await using (var decompressed = decompressor(source, maxBytes))
+            if (read == 0) return 0;
+            _totalBytes += read;
+            if (_totalBytes > maximumBytes)
             {
-                var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
-                try
-                {
-                    while (true)
-                    {
-                        var read = await decompressed.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
-                        if (read == 0) break;
-                        var observedBytes = result.Length + read;
-                        if (observedBytes > maxBytes)
-                        {
-                            throw new RequestBodyTooLargeException(
-                                maxBytes,
-                                observedBytes,
-                                RequestBodyTooLargeFailurePhase.DecompressedBody,
-                                contentEncoding,
-                                isChunked);
-                        }
-                        await result.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    ArrayPool<byte>.Shared.Return(buffer);
-                }
+                throw new RequestBodyTooLargeException(
+                    maximumBytes,
+                    _totalBytes,
+                    RequestBodyTooLargeFailurePhase.RequestBody,
+                    contentEncoding,
+                    isChunked);
             }
 
-            result.Position = 0;
-            return result;
+            return read;
         }
-        catch (Exception exception) when (exception is InvalidDataException or ZstdSharp.ZstdException)
-        {
-            await result.DisposeAsync().ConfigureAwait(false);
-            throw new DecoderFallbackException("The compressed request body could not be decompressed.", exception);
-        }
-        catch
-        {
-            await result.DisposeAsync().ConfigureAwait(false);
-            throw;
-        }
+
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static bool IsChunked(HttpRequest request)

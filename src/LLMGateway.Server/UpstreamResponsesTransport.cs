@@ -11,6 +11,9 @@ namespace LLMGateway.Server;
 /// </summary>
 internal static class UpstreamResponsesTransport
 {
+    public static bool RequiresRequestNormalization(Provider provider)
+        => provider.Kind == ProviderKind.SenseNovaResponsesApiKey || CommandCodeProviderIdentity.IsCommandCode(provider);
+
     public static string NormalizeProviderRequest(Provider provider, string upstreamJson, string? upstreamModelId)
     {
         ArgumentNullException.ThrowIfNull(provider);
@@ -51,7 +54,8 @@ internal static class UpstreamResponsesTransport
         bool isStreaming,
         IReadOnlyDictionary<string, string>? headers,
         UpstreamExecutionContext executionContext,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        ReadOnlyMemory<byte>? utf8Body = null)
     {
         ArgumentNullException.ThrowIfNull(upstreamClient);
         ArgumentNullException.ThrowIfNull(provider);
@@ -74,7 +78,8 @@ internal static class UpstreamResponsesTransport
                 isStreaming,
                 headers,
                 UpstreamAuthentication.Bearer,
-                effectiveExecution);
+                effectiveExecution,
+                Utf8Body: utf8Body);
 
             upstreamResponse = await upstreamClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             var isLastCandidate = index == candidates.Count - 1;

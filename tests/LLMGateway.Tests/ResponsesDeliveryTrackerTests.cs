@@ -104,7 +104,7 @@ public sealed class ResponsesDeliveryTrackerTests
         var payload = complete ? Complete : "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n";
         using var content = new StreamContent(new InterruptedStream(Encoding.UTF8.GetBytes(payload)));
         var context = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
-        var capture = new ResponsesEndpoint.UsageCapture();
+        var capture = new ResponsesEndpoint.UsageCapture { RequireFullResponsePayload = true };
         await Assert.ThrowsAsync<IOException>(() => ResponsesEndpoint.CopyResponsesBodyAsync(context, content, true, default, capture));
         Assert.Equal(complete ? 200 : 502, capture.Delivery!.ResolveStatus(200, false, 502));
         Assert.Equal(complete ? 107L : null, capture.Tokens.TotalTokens);

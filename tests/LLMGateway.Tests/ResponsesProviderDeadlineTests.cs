@@ -333,12 +333,24 @@ public sealed class ResponsesProviderDeadlineTests
         using var httpClientFactory = new FakeHttpClientFactory(handler);
         var ledger = new InMemoryUsageLedger();
         var context = fixture.CreateContext(CancellationToken.None);
+        var modelId = Assert.Single(fixture.Catalog.GetEnabledModels()).PublicModelId;
+        const string prompt = "核对 UTF-8 正文和 JSON 转义 😃\n\"";
+        context.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            model = modelId,
+            input = prompt,
+            metadata = new { test = "kept" }
+        }));
 
         await InvokeEndpointAsync(fixture, context, httpClientFactory, ledger);
 
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
         Assert.Equal(2, handler.RequestBodies.Count);
         Assert.Equal(handler.RequestBodies[0], handler.RequestBodies[1]);
+        using var sent = JsonDocument.Parse(handler.RequestBodies[0]);
+        Assert.Equal("upstream-model", sent.RootElement.GetProperty("model").GetString());
+        Assert.Equal(prompt, sent.RootElement.GetProperty("input").GetString());
+        Assert.Equal("kept", sent.RootElement.GetProperty("metadata").GetProperty("test").GetString());
         var record = Assert.Single(await ledger.GetRecentAsync());
         Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
         Assert.Equal(StatusCodes.Status200OK, record.FinalStatusCode);

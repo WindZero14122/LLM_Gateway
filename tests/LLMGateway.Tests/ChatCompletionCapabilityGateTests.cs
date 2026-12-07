@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
+using System.Text.Json;
+using ZstdSharp;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -140,6 +142,32 @@ public sealed class ChatCompletionCapabilityGateTests : IAsyncLifetime
         Assert.Contains(UpstreamAnswer, body, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Large_zstd_request_is_forwarded_through_the_normal_chat_route()
+    {
+        const string userMessagePrefix = "你好🌱";
+        var userMessage = userMessagePrefix + new string('x', 1024 * 1024);
+        var payload = JsonSerializer.Serialize(new
+        {
+            model = "Stub Source/Image Unknown",
+            messages = new[] { new { role = "user", content = userMessage } },
+            max_tokens = 8
+        });
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        request.Content = new ByteArrayContent(CompressZstd(Encoding.UTF8.GetBytes(payload)));
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Content.Headers.ContentEncoding.Add("zstd");
+
+        using var response = await _client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains(UpstreamAnswer, await response.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using var forwarded = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        Assert.Equal("stub-upstream-unknown", forwarded.RootElement.GetProperty("model").GetString());
+        Assert.Equal(userMessage, forwarded.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+    }
+
     [Theory]
     [InlineData(true, HttpStatusCode.OK)]
     [InlineData(false, HttpStatusCode.UnprocessableEntity)]
@@ -169,6 +197,12 @@ public sealed class ChatCompletionCapabilityGateTests : IAsyncLifetime
         "{\"model\":\"" + model + "\",\"max_tokens\":8,\"messages\":[{\"role\":\"user\",\"content\":[" +
         "{\"type\":\"text\",\"text\":\"what is this\"}," +
         "{\"type\":\"image_url\",\"image_url\":{\"url\":\"" + PngDataUrl + "\"}}]}]}";
+
+    private static byte[] CompressZstd(byte[] value)
+    {
+        using var compressor = new Compressor();
+        return compressor.Wrap(value).ToArray();
+    }
 
     private async Task<(HttpStatusCode Status, string Body)> PostAsync(string payload)
     {

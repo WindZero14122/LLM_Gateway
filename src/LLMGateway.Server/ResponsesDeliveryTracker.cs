@@ -22,24 +22,51 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
     internal void Append(ReadOnlySpan<byte> bytes)
     {
         if (!streaming) return;
-        var chars = new char[Encoding.UTF8.GetMaxCharCount(bytes.Length)];
-        var count = _decoder.GetChars(bytes, chars, flush: false);
-        foreach (var character in chars.AsSpan(0, count))
+
+        Span<char> chars = stackalloc char[4096];
+        while (!bytes.IsEmpty)
         {
-            if (character == '\n')
+            var input = bytes[..Math.Min(bytes.Length, 2048)];
+            _decoder.Convert(input, chars, flush: false, out var bytesUsed, out var charsUsed, out _);
+            bytes = bytes[bytesUsed..];
+            ProcessCharacters(chars[..charsUsed]);
+        }
+    }
+
+    private void ProcessCharacters(ReadOnlySpan<char> characters)
+    {
+        var segmentStart = 0;
+        while (segmentStart < characters.Length)
+        {
+            var newlineOffset = characters[segmentStart..].IndexOf('\n');
+            if (newlineOffset < 0) break;
+
+            var lineSegment = characters.Slice(segmentStart, newlineOffset);
+            if (_line.Length == 0)
             {
-                ProcessLine(_line.ToString().TrimEnd('\r'));
-                _line.Clear();
-            }
-            else if (_line.Length < MaximumFrameCharacters)
-            {
-                _line.Append(character);
+                ProcessLine(lineSegment.TrimEnd('\r'));
             }
             else
             {
-                _discardFrame = true;
+                AppendLine(lineSegment);
+                ProcessLine(_line.ToString().AsSpan().TrimEnd('\r'));
+                _line.Clear();
             }
+
+            segmentStart += newlineOffset + 1;
         }
+
+        if (segmentStart < characters.Length)
+        {
+            AppendLine(characters[segmentStart..]);
+        }
+    }
+
+    private void AppendLine(ReadOnlySpan<char> characters)
+    {
+        var count = Math.Min(characters.Length, MaximumFrameCharacters - _line.Length);
+        _line.Append(characters[..count]);
+        _discardFrame |= count != characters.Length;
     }
 
     internal void Finish(ReadOnlySpan<byte> payload)
@@ -56,9 +83,9 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
         if (!streaming) ObserveJson(payload, null);
     }
 
-    private void ProcessLine(string line)
+    private void ProcessLine(ReadOnlySpan<char> line)
     {
-        if (line.Length == 0)
+        if (line.IsEmpty)
         {
             if (!_discardFrame && _data.Length > 0) ObserveJson(_data.ToString(), _eventType);
             _data.Clear();
@@ -66,8 +93,9 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
             _discardFrame = false;
             return;
         }
+        if (_discardFrame) return;
         if (line.StartsWith("event:", StringComparison.Ordinal))
-            _eventType = line[6..].TrimStart(' ');
+            _eventType = line[6..].TrimStart(' ').ToString();
         if (!line.StartsWith("data:", StringComparison.Ordinal)) return;
         var value = line[5..];
         if (value.StartsWith(' ')) value = value[1..];
