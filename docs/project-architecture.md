@@ -57,6 +57,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 ## 请求大小、重试与截止时间
 
 - Responses 请求体有多阶段字节预算：认证后的 Codex 原生路径上限为 64 MiB；普通客户端、第三方和竞争池路径为 20 MiB。预算覆盖 Content-Length 预检、压缩/解压读取、序列化上游体和路由准备，不得只修入口一处。
+- 普通 Chat 从 UTF-8 解析，兼容转换和详细正文日志按需生成字符串。压缩体边读边解压，分别记录接收体和解压体的超限阶段。普通 Responses 在排队后生成上游正文，常规原生路由直接发送 UTF-8。
 - 本地请求体或序列化体超限统一返回 HTTP 413 `request_too_large`，details 应包含有界元数据如 `limit_bytes`、`observed_bytes_lower_bound`、`failure_phase`、`retry_after_compaction=false`。不得把本地字节限制伪报为模型 `context_length_exceeded`；真实上游上下文超限保留原协议语义。
 - 上游响应超出既有网关限制时返回明确的 `upstream_response_too_large`，不能截断后伪装为完整成功。
 - 重试必须限定在安全阶段和单请求预算内。Codex 传输重试仅覆盖响应头到达前可识别的 `ResponseEnded` 等情形，当前最多 3 次发送并有界退避；401 刷新与传输重试共用预算；流式已向下游交付后不得重放。竞争池候选不能因一个候选重试扰动池竞争。

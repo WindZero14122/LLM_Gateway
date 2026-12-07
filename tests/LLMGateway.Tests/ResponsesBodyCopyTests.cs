@@ -6,8 +6,10 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesBodyCopyTests
 {
-    [Fact]
-    public async Task Streaming_replay_is_stored_at_completion_and_final_capture_includes_later_tail_bytes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Streaming_replay_is_stored_at_completion_and_only_explicit_capture_keeps_the_tail(bool requireFullResponse)
     {
         const int copyBufferSize = 64 * 1024;
         const string completionEvent = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_tail\",\"status\":\"completed\",\"output\":[]}}\n\n";
@@ -21,7 +23,7 @@ public sealed class ResponsesBodyCopyTests
         using var responseBody = new MemoryStream();
         var context = new DefaultHttpContext();
         context.Response.Body = responseBody;
-        var capture = new ResponsesEndpoint.UsageCapture();
+        var capture = new ResponsesEndpoint.UsageCapture { RequireFullResponsePayload = requireFullResponse };
         string? replayAtCompletion = null;
         capture.StoreCompletedReplay = (payload, streaming) =>
         {
@@ -39,7 +41,24 @@ public sealed class ResponsesBodyCopyTests
 
         Assert.True(capture.ReplayStored);
         Assert.Equal(firstCopy, replayAtCompletion);
-        Assert.Equal(fullBody, capture.ResponsePayload);
+        Assert.Equal(requireFullResponse ? fullBody : null, capture.ResponsePayload);
         Assert.Equal(fullBody, Encoding.UTF8.GetString(responseBody.ToArray()));
+    }
+
+    [Fact]
+    public async Task Streaming_without_replay_still_observes_terminal_usage()
+    {
+        const string payload = "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":5,\"output_tokens\":3,\"total_tokens\":8}}}\n\n";
+        using var content = new StringContent(payload);
+        using var responseBody = new MemoryStream();
+        var context = new DefaultHttpContext { Response = { Body = responseBody } };
+        var capture = new ResponsesEndpoint.UsageCapture();
+
+        await ResponsesEndpoint.CopyResponsesBodyAsync(context, content, streaming: true, CancellationToken.None, capture);
+
+        Assert.True(capture.Delivery!.Completed);
+        Assert.Equal(8L, capture.Tokens.TotalTokens);
+        Assert.Null(capture.ResponsePayload);
+        Assert.Equal(payload, Encoding.UTF8.GetString(responseBody.ToArray()));
     }
 }

@@ -131,6 +131,7 @@ public sealed class ChatCompletionProxy(
         UpstreamTimeoutScope providerTimeout = default;
         var requestWasStreaming = false;
         JsonDocument? requestDocument = null;
+        ReadOnlyMemory<byte>? rawUtf8Payload = null;
         string? rawJson = null;
         ResponseUsageCapture? captured = null;
         var upstreamRequestStarted = false;
@@ -148,7 +149,7 @@ public sealed class ChatCompletionProxy(
 
             try
             {
-                rawJson = await ReadRequestBodyAsync(context.Request, context.RequestAborted).ConfigureAwait(false);
+                rawUtf8Payload = await ReadRequestBodyUtf8Async(context.Request, context.RequestAborted).ConfigureAwait(false);
             }
             catch (DecoderFallbackException)
             {
@@ -162,10 +163,10 @@ public sealed class ChatCompletionProxy(
             CapabilityRequirements requirements;
             try
             {
-                requestDocument = JsonDocument.Parse(rawJson);
+                requestDocument = JsonDocument.Parse(rawUtf8Payload.Value);
                 requestRoot = requestDocument.RootElement;
                 Diagnostics.DiagnosticSession.Current?.CaptureRequest(
-                    requestRoot, "downstream", Encoding.UTF8.GetByteCount(rawJson));
+                    requestRoot, "downstream", rawUtf8Payload.Value.Length);
                 publicModelId = poolPublicModelId ?? OpenAiRequestJson.GetRequiredModelId(requestRoot);
                 requirements = OpenAiCapabilityDetector.DetectFromChatRequest(requestRoot);
             }
@@ -478,7 +479,11 @@ public sealed class ChatCompletionProxy(
         }
 
         string GetRawJson()
-            => rawJson ?? throw new InvalidOperationException("The request body has not been loaded.");
+        {
+            if (rawJson is not null) return rawJson;
+            var payload = rawUtf8Payload ?? throw new InvalidOperationException("The request body has not been loaded.");
+            return rawJson = Encoding.UTF8.GetString(payload.Span);
+        }
 
         bool HasUpstreamExecutionStarted()
             => upstreamRequestStarted || providerCredentialAttempts.Attempts.Count > 0 ||
@@ -715,6 +720,11 @@ public sealed class ChatCompletionProxy(
             {
                 _ = GetRawJson();
             }
+            else
+            {
+                rawJson = null;
+            }
+            rawUtf8Payload = null;
 
             ReadOnlyMemory<byte> finalUtf8Body = upstreamJson is null
                 ? upstreamUtf8Body
@@ -952,8 +962,8 @@ public sealed class ChatCompletionProxy(
         public bool ResponseStarted { get; set; }
     }
 
-    private static async Task<string> ReadRequestBodyAsync(HttpRequest request, CancellationToken cancellationToken)
-        => await RequestBodyReader.ReadUtf8Async(request, MaxRequestBodyBytes, cancellationToken).ConfigureAwait(false);
+    private static async Task<ReadOnlyMemory<byte>> ReadRequestBodyUtf8Async(HttpRequest request, CancellationToken cancellationToken)
+        => await RequestBodyReader.ReadUtf8PayloadAsync(request, MaxRequestBodyBytes, cancellationToken).ConfigureAwait(false);
 
     private static async Task<(ResponseUsageCapture Capture, string? Body, string? Failure)> CopyUpstreamResponseAsync(
         HttpContext context,

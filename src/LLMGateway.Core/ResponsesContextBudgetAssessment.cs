@@ -24,30 +24,40 @@ public sealed record ResponsesContextBudgetAssessment(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestJson);
 
-        long? maximumOutputTokens = null;
-        long? inputBytes = null;
         var preparedRequestBytes = Encoding.UTF8.GetByteCount(requestJson);
         try
         {
             using var document = JsonDocument.Parse(requestJson);
-            var root = document.RootElement;
-            if (root.ValueKind == JsonValueKind.Object)
-            {
-                if (root.TryGetProperty("max_output_tokens", out var maxOutput) &&
-                    maxOutput.ValueKind == JsonValueKind.Number && maxOutput.TryGetInt64(out var value) && value >= 0)
-                {
-                    maximumOutputTokens = value;
-                }
-
-                if (root.TryGetProperty("input", out var input))
-                {
-                    inputBytes = Encoding.UTF8.GetByteCount(input.GetRawText());
-                }
-            }
+            return Assess(document.RootElement, preparedRequestBytes, contextWindowTokens, enforceExplicitOutputBudget);
         }
         catch (JsonException)
         {
             // Request validation owns malformed JSON; this advisory check never masks it.
+            return Assess(default, preparedRequestBytes, contextWindowTokens, enforceExplicitOutputBudget);
+        }
+    }
+
+    public static ResponsesContextBudgetAssessment Assess(
+        JsonElement root,
+        long preparedRequestBytes,
+        int? contextWindowTokens,
+        bool enforceExplicitOutputBudget = true,
+        bool observeInputBytes = true)
+    {
+        long? maximumOutputTokens = null;
+        long? inputBytes = null;
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("max_output_tokens", out var maxOutput) &&
+                maxOutput.ValueKind == JsonValueKind.Number && maxOutput.TryGetInt64(out var value) && value >= 0)
+            {
+                maximumOutputTokens = value;
+            }
+
+            if (observeInputBytes && root.TryGetProperty("input", out var input))
+            {
+                inputBytes = Encoding.UTF8.GetByteCount(input.GetRawText());
+            }
         }
 
         var isProvablyOverBudget = enforceExplicitOutputBudget && contextWindowTokens is > 0 &&
