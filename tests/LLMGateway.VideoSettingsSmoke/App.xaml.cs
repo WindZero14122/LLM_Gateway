@@ -101,6 +101,7 @@ public partial class App : Application
             canceled.TimeoutBox.Value = 300;
             InvokeButton(canceled, "CloseButton");
             Check(await cancelShowing is null && await repository.GetAppSettingAsync("Video.TimeoutSeconds") == "180", "取消不返回draft且不写库");
+            await CheckModelTestCredentialPickerAsync(root.XamlRoot);
 
             var invalidSettings = draft with { ModelPublicId = "gemini", ModelProfiles = new Dictionary<string, VideoTransportProfile> { ["gemini-model"] = VideoTransportProfile.QwenOmni } };
             var invalid = new VideoAnalysisSettingsDialog(invalidSettings, catalog, root.XamlRoot);
@@ -125,6 +126,32 @@ public partial class App : Application
             Finish(null);
         }
         catch (Exception exception) { Finish(exception); }
+    }
+
+    private async Task CheckModelTestCredentialPickerAsync(XamlRoot root)
+    {
+        ModelTestPresentation.CredentialOption[] options =
+        [
+            new("backup", "备用", "sk-••••1111", true),
+            new("primary", "主密钥", "sk-••••2222", true),
+            new("disabled", "停用", "sk-••••3333", false)
+        ];
+        var picker = ModelTestPresentation.CreateCredentialCombo(options, "PRIMARY");
+        var suite = ModelTestPresentation.CreateSuiteOptions();
+        var panel = new StackPanel { Children = { suite.Row, picker } };
+        var dialog = new ContentDialog { XamlRoot = root, Content = panel, CloseButtonText = "关闭" };
+        var showing = GatewayDialog.ShowWorkAsync(dialog, root);
+        await UntilAsync(() => picker.IsLoaded && suite.Detailed.IsLoaded, "测试范围与密钥下拉在同一工作对话框");
+        Check(suite.Basic.IsChecked == true && ModelTestPresentation.GetSelectedCredential(picker)?.Id == "primary", "默认基础测试和主密钥");
+        Check(((ComboBoxItem)picker.Items[2]).Content is string label && label == "停用 · sk-••••3333 · 已停用，仅测试使用", "密钥只显示别名、掩码和停用提示");
+        picker.SelectedIndex = 2;
+        suite.Detailed.IsChecked = true;
+        Check(ModelTestPresentation.GetSelectedCredential(picker)?.Id == "disabled" && suite.Detailed.IsChecked == true, "可同时改选测试范围和本次密钥");
+        Check(ModelTestPresentation.GetSelectedCredential(ModelTestPresentation.CreateCredentialCombo(options, "missing"))?.Id == "backup", "主密钥不可用时默认首个条目");
+        Check(ModelTestPresentation.GetSelectedCredential(ModelTestPresentation.CreateCredentialCombo([], null)) is null, "没有条目时不产生密钥选择");
+        var close = Find<Button>(dialog, "CloseButton") ?? throw new InvalidOperationException("Missing model test CloseButton");
+        ((IInvokeProvider)new ButtonAutomationPeer(close).GetPattern(PatternInterface.Invoke)).Invoke();
+        Check(await showing == ContentDialogResult.None, "关闭不确认所选密钥");
     }
 
     private static GatewayCatalog CreateCatalog()
