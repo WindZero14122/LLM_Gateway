@@ -13,7 +13,9 @@ public enum ProviderKind
     SenseNovaResponsesApiKey = 7,
     CommandCodeApiKey = 8,
     WorkBuddyOAuth = 9,
-    AcpAgent = 10
+    AcpAgent = 10,
+    BailianTokenPlan = 11,
+    BailianPayAsYouGo = 12
 }
 
 /// <summary>OAuth-backed upstream families supported by the gateway.</summary>

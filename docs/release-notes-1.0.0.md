@@ -1,6 +1,6 @@
 # LLM Gateway 1.0.0
 
-以 0.97.6 为基线的稳定性版本。不包含其后的新视频剪辑功能。Windows 安装器仍为自包含 Inno Setup EXE，提供原生 x64 和 ARM64。
+合并 0.97.6 基线的前后端审查修复与后续视频处理更新。Windows 安装器仍为自包含 Inno Setup EXE，提供原生 x64 和 ARM64。
 
 ## 主要修复
 
@@ -8,6 +8,11 @@
 - Chat、Responses、Messages 和竞速路径共用供应商并发限制。OAuth 刷新绑定发起请求时的账户和凭据，重新登录不会被旧的刷新结果覆盖。
 - WebDAV 导入失败会清理临时附件，并在文件写入回滚时恢复已替换的旧附件。
 - Windows 安装器先请求应用正常退出；遇到未保存的供应商草稿时中止安装，不强制退出。启动故障、托盘恢复、WorkBuddy 登录、侧栏生命周期、导航排序、端口输入和主题显示均有修正。
+
+## 视频处理
+
+- [本地剪辑工作区](local-media-workspace.md)和[剪辑 MCP](local-media-mcp.md)支持导入素材、编辑时间线、预览和导出；本地渲染需 FFmpeg。
+- 阿里云百炼 Token Plan 支持[转写](bailian-token-plan-transcription.md)、[配音](bailian-token-plan-speech.md)、[文生图](bailian-token-plan-image.md)和[异步文生视频](bailian-token-plan-video.md)。普通百炼独立配置，不自动回退到按量计费。
 
 ## 安装与验证
 
