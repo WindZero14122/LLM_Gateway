@@ -31,10 +31,12 @@ internal static class GatewayDialog
         return new WorkDialogBounds(width, height, contentHeight);
     }
 
+    internal static Func<ContentDialog, XamlRoot?, IDisposable?>? AttachElementMarker { get; set; }
+
     internal static Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         ArgumentNullException.ThrowIfNull(dialog);
-        return ShowSerializedAsync(dialog.XamlRoot, async () => await dialog.ShowAsync());
+        return ShowSerializedAsync(dialog.XamlRoot, () => ShowNativeDialogAsync(dialog, dialog.XamlRoot));
     }
 
     internal static Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot)
@@ -99,7 +101,7 @@ internal static class GatewayDialog
         {
             xamlRoot.Changed += resizeHandler;
             dialog.Opened += openedHandler;
-            return await dialog.ShowAsync();
+            return await ShowNativeDialogAsync(dialog, xamlRoot);
         }
         finally
         {
@@ -107,6 +109,12 @@ internal static class GatewayDialog
             dialog.Opened -= openedHandler;
             xamlRoot.Changed -= resizeHandler;
         }
+    }
+
+    private static async Task<ContentDialogResult> ShowNativeDialogAsync(ContentDialog dialog, XamlRoot? root)
+    {
+        using var marker = AttachElementMarker?.Invoke(dialog, root);
+        return await dialog.ShowAsync();
     }
 
     private static Task<ContentDialogResult> ShowSerializedAsync(
