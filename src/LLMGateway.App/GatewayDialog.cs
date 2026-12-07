@@ -53,21 +53,17 @@ internal static class GatewayDialog
             if (!active) return;
             var bounds = MeasureWorkDialog(xamlRoot.Size.Width, xamlRoot.Size.Height);
 
-            // ContentDialog sizing is driven by these template resource keys. The
-            // element bounds keep the dialog stable while the host is resized.
+            // WinUI sizes the outer ContentDialog to the whole popup host so the
+            // template can center its visible surface. Constrain only that surface;
+            // clamping dialog.Width/Height or Min/Max shrinks the overlay to its origin.
             dialog.Resources["ContentDialogMinWidth"] = bounds.Width;
             dialog.Resources["ContentDialogMaxWidth"] = bounds.Width;
             dialog.Resources["ContentDialogMinHeight"] = bounds.Height;
             dialog.Resources["ContentDialogMaxHeight"] = bounds.Height;
-            dialog.Width = bounds.Width;
-            dialog.MinWidth = bounds.Width;
-            dialog.MaxWidth = bounds.Width;
-            dialog.Height = bounds.Height;
-            dialog.MinHeight = bounds.Height;
-            dialog.MaxHeight = bounds.Height;
-
             if (FindTemplateElement<Border>(dialog, "BackgroundElement") is { } background)
             {
+                background.HorizontalAlignment = HorizontalAlignment.Center;
+                background.VerticalAlignment = VerticalAlignment.Center;
                 background.MinWidth = bounds.Width;
                 background.MaxWidth = bounds.Width;
                 background.Width = bounds.Width;
