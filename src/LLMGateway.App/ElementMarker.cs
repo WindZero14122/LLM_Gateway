@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -20,7 +19,7 @@ internal sealed class ElementMarker
 
     private readonly Window _window;
     private readonly FrameworkElement _root;
-    private readonly DispatcherQueueTimer _timer;
+    private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
     private XamlRoot? _xamlRoot;
     private Popup? _overlay;
     private Border? _outline;
