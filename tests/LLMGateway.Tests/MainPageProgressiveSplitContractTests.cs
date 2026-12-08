@@ -15,7 +15,7 @@ public sealed class MainPageProgressiveSplitContractTests
         var expectedStates = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["ModelSelectorSection"] = "ModelSelectorSectionState",
-            ["UsageFrame"] = "UsageSectionState",
+            ["StatisticsSection"] = "UsageSectionState",
             ["KeysSection"] = "KeysSectionState",
             ["SearchSection"] = "SearchSectionState",
             ["ConnectionsSection"] = "ConnectionsSectionState",

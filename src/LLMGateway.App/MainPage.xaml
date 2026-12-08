@@ -86,22 +86,21 @@
                     AllowDrop="True" DragOver="NavItem_DragOver" Drop="NavItem_Drop"
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
-            <NavigationViewItem x:Name="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemProviders" AutomationProperties.AutomationId="NavItemProviders" Content="供应商" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemRacePools" Content="模型选择器" Icon="Link" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemUsage" Content="使用统计" Icon="View" Tag="usage" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemUsage" />
-            <NavigationViewItem x:Name="NavItemLogs" Content="请求日志" Icon="Document" Tag="logs" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemKeys" Content="API Key" Icon="Contact" Tag="keys" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-                        <NavigationViewItem x:Name="NavItemSearch" Content="搜索中转" Icon="Find" Tag="search" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemConnections" Content="连接" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop">
+            <NavigationViewItem x:Name="NavItemHome" AutomationProperties.AutomationId="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemRacePools" AutomationProperties.AutomationId="NavItemRacePools" Content="路由" Icon="Link" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemConnections" AutomationProperties.AutomationId="NavItemConnections" Content="连接" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop">
                 <NavigationViewItem.Icon>
                     <SymbolIcon Symbol="Link" />
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
-            <NavigationViewItem x:Name="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目记忆" Icon="Library" Tag="project-memory" AutomationProperties.AutomationId="NavItemProjectMemory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProviders" AutomationProperties.AutomationId="NavItemProviders" Content="供应商" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目" Icon="Library" Tag="project-memory" AutomationProperties.AutomationId="NavItemProjectMemory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemSkills" AutomationProperties.AutomationId="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemSearch" AutomationProperties.AutomationId="NavItemSearch" Content="搜索" Icon="Find" Tag="search" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemKeys" AutomationProperties.AutomationId="NavItemKeys" Content="Key" Icon="Contact" Tag="keys" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemUsage" Content="统计" Icon="View" Tag="usage" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemUsage" />
             <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemSettings" />
-<NavigationViewItem x:Name="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemAbout" AutomationProperties.AutomationId="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
 
         <NavigationView.Content>
@@ -251,7 +250,15 @@
                         </Grid>
                         <Border Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
-                                <TextBlock Text="最近请求" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="最近请求" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                    <HyperlinkButton Grid.Column="1" Content="查看请求日志" Click="OpenRequestLogs_Click"
+                                                     AutomationProperties.AutomationId="HomeOpenRequestLogs" />
+                                </Grid>
                                 <ListView x:Name="RecentRequestList"
                                           ItemsSource="{x:Bind RecentRequests}"
                                           SelectionMode="None"
@@ -477,13 +484,6 @@
                     </StackPanel>
 
 
-                    <!-- ============ 使用统计 ============ -->
-                    <Frame x:Name="UsageFrame"
-                           HorizontalAlignment="Stretch"
-                           AutomationProperties.AutomationId="UsageFrame"
-                           x:Load="{x:Bind UsageSectionState.IsLoaded, Mode=OneWay}"
-                           Visibility="{x:Bind UsageSectionState.SectionVisibility, Mode=OneWay}"
-                           Navigated="UsageFrame_Navigated" />
                     <!-- ============ API Key ============ -->
                     <StackPanel x:Name="KeysSection" Spacing="12" x:Load="{x:Bind KeysSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind KeysSectionState.SectionVisibility, Mode=OneWay}">
                         <Grid>
@@ -1013,43 +1013,48 @@
                                 <TextBlock Text="默认不保存请求和响应正文以保护隐私。开启后，正文会写入 %LOCALAPPDATA%\LLMGateway\request-bodies.log。" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="关于" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="LLM Gateway · 本地模型聚合网关，数据保存在 %LOCALAPPDATA%\LLMGateway。" TextWrapping="Wrap" Opacity="0.72" />
-                            </StackPanel>
-                        </Border>
                     </StackPanel>
 
 
                     <!-- ============ 关于 ============ -->
-                    <StackPanel x:Name="AboutSection" Spacing="12" x:Load="{x:Bind AboutSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind AboutSectionState.SectionVisibility, Mode=OneWay}">
-                        <TextBlock Text="关于" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <StackPanel x:Name="AboutSection" Spacing="16"
+                                AutomationProperties.AutomationId="AboutSection"
+                                x:Load="{x:Bind AboutSectionState.IsLoaded, Mode=OneWay}"
+                                Visibility="{x:Bind AboutSectionState.SectionVisibility, Mode=OneWay}">
+                        <TextBlock Text="关于" Style="{ThemeResource TitleTextBlockStyle}" />
                         <Border Padding="20" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
-                                <TextBlock Text="LLM Gateway" Style="{ThemeResource TitleTextBlockStyle}" />
-                                <TextBlock x:Name="AboutVersionText" Text="版本未知" Opacity="0.75" />
-                                <TextBlock Text="本地 LLM 网关：将多家供应商聚合成一个本地地址，用一把 Local API Key 访问所有模型。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="LLM Gateway" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock x:Name="AboutVersionText" Text="版本未知"
+                                           AutomationProperties.AutomationId="AboutVersion"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="在本机管理模型、路由与连接，用一个 API 地址和一把 Local API Key 接入多个供应商。"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock TextWrapping="Wrap">
+                                    <Hyperlink NavigateUri="https://github.com/WindZero14122/LLM_Gateway"><Run Text="项目主页" /></Hyperlink>
+                                    <Run Text="　" />
+                                    <Hyperlink NavigateUri="https://github.com/WindZero14122/LLM_Gateway/releases"><Run Text="版本记录" /></Hyperlink>
+                                </TextBlock>
                             </StackPanel>
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
-                                <TextBlock Text="功能概览" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="· 模型路由：支持固定模型与竞争池（Auto Fast Model）" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· 搜索中转：聚合多个搜索源，提供 /v1/search 接口和 MCP web_search 工具" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· OpenAI Compatible：/v1/chat/completions 与 /v1/responses" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· MCP 服务：/mcp 地址，内置 describe_image 识图与 web_search 搜索" TextWrapping="Wrap" Opacity="0.72" />
-                                <TextBlock Text="· 用量统计：记录请求、Token、缓存命中、首字延迟和人民币成本" TextWrapping="Wrap" Opacity="0.72" />
-                            </StackPanel>
-                        </Border>
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="信息" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="AboutApiBaseText" TextWrapping="Wrap" />
+                                <TextBlock Text="运行信息" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="AboutGatewayStatusText" AutomationProperties.AutomationId="AboutGatewayStatus" TextWrapping="Wrap" />
+                                <TextBlock x:Name="AboutApiBaseText" AutomationProperties.AutomationId="AboutApiBase" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                                 <TextBlock Text="{x:Bind DataDirectorySummary}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                                <TextBlock Text="备份前请先退出网关。API Key 加密保存在本机，复制数据目录不能保证在其他账户或电脑上使用原密钥。"
+                                <TextBlock Text="备份数据前请先退出网关。API Key 在本机加密保存，换电脑或 Windows 帐户后需重新配置。"
                                            TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock Text="成本统计：按 1 USD = 6.8 CNY 折算为人民币" TextWrapping="Wrap" Opacity="0.72" />
+                            </StackPanel>
+                        </Border>
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="主要功能" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="模型路由：固定模型与竞争池（Auto Fast Model）" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock Text="API：OpenAI 兼容的 /v1/chat/completions 和 /v1/responses" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock Text="搜索与 MCP：/v1/search 和 /mcp，支持 web_search 与 describe_image" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock Text="统计：请求、Token、缓存命中、首字延迟和人民币成本。估算按 1 USD = 6.8 CNY 折算。"
+                                           TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -1545,21 +1550,53 @@
                         </Grid>
                     </Grid>
 
-                    <!-- ============ 请求日志 ============ -->
-                    <Grid x:Name="LogsSection"
-                          MaxWidth="1120"
+                <!-- ============ 统计 ============ -->
+                <Grid x:Name="StatisticsSection"
+                      MaxWidth="1120"
+                      HorizontalAlignment="Stretch"
+                      Margin="36,28,36,48"
+                      RowSpacing="12"
+                      x:Load="{x:Bind UsageSectionState.IsLoaded, Mode=OneWay}"
+                      Visibility="{x:Bind UsageSectionState.SectionVisibility, Mode=OneWay}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="统计" Style="{ThemeResource TitleTextBlockStyle}" />
+                        <SelectorBar x:Name="StatisticsTabs"
+                                     AutomationProperties.AutomationId="UsageViewSelectorBar"
+                                     AutomationProperties.Name="统计页面"
+                                     SelectionChanged="StatisticsTabs_SelectionChanged">
+                            <SelectorBarItem Text="总览" Tag="overview" IsSelected="True" AutomationProperties.AutomationId="UsageOverviewTab" />
+                            <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
+                            <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
+                            <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
+                        </SelectorBar>
+                    </StackPanel>
+                    <ScrollViewer x:Name="StatisticsUsageScrollViewer" Grid.Row="1"
+                                  VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
+                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                        <Frame x:Name="UsageFrame"
+                               HorizontalAlignment="Stretch"
+                               AutomationProperties.AutomationId="UsageFrame"
+                               Navigated="UsageFrame_Navigated" />
+                    </ScrollViewer>
+                    <Grid x:Name="LogsSection" Grid.Row="1"
                           HorizontalAlignment="Stretch"
-                          Margin="36,28,36,48"
+                          AutomationProperties.AutomationId="StatisticsRequestLogPanel"
                           RowSpacing="12" x:Load="{x:Bind LogsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind LogsSectionState.SectionVisibility, Mode=OneWay}">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
                         <StackPanel Grid.Row="0" Spacing="12">
-                        <Grid>
-                            <TextBlock Text="请求日志" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        </Grid>
-                        <TextBlock Text="用于查看 API 状态和排查异常。默认不保存 Prompt / Response 正文。" Opacity="0.68" TextWrapping="Wrap" />
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBlock Text="查看请求状态、用量及诊断记录。正文记录默认关闭。"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                <Button Grid.Column="1" Content="刷新" Click="RefreshLogsButton_Click"
+                                        AutomationProperties.AutomationId="StatisticsRefreshLogs" />
+                            </Grid>
                         <ScrollViewer MaxHeight="300"
                                       VerticalScrollBarVisibility="Auto"
                                       VerticalScrollMode="Auto"
@@ -1568,9 +1605,9 @@
                         </ScrollViewer>
                         <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
                                  Title="暂无请求日志"
-                                 Message="尚未有任何请求通过网关，或还没有刷新。" />
+                                 Message="客户端发起请求后，记录会显示在这里。" />
                         </StackPanel>
-                        <ListView Grid.Row="1" x:Name="LogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120">
+                        <ListView Grid.Row="1" x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120">
                             <ListView.ItemTemplate>
 <DataTemplate x:DataType="local:RequestLogEntry">
                                     <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground, Mode=OneWay}">
@@ -1599,6 +1636,7 @@
 </ListView.ItemTemplate>
                         </ListView>
                     </Grid>
+                </Grid>
 
                 <!-- ============ 项目记忆 ============ -->
                 <Grid x:Name="ProjectMemorySection"
