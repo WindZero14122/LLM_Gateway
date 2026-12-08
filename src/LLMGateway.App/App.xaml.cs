@@ -59,6 +59,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     internal bool IsMainWindowVisible => _mainWindowVisible;
 
+    internal ElementMarkerSettings ElementMarkerPreferences { get; private set; } = null!;
+
     /// <summary>Executes a catalog-approved model through the embedded gateway without loopback HTTP.</summary>
     public Task<InternalModelExecutionResult> ExecuteInternalModelAsync(
         string rawJson,
@@ -172,6 +174,14 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             _dataDirectories = GatewayDataDirectories.Default;
             _configurationRepository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+            ElementMarkerPreferences = new ElementMarkerSettings(
+                key => Task.Run(async () =>
+                {
+                    await _configurationRepository.InitializeAsync();
+                    return await _configurationRepository.GetAppSettingAsync(key);
+                }),
+                (key, value) => _configurationRepository.SetAppSettingAsync(key, value),
+                exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "ElementMarkerSettings"));
             MicrosoftToDoAccount = new MicrosoftToDoAccountService(
                 _configurationRepository,
                 new WindowsDpapiSecretProtector(),
@@ -207,6 +217,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         SetPreferredAppMode(2 /* AllowDark */);
         var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
         _mainWindowVisible = !isSilent;
+        _ = UiAsyncEventGuard.RunSafeAsync(ElementMarkerPreferences.LoadAsync, "ElementMarkerSettings.Load");
         _window = new MainWindow();
         var appWindow = _window.AppWindow;
         appWindow.Closing += OnAppWindowClosing;

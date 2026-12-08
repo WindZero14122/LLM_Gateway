@@ -69,7 +69,7 @@ public sealed partial class InspirationWindow : Window
     public InspirationWindow()
     {
         InitializeComponent();
-        ElementMarker.Attach(this);
+        ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
         _navigationPage = PageContent;
         _projectScopePage = PageContent;
         PageContent.PageLevelChanged += level =>

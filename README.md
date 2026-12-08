@@ -15,7 +15,7 @@
 
 ### 界面元素标记
 
-在 LLM Gateway 主窗口、原生侧栏或应用内弹窗按 **Ctrl+Shift+M** 进入标记模式。鼠标悬停到控件，看到高亮框后再次按 **Ctrl+Shift+M**，即可复制 JSON：包含控件边界的窗口逻辑坐标、屏幕像素坐标、中心点和 DPI 缩放。按 **Esc** 或切换到其他应用可取消。不会读取控件文字、输入值、凭据、网页 DOM 或其他应用。
+在 LLM Gateway 主窗口、原生侧栏或应用内弹窗按 **Ctrl+Shift+M** 进入标记模式。鼠标悬停到控件，看到高亮框后再次按 **Ctrl+Shift+M**，即可复制 JSON：包含控件边界的窗口逻辑坐标、屏幕像素坐标、中心点和 DPI 缩放。按 **Esc** 或切换到其他应用可取消。不会读取控件文字、输入值、凭据、网页 DOM 或其他应用。 设置页的「界面元素标记」默认开启，仅保存在此设备；关闭会退出正在使用的标记模式，重新开启无需重启。
 
 ### 统计与请求日志
 
@@ -52,7 +52,7 @@ ACP 纯文本请求使用独立 CLI 配置，旧共享配置需重新保存并�
 
 ### 多协议网关与上游聚合
 - **下游协议兼容**：支持 OpenAI Chat Completions（`/v1/chat/completions`）、OpenAI Responses（`/v1/responses`）、Anthropic Messages（`/v1/messages`）及统一搜索中转（`/v1/search`、`/v1/search/messages`）。
-- **广泛的上游适配**：支持标准 OpenAI-compatible 供应商、OpenAI/Codex OAuth（浏览器 PKCE / Device Code）、Antigravity（OAuth 与 ACP）、WorkBuddy、商汤日日新等，支持每供应商独立配置最大并发与请求超时。
+- **广泛的上游适配**：支持标准 OpenAI-compatible 供应商、OpenAI/Codex OAuth（浏览器 PKCE / Device Code）、Antigravity（OAuth 与 ACP）、WorkBuddy、商汤日日新等，支持每供应商独立配置最大并发与请求超时。 添加自定义 Antigravity ACP 供应商时，在「供应商 → 添加供应商」中选择「Antigravity ACP」，点击「继续」进入本机配置。
 - **模型目录与测试**：支持从上游同步或手动配置模型，内置基础连接、流式、Reasoning、工具调用及多模态测试。
 
 ### 用量账本与统计分析

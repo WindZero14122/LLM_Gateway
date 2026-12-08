@@ -3083,6 +3083,8 @@ private void UpdateGatewayStatus()
         await ShowAddProviderDialogAsync();
     }, nameof(AddProviderButton_Click), ShowAsyncEventFailure);
 
+    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, AntigravityAcp }
+
     private async Task ShowAddProviderDialogAsync()
     {
         if (_providerAddDialogOpen) return;
@@ -3094,9 +3096,10 @@ private void UpdateGatewayStatus()
         };
         var keyBox = new PasswordBox { Header = "API Key", PlaceholderText = "仅加密保存到本机" };
         var kindBox = new ComboBox { Header = "供应商类型", HorizontalAlignment = HorizontalAlignment.Stretch };
-        kindBox.Items.Add("OpenAI 兼容 API");
-        kindBox.Items.Add("阿里云百炼");
-        kindBox.Items.Add("Basalt（网关托管）");
+        kindBox.Items.Add(new ComboBoxItem { Content = "OpenAI 兼容 API", Tag = ProviderAddType.OpenAiCompatible });
+        kindBox.Items.Add(new ComboBoxItem { Content = "阿里云百炼", Tag = ProviderAddType.Bailian });
+        kindBox.Items.Add(new ComboBoxItem { Content = "Basalt（网关托管）", Tag = ProviderAddType.Basalt });
+        kindBox.Items.Add(new ComboBoxItem { Content = "Antigravity ACP", Tag = ProviderAddType.AntigravityAcp });
         kindBox.SelectedIndex = 0;
         var modeBox = new ComboBox { Header = "百炼计费模式", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
         modeBox.Items.Add("Token Plan（套餐 Credits）");
@@ -3105,32 +3108,10 @@ private void UpdateGatewayStatus()
         var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         AutomationProperties.SetAutomationId(kindBox, "ProviderAddType");
         AutomationProperties.SetAutomationId(modeBox, "ProviderAddBailianMode");
-        bool IsBailian() => kindBox.SelectedIndex == 1;
-        bool IsBasalt() => kindBox.SelectedIndex == 2;
+        ProviderAddType SelectedType() => (kindBox.SelectedItem as ComboBoxItem)?.Tag is ProviderAddType type
+            ? type : ProviderAddType.OpenAiCompatible;
         ProviderKind BailianKind() => modeBox.SelectedIndex == 1
             ? ProviderKind.BailianPayAsYouGo : ProviderKind.BailianTokenPlan;
-        void UpdateBailianFields()
-        {
-            keyBox.Password = string.Empty;
-            var bailian = IsBailian();
-            modeBox.Visibility = hint.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
-            urlBox.Visibility = bailian ? Visibility.Collapsed : Visibility.Visible;
-            keyBox.Visibility = IsBasalt() ? Visibility.Collapsed : Visibility.Visible;
-            urlBox.Header = IsBasalt() ? "托管端口（仅本机）" : "API Base URL";
-            urlBox.PlaceholderText = IsBasalt() ? BasaltProvider.DefaultPort.ToString(CultureInfo.InvariantCulture) : "https://api.example.com/v1";
-            if (IsBasalt())
-            {
-                hint.Visibility = Visibility.Visible;
-                hint.Text = "添加后在供应商详情选择 basalt.exe 和模型文件；不连接其他 Basalt 实例。";
-            }
-            nameBox.PlaceholderText = bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official";
-            if (bailian)
-                hint.Text = (BailianKind() == ProviderKind.BailianTokenPlan
-                    ? "使用套餐 Credits，不回退到按量。填入 sk-sp- 密钥或留空保存停用配置。"
-                    : "当前仅保存普通百炼配置，不发送按量请求。") + "\n端点：" + BailianMediaProvider.BaseUrl(BailianKind());
-        }
-        kindBox.SelectionChanged += (_, _) => UpdateBailianFields();
-        modeBox.SelectionChanged += (_, _) => UpdateBailianFields();
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetAutomationId(status, "ProviderAddStatus");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -3141,7 +3122,7 @@ private void UpdateGatewayStatus()
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "添加 API 供应商",
+            Title = "添加供应商",
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
@@ -3156,8 +3137,40 @@ private void UpdateGatewayStatus()
             }
         };
 
+        void UpdateProviderAddFields()
+        {
+            keyBox.Password = string.Empty;
+            status.Text = string.Empty;
+            var type = SelectedType();
+            var bailian = type == ProviderAddType.Bailian;
+            var basalt = type == ProviderAddType.Basalt;
+            var acp = type == ProviderAddType.AntigravityAcp;
+            modeBox.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
+            nameBox.Visibility = acp ? Visibility.Collapsed : Visibility.Visible;
+            urlBox.Visibility = bailian || acp ? Visibility.Collapsed : Visibility.Visible;
+            keyBox.Visibility = basalt || acp ? Visibility.Collapsed : Visibility.Visible;
+            hint.Visibility = type == ProviderAddType.OpenAiCompatible ? Visibility.Collapsed : Visibility.Visible;
+            dialog.PrimaryButtonText = acp ? "继续" : "保存";
+            urlBox.Header = basalt ? "托管端口（仅本机）" : "API Base URL";
+            urlBox.PlaceholderText = basalt ? BasaltProvider.DefaultPort.ToString(CultureInfo.InvariantCulture) : "https://api.example.com/v1";
+            nameBox.PlaceholderText = bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official";
+            hint.Text = type switch
+            {
+                ProviderAddType.AntigravityAcp => "下一步配置本机 ACP 可执行文件与登录方式，无需输入 API URL 或密钥。",
+                ProviderAddType.Basalt => "添加后在供应商详情选择 basalt.exe 和模型文件；不连接其他 Basalt 实例。",
+                ProviderAddType.Bailian => (BailianKind() == ProviderKind.BailianTokenPlan
+                    ? "使用套餐 Credits，不回退到按量。填入 sk-sp- 密钥或留空保存停用配置。"
+                    : "当前仅保存普通百炼配置，不发送按量请求。") + "\n端点：" + BailianMediaProvider.BaseUrl(BailianKind()),
+                _ => string.Empty
+            };
+        }
+        kindBox.SelectionChanged += (_, _) => UpdateProviderAddFields();
+        modeBox.SelectionChanged += (_, _) => UpdateProviderAddFields();
+        UpdateProviderAddFields();
+
         StoredProvider? saved = null;
         var saving = false;
+        var openAcpSetup = false;
         dialog.PrimaryButtonClick += (sender, args) =>
         {
             Action? completeDeferral = null;
@@ -3169,9 +3182,16 @@ private void UpdateGatewayStatus()
                 return;
             }
 
+            var type = SelectedType();
+            if (type == ProviderAddType.AntigravityAcp)
+            {
+                openAcpSetup = true;
+                return;
+            }
+
             var name = nameBox.Text.Trim();
-            var bailian = IsBailian();
-            var basalt = IsBasalt();
+            var bailian = type == ProviderAddType.Bailian;
+            var basalt = type == ProviderAddType.Basalt;
             var port = BasaltProvider.DefaultPort;
             if (basalt && urlBox.Text.Trim().Length != 0 &&
                 !BasaltProvider.TryParsePort(urlBox.Text.Trim(), out port))
@@ -3250,8 +3270,15 @@ private void UpdateGatewayStatus()
         _providerAddDialogOpen = true;
         try
         {
-            await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
-            if (saved is null) return;
+            var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+            if (saved is null)
+            {
+                if (result == ContentDialogResult.Primary && openAcpSetup)
+                {
+                    await ShowAcpConfigurationAsync(null);
+                }
+                return;
+            }
             await AfterSaveAsync();
         }
         catch (Exception exception)
@@ -11260,6 +11287,12 @@ private void UpdateGatewayStatus()
             await ShowMessageAsync("未能保存设置", "详细请求记录开关未保存，请重试。", exception);
         }
     }, nameof(DetailedLoggingSwitch_Toggled), ShowAsyncEventFailure);
+
+    private void ElementMarkerSettingsControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ElementMarkerSettingsControl control && Application.Current is App app)
+            control.Connect(app.ElementMarkerPreferences);
+    }
 
     private void CloseToTraySwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
