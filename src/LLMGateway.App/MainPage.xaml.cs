@@ -11204,6 +11204,12 @@ private void UpdateGatewayStatus()
         }
     }, nameof(DetailedLoggingSwitch_Toggled), ShowAsyncEventFailure);
 
+    private void ElementMarkerSettingsControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ElementMarkerSettingsControl control && Application.Current is App app)
+            control.Connect(app.ElementMarkerPreferences);
+    }
+
     private void CloseToTraySwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingWindowSettings)

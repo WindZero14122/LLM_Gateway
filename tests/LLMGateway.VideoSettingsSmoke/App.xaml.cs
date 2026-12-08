@@ -149,6 +149,7 @@ public partial class App : Application
             await UntilAsync(() => invalidNumber.ErrorText.Text.Length > 0, "非整数并发拒绝");
             InvokeButton(invalidNumber, "CloseButton");
             Check(await invalidNumberShowing is null, "校验失败后可取消");
+            await CheckElementMarkerSettingsAsync(root, repository);
             Finish(null);
         }
         catch (Exception exception) { Finish(exception); }

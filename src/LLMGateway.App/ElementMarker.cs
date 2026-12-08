@@ -19,6 +19,7 @@ internal sealed class ElementMarker
 
     private readonly Window _window;
     private readonly FrameworkElement _root;
+    private readonly ElementMarkerSettings _settings;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
     private XamlRoot? _xamlRoot;
     private Popup? _overlay;
@@ -26,14 +27,16 @@ internal sealed class ElementMarker
     private TextBlock? _hint;
     private UIElement? _targetScope;
 
-    private ElementMarker(Window window, FrameworkElement root)
+    private ElementMarker(Window window, FrameworkElement root, ElementMarkerSettings settings)
     {
         _window = window;
         _root = root;
+        _settings = settings;
+        _settings.Changed += SettingsChanged;
         _timer = window.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(40);
         _timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(UpdatePreview, "ElementMarker.Preview", _ => Stop());
-        AddKeys(root);
+        var rootKeys = AddKeys(root);
         if (root.XamlRoot is not null) RegisterRoot();
         else root.Loaded += RootLoaded;
         window.Activated += (_, args) =>
@@ -42,19 +45,27 @@ internal sealed class ElementMarker
         };
         window.Closed += (_, _) =>
         {
+            _settings.Changed -= SettingsChanged;
+            rootKeys.Dispose();
             Stop();
             root.Loaded -= RootLoaded;
             if (_xamlRoot is not null) Markers.Remove(_xamlRoot);
         };
     }
 
-    internal static void Attach(Window window)
+    internal static ElementMarker? Attach(Window window, ElementMarkerSettings settings)
     {
-        if (window.Content is FrameworkElement root)
-        {
-            _ = new ElementMarker(window, root);
-            GatewayDialog.AttachElementMarker = AttachDialog;
-        }
+        if (window.Content is not FrameworkElement root) return null;
+        GatewayDialog.AttachElementMarker = AttachDialog;
+        return new ElementMarker(window, root, settings);
+    }
+
+    // Both windows are created on the app UI thread; this also clears an overlay
+    // whose current marking scope is an already-open ContentDialog.
+    private void SettingsChanged()
+    {
+        if (!_settings.IsEnabled)
+            UiAsyncEventGuard.RunSafe(Stop, "ElementMarker.Disable");
     }
 
     private void RootLoaded(object sender, RoutedEventArgs args)
@@ -85,9 +96,7 @@ internal sealed class ElementMarker
         var mark = new KeyboardAccelerator { Key = VirtualKey.M, Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift };
         mark.Invoked += (_, args) =>
         {
-            if (args.Handled) return;
-            args.Handled = true;
-            UiAsyncEventGuard.RunSafe(() => Toggle(scope), "ElementMarker.Toggle", _ => Stop());
+            if (!args.Handled) args.Handled = InvokeMarkShortcut(scope);
         };
         var cancel = new KeyboardAccelerator { Key = VirtualKey.Escape };
         cancel.Invoked += (_, args) =>
@@ -104,6 +113,15 @@ internal sealed class ElementMarker
             scope.KeyboardAccelerators.Remove(cancel);
             if (ReferenceEquals(_targetScope, scope)) Stop();
         });
+    }
+
+    internal bool IsMarking => _overlay?.IsOpen == true;
+
+    internal bool InvokeMarkShortcut(UIElement scope)
+    {
+        if (!_settings.IsEnabled) return false;
+        UiAsyncEventGuard.RunSafe(() => Toggle(scope), "ElementMarker.Toggle", _ => Stop());
+        return true;
     }
 
     private void Toggle(UIElement scope)
