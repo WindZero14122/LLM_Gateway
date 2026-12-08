@@ -51,6 +51,15 @@ public static class SyncSnapshotReader
             var members = await db.RacePoolMembers.AsNoTracking().OrderBy(m => m.Priority).ToListAsync(cancellationToken).ConfigureAwait(false);
             var search = await db.SearchProviders.AsNoTracking().OrderBy(s => s.SortOrder).ToListAsync(cancellationToken).ConfigureAwait(false);
 
+            var basaltIds = providers.Where(p => p.Kind == ProviderKind.Basalt).Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var basaltModelIds = models.Where(m => basaltIds.Contains(m.ProviderId)).Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var basaltPoolIds = members.Where(m => basaltModelIds.Contains(m.ProviderModelId)).Select(m => m.PoolId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            providers.RemoveAll(p => basaltIds.Contains(p.Id));
+            models.RemoveAll(m => basaltModelIds.Contains(m.Id));
+            pools.RemoveAll(p => basaltPoolIds.Contains(p.Id));
+            exposed.RemoveAll(e => e.DirectProviderModelId is { } direct && basaltModelIds.Contains(direct) ||
+                e.RacePoolId is { } pool && basaltPoolIds.Contains(pool));
+
             var membersByPool = members.GroupBy(m => m.PoolId).ToDictionary(g => g.Key, g => g.ToArray());
 
             var pProviders = providers.Select(p => new PortableProvider(
@@ -162,6 +171,7 @@ public static class SyncSnapshotReader
             var providers = await db.Providers.AsNoTracking().ToListAsync(cancellationToken).ConfigureAwait(false);
             foreach (var p in providers)
             {
+                if (p.Kind == ProviderKind.Basalt) continue;
                 if (p.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
                 {
                     secrets.Add(new PortableSecret($"secret/provider/{p.Id}/apiKey", SyncSecretDisposition.Omitted, null));

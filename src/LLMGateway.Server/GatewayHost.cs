@@ -229,6 +229,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<SystemOneDecisionService>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
         builder.Services.AddSingleton<AcpAgentConfigurationStore>();
+        builder.Services.AddSingleton<Basalt.BasaltProcessManager>();
         builder.Services.AddSingleton<LLMGateway.Server.Acp.AcpPendingStore>();
         builder.Services.AddSingleton<LLMGateway.Server.Acp.AcpApiAdapter>();
         // DeepSeek 思考模式 reasoning_content 回传兼容层：直连与竞投路径共用同一份推理缓存。

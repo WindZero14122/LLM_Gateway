@@ -29,6 +29,8 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - Provider、ProviderModel、ExposedModel 的持久化身份与展示名分离。公开模型改名时要保留稳定身份和兼容解析；不能依赖可变显示名承担路由身份。
 - Codex 模型目录使用 `CodexModelIdAlias` 生成目录 slug。持久化模型应优先使用 `llmgw_id_*` 稳定 slug，目录发现、子代理配置、配置迁移和运行时解析必须共用同一转换；旧公开名只在目录中唯一命中时兼容，歧义或缺失映射不得猜测。
 
+- Basalt 供应商只连接网关启动并验证的本地进程。托管配置默认使用独立回环端口，局部进程管理不开放给推理 API，配置、凭据和关联路由不参与 WebDAV 同步。见 [Basalt 托管](basalt-managed-provider.md)。
+
 ## 下游协议与竞争池
 
 - 判断 / 决策模型使用独立的 `POST /v1/systemone` 下游入口，模型级 `ProtocolOverride` 决定上游协议：`SystemOne` 使用通过契约校验的端点并保持原生请求；`OpenAiDecisions` 使用同一供应商的 Base URL 派生 `/decisions`，把结构化 `state/questions` 转成 OpenAI Decisions choice 问题。两者都只支持非流式 Direct，使用供应商凭据分区，不能作为对话或竞争池候选。灵感优先级用稳定 ProviderModel ID 调用同一执行服务；OpenAI Decisions 不支持的 System One `noul` / `score` 题型必须明确拒绝，不静默降级。

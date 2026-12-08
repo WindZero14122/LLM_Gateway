@@ -22,9 +22,9 @@ internal static class GatewayDialog
     private const double ChromeHeight = 180;
     private const double MaximumContentHeight = 540;
 
-    internal static WorkDialogBounds MeasureWorkDialog(double hostWidth, double hostHeight)
+    internal static WorkDialogBounds MeasureWorkDialog(double hostWidth, double hostHeight, double maximumWidth = WorkDialogWidth)
     {
-        var width = Math.Min(WorkDialogWidth, Math.Max(0, hostWidth - OuterMargin));
+        var width = Math.Min(maximumWidth, Math.Max(0, hostWidth - OuterMargin));
         var height = Math.Min(WorkDialogHeight, Math.Max(0, hostHeight - OuterMargin));
         // Let scrollable content shrink with the host instead of enforcing a fixed minimum.
         var contentHeight = Math.Max(0, Math.Min(MaximumContentHeight, height - ChromeHeight));
@@ -39,21 +39,21 @@ internal static class GatewayDialog
         return ShowSerializedAsync(dialog.XamlRoot, () => ShowNativeDialogAsync(dialog, dialog.XamlRoot));
     }
 
-    internal static Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot)
+    internal static Task<ContentDialogResult> ShowWorkAsync(ContentDialog dialog, XamlRoot xamlRoot, double maximumWidth = WorkDialogWidth)
     {
         ArgumentNullException.ThrowIfNull(dialog);
         ArgumentNullException.ThrowIfNull(xamlRoot);
 
-        return ShowSerializedAsync(xamlRoot, () => ShowWorkCoreAsync(dialog, xamlRoot));
+        return ShowSerializedAsync(xamlRoot, () => ShowWorkCoreAsync(dialog, xamlRoot, maximumWidth));
     }
 
-    private static async Task<ContentDialogResult> ShowWorkCoreAsync(ContentDialog dialog, XamlRoot xamlRoot)
+    private static async Task<ContentDialogResult> ShowWorkCoreAsync(ContentDialog dialog, XamlRoot xamlRoot, double maximumWidth)
     {
         var active = true;
         void UpdateBounds()
         {
             if (!active) return;
-            var bounds = MeasureWorkDialog(xamlRoot.Size.Width, xamlRoot.Size.Height);
+            var bounds = MeasureWorkDialog(xamlRoot.Size.Width, xamlRoot.Size.Height, maximumWidth);
 
             // WinUI sizes the outer ContentDialog to the whole popup host so the
             // template can center its visible surface. Constrain only that surface;
