@@ -88,16 +88,42 @@
 
                     <!-- ============ 首页 ============ -->
                     <StackPanel x:Name="HomeSection" Spacing="12">
-                        <Grid ColumnSpacing="16">
+                        <Grid x:Name="HomeHeaderGrid" ColumnSpacing="16" RowSpacing="8">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="HomeHeaderStates">
+                                    <VisualState x:Name="HomeHeaderCompact">
+                                        <VisualState.StateTriggers>
+                                            <AdaptiveTrigger MinWindowWidth="0" />
+                                        </VisualState.StateTriggers>
+                                    </VisualState>
+                                    <VisualState x:Name="HomeHeaderWide">
+                                        <VisualState.StateTriggers>
+                                            <AdaptiveTrigger MinWindowWidth="760" />
+                                        </VisualState.StateTriggers>
+                                        <VisualState.Setters>
+                                            <Setter Target="HomeHeaderGrid.RowSpacing" Value="0" />
+                                            <Setter Target="HomeHeaderTitle.(Grid.ColumnSpan)" Value="1" />
+                                            <Setter Target="HomeHeaderActions.(Grid.Row)" Value="0" />
+                                            <Setter Target="HomeHeaderActions.(Grid.Column)" Value="1" />
+                                            <Setter Target="HomeHeaderActions.(Grid.ColumnSpan)" Value="1" />
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="LLM Gateway"
+                            <TextBlock x:Name="HomeHeaderTitle" Grid.ColumnSpan="2" Text="LLM Gateway"
                                        Style="{ThemeResource TitleTextBlockStyle}"
                                        HorizontalAlignment="Left"
                                        VerticalAlignment="Center" />
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Right">
+                            <StackPanel x:Name="HomeHeaderActions" Grid.Row="1" Grid.ColumnSpan="2"
+                                        Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Right">
                                 <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                                     <Grid>
                                         <Grid.ColumnDefinitions>
@@ -129,12 +155,15 @@
                                 </Border>
                                 <Button x:Name="OpenExternalSidebarButton"
                                         Click="OpenExternalSidebarButton_Click"
-                                        Width="44" Height="44" Padding="0"
+                                        Height="56" MinWidth="44" Padding="14,0" CornerRadius="8"
                                         VerticalAlignment="Center"
                                         ToolTipService.ToolTip="打开外置侧边栏"
                                         AutomationProperties.Name="打开外置侧边栏"
                                         AutomationProperties.AutomationId="OpenExternalSidebarButton">
-                                    <SymbolIcon Symbol="Edit" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE90D;" FontSize="16" />
+                                        <TextBlock Text="侧边栏" VerticalAlignment="Center" />
+                                    </StackPanel>
                                 </Button>
                                 <Button x:Name="GatewayStartStopButton"
                                         Click="GatewayStartStopButton_Click"

@@ -434,10 +434,41 @@ public sealed class SidebarWindowLayoutTests
             button => (string?)button.Attribute("Click") == "ChangeGatewayPortButton_Click");
         var gatewaySwitch = Assert.Single(launcher.ElementsAfterSelf());
         Assert.Equal("GatewayStartStopButton", (string?)gatewaySwitch.Attribute(x + "Name"));
+        Assert.Equal("OpenExternalSidebarButton", (string?)launcher.Attribute("AutomationProperties.AutomationId"));
         Assert.Equal("打开外置侧边栏", (string?)launcher.Attribute("AutomationProperties.Name"));
         Assert.Equal("打开外置侧边栏", (string?)launcher.Attribute("ToolTipService.ToolTip"));
         Assert.Null(launcher.Attribute("IsTabStop"));
         Assert.Equal("OpenExternalSidebarButton_Click", (string?)launcher.Attribute("Click"));
+        Assert.Equal("56", (string?)launcher.Attribute("Height"));
+        Assert.Equal((string?)gatewaySwitch.Attribute("Height"), (string?)launcher.Attribute("Height"));
+        Assert.Equal("44", (string?)launcher.Attribute("MinWidth"));
+        Assert.Equal("14,0", (string?)launcher.Attribute("Padding"));
+        Assert.Equal("8", (string?)launcher.Attribute("CornerRadius"));
+        Assert.Null(launcher.Attribute("Width"));
+
+        var content = Assert.Single(launcher.Elements(ui + "StackPanel"));
+        Assert.Equal("Horizontal", (string?)content.Attribute("Orientation"));
+        Assert.Equal("8", (string?)content.Attribute("Spacing"));
+        var icon = Assert.Single(content.Elements(ui + "FontIcon"));
+        Assert.Equal("\uE90D", (string?)icon.Attribute("Glyph"));
+        Assert.Equal("16", (string?)icon.Attribute("FontSize"));
+        Assert.Equal("{ThemeResource SymbolThemeFontFamily}", (string?)icon.Attribute("FontFamily"));
+        var label = Assert.Single(content.Elements(ui + "TextBlock"));
+        Assert.Equal("侧边栏", (string?)label.Attribute("Text"));
+        Assert.Empty(launcher.Descendants(ui + "SymbolIcon"));
+
+        var actions = launcher.Parent!;
+        Assert.Equal("HomeHeaderActions", (string?)actions.Attribute(x + "Name"));
+        Assert.Equal("1", (string?)actions.Attribute("Grid.Row"));
+        Assert.Equal("2", (string?)actions.Attribute("Grid.ColumnSpan"));
+        var header = actions.Parent!;
+        var wide = Assert.Single(header.Descendants(ui + "VisualState"),
+            state => (string?)state.Attribute(x + "Name") == "HomeHeaderWide");
+        var wideTrigger = Assert.Single(wide.Descendants(ui + "AdaptiveTrigger"));
+        Assert.Equal("760", (string?)wideTrigger.Attribute("MinWindowWidth"));
+        Assert.Contains(wide.Descendants(ui + "Setter"), setter =>
+            (string?)setter.Attribute("Target") == "HomeHeaderActions.(Grid.Row)" &&
+            (string?)setter.Attribute("Value") == "0");
 
         var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var handler = source.IndexOf("private void OpenExternalSidebarButton_Click(", StringComparison.Ordinal);
