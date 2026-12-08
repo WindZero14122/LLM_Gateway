@@ -168,6 +168,39 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Add_provider_uses_typed_options_and_opens_acp_only_after_confirmation_and_close()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var xaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
+
+        Assert.DoesNotContain("AddAcpProvider_Click", xaml, StringComparison.Ordinal);
+        var order = new[] { "OpenAiCompatible", "Bailian", "Basalt", "AntigravityAcp" };
+        var previous = -1;
+        foreach (var type in order)
+        {
+            var option = add.IndexOf("Tag = ProviderAddType." + type, StringComparison.Ordinal);
+            Assert.True(option > previous, $"Missing or out-of-order option: {type}");
+            previous = option;
+        }
+        Assert.Contains("Content = \"Antigravity ACP\"", add, StringComparison.Ordinal);
+        Assert.Contains("?.Tag is ProviderAddType type", add, StringComparison.Ordinal);
+        Assert.Contains("nameBox.Visibility = acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
+        Assert.Contains("urlBox.Visibility = bailian || acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
+        Assert.Contains("keyBox.Visibility = basalt || acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
+
+        var skipGenericSave = add.IndexOf("if (type == ProviderAddType.AntigravityAcp)", StringComparison.Ordinal);
+        var recordAcpChoice = add.IndexOf("openAcpSetup = true;", StringComparison.Ordinal);
+        var providerWrite = add.IndexOf("await _repository.UpsertProviderAsync(provider);", StringComparison.Ordinal);
+        var showGeneric = add.IndexOf("var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);", StringComparison.Ordinal);
+        var gate = add.IndexOf("result == ContentDialogResult.Primary && openAcpSetup", StringComparison.Ordinal);
+        var showAcp = add.IndexOf("await ShowAcpConfigurationAsync(null);", StringComparison.Ordinal);
+        Assert.True(skipGenericSave >= 0 && skipGenericSave < recordAcpChoice && recordAcpChoice < providerWrite &&
+            providerWrite < showGeneric && showGeneric < gate && gate < showAcp);
+    }
+
+    [Fact]
     public void System_one_uses_generic_add_and_saved_provider_list_entries()
     {
         var repoRoot = FindRepositoryRoot();
