@@ -444,7 +444,15 @@ public sealed class SidebarWindowLayoutTests
         var next = source.IndexOf("private void GatewayStartStopButton_Click(", StringComparison.Ordinal);
         Assert.True(handler >= 0 && next > handler);
         Assert.Contains("ShowInspirationWindow()", source[handler..next], StringComparison.Ordinal);
+        Assert.Contains("=> OpenExternalSidebar();", source[handler..next], StringComparison.Ordinal);
         Assert.DoesNotContain("RootNavView.SelectedItem", source[handler..next], StringComparison.Ordinal);
+
+        var mcpSource = File.ReadAllText(Path.Combine(app, "MainPage.McpManagement.cs"));
+        Assert.DoesNotContain("NavItemInspiration", mcpSource, StringComparison.Ordinal);
+        var mcpCase = mcpSource.IndexOf("case McpSettingsDestination.InspirationSidebar:", StringComparison.Ordinal);
+        var endOfCase = mcpSource.IndexOf("break;", Math.Max(mcpCase, 0), StringComparison.Ordinal);
+        Assert.True(mcpCase >= 0 && endOfCase > mcpCase);
+        Assert.Contains("OpenExternalSidebar();", mcpSource[mcpCase..endOfCase], StringComparison.Ordinal);
     }
 
     [Fact]
