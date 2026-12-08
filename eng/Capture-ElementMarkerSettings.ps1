@@ -320,10 +320,23 @@ try {
     $null = Wait-MarkerToggle -Expected Off -Id $google
     $null = Wait-MarkerToggle -Expected On -Id $openAi
     $quotaDb = Join-Path $data 'gateway.db'
-    $quotaCheck = 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1],timeout=2); r=c.execute("SELECT Value FROM app_settings WHERE Key = ?",("Inspiration.ShowGoogleOAuthQuota",)).fetchone(); sys.exit(0 if r==("false",) else 1)'
+    $quotaCheck = Join-Path $tempDir 'read-google-quota.py'
+    @'
+import sqlite3
+import sys
+from pathlib import Path
+
+database = Path(sys.argv[1]).resolve()
+assert database.name == "gateway.db" and database.parent.name == "gateway-data"
+with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=2) as connection:
+    row = connection.execute(
+        "SELECT Value FROM app_settings WHERE Key = ?", ("Inspiration.ShowGoogleOAuthQuota",)
+    ).fetchone()
+sys.exit(0 if row == ("false",) else 1)
+'@ | Set-Content -LiteralPath $quotaCheck -Encoding ASCII
     $until = [DateTime]::UtcNow.AddSeconds(15)
     do {
-        & python -c $quotaCheck $quotaDb
+        & python $quotaCheck $quotaDb
         $saved = $LASTEXITCODE -eq 0
         if (-not $saved) { Start-Sleep -Milliseconds 250 }
     } until ($saved -or [DateTime]::UtcNow -ge $until)
