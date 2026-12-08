@@ -87,7 +87,7 @@
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
             <NavigationViewItem x:Name="NavItemHome" AutomationProperties.AutomationId="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemRacePools" AutomationProperties.AutomationId="NavItemRacePools" Content="路由" Icon="Link" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemRacePools" AutomationProperties.AutomationId="NavItemRacePools" Content="路由" Icon="Shuffle" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemConnections" AutomationProperties.AutomationId="NavItemConnections" Content="连接" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop">
                 <NavigationViewItem.Icon>
                     <SymbolIcon Symbol="Link" />
@@ -149,6 +149,8 @@
                                                 Background="Transparent"
                                                 BorderThickness="0"
                                                 Padding="10,7"
+                                                ToolTipService.ToolTip="修改网关端口"
+                                                AutomationProperties.AutomationId="ChangeGatewayPortButton"
                                                 AutomationProperties.Name="修改网关端口">
                                             <SymbolIcon Symbol="Setting" />
                                         </Button>
@@ -259,10 +261,14 @@
                                     <HyperlinkButton Grid.Column="1" Content="查看请求日志" Click="OpenRequestLogs_Click"
                                                      AutomationProperties.AutomationId="HomeOpenRequestLogs" />
                                 </Grid>
+                                <TextBlock x:Name="RecentRequestsEmptyHint" Text="暂无最近请求"
+                                           AutomationProperties.AutomationId="HomeRecentRequestsEmpty"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                 <ListView x:Name="RecentRequestList"
                                           ItemsSource="{x:Bind RecentRequests}"
                                           SelectionMode="None"
-                                          Height="360"
+                                          Visibility="Collapsed"
+                                          MaxHeight="360"
                                           Background="Transparent"
                                           BorderThickness="0">
                                     <ListView.ItemTemplate>
@@ -282,9 +288,9 @@
                                                                 <ColumnDefinition Width="Auto" />
                                                             </Grid.ColumnDefinitions>
                                                             <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
-                                                            <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Top" />
+                                                            <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
                                                         </Grid>
-                                                        <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                                        <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                                     </Grid>
                                                     <TextBlock Text="{x:Bind RecentUsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                 </StackPanel>
@@ -1025,9 +1031,16 @@
                         <Border Padding="20" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="LLM Gateway" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <TextBlock x:Name="AboutVersionText" Text="版本未知"
-                                           AutomationProperties.AutomationId="AboutVersion"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                    <TextBlock x:Name="AboutVersionText" Text="版本未知"
+                                               AutomationProperties.AutomationId="AboutVersion"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               TextWrapping="Wrap" VerticalAlignment="Center" />
+                                    <Button x:Name="AboutCopyVersionButton" Grid.Column="1"
+                                            Content="复制完整版本" IsEnabled="False" Click="AboutCopyVersion_Click"
+                                            AutomationProperties.AutomationId="AboutCopyVersion"
+                                            ToolTipService.ToolTip="复制完整版本和构建标识" />
+                                </Grid>
                                 <TextBlock Text="在本机管理模型、路由与连接，用一个 API 地址和一把 Local API Key 接入多个供应商。"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                                 <TextBlock TextWrapping="Wrap">
@@ -1040,10 +1053,11 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="运行信息" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="AboutGatewayStatusText" AutomationProperties.AutomationId="AboutGatewayStatus" TextWrapping="Wrap" />
+                                <TextBlock x:Name="AboutGatewayStatusText" AutomationProperties.AutomationId="AboutGatewayStatus"
+                                           Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                                 <TextBlock x:Name="AboutApiBaseText" AutomationProperties.AutomationId="AboutApiBase" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
                                 <TextBlock Text="{x:Bind DataDirectorySummary}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                                <TextBlock Text="备份数据前请先退出网关。API Key 在本机加密保存，换电脑或 Windows 帐户后需重新配置。"
+                                <TextBlock Text="备份数据前请先退出网关。API Key 在本机加密保存，换电脑或 Windows 账户后需重新配置。"
                                            TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             </StackPanel>
                         </Border>
@@ -1598,15 +1612,21 @@
                                 <Button Grid.Column="1" Content="刷新" Click="RefreshLogsButton_Click"
                                         AutomationProperties.AutomationId="StatisticsRefreshLogs" />
                             </Grid>
-                        <ScrollViewer MaxHeight="300"
-                                      VerticalScrollBarVisibility="Auto"
-                                      VerticalScrollMode="Auto"
-                                      HorizontalScrollBarVisibility="Disabled">
-                            <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
-                        </ScrollViewer>
-                        <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
-                                 Title="暂无请求日志"
-                                 Message="客户端发起请求后，记录会显示在这里。" />
+                             <Expander x:Name="StatisticsDiagnosticsExpander"
+                                       Header="按追溯码诊断" IsExpanded="False"
+                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                       AutomationProperties.AutomationId="StatisticsDiagnosticsExpander"
+                                       Expanding="StatisticsDiagnosticsExpander_Expanding">
+                                 <ScrollViewer MaxHeight="250"
+                                               VerticalScrollBarVisibility="Auto"
+                                               VerticalScrollMode="Auto"
+                                               HorizontalScrollBarVisibility="Disabled">
+                                     <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
+                                 </ScrollViewer>
+                             </Expander>
+                             <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
+                                      Title="暂无请求日志"
+                                      Message="客户端发起请求后，记录会显示在这里。" />
                         </StackPanel>
                         <ListView Grid.Row="1" x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120">
                             <ListView.ItemTemplate>
@@ -1626,9 +1646,9 @@
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
                                                     <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Top" />
+                                                    <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
                                                 </Grid>
-                                                <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                             </Grid>
                                             <TextBlock Text="{x:Bind UsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                         </StackPanel>

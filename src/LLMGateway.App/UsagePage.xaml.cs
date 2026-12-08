@@ -306,7 +306,7 @@ public sealed partial class UsagePage : Page
         var timeRange = startDate is { } start
             ? $"{start:yyyy-MM-dd} 至 {DateOnly.FromDateTime(end.DateTime):yyyy-MM-dd}"
             : "全部历史";
-        return $"{timeRange} · 本地时间（{TimeZoneInfo.Local.StandardName}）";
+        return $"{timeRange} · 本地时间";
     }
 
     private void UpdateUsageSummary(UsageSummary summary)
@@ -318,12 +318,18 @@ public sealed partial class UsagePage : Page
         ToolTipService.SetToolTip(UsageSuccessCountText,
             $"成功 {summary.SuccessfulRequestCount:N0} / 请求 {summary.RequestCount:N0}");
         UsageTokensText.Text = FormatTokens(summary.InputTokens, summary.OutputTokens, 1);
-        UsageCostText.Text = DisplayFormatters.FormatCost(summary.EstimatedCost, 1);
+        UsageCostText.Text = summary.EstimatedCost is { } cost
+            ? DisplayFormatters.FormatCost(cost, 1)
+            : "未知";
         ToolTipService.SetToolTip(UsageCostText, "按请求记录中的供应商计价快照估算，USD 按 1:6.8 折算为 CNY。");
 
         var cacheHit = summary.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
-        var savings = DisplayFormatters.FormatCost(summary.CacheSavings, 1);
-        UsageCacheText.Text = $"{cacheHit} / 节省 {savings}";
+        var savings = summary.CacheSavings is { } savedCost
+            ? DisplayFormatters.FormatCost(savedCost, 1)
+            : "未知";
+        UsageCacheText.Text = summary.CacheHitRate is null && summary.CacheSavings is null
+            ? "未知"
+            : $"{cacheHit} / {savings}";
         ToolTipService.SetToolTip(UsageCacheText, SidebarCostPresentation.CacheRateExplanation(summary));
         var duration = DisplayFormatters.FormatDurationMilliseconds(summary.AverageDurationMilliseconds, 1);
         var ttft = DisplayFormatters.FormatDurationMilliseconds(summary.AverageTimeToFirstMeaningfulOutputMilliseconds, 1);

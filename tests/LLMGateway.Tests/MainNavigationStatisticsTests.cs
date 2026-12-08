@@ -71,7 +71,15 @@ public sealed class MainNavigationStatisticsTests
         Assert.Equal("Collapsed", Value(logPanel, "Visibility"));
         Assert.Null(logPanel.Attribute(Xaml + "Load"));
         Assert.Contains(statistics, logPanel.Ancestors());
-        Assert.Contains(Named(markup, "DiagnosticsLookupPanel"), logPanel.Descendants());
+        var expander = Named(markup, "StatisticsDiagnosticsExpander");
+        Assert.Equal(ui + "Expander", expander.Name);
+        Assert.Contains(expander, logPanel.Descendants());
+        Assert.Equal("False", Value(expander, "IsExpanded"));
+        Assert.Equal("按追溯码诊断", Value(expander, "Header"));
+        Assert.Equal("StatisticsDiagnosticsExpander", Value(expander, "AutomationProperties.AutomationId"));
+        Assert.Equal("StatisticsDiagnosticsExpander_Expanding", Value(expander, "Expanding"));
+        Assert.Contains(Named(markup, "DiagnosticsLookupPanel"), expander.Descendants());
+        Assert.DoesNotContain(Named(markup, "LogList"), expander.Descendants());
         Assert.Equal("{x:Bind Logs}", Value(Named(markup, "LogList"), "ItemsSource"));
         Assert.Contains(logPanel.Descendants(), node =>
             Value(node, "AutomationProperties.AutomationId") == "StatisticsRefreshLogs" &&
@@ -113,6 +121,81 @@ public sealed class MainNavigationStatisticsTests
         Assert.Contains(about.Descendants(ui + "TextBlock"), x => Value(x, "Text") == "{x:Bind DataDirectorySummary}");
         Assert.Equal(2, about.Descendants(ui + "Hyperlink").Count());
     }
+
+    [Fact]
+    public void Home_empty_state_and_port_tooltip_are_visible_without_removing_the_log_entrance()
+    {
+        var markup = ReadMainPageXaml();
+        var home = Named(markup, "HomeSection");
+        var emptyHint = Named(markup, "RecentRequestsEmptyHint");
+        Assert.Contains(emptyHint, home.Descendants());
+        Assert.Equal("暂无最近请求", Value(emptyHint, "Text"));
+        var list = Named(markup, "RecentRequestList");
+        Assert.Equal("Collapsed", Value(list, "Visibility"));
+        Assert.Null(list.Attribute("Height"));
+        Assert.Equal("360", Value(list, "MaxHeight"));
+        var port = Assert.Single(home.Descendants(), node => Value(node, "Click") == "ChangeGatewayPortButton_Click");
+        Assert.Equal("修改网关端口", Value(port, "ToolTipService.ToolTip"));
+        var mainCode = ReadMainPageSource();
+        Assert.Contains("_recentRequests.CollectionChanged += (_, _) => UpdateRecentRequestsVisibility();", mainCode, StringComparison.Ordinal);
+        Assert.Contains("var isEmpty = _recentRequests.Count == 0;", mainCode, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Routing_and_connections_have_distinct_icons_and_log_rows_use_quiet_cost_text()
+    {
+        var markup = ReadMainPageXaml();
+        var ui = markup.Root!.Name.Namespace;
+        Assert.Equal("Shuffle", Value(Named(markup, "NavItemRacePools"), "Icon"));
+        var connectionsIcon = Assert.Single(Named(markup, "NavItemConnections").Descendants(ui + "SymbolIcon"));
+        Assert.Equal("Link", Value(connectionsIcon, "Symbol"));
+
+        foreach (var list in new[] { Named(markup, "RecentRequestList"), Named(markup, "LogList") })
+        {
+            var cost = Assert.Single(list.Descendants(ui + "TextBlock"), node => Value(node, "Text") == "{x:Bind CostText}");
+            Assert.Equal("{ThemeResource BodyStrongTextBlockStyle}", Value(cost, "Style"));
+            var status = Assert.Single(list.Descendants(ui + "TextBlock"), node => Value(node, "Text") == "{x:Bind StatusText}");
+            Assert.Equal("Center", Value(status, "VerticalAlignment"));
+        }
+        Assert.Contains("未发起上游请求", ReadMainPageSource(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Cost_unknown_is_not_repeat_label_and_usage_dates_do_not_claim_a_fixed_local_offset()
+    {
+        var app = Path.Combine(RepositoryRoot(), "src", "LLMGateway.App");
+        var usageMarkup = XDocument.Load(Path.Combine(app, "UsagePage.xaml"));
+        var ui = usageMarkup.Root!.Name.Namespace;
+        Assert.Contains(usageMarkup.Descendants(ui + "TextBlock"),
+            node => Value(node, "Text") == "缓存命中率 / 节省（CNY）");
+        var usageCode = File.ReadAllText(Path.Combine(app, "UsagePage.xaml.cs"));
+        Assert.Contains("UsageCostText.Text = summary.EstimatedCost is", usageCode, StringComparison.Ordinal);
+        Assert.Contains("summary.CacheHitRate is null && summary.CacheSavings is null", usageCode, StringComparison.Ordinal);
+        Assert.Contains("TodayCostText.Text = summary.EstimatedCost is", ReadMainPageSource(), StringComparison.Ordinal);
+        Assert.Contains("· 本地时间", usageCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("TimeZoneInfo.Local.StandardName", usageCode, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void About_copy_and_accessibility_keep_the_full_version_with_short_display_for_git_hex_only()
+    {
+        var markup = ReadMainPageXaml();
+        var about = Named(markup, "AboutSection");
+        Assert.Contains(Named(markup, "AboutCopyVersionButton"), about.Descendants());
+        Assert.Equal("AboutCopyVersion_Click", Value(Named(markup, "AboutCopyVersionButton"), "Click"));
+        Assert.Equal("{ThemeResource BodyStrongTextBlockStyle}", Value(Named(markup, "AboutGatewayStatusText"), "Style"));
+        Assert.Contains(about.Descendants(), node => Value(node, "Text")?.Contains("Windows 账户", StringComparison.Ordinal) == true);
+
+        var code = ReadMainPageSource();
+        Assert.Contains("suffix.Length is not (40 or 64)", code, StringComparison.Ordinal);
+        Assert.Contains("!char.IsAsciiHexDigit(c)", code, StringComparison.Ordinal);
+        Assert.Contains("ToolTipService.SetToolTip(AboutVersionText, _aboutFullVersion);", code, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetName(AboutVersionText, \"版本 v\" + _aboutFullVersion);", code, StringComparison.Ordinal);
+        Assert.Contains("package.SetText(_aboutFullVersion);", code, StringComparison.Ordinal);
+    }
+
+    private static string ReadMainPageSource()
+        => File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
 
     private static string? Value(XElement node, string attribute) => (string?)node.Attribute(attribute);
 
