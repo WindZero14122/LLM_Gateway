@@ -194,7 +194,13 @@ function Read-ProviderIds {
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
     do {
         if (Test-Path -LiteralPath $database -PathType Leaf) {
-            $ids = & python -c 'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); print("\n".join(row[0] for row in db.execute("SELECT Id FROM providers ORDER BY Id")))' $database
+            $statement = @'
+import sqlite3,sys
+with sqlite3.connect(sys.argv[1]) as db:
+    print('\n'.join(row[0] for row in db.execute('SELECT Id FROM providers ORDER BY Id')))
+'@
+            $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($statement))
+            $ids = & python -c "import base64; exec(base64.b64decode('$encoded'))" $database
             if ($LASTEXITCODE -eq 0) { return ($ids -join [Environment]::NewLine) }
         }
         Start-Sleep -Milliseconds 300
@@ -240,7 +246,7 @@ try {
     Wait-Element 'Basalt（网关托管）'
     $manifest.checks += 'actual provider dropdown contains all four choices'
     $manifest.images += Save-AppWindow -Handle $main -Name '02-provider-dropdown' -MinWidth 900 -MinHeight 580 -ScreenFirst
-    Invoke-WinApp -Command @('ui', 'click', 'Antigravity ACP', '-w', $mainWindow) | Out-Host
+    Invoke-WinApp -Command @('ui', 'click', 'Antigravity ACP', '--type', 'ListItem', '-w', $mainWindow) | Out-Host
     Wait-Element '继续'
     Wait-Element 'ProviderAddNameBox' -Gone
     Wait-Element 'ProviderAddUrlBox' -Gone
@@ -257,7 +263,7 @@ try {
     Wait-Element 'ProviderAddType'
     Activate-Element 'ProviderAddType' -Action 'expand'
     Wait-Element 'Antigravity ACP'
-    Invoke-WinApp -Command @('ui', 'click', 'Antigravity ACP', '-w', $mainWindow) | Out-Host
+    Invoke-WinApp -Command @('ui', 'click', 'Antigravity ACP', '--type', 'ListItem', '-w', $mainWindow) | Out-Host
     Wait-Element '继续'
     Activate-Element '继续'
     Wait-Element 'ProviderAddType' -Gone
