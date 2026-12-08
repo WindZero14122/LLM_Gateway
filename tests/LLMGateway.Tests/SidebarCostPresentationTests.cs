@@ -568,7 +568,7 @@ public sealed class SidebarCostPresentationTests
         Assert.All(visibilitySwitches, element =>
         {
             Assert.True((bool?)element.Attribute("IsOn"));
-            Assert.False((bool?)element.Attribute("IsEnabled"));
+            Assert.Null(element.Attribute("IsEnabled"));
         });
         Assert.DoesNotContain(costPage.Descendants(costPage.Root!.Name.Namespace + "ToggleSwitch"), _ => true);
     }
@@ -583,17 +583,41 @@ public sealed class SidebarCostPresentationTests
             SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey);
     }
 
-    [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(true, false, true)]
-    [InlineData(true, true, false)]
-    public void Sidebar_quota_visibility_accepts_input_only_after_load_without_an_inflight_save(
-        bool loaded,
-        bool saveRunning,
-        bool expected)
+    [Fact]
+    public void Sidebar_quota_switches_are_not_disabled_in_markup()
     {
-        Assert.Equal(expected, SidebarQuotaVisibilitySettings.CanAcceptInput(loaded, saveRunning));
+        var markup = System.Xml.Linq.XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));
+        System.Xml.Linq.XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        foreach (var name in new[] { "SidebarOpenAiQuotaVisibilitySwitch", "SidebarGoogleQuotaVisibilitySwitch" })
+        {
+            var toggle = Assert.Single(markup.Descendants().Where(e => (string?)e.Attribute(x + "Name") == name));
+            Assert.Null(toggle.Attribute("IsEnabled"));
+        }
+    }
+
+    [Fact]
+    public void Quota_visibility_edit_changes_only_clicked_provider()
+    {
+        var saved = new SidebarQuotaVisibilitySettings(false, true);
+        var change = new SidebarQuotaVisibilityEdits(Google: false);
+
+        Assert.Equal(new SidebarQuotaVisibilitySettings(false, false), change.ApplyTo(saved));
+        var persisted = Assert.Single(change.ToStoredChanges());
+        Assert.Equal(SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey, persisted.Key);
+        Assert.Equal("false", persisted.Value);
+    }
+
+    [Fact]
+    public void Queued_quota_visibility_changes_keep_latest_value_per_provider()
+    {
+        var rapidClicks = new SidebarQuotaVisibilityEdits(Google: false)
+            .Then(new(OpenAi: false))
+            .Then(new(Google: true));
+
+        Assert.True(rapidClicks.HasChanges);
+        Assert.Equal(new SidebarQuotaVisibilitySettings(false, true),
+            rapidClicks.ApplyTo(new SidebarQuotaVisibilitySettings(true, false)));
+        Assert.False(default(SidebarQuotaVisibilityEdits).HasChanges);
     }
 
     [Fact]
