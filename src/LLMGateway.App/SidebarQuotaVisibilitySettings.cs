@@ -9,8 +9,6 @@ internal sealed record SidebarQuotaVisibilitySettings(
 
     internal static SidebarQuotaVisibilitySettings AllVisible { get; } = new(true, true);
 
-    internal static bool CanAcceptInput(bool loaded, bool saveRunning) => loaded && !saveRunning;
-
     internal static SidebarQuotaVisibilitySettings FromStoredValues(string? openAiValue, string? googleValue)
         => new(!IsExplicitFalse(openAiValue), !IsExplicitFalse(googleValue));
 
@@ -33,4 +31,25 @@ internal sealed record SidebarQuotaVisibilitySettings(
 
     private static bool IsExplicitFalse(string? value)
         => string.Equals(value?.Trim(), "false", StringComparison.OrdinalIgnoreCase);
+}
+
+internal readonly record struct SidebarQuotaVisibilityEdits(bool? OpenAi = null, bool? Google = null)
+{
+    internal bool HasChanges => OpenAi.HasValue || Google.HasValue;
+
+    internal SidebarQuotaVisibilityEdits Then(SidebarQuotaVisibilityEdits newer)
+        => new(newer.OpenAi ?? OpenAi, newer.Google ?? Google);
+
+    internal SidebarQuotaVisibilitySettings ApplyTo(SidebarQuotaVisibilitySettings saved)
+        => new(OpenAi ?? saved.ShowOpenAiOAuth, Google ?? saved.ShowGoogleOAuth);
+
+    internal Dictionary<string, string> ToStoredChanges()
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (OpenAi is { } openAi)
+            values[SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey] = openAi ? "true" : "false";
+        if (Google is { } google)
+            values[SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey] = google ? "true" : "false";
+        return values;
+    }
 }
