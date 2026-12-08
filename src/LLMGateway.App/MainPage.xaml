@@ -1097,6 +1097,7 @@
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
                             <Button Grid.Row="0" x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
+                            <Button Grid.Row="0" x:Name="ConfigureBasaltButton" AutomationProperties.AutomationId="ConfigureBasalt" Content="Basalt 托管配置" Click="ConfigureBasalt_Click" Visibility="Collapsed" />
                             <Grid x:Name="ProviderDetailGrid" Grid.Row="1" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />

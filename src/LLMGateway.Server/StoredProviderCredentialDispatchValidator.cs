@@ -9,7 +9,7 @@ namespace LLMGateway.Server;
 
 public sealed class StoredProviderCredentialDispatchValidator(
     IStoredGatewayConfigurationRepository repository,
-    IReversibleSecretProtector secretProtector) : IProviderCredentialDispatchValidator, ISearchProviderCredentialDispatchValidator
+    IReversibleSecretProtector secretProtector, Basalt.BasaltProcessManager? basalt = null) : IProviderCredentialDispatchValidator, ISearchProviderCredentialDispatchValidator
 {
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly IReversibleSecretProtector _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
@@ -26,6 +26,9 @@ public sealed class StoredProviderCredentialDispatchValidator(
     {
         if (kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent)
             return null;
+
+        if (kind == ProviderKind.Basalt && basalt?.CanDispatch(providerId, baseUrl) != true)
+            return "basalt_managed_instance_not_running";
 
         var state = await _repository.GetProviderCredentialForDispatchAsync(providerId, credentialId, cancellationToken)
             .ConfigureAwait(false);

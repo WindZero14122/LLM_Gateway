@@ -1,0 +1,91 @@
+using System.Text.Json.Nodes;
+using LLMGateway.Core;
+
+namespace LLMGateway.Server.Basalt;
+
+public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson)
+{
+    public const string InitialJson = """
+        {
+          "version": 2,
+          "server": {},
+          "engine": {},
+          "models": []
+        }
+        """;
+
+    // Transport, credentials, file serving, logging and extra process execution are owned by Gateway.
+    private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "host", "port", "api-key", "api-key-file", "open", "python", "config", "engine-bin", "mock-engine", "script",
+        "allowed-host", "cors-origin", "image-dir", "image-url-host", "image-remote-only", "debug", "request-lines",
+        "totals-file", "totals-reset"
+    };
+
+    public JsonObject CreateLaunchConfiguration(int port, bool checkFiles = true)
+    {
+        if (port is < 1024 or > 65535)
+            throw new ArgumentException("Basalt port must be 1024–65535.");
+        if (!Path.IsPathFullyQualified(ExecutablePath) || !string.Equals(Path.GetFileName(ExecutablePath), "basalt.exe", StringComparison.OrdinalIgnoreCase) ||
+            (checkFiles && !File.Exists(ExecutablePath)))
+            throw new ArgumentException("Select the installed basalt.exe.");
+        if (ConfigurationJson.Length > 262_144)
+            throw new ArgumentException("Basalt configuration is too large.");
+
+        if (JsonNode.Parse(ConfigurationJson) is not JsonObject root || root.Any(p => p.Key is not ("version" or "server" or "engine" or "models")) ||
+            root["version"] is not JsonValue v || !v.TryGetValue<int>(out var version) || version != 2 ||
+            root["models"] is not JsonArray models || models.Count is < 1 or > 24)
+            throw new ArgumentException("Use Basalt configuration version 2 and select 1–24 models.");
+
+        var server = GetBlock(root, "server");
+        var engine = GetBlock(root, "engine");
+        ValidateBlock(server);
+        ValidateBlock(engine);
+        var aliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in models)
+        {
+            if (node is not JsonObject entry)
+                throw new ArgumentException("Each Basalt model must be an object.");
+            ValidateBlock(entry);
+            if (entry["alias"] is not JsonValue aliasValue || !aliasValue.TryGetValue<string>(out var alias) ||
+                string.IsNullOrWhiteSpace(alias) || alias.Length > 128 || alias.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) ||
+                !aliases.Add(alias))
+                throw new ArgumentException("Each model needs a unique alias (letters, digits, hyphen, underscore or dot).");
+            if (entry["model"] is not JsonValue modelValue || !modelValue.TryGetValue<string>(out var model) ||
+                !Path.IsPathFullyQualified(model) || !Path.GetExtension(model).Equals(".basalt", StringComparison.OrdinalIgnoreCase) ||
+                (checkFiles && !File.Exists(model)))
+                throw new ArgumentException("Select an existing absolute .basalt model file for each alias.");
+        }
+
+        server["host"] = "127.0.0.1";
+        server["port"] = port;
+        server["image-remote-only"] = true;
+        server["totals-file"] = "none";
+        return root;
+    }
+
+    private static JsonObject GetBlock(JsonObject root, string name)
+    {
+        if (!root.ContainsKey(name))
+            root[name] = new JsonObject();
+        return root[name] as JsonObject ?? throw new ArgumentException($"'{name}' must be an object.");
+    }
+
+    private static void ValidateBlock(JsonObject block)
+    {
+        foreach (var (name, value) in block)
+        {
+            if (Reserved.Contains(name) || name.Length is < 1 or > 80 || !char.IsAsciiLetterLower(name[0]) ||
+                name.Any(c => !(char.IsAsciiLetterOrDigit(c) || c == '-')))
+                throw new ArgumentException("Configuration contains a reserved or invalid Basalt setting.");
+            if (value is JsonValue scalar ? !IsScalar(scalar) :
+                value is not JsonArray array || array.Count > 64 || array.Any(x => x is not JsonValue v || !IsScalar(v)))
+                throw new ArgumentException("Basalt settings use scalar values or short lists.");
+        }
+    }
+
+    private static bool IsScalar(JsonValue value)
+        => !value.TryGetValue<string>(out var text) || !text.TrimStart().StartsWith("--", StringComparison.Ordinal);
+
+    public static bool MatchesEndpoint(string url, int port) => BasaltProvider.TryGetPort(url, out var parsed) && parsed == port;
+}

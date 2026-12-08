@@ -15,7 +15,8 @@ public enum ProviderKind
     WorkBuddyOAuth = 9,
     AcpAgent = 10,
     BailianTokenPlan = 11,
-    BailianPayAsYouGo = 12
+    BailianPayAsYouGo = 12,
+    Basalt = 13
 }
 
 /// <summary>OAuth-backed upstream families supported by the gateway.</summary>

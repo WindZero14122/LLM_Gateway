@@ -157,7 +157,8 @@ public sealed record ProviderModel
         bool useFastMode = false,
         int? contextWindowTokens = null,
         IEnumerable<ModelType>? modelTypes = null,
-        ModelType? primaryModelType = null)
+        ModelType? primaryModelType = null,
+        bool preserveContextWindow = false)
     {
         Id = DomainGuard.Required(id, nameof(id));
         ProviderId = DomainGuard.Required(providerId, nameof(providerId));
@@ -172,7 +173,8 @@ public sealed record ProviderModel
         DefaultReasoningEffort = defaultReasoningEffort;
         ProtocolOverride = protocolOverride;
         UseFastMode = useFastMode;
-        ContextWindowTokens = ModelContextWindowTiers.Normalize(contextWindowTokens);
+        ContextWindowTokens = preserveContextWindow && contextWindowTokens is > 0 and <= 1_048_576
+            ? contextWindowTokens.Value : ModelContextWindowTiers.Normalize(contextWindowTokens);
         var typesList = modelTypes is not null ? modelTypes.Distinct().ToList() : new List<ModelType>();
         if (typesList.Count == 0)
         {
