@@ -111,7 +111,7 @@ public partial class App : Application
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
             await UntilAsync(() => root.XamlRoot.Size.Width > 680, "紧凑弹窗宿主复位");
             var compactScroll = new ScrollViewer { Content = new Border { Height = 800 } };
-            var compact = new ContentDialog { Title = "紧凑弹窗测试", CloseButtonText = "关闭", Content = compactScroll };
+            var compact = new ContentDialog { XamlRoot = root.XamlRoot, Title = "紧凑弹窗测试", CloseButtonText = "关闭", Content = compactScroll };
             var compactShowing = GatewayDialog.ShowWorkAsync(compact, root.XamlRoot, maximumWidth: 580);
             await UntilAsync(() => Find<Border>(compact, "BackgroundElement") is { ActualWidth: > 0 }, "紧凑弹窗加载");
             var compactBackground = Find<Border>(compact, "BackgroundElement")!;
