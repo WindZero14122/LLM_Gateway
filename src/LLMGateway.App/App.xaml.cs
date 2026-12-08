@@ -774,6 +774,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             await _configurationRepository.InitializeAsync();
             var value = await _configurationRepository.GetAppSettingAsync(GatewayHost.PortSettingKey);
             GatewayPort = GatewayHost.ParsePort(value);
+            var markerRevision = ElementMarker.Controller.Revision;
+            var markerSetting = await _configurationRepository.GetAppSettingAsync(ElementMarkerPreferences.EnabledSettingKey);
+            ElementMarker.Controller.TryApplyLoadedEnabled(
+                ElementMarkerPreferences.ParseEnabled(markerSetting),
+                markerRevision);
         }
         catch (Exception exception)
         {

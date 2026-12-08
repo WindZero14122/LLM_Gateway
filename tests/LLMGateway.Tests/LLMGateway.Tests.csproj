@@ -89,6 +89,8 @@
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerCoordinates.cs" Link="Marker/ElementMarkerCoordinates.cs" />
+    <Compile Include="../../src/LLMGateway.App/ElementMarkerController.cs" Link="Marker/ElementMarkerController.cs" />
+    <Compile Include="../../src/LLMGateway.App/ProviderAddFlow.cs" Link="Providers/ProviderAddFlow.cs" />
   </ItemGroup>
 
   <ItemGroup><ProjectReference Include="../../tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" ReferenceOutputAssembly="false" /></ItemGroup>

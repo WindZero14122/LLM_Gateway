@@ -1006,6 +1006,23 @@
                                 </Border>
                             </StackPanel>
                         </Border>
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                AutomationProperties.AutomationId="ElementMarkerSettingsCard">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="界面元素标记" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <ToggleSwitch x:Name="ElementMarkerEnabledSwitch"
+                                              Header="启用界面元素标记（默认开启）"
+                                              IsOn="True"
+                                              AutomationProperties.AutomationId="ElementMarkerEnabledSwitch"
+                                              ToolTipService.ToolTip="开启后可在主窗口、外置侧边栏和应用内弹窗按 Ctrl+Shift+M 标记并复制控件坐标，按 Esc 退出；关闭后立即结束当前标记并忽略快捷键。"
+                                              Toggled="ElementMarkerEnabledSwitch_Toggled" />
+                                <TextBlock x:Name="ElementMarkerGuideText"
+                                           AutomationProperties.AutomationId="ElementMarkerGuideText"
+                                           Text="在应用主窗口、外置侧边栏或应用内弹窗按 Ctrl+Shift+M 进入标记模式，悬停控件后再按 Ctrl+Shift+M 复制坐标；按 Esc 或切换到其他应用退出。仅作用于应用界面，关闭后立即生效，无需重启。"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                           TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="详细请求记录" Style="{ThemeResource BodyStrongTextBlockStyle}" />
@@ -1081,14 +1098,8 @@
                         </Grid>
 
                         <!-- 列表视图 -->
-                        <Grid x:Name="ProviderListPanel" Grid.Row="1" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Button Grid.Row="0" Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
+                        <Grid x:Name="ProviderListPanel" Grid.Row="1">
                             <ListView x:Name="ProviderList"
-                                      Grid.Row="1"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"

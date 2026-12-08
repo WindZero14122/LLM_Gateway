@@ -17,9 +17,14 @@ internal sealed class ElementMarker
     private static readonly ConditionalWeakTable<XamlRoot, ElementMarker> Markers = new();
     private const string Instructions = "标记模式：悬停到控件，再按 Ctrl+Shift+M 复制坐标 · Esc 退出";
 
+    internal static ElementMarkerController Controller => ElementMarkerController.Shared;
+    internal static bool IsEnabled => Controller.IsEnabled;
+    internal static void SetEnabled(bool enabled) => Controller.SetEnabled(enabled);
+
     private readonly Window _window;
     private readonly FrameworkElement _root;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
+    private readonly ElementMarkerWindowRegistration _registration;
     private XamlRoot? _xamlRoot;
     private Popup? _overlay;
     private Border? _outline;
@@ -33,7 +38,15 @@ internal sealed class ElementMarker
         _timer = window.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(40);
         _timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(UpdatePreview, "ElementMarker.Preview", _ => Stop());
-        AddKeys(root);
+        _registration = Controller.RegisterWindow(
+            root,
+            scope => AddKeys((UIElement)scope),
+            Stop,
+            scope =>
+            {
+                if (ReferenceEquals(_targetScope, scope)) Stop();
+            },
+            DispatchToUi);
         if (root.XamlRoot is not null) RegisterRoot();
         else root.Loaded += RootLoaded;
         window.Activated += (_, args) =>
@@ -42,7 +55,7 @@ internal sealed class ElementMarker
         };
         window.Closed += (_, _) =>
         {
-            Stop();
+            _registration.Dispose();
             root.Loaded -= RootLoaded;
             if (_xamlRoot is not null) Markers.Remove(_xamlRoot);
         };
@@ -55,6 +68,17 @@ internal sealed class ElementMarker
             _ = new ElementMarker(window, root);
             GatewayDialog.AttachElementMarker = AttachDialog;
         }
+    }
+
+    private void DispatchToUi(Action action)
+    {
+        if (_window.DispatcherQueue.HasThreadAccess)
+        {
+            action();
+            return;
+        }
+
+        _window.DispatcherQueue.TryEnqueue(() => UiAsyncEventGuard.RunSafe(action, "ElementMarker.SyncEnabled", _ => Stop()));
     }
 
     private void RootLoaded(object sender, RoutedEventArgs args)
@@ -76,8 +100,7 @@ internal sealed class ElementMarker
     private static IDisposable? AttachDialog(ContentDialog dialog, XamlRoot? root)
     {
         if (root is null || !Markers.TryGetValue(root, out var marker)) return null;
-        marker.Stop();
-        return marker.AddKeys(dialog);
+        return marker._registration.AttachDialog(dialog);
     }
 
     private IDisposable AddKeys(UIElement scope)
@@ -86,6 +109,12 @@ internal sealed class ElementMarker
         mark.Invoked += (_, args) =>
         {
             if (args.Handled) return;
+            if (!_registration.CanStartOrCapture())
+            {
+                Stop();
+                return;
+            }
+
             args.Handled = true;
             UiAsyncEventGuard.RunSafe(() => Toggle(scope), "ElementMarker.Toggle", _ => Stop());
         };
@@ -100,14 +129,21 @@ internal sealed class ElementMarker
         scope.KeyboardAccelerators.Add(cancel);
         return new Subscription(() =>
         {
+            mark.IsEnabled = false;
+            cancel.IsEnabled = false;
             scope.KeyboardAccelerators.Remove(mark);
             scope.KeyboardAccelerators.Remove(cancel);
-            if (ReferenceEquals(_targetScope, scope)) Stop();
         });
     }
 
     private void Toggle(UIElement scope)
     {
+        if (!_registration.CanStartOrCapture())
+        {
+            Stop();
+            return;
+        }
+
         if (_overlay is not null)
         {
             if (!TryFindTarget(out var hit, out var origin))
@@ -158,6 +194,12 @@ internal sealed class ElementMarker
 
     private void UpdatePreview()
     {
+        if (!_registration.CanStartOrCapture())
+        {
+            Stop();
+            return;
+        }
+
         if (_outline is null || _xamlRoot is null) return;
         if (_overlay?.Child is Canvas canvas)
         {
@@ -242,7 +284,8 @@ internal sealed class ElementMarker
 
     private sealed class Subscription(Action detach) : IDisposable
     {
-        public void Dispose() => detach();
+        private Action? _detach = detach;
+        public void Dispose() => Interlocked.Exchange(ref _detach, null)?.Invoke();
     }
 
     [StructLayout(LayoutKind.Sequential)]

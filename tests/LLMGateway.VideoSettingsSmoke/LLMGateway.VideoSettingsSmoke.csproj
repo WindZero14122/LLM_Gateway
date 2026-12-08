@@ -22,6 +22,7 @@
     <Compile Include="../../src/LLMGateway.App/DialogSerialGateCoordinator.cs" Link="DialogSerialGateCoordinator.cs" />
     <Compile Include="../LLMGateway.ProjectMemorySmoke/AppDiagnosticStub.cs" Link="AppDiagnosticStub.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerCoordinates.cs" Link="Marker/ElementMarkerCoordinates.cs" />
+    <Compile Include="../../src/LLMGateway.App/ElementMarkerController.cs" Link="Marker/ElementMarkerController.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarker.cs" Link="Marker/ElementMarker.cs" />
     <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="Marker/UiAsyncEventGuard.cs" />
   </ItemGroup>
