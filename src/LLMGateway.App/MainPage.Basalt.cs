@@ -72,34 +72,101 @@ public sealed partial class MainPage
         JsonArray Entries(JsonObject root) => root["models"] as JsonArray ?? throw new JsonException("需要 models 数组。");
         void Report(string text) { status.Text = text; RaiseLiveRegionChanged(status); }
         var json = new JsonSerializerOptions { WriteIndented = true };
+        var baselinePath = executable.Text;
+        var baselineJson = advanced.Text;
+        var loadedJson = advanced.Text;
+        var loadedIndex = -1;
+        var loading = false;
+        var revertingSelection = false;
+        var modelFields = new Control[] { alias, context, kv, gpu, vision, running, spec };
+        var loadedFields = ReadFields();
+
+        (string Alias, double Context, string Kv, string Gpu, string Vision, double Slots, double Spec) ReadFields()
+            => (alias.Text, context.Value, kv.Text, gpu.Text, vision.Text, running.Value, spec.Value);
+
+        bool HasFieldEdits() => loadedIndex >= 0 && !ReadFields().Equals(loadedFields);
+        bool HasDraft() => HasFieldEdits() || executable.Text != baselinePath || advanced.Text != baselineJson;
+
+        void LoadFields(int index)
+        {
+            loading = true;
+            try
+            {
+                var row = index >= 0 ? Entries(Parse())[index] as JsonObject : null;
+                alias.Text = ReadString(row?["alias"]);
+                context.Value = ReadNumber(row?["max-context"]);
+                kv.Text = row?["kv"]?.ToString() ?? "";
+                gpu.Text = row?["gpu"]?.ToString() ?? "";
+                vision.Text = row?["vision"]?.ToString() ?? "";
+                running.Value = ReadNumber(row?["max-running"]);
+                spec.Value = ReadNumber(row?["spec"]);
+                loadedIndex = row is null ? -1 : index;
+                loadedFields = ReadFields();
+                foreach (var field in modelFields) field.IsEnabled = loadedIndex >= 0;
+                advanced.IsReadOnly = false;
+            }
+            finally { loading = false; }
+
+            static string ReadString(JsonNode? node)
+                => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : "";
+            static double ReadNumber(JsonNode? node)
+                => node is JsonValue value && value.TryGetValue<int>(out var number) ? number : double.NaN;
+        }
+
         void RefreshModelChoices(int selected)
         {
-            models.Items.Clear();
+            revertingSelection = true;
             try
             {
+                models.Items.Clear();
                 foreach (var item in Entries(Parse()))
-                    models.Items.Add(item?["alias"]?.GetValue<string>() ?? "（未命名）");
-                models.SelectedIndex = Math.Clamp(selected, -1, models.Items.Count - 1);
+                {
+                    var name = (item as JsonObject)?["alias"] as JsonValue;
+                    models.Items.Add(name is not null && name.TryGetValue<string>(out var text) ? text : "（未命名）");
+                }
+                models.SelectedIndex = models.Items.Count > 0 ? Math.Clamp(selected, 0, models.Items.Count - 1) : -1;
+                LoadFields(models.SelectedIndex);
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException) { }
+            catch (JsonException)
+            {
+                models.Items.Clear();
+                LoadFields(-1);
+            }
+            finally
+            {
+                loadedJson = advanced.Text;
+                revertingSelection = false;
+            }
         }
+
         models.SelectionChanged += (_, _) =>
         {
-            if (models.SelectedIndex < 0) return;
-            try
+            if (revertingSelection) return;
+            if (HasFieldEdits())
             {
-                var entry = Entries(Parse())[models.SelectedIndex]!.AsObject();
-                alias.Text = entry["alias"]?.GetValue<string>() ?? "";
-                context.Value = entry["max-context"]?.GetValue<int>() ?? double.NaN;
-                kv.Text = entry["kv"]?.ToString() ?? "";
-                gpu.Text = entry["gpu"]?.ToString() ?? "";
-                vision.Text = entry["vision"]?.ToString() ?? "";
-                running.Value = entry["max-running"]?.GetValue<int>() ?? double.NaN;
-                spec.Value = entry["spec"]?.GetValue<int>() ?? double.NaN;
+                revertingSelection = true;
+                try { models.SelectedIndex = loadedIndex; }
+                finally { revertingSelection = false; }
+                Report("请先将当前模型参数写入草稿，再切换模型。");
+                return;
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentOutOfRangeException) { }
+            LoadFields(models.SelectedIndex);
         };
-        advanced.LostFocus += (_, _) => RefreshModelChoices(models.SelectedIndex);
+        void OnFieldsChanged()
+        {
+            if (!loading) advanced.IsReadOnly = HasFieldEdits();
+        }
+        alias.TextChanged += (_, _) => OnFieldsChanged();
+        kv.TextChanged += (_, _) => OnFieldsChanged();
+        gpu.TextChanged += (_, _) => OnFieldsChanged();
+        vision.TextChanged += (_, _) => OnFieldsChanged();
+        context.ValueChanged += (_, _) => OnFieldsChanged();
+        running.ValueChanged += (_, _) => OnFieldsChanged();
+        spec.ValueChanged += (_, _) => OnFieldsChanged();
+        advanced.LostFocus += (_, _) =>
+        {
+            if (advanced.Text != loadedJson) RefreshModelChoices(models.SelectedIndex);
+        };
         RefreshModelChoices(0);
 
         var browse = ButtonFor("选择 basalt.exe", "BasaltPickExecutable", async () =>
@@ -108,6 +175,7 @@ public sealed partial class MainPage
         });
         var add = ButtonFor("添加模型文件", "BasaltPickModel", async () =>
         {
+            if (!TryStageModel()) return;
             if (await PickAsync(".basalt") is not { } path) return;
             try
             {
@@ -135,44 +203,52 @@ public sealed partial class MainPage
                 Report("请先修正高级 JSON，再添加模型。");
             }
         });
-        void WriteSelectedModel()
+        bool TryStageModel(bool reportSuccess = false)
         {
-            var selected = models.SelectedIndex;
-            if (selected < 0) return;
-            var root = Parse();
-            var row = Entries(root)[selected]!.AsObject();
-            row["alias"] = alias.Text.Trim();
-            PutNumber("max-context", context.Value);
-            PutNumber("max-running", running.Value);
-            PutNumber("spec", spec.Value);
-            PutText("kv", kv.Text);
-            PutText("gpu", gpu.Text);
-            PutText("vision", vision.Text);
-            advanced.Text = root.ToJsonString(json);
-            RefreshModelChoices(selected);
+            if (!HasFieldEdits()) return true;
+            try
+            {
+                var edited = ReadFields();
+                var root = Parse();
+                var row = Entries(root)[loadedIndex]!.AsObject();
+                if (edited.Alias != loadedFields.Alias) row["alias"] = edited.Alias.Trim();
+                if (!edited.Context.Equals(loadedFields.Context)) PutNumber("max-context", edited.Context);
+                if (!edited.Slots.Equals(loadedFields.Slots)) PutNumber("max-running", edited.Slots);
+                if (!edited.Spec.Equals(loadedFields.Spec)) PutNumber("spec", edited.Spec);
+                if (edited.Kv != loadedFields.Kv) PutText("kv", edited.Kv);
+                if (edited.Gpu != loadedFields.Gpu) PutText("gpu", edited.Gpu);
+                if (edited.Vision != loadedFields.Vision) PutText("vision", edited.Vision);
+                advanced.Text = root.ToJsonString(json);
+                RefreshModelChoices(loadedIndex);
+                if (reportSuccess) Report("已写入草稿。点击「应用并启动」后才会生效。");
+                return true;
 
-            void PutText(string name, string value)
-            {
-                if (string.IsNullOrWhiteSpace(value)) row.Remove(name);
-                else row[name] = value.Trim();
+                void PutText(string name, string value)
+                {
+                    if (string.IsNullOrWhiteSpace(value)) row.Remove(name);
+                    else row[name] = value.Trim();
+                }
+                void PutNumber(string name, double value)
+                {
+                    if (double.IsNaN(value)) row.Remove(name);
+                    else if (!double.IsInteger(value)) throw new ArgumentException("请输入整数模型参数。");
+                    else row[name] = checked((int)value);
+                }
             }
-            void PutNumber(string name, double value)
-            {
-                if (double.IsNaN(value)) row.Remove(name);
-                else if (!double.IsInteger(value)) throw new ArgumentException("请输入整数模型参数。");
-                else row[name] = checked((int)value);
-            }
-        }
-        var update = ButtonFor("写入所选模型", "BasaltUpdateModel", () =>
-        {
-            try { WriteSelectedModel(); }
             catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException or OverflowException)
             {
-                Report("请检查模型参数或高级 JSON。");
+                Report("无法写入草稿，请检查模型参数和高级 JSON。");
+                return false;
             }
+        }
+        var update = ButtonFor("写入模型草稿", "BasaltUpdateModel", () =>
+        {
+            if (loadedIndex < 0) Report("请先添加或选择一个模型。");
+            else if (!HasFieldEdits()) Report("当前模型参数已与草稿一致。");
+            else _ = TryStageModel(reportSuccess: true);
             return Task.CompletedTask;
         });
-        var remove = ButtonFor("从运行配置移除", "BasaltRemoveModel", () =>
+        var remove = ButtonFor("从草稿移除模型", "BasaltRemoveModel", () =>
         {
             try
             {
@@ -189,34 +265,105 @@ public sealed partial class MainPage
             }
             return Task.CompletedTask;
         });
-        var edits = new StackPanel { Spacing = 9, Children = { executable, browse, add, models, alias, context, gpu, kv, vision, running, spec, update, remove, advanced } };
+        StackPanel Section(string heading, params UIElement[] children)
+        {
+            var label = new TextBlock
+            {
+                Text = heading, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap
+            };
+            var panel = new StackPanel { Spacing = 8, Children = { label } };
+            foreach (var child in children) panel.Children.Add(child);
+            return panel;
+        }
+
+        var controls = new Control[] { executable, browse, add, models, alias, context, gpu, kv, vision, running, spec, update, remove, advanced };
+        var advancedSection = new Expander
+        {
+            Header = "高级 JSON", Content = advanced, HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = false
+        };
+        var hint = new TextBlock
+        {
+            Text = "更改先保存在此窗口的草稿中，点击「应用并启动」后生效。移除配置不会删除模型文件。",
+            TextWrapping = TextWrapping.Wrap
+        };
+        var progress = new ProgressRing { Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
+        var keepEditing = new Button { Content = "继续编辑" };
+        var discard = new Button { Content = "放弃草稿并关闭" };
+        var closePrompt = new StackPanel
+        {
+            Spacing = 8, Visibility = Visibility.Collapsed,
+            Children =
+            {
+                new TextBlock { Text = "有尚未应用的更改。要放弃这份草稿吗？", TextWrapping = TextWrapping.Wrap },
+                keepEditing, discard
+            }
+        };
+        var scroll = new ScrollViewer
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = new StackPanel
+            {
+                Spacing = 18,
+                Children =
+                {
+                    Section("运行状态", status, progress, closePrompt, hint),
+                    Section("Basalt 程序", executable, browse),
+                    Section("模型", models, add, alias, remove),
+                    Section("常用推理参数", context, gpu, kv, vision, running, spec, update),
+                    advancedSection
+                }
+            }
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot, Title = "Basalt 托管配置", PrimaryButtonText = "应用并启动",
-            SecondaryButtonText = "停止", CloseButtonText = "关闭",
-            Content = new ScrollViewer { MaxHeight = 635, Content = new StackPanel { Spacing = 10, Children = { status, edits } } }
+            SecondaryButtonText = "停止托管", CloseButtonText = "关闭", Content = scroll
         };
         var busy = false;
         var refresh = false;
+        var discardConfirmed = false;
+        keepEditing.Click += (_, _) =>
+        {
+            closePrompt.Visibility = Visibility.Collapsed;
+            _ = browse.Focus(FocusState.Programmatic);
+        };
+        discard.Click += (_, _) =>
+        {
+            discardConfirmed = true;
+            dialog.Hide();
+        };
         void SetBusy(bool value)
         {
             busy = value;
-            edits.IsHitTestVisible = !value;
-            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = !value;
+            closePrompt.Visibility = Visibility.Collapsed;
+            foreach (var control in controls) control.IsEnabled = !value;
+            foreach (var field in modelFields) field.IsEnabled = !value && loadedIndex >= 0;
+            dialog.IsPrimaryButtonEnabled = dialog.IsCloseButtonEnabled = !value;
+            dialog.IsSecondaryButtonEnabled = !value;
+            progress.IsActive = value;
+            progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            if (value) scroll.ChangeView(null, 0, null, disableAnimation: true);
         }
 
+        SetBusy(false);
         dialog.PrimaryButtonClick += (dialogSender, args) =>
         {
             args.Cancel = true;
-            if (busy) return;
+            if (busy || !TryStageModel()) return;
             var deferral = args.GetDeferral();
             SetBusy(true);
             _ = UiAsyncEventGuard.RunSafeAsync(async () =>
             {
+                var appliedThisRun = false;
                 try
                 {
                     Report("正在校验配置并启动。只做短推理测试，请勿关闭网关。");
                     var available = await manager.ApplyAsync(provider.Id, new BasaltManagedConfiguration(executable.Text, advanced.Text));
+                    appliedThisRun = true;
+                    baselinePath = executable.Text;
+                    baselineJson = advanced.Text;
+                    refresh = true;
                     var snapshot = await _repository.LoadAsync();
                     var existing = snapshot.ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
                     var usable = available.Select(m => m.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -236,14 +383,18 @@ public sealed partial class MainPage
                             "pm-" + Guid.NewGuid().ToString("N"), provider.Id, model.Alias, model.Alias,
                             "{}", true, sort += 10, ContextWindowTokens: model.Context));
                     }
-                    refresh = true;
                     Report($"已启动，短推理通过；已同步 {available.Count} 个模型。");
                 }
                 catch (ArgumentException exception) { Report(exception.Message); }
                 catch (JsonException) { Report("JSON 配置格式无效。"); }
                 catch (InvalidOperationException exception) when (exception.Message.StartsWith("Basalt", StringComparison.Ordinal) ||
                     exception.Message.StartsWith("Save and enable", StringComparison.Ordinal)) { Report(exception.Message); }
-                catch (Exception) { Report("未能完成应用。请检查端口、模型文件与显存；没有接管任何外部实例。"); }
+                catch (Exception)
+                {
+                    Report(appliedThisRun
+                        ? "运行配置已应用，但网关模型列表未同步完成。可再次点击「应用并启动」重试。"
+                        : "未能完成应用。请检查端口、模型文件与显存；没有接管任何外部实例。");
+                }
                 finally { SetBusy(false); deferral.Complete(); }
             }, "MainPage.Basalt.Apply", ShowAsyncEventFailure);
         };
@@ -260,8 +411,15 @@ public sealed partial class MainPage
                 finally { SetBusy(false); deferral.Complete(); }
             }, "MainPage.Basalt.Stop", ShowAsyncEventFailure);
         };
-        dialog.Closing += (_, args) => args.Cancel = busy;
-        await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+        dialog.Closing += (dialogSender, args) =>
+        {
+            args.Cancel = busy || (!discardConfirmed && HasDraft());
+            if (busy || !args.Cancel) return;
+            closePrompt.Visibility = Visibility.Visible;
+            _ = scroll.ChangeView(null, 0, null, disableAnimation: true);
+            _ = keepEditing.Focus(FocusState.Programmatic);
+        };
+        await GatewayDialog.ShowWorkAsync(dialog, XamlRoot, maximumWidth: 580);
         if (refresh) await AfterSaveAsync();
     }, nameof(ConfigureBasalt_Click), ShowAsyncEventFailure);
 }
