@@ -68,11 +68,20 @@ public static class SyncImportWriter
                 }
             }
 
+            // Basalt processes, descriptors and their routes remain local to each device.
+            var localBasaltIds = existingProviders.Where(p => p.Kind == ProviderKind.Basalt)
+                .Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (config.Providers.Any(p => p.Kind == ProviderKind.Basalt || localBasaltIds.Contains(p.Id)))
+            {
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
+
             foreach (var existing in existingProviders)
             {
                 if (!incomingProviderIds.Contains(existing.Id))
                 {
-                    if (oauthProviderIds.Contains(existing.Id))
+                    if (existing.Kind == ProviderKind.Basalt || oauthProviderIds.Contains(existing.Id))
                     {
                         // Protect local OAuth accounts from accidental cascade deletion
                         continue;
@@ -149,11 +158,18 @@ public static class SyncImportWriter
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
             var existingModels = await db.ProviderModels.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var localBasaltModelIds = existingModels.Where(m => localBasaltIds.Contains(m.ProviderId))
+                .Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (config.ProviderModels.Any(m => localBasaltIds.Contains(m.ProviderId) || localBasaltModelIds.Contains(m.Id)))
+            {
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
             var incomingModelIds = config.ProviderModels.Select(m => m.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var em in existingModels)
             {
-                if (!incomingModelIds.Contains(em.Id))
+                if (!localBasaltIds.Contains(em.ProviderId) && !incomingModelIds.Contains(em.Id))
                 {
                     db.ProviderModels.Remove(em);
                 }
@@ -210,11 +226,19 @@ public static class SyncImportWriter
 
             var existingPools = await db.RacePools.ToListAsync(cancellationToken).ConfigureAwait(false);
             var existingMembers = await db.RacePoolMembers.ToListAsync(cancellationToken).ConfigureAwait(false);
+            var localBasaltPoolIds = existingMembers.Where(m => localBasaltModelIds.Contains(m.ProviderModelId))
+                .Select(m => m.PoolId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (config.RacePools.Any(p => localBasaltPoolIds.Contains(p.Id) ||
+                p.Members.Any(m => localBasaltModelIds.Contains(m.ProviderModelId))))
+            {
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
             var incomingPoolIds = config.RacePools.Select(p => p.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var ep in existingPools)
             {
-                if (!incomingPoolIds.Contains(ep.Id))
+                if (!localBasaltPoolIds.Contains(ep.Id) && !incomingPoolIds.Contains(ep.Id))
                 {
                     db.RacePools.Remove(ep);
                 }
@@ -292,11 +316,20 @@ public static class SyncImportWriter
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
             var existingExposed = await db.ExposedModels.ToListAsync(cancellationToken).ConfigureAwait(false);
+            bool IsLocalRoute(string? direct, string? pool) =>
+                direct is not null && localBasaltModelIds.Contains(direct) || pool is not null && localBasaltPoolIds.Contains(pool);
+            var localBasaltRouteIds = existingExposed.Where(e => IsLocalRoute(e.DirectProviderModelId, e.RacePoolId))
+                .Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (config.ExposedModels.Any(e => localBasaltRouteIds.Contains(e.Id) || IsLocalRoute(e.DirectProviderModelId, e.RacePoolId)))
+            {
+                await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
+                return false;
+            }
             var incomingExposedIds = config.ExposedModels.Select(e => e.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
             foreach (var ee in existingExposed)
             {
-                if (!incomingExposedIds.Contains(ee.Id))
+                if (!localBasaltRouteIds.Contains(ee.Id) && !incomingExposedIds.Contains(ee.Id))
                 {
                     db.ExposedModels.Remove(ee);
                 }

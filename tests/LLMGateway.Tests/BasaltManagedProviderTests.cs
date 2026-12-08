@@ -1,0 +1,100 @@
+using System.Text.Json.Nodes;
+using LLMGateway.Core;
+using LLMGateway.Server.Basalt;
+using LLMGateway.Server;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+
+namespace LLMGateway.Tests;
+
+public sealed class BasaltManagedProviderTests
+{
+    private static readonly string Root = Path.GetFullPath(Path.GetTempPath());
+    private static JsonObject Setup()
+        => new()
+        {
+            ["version"] = 2,
+            ["server"] = new JsonObject { ["idle-unload"] = 120 },
+            ["engine"] = new JsonObject { ["gpu"] = 0 },
+            ["models"] = new JsonArray(new JsonObject
+            {
+                ["alias"] = "qwen4",
+                ["model"] = Path.Combine(Root, "weights.basalt"),
+                ["max-context"] = 262144
+            })
+        };
+
+    private static BasaltManagedConfiguration Config(JsonObject root) =>
+        new(Path.Combine(Root, "basalt.exe"), root.ToJsonString());
+
+    [Fact]
+    public void LaunchConfigPreservesEngineAndModelKnobsAndForcesSafeLoopback()
+    {
+        var result = Config(Setup()).CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.Equal("127.0.0.1", result["server"]!["host"]!.GetValue<string>());
+        Assert.Equal(18082, result["server"]!["port"]!.GetValue<int>());
+        Assert.True(result["server"]!["image-remote-only"]!.GetValue<bool>());
+        Assert.Equal(0, result["engine"]!["gpu"]!.GetValue<int>());
+        Assert.Equal(262144, result["models"]![0]!["max-context"]!.GetValue<int>());
+        var model = new ProviderModel("id", "provider", "qwen4",
+            contextWindowTokens: ModelContextWindowTiers.ResolveStored(262144, ProviderKind.Basalt), preserveContextWindow: true);
+        Assert.Equal(262144, model.ContextWindowTokens);
+    }
+
+    [Theory]
+    [InlineData("host")]
+    [InlineData("api-key-file")]
+    [InlineData("image-dir")]
+    [InlineData("image-url-host")]
+    [InlineData("image-remote-only")]
+    [InlineData("debug")]
+    [InlineData("request-lines")]
+    public void ReservedOptionsCannotOverrideManagedBoundary(string name)
+    {
+        var root = Setup();
+        root["engine"]![name] = "override";
+        Assert.Throws<ArgumentException>(() => Config(root).CreateLaunchConfiguration(18082, checkFiles: false));
+    }
+
+    [Theory]
+    [InlineData("https://127.0.0.1:18082/v1")]
+    [InlineData("http://127.0.0.1:18082/other")]
+    [InlineData("http://127.0.0.1:18082/v1?q=x")]
+    [InlineData("http://name@127.0.0.1:18082/v1")]
+    [InlineData("http://localhost:18082/v1")]
+    [InlineData("http://example.org:18082/v1")]
+    public void RejectsNonManagedEndpoints(string endpoint)
+        => Assert.False(BasaltManagedConfiguration.MatchesEndpoint(endpoint, 18082));
+
+    [Fact]
+    public void RejectsDuplicateAliasesAndMissingModelPaths()
+    {
+        var root = Setup();
+        root["models"]!.AsArray().Add(root["models"]![0]!.DeepClone());
+        Assert.Throws<ArgumentException>(() => Config(root).CreateLaunchConfiguration(18082, checkFiles: false));
+        root["models"]!.AsArray().RemoveAt(1);
+        root["models"]![0]!["model"] = "relative.basalt";
+        Assert.Throws<ArgumentException>(() => Config(root).CreateLaunchConfiguration(18082, checkFiles: false));
+    }
+    [Fact]
+    public async Task DispatchWithoutOwnedInstanceFailsClosedBeforeReadingCredentials()
+    {
+        var root = new LocalAppDataDirectoryProvider("LLMGateway.Tests", Path.Combine(Root, Guid.NewGuid().ToString("N")));
+        var repository = new SqliteGatewayConfigurationRepository(root);
+        var protector = new WindowsDpapiSecretProtector();
+        await using var manager = new BasaltProcessManager(root, repository, protector);
+        var validator = new StoredProviderCredentialDispatchValidator(repository, protector, manager);
+        var result = await validator.ValidateAsync(ProviderKind.Basalt, "provider-test", null, "secret",
+            BasaltProvider.BaseUrl(18082), UpstreamProtocol.ChatCompletions, null);
+        Assert.Equal("basalt_managed_instance_not_running", result);
+    }
+
+    [Fact]
+    public void PositionalFlagValuesCannotSmuggleAnOverride()
+    {
+        var root = Setup();
+        root["engine"]!["expert-profile"] = "--image-dir";
+        Assert.Throws<ArgumentException>(() => Config(root).CreateLaunchConfiguration(18082, checkFiles: false));
+    }
+
+}

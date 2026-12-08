@@ -16,7 +16,9 @@ public static class ModelContextWindowTiers
     public static int ResolveStored(
         int? storedTokenCount,
         ProviderKind providerKind)
-        => storedTokenCount is null
+        => providerKind == ProviderKind.Basalt && storedTokenCount is > 0 and <= 1_048_576
+            ? storedTokenCount.Value
+            : storedTokenCount is null
             ? GetProviderSpecificNewModelDefaultTokenCount(providerKind) ?? DefaultTokenCount
             : Normalize(storedTokenCount);
 

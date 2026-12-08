@@ -2947,6 +2947,7 @@ private void UpdateGatewayStatus()
         var kindBox = new ComboBox { Header = "供应商类型", HorizontalAlignment = HorizontalAlignment.Stretch };
         kindBox.Items.Add("OpenAI 兼容 API");
         kindBox.Items.Add("阿里云百炼");
+        kindBox.Items.Add("Basalt（网关托管）");
         kindBox.SelectedIndex = 0;
         var modeBox = new ComboBox { Header = "百炼计费模式", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
         modeBox.Items.Add("Token Plan（套餐 Credits）");
@@ -2956,6 +2957,7 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetAutomationId(kindBox, "ProviderAddType");
         AutomationProperties.SetAutomationId(modeBox, "ProviderAddBailianMode");
         bool IsBailian() => kindBox.SelectedIndex == 1;
+        bool IsBasalt() => kindBox.SelectedIndex == 2;
         ProviderKind BailianKind() => modeBox.SelectedIndex == 1
             ? ProviderKind.BailianPayAsYouGo : ProviderKind.BailianTokenPlan;
         void UpdateBailianFields()
@@ -2964,6 +2966,14 @@ private void UpdateGatewayStatus()
             var bailian = IsBailian();
             modeBox.Visibility = hint.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
             urlBox.Visibility = bailian ? Visibility.Collapsed : Visibility.Visible;
+            keyBox.Visibility = IsBasalt() ? Visibility.Collapsed : Visibility.Visible;
+            urlBox.Header = IsBasalt() ? "托管端口（仅本机）" : "API Base URL";
+            urlBox.PlaceholderText = IsBasalt() ? BasaltProvider.DefaultPort.ToString(CultureInfo.InvariantCulture) : "https://api.example.com/v1";
+            if (IsBasalt())
+            {
+                hint.Visibility = Visibility.Visible;
+                hint.Text = "添加后在供应商详情选择 basalt.exe 和模型文件；不连接其他 Basalt 实例。";
+            }
             nameBox.PlaceholderText = bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official";
             if (bailian)
                 hint.Text = (BailianKind() == ProviderKind.BailianTokenPlan
@@ -3012,19 +3022,28 @@ private void UpdateGatewayStatus()
 
             var name = nameBox.Text.Trim();
             var bailian = IsBailian();
-            var baseUrl = bailian ? BailianMediaProvider.BaseUrl(BailianKind()) : urlBox.Text.Trim();
+            var basalt = IsBasalt();
+            var port = BasaltProvider.DefaultPort;
+            if (basalt && urlBox.Text.Trim().Length != 0 &&
+                !BasaltProvider.TryParsePort(urlBox.Text.Trim(), out port))
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "请输入 1024 到 65535 之间的托管端口。");
+                return;
+            }
+            var baseUrl = basalt ? BasaltProvider.BaseUrl(port) : bailian ? BailianMediaProvider.BaseUrl(BailianKind()) : urlBox.Text.Trim();
             var key = keyBox.Password.Trim();
-            var isSystemOne = !bailian && BailianSystemOneProtocol.IsEndpoint(baseUrl);
+            var isSystemOne = !bailian && !basalt && BailianSystemOneProtocol.IsEndpoint(baseUrl);
             if (bailian && key.Length > 0 && !BailianMediaProvider.AcceptsApiKey(BailianKind(), key))
             {
                 args.Cancel = true;
                 ReportProviderAddStatus(status, "密钥与计费模式不匹配：Token Plan 需用 sk-sp- 专属密钥，普通百炼不能使用套餐密钥。");
                 return;
             }
-            if (name.Length == 0 || (!bailian && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+            if (name.Length == 0 || (!bailian && !basalt && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
             {
                 args.Cancel = true;
-                ReportProviderAddStatus(status, "名称、有效的 URL 和 API Key 都是必填项。");
+                ReportProviderAddStatus(status, basalt ? "请填写 Basalt 供应商名称。" : "名称、有效的 URL 和 API Key 都是必填项。");
                 return;
             }
 
@@ -3042,12 +3061,19 @@ private void UpdateGatewayStatus()
             try
             {
                 var snapshot = await _repository.LoadAsync();
-                var effectiveKind = bailian ? BailianKind() : CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
+                if (basalt && snapshot.Providers.Any(p => p.Kind == ProviderKind.Basalt && BasaltProvider.TryGetPort(p.BaseUrl, out var used) && used == port))
+                {
+                    args.Cancel = true;
+                    ReportProviderAddStatus(status, "已有托管供应商使用此端口，请改用其他端口。");
+                    return;
+                }
+                var effectiveKind = basalt ? ProviderKind.Basalt : bailian ? BailianKind() : CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
                     ? ProviderKind.CommandCodeApiKey : ProviderKind.OpenAiCompatibleApiKey;
+                if (basalt) key = "basalt-managed-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                 var protectedKey = _secretProtector.Protect(key.Length == 0 ? UnconfiguredProviderApiKeyMarker : key);
                 var provider = new StoredProvider(
                     "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, key.Length != 0,
-                    snapshot.Providers.Count * 10, 20, bailian ? 120 : 30, effectiveKind,
+                    snapshot.Providers.Count * 10, basalt ? 1 : 20, basalt ? 600 : bailian ? 120 : 30, effectiveKind,
                     Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null);
                 await _repository.UpsertProviderAsync(provider);
                 saved = provider;
@@ -4335,20 +4361,22 @@ private void UpdateGatewayStatus()
         _loadingProviderDetails = true;
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
+        var isBasalt = provider.Kind == ProviderKind.Basalt;
+        ConfigureBasaltButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
         var isBailianMedia = BailianMediaProvider.IsNativeMedia(provider.Kind);
         BailianProviderModeHint.Visibility = isBailianMedia ? Visibility.Visible : Visibility.Collapsed;
         BailianProviderModeHint.Text = provider.Kind == ProviderKind.BailianTokenPlan
             ? "阿里云百炼 · Token Plan（套餐 Credits）\n已接入转写；账号需另行实测。不会回退到按量。\n本地转写入口：POST /v1/media/transcriptions\n供应商 ID：" + provider.Id
             : isBailianMedia ? "阿里云百炼 · 普通百炼（按量）\n仅保存配置，暂不调用。换计费模式请新建独立实例。" : string.Empty;
-        DetailUrlBox.Header = isBailianMedia ? "百炼官方端点（固定）" : provider.Kind == ProviderKind.AcpAgent ? "ACP 本机程序（在配置中管理）" : isCodexOAuth
+        DetailUrlBox.Header = isBasalt ? "托管端点（只读）" : isBailianMedia ? "百炼官方端点（固定）" : provider.Kind == ProviderKind.AcpAgent ? "ACP 本机程序（在配置中管理）" : isCodexOAuth
             ? "Codex 服务地址（可留空，默认使用内置配置）"
             : provider.Kind == ProviderKind.AntigravityOAuth
                 ? "Google 服务地址（自动管理）"
             : isWorkBuddy
                 ? "WorkBuddy 服务地址（https://copilot.tencent.com）"
             : provider.Protocol == UpstreamProtocol.SystemOne ? "System One URL" : "OpenAI Compatible Base URL";
-        DetailUrlBox.IsEnabled = !isOAuth && !isBailianMedia;
+        DetailUrlBox.IsEnabled = !isOAuth && !isBailianMedia && !isBasalt;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
         DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) switch
         {
@@ -4357,15 +4385,15 @@ private void UpdateGatewayStatus()
             UpstreamProtocol.SystemOne => 3,
             _ => 0
         };
-        DetailProtocolBox.Visibility = isBailianMedia ? Visibility.Collapsed : Visibility.Visible;
+        DetailProtocolBox.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
         DetailProtocolBox.IsEnabled = !isOAuth && !isBailianMedia && !isFixedResponses && provider.Protocol != UpstreamProtocol.SystemOne;
         SystemOneModelCatalogHint.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
         ProviderTestAllModelsButton.Visibility = isBailianMedia || provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
-        AddProviderModelButton.Visibility = isBailianMedia ? Visibility.Collapsed : Visibility.Visible;
+        AddProviderModelButton.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
         var supportsMultipleProviderKeys = provider.Kind == ProviderKind.OpenAiCompatibleApiKey;
         ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys && provider.Protocol != UpstreamProtocol.SystemOne
             ? Visibility.Visible : Visibility.Collapsed;
-        ProviderKeyRow.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        ProviderKeyRow.Visibility = isOAuth || isBasalt ? Visibility.Collapsed : Visibility.Visible;
         DetailKeyToggleButton.Visibility = Visibility.Visible;
         DetailKeyBox.IsEnabled = !isOAuth;
         DetailKeyToggleButton.IsEnabled = !isOAuth;
@@ -4377,7 +4405,7 @@ private void UpdateGatewayStatus()
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
-            var decryptedKey = isOAuth ? string.Empty : _secretProtector.Unprotect(provider.ProtectedApiKey);
+            var decryptedKey = isOAuth || isBasalt ? string.Empty : _secretProtector.Unprotect(provider.ProtectedApiKey);
             DetailKeyBox.Password = string.Equals(decryptedKey, UnconfiguredProviderApiKeyMarker, StringComparison.Ordinal)
                 ? string.Empty
                 : decryptedKey;
@@ -6060,6 +6088,7 @@ private void UpdateGatewayStatus()
         var isApiKey = !isOAuth && existing.Kind != ProviderKind.AcpAgent;
         var isBailianMedia = BailianMediaProvider.IsNativeMedia(existing.Kind);
         if (isBailianMedia) baseUrl = BailianMediaProvider.BaseUrl(existing.Kind);
+        if (existing.Kind == ProviderKind.Basalt) baseUrl = existing.BaseUrl;
         var isMultikey = isApiKey && existing.Kind == ProviderKind.OpenAiCompatibleApiKey;
         var strategy = GetProviderCredentialDraftStrategy();
         if (isMultikey) SynchronizeProviderCredentialDraftFromRows();
@@ -6120,7 +6149,7 @@ private void UpdateGatewayStatus()
                 : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
             Protocol = existing.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
                 ? UpstreamProtocol.Responses
-                : isOAuth || isBailianMedia
+                : isOAuth || isBailianMedia || existing.Kind == ProviderKind.Basalt
                     ? existing.Protocol ?? UpstreamProtocol.ChatCompletions
                     : GetProviderCredentialEditorProtocol()
         };
@@ -6430,6 +6459,8 @@ private void UpdateGatewayStatus()
             }
             else
             {
+                if (provider.Kind == ProviderKind.Basalt && GetBasaltManager() is { } manager)
+                    await manager.StopAsync(provider.Id);
                 await _repository.DeleteProviderAsync(provider.Id);
             }
             _quotaRefreshTimer.Stop();
@@ -8530,6 +8561,8 @@ private void UpdateGatewayStatus()
             }
             else
             {
+                if (provider.Kind == ProviderKind.Basalt && GetBasaltManager() is { } manager)
+                    await manager.StopAsync(provider.Id);
                 await _repository.DeleteProviderAsync(provider.Id);
             }
             await AfterSaveAsync();
@@ -8580,6 +8613,11 @@ private void UpdateGatewayStatus()
     /// <summary>测试连接：GET /models 鉴权 + 最小文本请求。失败不影响模型测试状态。</summary>
     private async Task TestProviderConnectionAsync(StoredProvider provider, string? providerCredentialId = null, bool showDialog = true)
     {
+        if (provider.Kind == ProviderKind.Basalt && GetBasaltManager()?.CanDispatch(provider.Id, provider.BaseUrl) != true)
+        {
+            if (showDialog) await ShowMessageAsync("Basalt 尚未启动", "请在供应商详情打开 Basalt 托管配置并启动。", null);
+            return;
+        }
         if (BailianMediaProvider.IsNativeMedia(provider.Kind))
         {
             if (showDialog)
@@ -9554,7 +9592,7 @@ private void UpdateGatewayStatus()
             UpstreamProtocol.AnthropicMessages => 3,
             _ => 0
         };
-        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.BailianTokenPlan or ProviderKind.BailianPayAsYouGo;
+        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.BailianTokenPlan or ProviderKind.BailianPayAsYouGo or ProviderKind.Basalt;
         if (protocolControlsFixed)
         {
             // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
@@ -9676,7 +9714,7 @@ private void UpdateGatewayStatus()
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
-                ContextWindowTokens = ReadContextWindow(capabilityEditor),
+                ContextWindowTokens = provider?.Kind == ProviderKind.Basalt ? model.ContextWindowTokens : ReadContextWindow(capabilityEditor),
                 ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(modelTypes),
                 PrimaryModelType = primaryModelType,
                 Protocol = primaryModelType == ModelType.Decision
@@ -12168,6 +12206,13 @@ private void UpdateGatewayStatus()
     private async Task<string[]> FetchProviderModelsAsync(StoredProvider provider, string? providerCredentialId = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
+        if (provider.Kind == ProviderKind.Basalt)
+        {
+            var models = GetBasaltManager()?.GetRunningModels(provider.Id, provider.BaseUrl);
+            if (models is not { Count: > 0 })
+                throw new InvalidOperationException("请先从供应商详情启动 Basalt 托管实例。");
+            return models.Select(m => m.Alias).ToArray();
+        }
         if (BailianMediaProvider.IsNativeMedia(provider.Kind))
             throw new InvalidOperationException("百炼原生媒体不调用通用模型列表；尚未进行账号实测。");
         if (provider.Kind == ProviderKind.CodexOAuth)
@@ -12376,7 +12421,7 @@ private void UpdateGatewayStatus()
             GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson),
             model.Enabled,
             model.DisplayName,
-            GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? ModelPricePresets.TryGet(model.UpstreamModelId),
+            GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (providerKind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId)),
             model.PublicModelId,
             GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson),
             policy,
@@ -12385,7 +12430,8 @@ private void UpdateGatewayStatus()
             model.UseFastMode,
             contextWindowTokens ?? ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, providerKind),
             GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson),
-            model.PrimaryModelType);
+            model.PrimaryModelType,
+            preserveContextWindow: providerKind == ProviderKind.Basalt);
     }
 
     private static string? ResolveImplicitDownstreamModelId(StoredGatewaySnapshot snapshot, StoredProviderModel target)
