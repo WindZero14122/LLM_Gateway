@@ -568,7 +568,7 @@ public sealed class SidebarCostPresentationTests
         Assert.All(visibilitySwitches, element =>
         {
             Assert.True((bool?)element.Attribute("IsOn"));
-            Assert.False((bool?)element.Attribute("IsEnabled"));
+            Assert.Null(element.Attribute("IsEnabled"));
         });
         Assert.DoesNotContain(costPage.Descendants(costPage.Root!.Name.Namespace + "ToggleSwitch"), _ => true);
     }
