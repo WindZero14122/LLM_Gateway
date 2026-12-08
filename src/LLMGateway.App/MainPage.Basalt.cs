@@ -339,7 +339,7 @@ public sealed partial class MainPage
             closePrompt.Visibility = Visibility.Collapsed;
             foreach (var control in controls) control.IsEnabled = !value;
             foreach (var field in modelFields) field.IsEnabled = !value && loadedIndex >= 0;
-            dialog.IsPrimaryButtonEnabled = dialog.IsCloseButtonEnabled = !value;
+            dialog.IsPrimaryButtonEnabled = !value;
             dialog.IsSecondaryButtonEnabled = !value;
             progress.IsActive = value;
             progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
