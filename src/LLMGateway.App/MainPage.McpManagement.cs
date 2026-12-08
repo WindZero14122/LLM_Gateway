@@ -613,7 +613,7 @@ public sealed partial class MainPage
                 NavigateAndFocus(NavItemConnections, McpEnabledSwitch);
                 break;
             case McpSettingsDestination.InspirationSidebar:
-                RootNavView.SelectedItem = NavItemInspiration;
+                OpenExternalSidebar();
                 break;
         }
     }
