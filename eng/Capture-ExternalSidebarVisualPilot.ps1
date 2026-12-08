@@ -208,7 +208,8 @@ try {
     if (@([SidebarPilotWindows]::VisibleWindows($app.Id, '侧边栏-')).Count -ne 0) {
         throw 'The companion window should not exist before invoking the actual launcher.'
     }
-    Start-Sleep -Milliseconds 1000
+    # The startup info bar auto-dismisses; capture both revisions after it settles.
+    Start-Sleep -Seconds 6
     $normalLauncher = Get-LauncherElement -WindowHandle $mainWindow
     $manifest['launcher_geometry']['normal'] = @{ x = $normalLauncher.x; y = $normalLauncher.y; width = $normalLauncher.width; height = $normalLauncher.height }
     $manifest['images'] += Save-AppWindow -Handle $main -Name "$Variant-home-normal" -MinWidth 900 -MinHeight 580
@@ -224,6 +225,9 @@ try {
         [Math]::Abs($narrowLauncher.width - $normalLauncher.width) -gt 2 -or
         [Math]::Abs($narrowLauncher.height - $normalLauncher.height) -gt 2) {
         throw 'The toolbar button is clipped at the narrow window size.'
+    }
+    if ($Variant -eq 'after' -and ($narrowLauncher.y - $normalLauncher.y) -lt 20) {
+        throw 'The candidate should place the toolbar on the second row only in the narrow layout.'
     }
     $manifest['images'] += Save-AppWindow -Handle $main -Name "$Variant-home-narrow" -MinWidth 680 -MinHeight 580
     $action = 'invoke'

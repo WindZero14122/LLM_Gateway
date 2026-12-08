@@ -25,7 +25,7 @@ jobs:
           - label: before
             revision: c73b0ced1e2fa8aecc5738928e6c60dab5f4e8c0
           - label: after
-            revision: b5d340d238849a2cbf1e93b2976a8b95e1fa26f2
+            revision: 6ee1bf6f84e8d94792b0509223095b53d2e2eb71
     steps:
       - name: Check out capture script
         uses: actions/checkout@v4
