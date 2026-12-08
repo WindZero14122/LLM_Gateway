@@ -1567,8 +1567,9 @@
                         <SelectorBar x:Name="StatisticsTabs"
                                      AutomationProperties.AutomationId="UsageViewSelectorBar"
                                      AutomationProperties.Name="统计页面"
+                                     Loaded="StatisticsTabs_Loaded"
                                      SelectionChanged="StatisticsTabs_SelectionChanged">
-                            <SelectorBarItem Text="总览" Tag="overview" IsSelected="True" AutomationProperties.AutomationId="UsageOverviewTab" />
+                            <SelectorBarItem Text="总览" Tag="overview" AutomationProperties.AutomationId="UsageOverviewTab" />
                             <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
                             <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
                             <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
@@ -1585,7 +1586,7 @@
                     <Grid x:Name="LogsSection" Grid.Row="1"
                           HorizontalAlignment="Stretch"
                           AutomationProperties.AutomationId="StatisticsRequestLogPanel"
-                          RowSpacing="12" x:Load="{x:Bind LogsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind LogsSectionState.SectionVisibility, Mode=OneWay}">
+                          RowSpacing="12" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="*" />
