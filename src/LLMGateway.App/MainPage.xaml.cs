@@ -1018,15 +1018,18 @@ private void UpdateGatewayStatus()
         if (!showLogs && LogsSectionState.SectionVisibility == Visibility.Visible)
             _logsLoadVersion++;
 
+        var wasSynchronizing = _synchronizingStatisticsTabs;
         _synchronizingStatisticsTabs = true;
         try
         {
             UsageSectionState.SetVisible(sectionVisible);
             LogsSectionState.SetVisible(showLogs);
-            if (sectionVisible && StatisticsTabs is { } tabs && StatisticsUsageScrollViewer is { } usageScroll)
+            if (sectionVisible && StatisticsTabs is { } tabs && StatisticsUsageScrollViewer is { } usageScroll &&
+                LogsSection is { } logsPanel)
             {
                 StatisticsSection.Margin = MainContentStackPanel.Margin;
                 usageScroll.Visibility = showLogs ? Visibility.Collapsed : Visibility.Visible;
+                logsPanel.Visibility = showLogs ? Visibility.Visible : Visibility.Collapsed;
                 var selection = tabs.Items.FirstOrDefault(item => Equals(item.Tag, _statisticsSubview));
                 if (selection is not null && !ReferenceEquals(tabs.SelectedItem, selection))
                     tabs.SelectedItem = selection;
@@ -1034,12 +1037,15 @@ private void UpdateGatewayStatus()
         }
         finally
         {
-            _synchronizingStatisticsTabs = false;
+            _synchronizingStatisticsTabs = wasSynchronizing;
         }
 
         if (!sectionVisible || showLogs)
             DeactivateUsagePage();
     }
+
+    private void StatisticsTabs_Loaded(object sender, RoutedEventArgs e)
+        => ApplyStatisticsSubviewVisibility(_currentSectionTag == "usage");
 
     private void StatisticsTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) =>
         _ = UiAsyncEventGuard.RunSafeAsync(async () =>

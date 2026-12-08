@@ -66,8 +66,10 @@ public sealed class MainNavigationStatisticsTests
         Assert.Equal(["overview", "race", "search", "logs"], subtabs.Select(x => Value(x, "Tag")));
         Assert.Equal(["总览", "竞争池", "搜索", "请求日志"], subtabs.Select(x => Value(x, "Text")));
         Assert.Equal("UsageRequestLogsTab", Value(subtabs[3], "AutomationProperties.AutomationId"));
-        Assert.Equal("True", Value(subtabs[0], "IsSelected"));
+        Assert.Equal("StatisticsTabs_Loaded", Value(tabs, "Loaded"));
         var logPanel = Named(markup, "LogsSection");
+        Assert.Equal("Collapsed", Value(logPanel, "Visibility"));
+        Assert.Null(logPanel.Attribute(Xaml + "Load"));
         Assert.Contains(statistics, logPanel.Ancestors());
         Assert.Contains(Named(markup, "DiagnosticsLookupPanel"), logPanel.Descendants());
         Assert.Equal("{x:Bind Logs}", Value(Named(markup, "LogList"), "ItemsSource"));

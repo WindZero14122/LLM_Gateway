@@ -22,7 +22,6 @@ public sealed class MainPageProgressiveSplitContractTests
             ["SettingsSection"] = "SettingsSectionState",
             ["AboutSection"] = "AboutSectionState",
             ["ProvidersSection"] = "ProvidersSectionState",
-            ["LogsSection"] = "LogsSectionState",
             ["ProjectMemorySection"] = "ProjectMemorySectionState",
             ["SkillsSection"] = "SkillsSectionState",
         };
