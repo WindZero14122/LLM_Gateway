@@ -952,13 +952,11 @@
                                         <ToggleSwitch x:Name="SidebarOpenAiQuotaVisibilitySwitch"
                                                       Header="显示 OpenAI OAuth 额度"
                                                       IsOn="True"
-                                                      IsEnabled="False"
                                                       AutomationProperties.AutomationId="SidebarOpenAiQuotaVisibilitySwitch"
                                                       Toggled="SidebarOpenAiQuotaVisibilitySwitch_Toggled" />
                                         <ToggleSwitch x:Name="SidebarGoogleQuotaVisibilitySwitch"
                                                       Header="显示 Google OAuth 额度"
                                                       IsOn="True"
-                                                      IsEnabled="False"
                                                       AutomationProperties.AutomationId="SidebarGoogleQuotaVisibilitySwitch"
                                                       Toggled="SidebarGoogleQuotaVisibilitySwitch_Toggled" />
                                         <TextBlock Text="仅控制外置侧边栏“成本”页中的额度卡片；关闭后不再为该类账号刷新额度。"

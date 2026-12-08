@@ -109,9 +109,9 @@ public sealed partial class MainPage : Page
     private bool _updatingWindowSettings;
     private readonly SemaphoreSlim _sidebarQuotaVisibilityLock = new(1, 1);
     private bool _sidebarQuotaVisibilitySaveRunning;
-    private bool _sidebarQuotaVisibilityLoaded;
+    private bool _applyingSidebarQuotaVisibilityControls;
     private int _sidebarQuotaVisibilityRevision;
-    private SidebarQuotaVisibilitySettings? _pendingSidebarQuotaVisibility;
+    private SidebarQuotaVisibilityEdits _pendingSidebarQuotaVisibility;
     private SidebarQuotaVisibilitySettings? _lastSavedSidebarQuotaVisibility;
     private bool _updatingVisionModel;
     private bool _updatingProjectMemoryEmbeddingModel;
@@ -1680,59 +1680,57 @@ private void UpdateGatewayStatus()
         }
     }
 
+    private async Task<SidebarQuotaVisibilitySettings> ReadSidebarQuotaVisibilityAsync()
+    {
+        var values = await _repository.GetAppSettingsAsync(
+            [SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey, SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey]);
+        return SidebarQuotaVisibilitySettings.FromStoredValues(
+            values[SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey],
+            values[SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey]);
+    }
+
+    private void ApplySidebarQuotaVisibilityControls(SidebarQuotaVisibilitySettings visibility)
+    {
+        if (!SettingsSectionState.IsLoaded) return;
+        _applyingSidebarQuotaVisibilityControls = true;
+        try
+        {
+            SidebarOpenAiQuotaVisibilitySwitch.IsOn = visibility.ShowOpenAiOAuth;
+            SidebarGoogleQuotaVisibilitySwitch.IsOn = visibility.ShowGoogleOAuth;
+        }
+        finally { _applyingSidebarQuotaVisibilityControls = false; }
+    }
+
+    private void RefreshOpenSidebarQuotaVisibility(SidebarQuotaVisibilitySettings visibility)
+    {
+        if (Application.Current is not App app) return;
+        // Rendering must not hold the settings lock or prevent subsequent writes.
+        _ = UiAsyncEventGuard.RunSafeAsync(
+            () => app.ApplySidebarQuotaVisibilityIfOpenAsync(visibility),
+            nameof(RefreshOpenSidebarQuotaVisibility), ShowAsyncEventFailure);
+    }
+
     private async Task LoadSidebarQuotaVisibilityAsync()
     {
-        var revision = ++_sidebarQuotaVisibilityRevision;
+        var revision = _sidebarQuotaVisibilityRevision;
         await _sidebarQuotaVisibilityLock.WaitAsync();
         try
         {
-            var values = await _repository.GetAppSettingsAsync(
-                [
-                    SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey,
-                    SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey
-                ]);
+            var visibility = await ReadSidebarQuotaVisibilityAsync();
             if (!SidebarQuotaRefreshRules.ShouldApplyLoadedVisibility(
-                    revision,
-                    _sidebarQuotaVisibilityRevision,
-                    _sidebarQuotaVisibilitySaveRunning))
+                    revision, _sidebarQuotaVisibilityRevision, _sidebarQuotaVisibilitySaveRunning))
                 return;
 
-            var visibility = SidebarQuotaVisibilitySettings.FromStoredValues(
-                values[SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey],
-                values[SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey]);
-            var previous = _lastSavedSidebarQuotaVisibility;
+            var changed = _lastSavedSidebarQuotaVisibility != visibility;
             _lastSavedSidebarQuotaVisibility = visibility;
-            if (SettingsSectionState.IsLoaded)
-            {
-                _updatingWindowSettings = true;
-                try
-                {
-                    SidebarOpenAiQuotaVisibilitySwitch.IsOn = visibility.ShowOpenAiOAuth;
-                    SidebarGoogleQuotaVisibilitySwitch.IsOn = visibility.ShowGoogleOAuth;
-                    _sidebarQuotaVisibilityLoaded = true;
-                }
-                finally
-                {
-                    _updatingWindowSettings = false;
-                    UpdateSidebarQuotaVisibilityInputState();
-                }
-            }
-            else
-            {
-                _sidebarQuotaVisibilityLoaded = true;
-            }
-
-            if (Application.Current is App app && previous != visibility)
-                await app.ApplySidebarQuotaVisibilityIfOpenAsync(visibility);
+            ApplySidebarQuotaVisibilityControls(visibility);
+            if (changed) RefreshOpenSidebarQuotaVisibility(visibility);
         }
         catch (Exception exception)
         {
             App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
-        finally
-        {
-            _sidebarQuotaVisibilityLock.Release();
-        }
+        finally { _sidebarQuotaVisibilityLock.Release(); }
     }
 
     /// <summary>刷新识图候选；不可用的已保存值保留显示，不自动替换。</summary>
@@ -11221,110 +11219,63 @@ private void UpdateGatewayStatus()
     }, nameof(AutoStartSilentSwitch_Toggled), ShowAsyncEventFailure);
 
     private void SidebarOpenAiQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
-        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        await QueueSidebarQuotaVisibilitySaveAsync();
-    }, nameof(SidebarOpenAiQuotaVisibilitySwitch_Toggled), ShowAsyncEventFailure);
+        if (sender is ToggleSwitch { IsLoaded: true } toggle)
+            _ = UiAsyncEventGuard.RunSafeAsync(
+                () => QueueSidebarQuotaVisibilitySaveAsync(new(OpenAi: toggle.IsOn)),
+                nameof(SidebarOpenAiQuotaVisibilitySwitch_Toggled), ShowAsyncEventFailure);
+    }
 
     private void SidebarGoogleQuotaVisibilitySwitch_Toggled(object sender, RoutedEventArgs e)
-        => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        await QueueSidebarQuotaVisibilitySaveAsync();
-    }, nameof(SidebarGoogleQuotaVisibilitySwitch_Toggled), ShowAsyncEventFailure);
+        if (sender is ToggleSwitch { IsLoaded: true } toggle)
+            _ = UiAsyncEventGuard.RunSafeAsync(
+                () => QueueSidebarQuotaVisibilitySaveAsync(new(Google: toggle.IsOn)),
+                nameof(SidebarGoogleQuotaVisibilitySwitch_Toggled), ShowAsyncEventFailure);
+    }
 
-    private async Task QueueSidebarQuotaVisibilitySaveAsync()
+    private async Task QueueSidebarQuotaVisibilitySaveAsync(SidebarQuotaVisibilityEdits edit)
     {
-        if (_updatingWindowSettings || !_sidebarQuotaVisibilityLoaded) return;
+        if (_applyingSidebarQuotaVisibilityControls || !SettingsSectionState.IsLoaded) return;
 
         _sidebarQuotaVisibilityRevision++;
-        _pendingSidebarQuotaVisibility = new SidebarQuotaVisibilitySettings(
-            SidebarOpenAiQuotaVisibilitySwitch.IsOn,
-            SidebarGoogleQuotaVisibilitySwitch.IsOn);
+        _pendingSidebarQuotaVisibility = _pendingSidebarQuotaVisibility.Then(edit);
         if (_sidebarQuotaVisibilitySaveRunning) return;
         _sidebarQuotaVisibilitySaveRunning = true;
-        UpdateSidebarQuotaVisibilityInputState();
-
+        Exception? lastFailure = null;
         try
         {
-            while (_pendingSidebarQuotaVisibility is { } requested)
+            await _sidebarQuotaVisibilityLock.WaitAsync();
+            try
             {
-                _pendingSidebarQuotaVisibility = null;
-                var previous = _lastSavedSidebarQuotaVisibility ?? SidebarQuotaVisibilitySettings.AllVisible;
-                await _sidebarQuotaVisibilityLock.WaitAsync();
-                try
+                while (_pendingSidebarQuotaVisibility.HasChanges)
                 {
-                    if (_pendingSidebarQuotaVisibility is not null) continue;
+                    var requested = _pendingSidebarQuotaVisibility;
+                    _pendingSidebarQuotaVisibility = default;
                     try
                     {
-                        await _repository.SetAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
-                        {
-                            [SidebarQuotaVisibilitySettings.OpenAiOAuthSettingKey] =
-                                requested.ShowOpenAiOAuth ? "true" : "false",
-                            [SidebarQuotaVisibilitySettings.GoogleOAuthSettingKey] =
-                                requested.ShowGoogleOAuth ? "true" : "false"
-                        });
+                        var previous = _lastSavedSidebarQuotaVisibility ??= await ReadSidebarQuotaVisibilityAsync();
+                        await _repository.SetAppSettingsAsync(requested.ToStoredChanges());
+                        var saved = requested.ApplyTo(previous);
+                        _lastSavedSidebarQuotaVisibility = saved;
+                        // Preserve clicks that arrived during the write, even if the first load was pending.
+                        ApplySidebarQuotaVisibilityControls(_pendingSidebarQuotaVisibility.ApplyTo(saved));
+                        RefreshOpenSidebarQuotaVisibility(saved);
                     }
                     catch (Exception exception)
                     {
-                        if (_pendingSidebarQuotaVisibility is null)
-                        {
-                            _updatingWindowSettings = true;
-                            try
-                            {
-                                SidebarOpenAiQuotaVisibilitySwitch.IsOn = previous.ShowOpenAiOAuth;
-                                SidebarGoogleQuotaVisibilitySwitch.IsOn = previous.ShowGoogleOAuth;
-                            }
-                            finally
-                            {
-                                _updatingWindowSettings = false;
-                                UpdateSidebarQuotaVisibilityInputState();
-                            }
-                            if (Application.Current is App appForRestore)
-                            {
-                                try { await appForRestore.ApplySidebarQuotaVisibilityAsync(previous); }
-                                catch { }
-                            }
-                            await ShowMessageAsync("未能保存设置", "侧边栏额度显示设置未保存，请重试。", exception);
-                        }
-                        continue;
+                        lastFailure = exception;
+                        if (_lastSavedSidebarQuotaVisibility is { } saved)
+                            ApplySidebarQuotaVisibilityControls(_pendingSidebarQuotaVisibility.ApplyTo(saved));
                     }
-
-                    _lastSavedSidebarQuotaVisibility = requested;
-                    if (Application.Current is App app)
-                    {
-                        try
-                        {
-                            await app.ApplySidebarQuotaVisibilityAsync(requested);
-                        }
-                        catch (Exception exception)
-                        {
-                            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
-                            await ShowMessageAsync("设置已保存，侧边栏未更新", "设置已保存，重新打开侧边栏后会恢复；请重试即时更新。", exception);
-                        }
-                    }
-                }
-                finally
-                {
-                    _sidebarQuotaVisibilityLock.Release();
                 }
             }
+            finally { _sidebarQuotaVisibilityLock.Release(); }
         }
-        finally
-        {
-            _sidebarQuotaVisibilitySaveRunning = false;
-            UpdateSidebarQuotaVisibilityInputState();
-        }
-    }
+        finally { _sidebarQuotaVisibilitySaveRunning = false; }
 
-    private void UpdateSidebarQuotaVisibilityInputState()
-    {
-        if (!SettingsSectionState.IsLoaded)
-            return;
-        var enabled = SidebarQuotaVisibilitySettings.CanAcceptInput(
-            _sidebarQuotaVisibilityLoaded,
-            _sidebarQuotaVisibilitySaveRunning);
-        SidebarOpenAiQuotaVisibilitySwitch.IsEnabled = enabled;
-        SidebarGoogleQuotaVisibilitySwitch.IsEnabled = enabled;
+        if (lastFailure is not null)
+            await ShowMessageAsync("未能保存部分设置", "请核对侧栏额度开关并重试未保存的更改。", lastFailure);
     }
 
     private void SidebarPresetCompact_Click(object sender, RoutedEventArgs e)
