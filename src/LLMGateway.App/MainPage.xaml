@@ -1082,13 +1082,7 @@
 
                         <!-- 列表视图 -->
                         <Grid x:Name="ProviderListPanel" Grid.Row="1" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Button Grid.Row="0" Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
                             <ListView x:Name="ProviderList"
-                                      Grid.Row="1"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"
