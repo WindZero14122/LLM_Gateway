@@ -102,6 +102,7 @@ public sealed partial class MainPage : Page
     private bool _racePoolSectionInitialized;
     private bool _settingsSectionInitialized;
     private bool _aboutSectionInitialized;
+    private string? _aboutFullVersion;
     private UsagePage? _usagePage;
     private int _sectionActivationVersion;
     private bool _mainWindowVisible = true;
@@ -251,6 +252,7 @@ public sealed partial class MainPage : Page
         _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        _recentRequests.CollectionChanged += (_, _) => UpdateRecentRequestsVisibility();
         InitializeNavReorderMenus();
         _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
@@ -262,6 +264,13 @@ public sealed partial class MainPage : Page
         ApplySectionVisibility("home");
         _lastNavigationItem = NavItemHome;
         ApplyResponsiveLayout(ActualWidth);
+    }
+
+    private void UpdateRecentRequestsVisibility()
+    {
+        var isEmpty = _recentRequests.Count == 0;
+        RecentRequestsEmptyHint.Visibility = isEmpty ? Visibility.Visible : Visibility.Collapsed;
+        RecentRequestList.Visibility = isEmpty ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void MainPage_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -649,6 +658,43 @@ private void UpdateGatewayStatus()
     {
         if (AboutSectionState.IsLoaded && AboutGatewayStatusText is { } status)
             status.Text = running ? "网关运行中" : "网关未运行";
+    }
+
+    private static string ShortenGitVersionSuffix(string version)
+    {
+        var separator = version.IndexOf('+');
+        if (separator <= 0)
+            return version;
+
+        var suffix = version.AsSpan(separator + 1);
+        if (suffix.Length is not (40 or 64))
+            return version;
+
+        foreach (var c in suffix)
+        {
+            if (!char.IsAsciiHexDigit(c))
+                return version;
+        }
+
+        return version[..(separator + 8)];
+    }
+
+    private void AboutCopyVersion_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_aboutFullVersion))
+            return;
+
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(_aboutFullVersion);
+            Clipboard.SetContent(package);
+            CopyApiBaseUrlButtonFeedback(sender as Button);
+        }
+        catch (Exception exception)
+        {
+            _ = ShowMessageAsync("复制失败", "完整版本暂时无法复制，请重试。", exception);
+        }
     }
 
     private void UpdateLocalApiUsageHint()
@@ -1068,6 +1114,13 @@ private void UpdateGatewayStatus()
         RootNavView.SelectedItem = NavItemUsage;
     }
 
+    private void StatisticsDiagnosticsExpander_Expanding(Expander sender, ExpanderExpandingEventArgs args) =>
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (IsRequestLogsVisible)
+                await LoadDiagnosticsLookupAsync();
+        }, nameof(StatisticsDiagnosticsExpander_Expanding), ShowAsyncEventFailure);
+
     private async Task ActivateStatisticsSubviewAsync(bool tabChanged)
     {
         if (_currentSectionTag != "usage" || !UsageSectionState.IsLoaded || UsageFrame is null)
@@ -1084,7 +1137,8 @@ private void UpdateGatewayStatus()
             if (!IsRequestLogsVisible || LogsSection is null)
                 return;
             UpdateGatewayUrls();
-            await LoadDiagnosticsLookupAsync();
+            if (StatisticsDiagnosticsExpander.IsExpanded)
+                await LoadDiagnosticsLookupAsync();
             if (IsRequestLogsVisible)
                 await LoadLogsAsync();
             return;
@@ -1183,9 +1237,14 @@ private void UpdateGatewayStatus()
                     var versionAttr = typeof(MainPage).Assembly
                         .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), inherit: false)
                         .FirstOrDefault() as System.Reflection.AssemblyInformationalVersionAttribute;
-                    AboutVersionText.Text = "版本 " + (string.IsNullOrWhiteSpace(versionAttr?.InformationalVersion)
-                        ? "未知"
-                        : "v" + versionAttr!.InformationalVersion);
+                    _aboutFullVersion = versionAttr?.InformationalVersion;
+                    if (!string.IsNullOrWhiteSpace(_aboutFullVersion))
+                    {
+                        AboutVersionText.Text = "版本 v" + ShortenGitVersionSuffix(_aboutFullVersion);
+                        ToolTipService.SetToolTip(AboutVersionText, _aboutFullVersion);
+                        AutomationProperties.SetName(AboutVersionText, "版本 v" + _aboutFullVersion);
+                        AboutCopyVersionButton.IsEnabled = true;
+                    }
                     _aboutSectionInitialized = true;
                 }
                 UpdateGatewayUrls();
@@ -2962,7 +3021,9 @@ private void UpdateGatewayStatus()
             TodayInputTokenText.Text = DisplayFormatters.FormatTokens(summary.InputTokens, 1, unit: "");
             TodayCachedInputTokenText.Text = DisplayFormatters.FormatTokens(summary.CachedReadTokens, 1, unit: "");
             TodayOutputTokenText.Text = DisplayFormatters.FormatTokens(summary.OutputTokens, 1, unit: "");
-            TodayCostText.Text = DisplayFormatters.FormatCost(summary.EstimatedCost, 1);
+            TodayCostText.Text = summary.EstimatedCost is { } cost
+                ? DisplayFormatters.FormatCost(cost, 1)
+                : "未知";
             TodayCacheHitRateText.Text = summary.CacheHitRate is { } hit ? $"{hit:P1}" : "未知";
             ToolTipService.SetToolTip(TodayCacheHitRateText, SidebarCostPresentation.CacheRateExplanation(summary));
             TodaySuccessRateText.Text = summary.RequestCount > 0 ? $"{(double)summary.SuccessfulRequestCount / summary.RequestCount:P1}" : "未知";
@@ -2971,11 +3032,7 @@ private void UpdateGatewayStatus()
                 ? $"{speed.ToString("N1", CultureInfo.CurrentCulture)} Token/s"
                 : "未知";
 
-            RecentRequests.Clear();
-            foreach (var record in recent)
-            {
-                RecentRequests.Add(new RequestLogEntry(record, snapshot));
-            }
+            _recentRequests.ReplaceAll(recent.Select(record => new RequestLogEntry(record, snapshot)));
         }
         catch (Exception exception)
         {
@@ -13196,7 +13253,7 @@ private IEnumerable<string> BuildDetailParts(bool includeStreaming = true)
         var winner = record.Attempts.FirstOrDefault(static attempt => attempt.IsWinner) ?? record.Attempts.FirstOrDefault();
         if (winner is null)
         {
-            var fallbackParts = new List<string> { "未发起请求" };
+            var fallbackParts = new List<string> { "未发起上游请求" };
             if (record.DurationMilliseconds is { } noWinnerDuration)
             {
                 fallbackParts.Add(DisplayFormatters.FormatDurationMilliseconds(noWinnerDuration, 1));

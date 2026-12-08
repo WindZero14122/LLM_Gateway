@@ -80,7 +80,7 @@
         </Grid.ColumnDefinitions>
         <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="2">
-                <TextBlock Text="Cache 命中率 / 节省（CNY）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                <TextBlock Text="缓存命中率 / 节省（CNY）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageCacheText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
             </StackPanel>
         </Border>
