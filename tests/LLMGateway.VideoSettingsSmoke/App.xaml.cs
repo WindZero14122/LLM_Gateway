@@ -108,6 +108,26 @@ public partial class App : Application
             InvokeButton(canceled, "CloseButton");
             Check(await cancelShowing is null && await repository.GetAppSettingAsync("Video.TimeoutSeconds") == "180", "取消不返回draft且不写库");
             await CheckModelTestCredentialPickerAsync(root.XamlRoot);
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
+            await UntilAsync(() => root.XamlRoot.Size.Width > 680, "紧凑弹窗宿主复位");
+            var compactScroll = new ScrollViewer { Content = new Border { Height = 800 } };
+            var compact = new ContentDialog { Title = "紧凑弹窗测试", CloseButtonText = "关闭", Content = compactScroll };
+            var compactShowing = GatewayDialog.ShowWorkAsync(compact, root.XamlRoot, maximumWidth: 580);
+            await UntilAsync(() => Find<Border>(compact, "BackgroundElement") is { ActualWidth: > 0 }, "紧凑弹窗加载");
+            var compactBackground = Find<Border>(compact, "BackgroundElement")!;
+            var compactBounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height, 580);
+            Check(compactBounds.Width == 580, "紧凑宽度上限仅用于指定弹窗");
+            await CheckWorkDialogBoundsAsync(compactBackground, compactScroll, compactBounds, "紧凑弹窗初始");
+            await CheckWorkDialogCenteredAsync(compactBackground, root, "紧凑弹窗初始");
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(560, 480));
+            await UntilAsync(() => root.XamlRoot.Size.Width <= 560 && root.XamlRoot.Size.Height <= 480, "紧凑弹窗宿主缩放");
+            var narrowCompact = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height, 580);
+            Check(narrowCompact.Width < compactBounds.Width, "紧凑弹窗在窄窗继续收缩");
+            await CheckWorkDialogBoundsAsync(compactBackground, compactScroll, narrowCompact, "紧凑弹窗缩放后");
+            await CheckWorkDialogCenteredAsync(compactBackground, root, "紧凑弹窗缩放后");
+            compact.Hide();
+            _ = await compactShowing;
+
 
             var invalidSettings = draft with { ModelPublicId = "gemini", ModelProfiles = new Dictionary<string, VideoTransportProfile> { ["gemini-model"] = VideoTransportProfile.QwenOmni } };
             var invalid = new VideoAnalysisSettingsDialog(invalidSettings, catalog, root.XamlRoot);
