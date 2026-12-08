@@ -191,12 +191,13 @@ public sealed class GatewayRuntimeConfiguration(
             if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
             providerModels.Add(new ProviderModel(
                 model.Id, model.ProviderId, model.UpstreamModelId, capabilities, model.Enabled, model.DisplayName,
-                GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (acp ? null : ModelPricePresets.TryGet(model.UpstreamModelId)),
+                GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (acp || provider.Kind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId)),
                 model.PublicModelId,
                 GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson), reasoningHandling,
                 defaultEffort, model.Protocol, model.UseFastMode,
                 ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, provider.Kind),
-                GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType));
+                GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType,
+                preserveContextWindow: provider.Kind == ProviderKind.Basalt));
         }
 
         var providerModelIds = providerModels.Select(static model => model.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);

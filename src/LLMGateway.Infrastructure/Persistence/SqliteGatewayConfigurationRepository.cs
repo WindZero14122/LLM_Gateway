@@ -713,6 +713,15 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
 
     private static void ValidateBailianProviderBinding(ProviderRow row, StoredProvider provider, bool exists)
     {
+        if (exists && row.Kind != provider.Kind && (row.Kind == ProviderKind.Basalt || provider.Kind == ProviderKind.Basalt))
+            throw new ArgumentException("A managed Basalt provider cannot change kind.", nameof(provider));
+        if (provider.Kind == ProviderKind.Basalt &&
+            (!BasaltProvider.TryGetPort(provider.BaseUrl, out _) ||
+             provider.Protocol is not (null or UpstreamProtocol.ChatCompletions) ||
+             provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle ||
+             exists && (!ProviderCredentialEndpoint.Matches(row.BaseUrl, provider.BaseUrl) ||
+                        row.ProtectedApiKey != provider.ProtectedApiKey)))
+            throw new ArgumentException("Managed Basalt requires its own loopback endpoint and local credential.", nameof(provider));
         if (exists && row.Kind != provider.Kind &&
             (BailianMediaProvider.IsNativeMedia(row.Kind) || BailianMediaProvider.IsNativeMedia(provider.Kind)))
             throw new ArgumentException("Create a separate Bailian instance to change billing mode.", nameof(provider));
