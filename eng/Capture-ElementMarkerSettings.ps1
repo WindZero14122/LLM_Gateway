@@ -200,21 +200,31 @@ function Wait-MarkerToggle {
     throw "The actual Settings switch did not show usable state $Expected."
 }
 
+function Test-MarkerCardInView {
+    param([System.Windows.Automation.AutomationElement]$Node)
+    if ($Node.Current.IsOffscreen) { return $false }
+    $bounds = $Node.Current.BoundingRectangle
+    # Automation reports partly clipped controls as on-screen. Leave room below
+    # the entire switch for the shortcut guidance, not just its first few pixels.
+    return $bounds.Height -gt 0 -and $bounds.Top -gt ($workArea.Top + 90) -and
+        $bounds.Bottom -lt ($workArea.Top + 12 + $height - 95)
+}
+
 function Bring-MarkerIntoView {
     param([System.Windows.Automation.AutomationElement]$Node)
-    if (-not $Node.Current.IsOffscreen) { return }
+    if (Test-MarkerCardInView $Node) { return }
     $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
     $ancestor = $walker.GetParent($Node)
     while ($null -ne $ancestor) {
         $scroll = $null
         if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scroll) -and
             $scroll.Current.VerticallyScrollable) {
-            for ($i = 0; $i -lt 25 -and $Node.Current.IsOffscreen; $i++) {
+            for ($i = 0; $i -lt 25 -and -not (Test-MarkerCardInView $Node); $i++) {
                 $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
                     [System.Windows.Automation.ScrollAmount]::SmallIncrement)
                 Start-Sleep -Milliseconds 160
             }
-            if (-not $Node.Current.IsOffscreen) { return }
+            if (Test-MarkerCardInView $Node) { return }
         }
         $ancestor = $walker.GetParent($ancestor)
     }
@@ -229,15 +239,15 @@ function Bring-MarkerIntoView {
         throw 'Could not focus the isolated application for Settings wheel scrolling.'
     }
     [void][SidebarPilotWindows]::SetCursorPos($workArea.Left + $wideWidth - 125, $workArea.Top + [int]($height / 2))
-    for ($i = 0; $i -lt 26 -and $Node.Current.IsOffscreen; $i++) {
+    for ($i = 0; $i -lt 26 -and -not (Test-MarkerCardInView $Node); $i++) {
         [SidebarPilotWindows]::SendWheel(-120)
         Start-Sleep -Milliseconds 150
     }
-    if (-not $Node.Current.IsOffscreen) { return }
+    if (Test-MarkerCardInView $Node) { return }
     try {
         $Node.SetFocus()
         Start-Sleep -Milliseconds 250
-        if (-not $Node.Current.IsOffscreen) { return }
+        if (Test-MarkerCardInView $Node) { return }
     } catch {
         Write-Warning "The off-screen WinUI toggle could not receive keyboard focus."
     }
@@ -308,6 +318,7 @@ try {
     $node.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
     $node = Wait-MarkerToggle -Expected Off
     Test-LocalPreference -Expected false
+    Bring-MarkerIntoView $node
     $manifest.images += Save-AppWindow -Handle $main -Name 'settings-marker-disabled' -MinWidth 900 -MinHeight 580
     $manifest.checks += 'The production Settings switch disables and persists the preference.'
 
