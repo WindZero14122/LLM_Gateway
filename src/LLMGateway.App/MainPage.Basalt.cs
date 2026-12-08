@@ -6,6 +6,7 @@ using LLMGateway.Server.Basalt;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
@@ -204,7 +205,7 @@ public sealed partial class MainPage
             dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = !value;
         }
 
-        dialog.PrimaryButtonClick += (_, args) =>
+        dialog.PrimaryButtonClick += (sender, args) =>
         {
             args.Cancel = true;
             if (busy) return;
@@ -246,7 +247,7 @@ public sealed partial class MainPage
                 finally { SetBusy(false); deferral.Complete(); }
             }, "MainPage.Basalt.Apply", ShowAsyncEventFailure);
         };
-        dialog.SecondaryButtonClick += (_, args) =>
+        dialog.SecondaryButtonClick += (sender, args) =>
         {
             args.Cancel = true;
             if (busy) return;
