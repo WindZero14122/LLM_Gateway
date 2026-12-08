@@ -63,7 +63,6 @@
                     AllowDrop="True" DragOver="NavItem_DragOver" Drop="NavItem_Drop"
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
-            <NavigationViewItem x:Name="NavItemInspiration" Content="外置侧边栏" Icon="Edit" Tag="inspiration" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemInspiration" />
             <NavigationViewItem x:Name="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemProviders" AutomationProperties.AutomationId="NavItemProviders" Content="供应商" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
             <NavigationViewItem x:Name="NavItemRacePools" Content="模型选择器" Icon="Link" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
@@ -128,6 +127,15 @@
                                         </Button>
                                     </Grid>
                                 </Border>
+                                <Button x:Name="OpenExternalSidebarButton"
+                                        Click="OpenExternalSidebarButton_Click"
+                                        Width="44" Height="44" Padding="0"
+                                        VerticalAlignment="Center"
+                                        ToolTipService.ToolTip="打开外置侧边栏"
+                                        AutomationProperties.Name="打开外置侧边栏"
+                                        AutomationProperties.AutomationId="OpenExternalSidebarButton">
+                                    <SymbolIcon Symbol="Edit" />
+                                </Button>
                                 <Button x:Name="GatewayStartStopButton"
                                         Click="GatewayStartStopButton_Click"
                                         Style="{StaticResource AccentButtonStyle}"
