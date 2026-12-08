@@ -16,6 +16,8 @@ jobs:
     name: Native WinUI capture (${{ matrix.label }})
     runs-on: windows-2025
     timeout-minutes: 27
+    env:
+      WINAPP_CLI_TELEMETRY_OPTOUT: '1'
     strategy:
       fail-fast: false
       matrix:

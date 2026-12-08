@@ -84,23 +84,28 @@ function Read-ValidPng {
         if ($bitmap.RawFormat.Guid -ne [System.Drawing.Imaging.ImageFormat]::Png.Guid -or
             $bitmap.Width -lt $MinWidth -or $bitmap.Height -lt $MinHeight) { return $null }
 
-        # WGC or GDI can return success with a black/transparent frame on an unusable runner.
-        # Sample client interior, ignoring the window frame and rounded corner pixels.
+        # WGC or GDI can return success with a black frame. Use a dense grid
+        # because the fresh unbound window legitimately has little content.
+        # Ignore the thin outer chrome so it cannot make a blank client pass.
         $colors = New-Object 'System.Collections.Generic.HashSet[int]'
         $minLum = 255
         $maxLum = 0
-        for ($x = 2; $x -le 46; $x++) {
-            for ($y = 2; $y -le 30; $y++) {
-                $sample = $bitmap.GetPixel([int]($bitmap.Width * $x / 48), [int]($bitmap.Height * $y / 32))
+        $opaque = 0
+        for ($x = 12; $x -lt ($bitmap.Width - 12); $x += 3) {
+            for ($y = 12; $y -lt ($bitmap.Height - 12); $y += 2) {
+                $sample = $bitmap.GetPixel($x, $y)
                 if ($sample.A -lt 128) { continue }
+                $opaque++
                 [void]$colors.Add($sample.ToArgb())
                 $lum = [int](0.2126 * $sample.R + 0.7152 * $sample.G + 0.0722 * $sample.B)
                 $minLum = [Math]::Min($minLum, $lum)
                 $maxLum = [Math]::Max($maxLum, $lum)
             }
         }
-        if ($colors.Count -lt 15 -or ($maxLum - $minLum) -lt 35) { return $null }
-        return @{ width = $bitmap.Width; height = $bitmap.Height; sampled_colors = $colors.Count }
+        $contrast = $maxLum - $minLum
+        Write-Host "PNG quality: $($bitmap.Width)x$($bitmap.Height), $opaque sampled opaque pixels, $($colors.Count) colors, luminance range $contrast."
+        if ($opaque -lt 1000 -or $colors.Count -lt 4 -or $contrast -lt 25) { return $null }
+        return @{ width = $bitmap.Width; height = $bitmap.Height; sampled_colors = $colors.Count; luminance_range = $contrast }
     } catch {
         Write-Warning ('PNG validation failed: ' + $_.Exception.GetType().Name)
         return $null
