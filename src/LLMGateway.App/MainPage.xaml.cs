@@ -758,6 +758,10 @@ private void UpdateGatewayStatus()
         }
     }, nameof(ChangeGatewayPortButton_Click), ShowAsyncEventFailure);
 
+    private void OpenExternalSidebarButton_Click(object sender, RoutedEventArgs e) => UiAsyncEventGuard.RunSafe(
+        () => (Application.Current as App)?.ShowInspirationWindow(),
+        nameof(OpenExternalSidebarButton_Click), ShowAsyncEventFailure);
+
     private void GatewayStartStopButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         GatewayStartStopButton.IsEnabled = false;
@@ -815,13 +819,6 @@ private void UpdateGatewayStatus()
             _restoringProviderNavigationSelection = true;
             try { RootNavView.SelectedItem = _lastNavigationItem; }
             finally { _restoringProviderNavigationSelection = false; }
-            return;
-        }
-        if (selectedTag == "inspiration")
-        {
-            (Application.Current as App)?.ShowInspirationWindow();
-            if (_lastNavigationItem is not null)
-                RootNavView.SelectedItem = _lastNavigationItem;
             return;
         }
         if (selectedTag != "providers" && IsProviderDetailVisible())

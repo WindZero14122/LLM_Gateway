@@ -416,6 +416,38 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
+    public void External_sidebar_launch_moves_to_the_home_header_without_becoming_a_navigation_destination()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var markup = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XNamespace ui = markup.Root!.Name.Namespace;
+        var navigation = Assert.Single(markup.Descendants(ui + "NavigationView.MenuItems"));
+        Assert.DoesNotContain(navigation.Elements(ui + "NavigationViewItem"),
+            item => (string?)item.Attribute("Tag") == "inspiration");
+
+        var launcher = Assert.Single(markup.Descendants(ui + "Button"),
+            button => (string?)button.Attribute(x + "Name") == "OpenExternalSidebarButton");
+        Assert.Contains(launcher.Ancestors(), element => (string?)element.Attribute(x + "Name") == "HomeSection");
+        var portControls = Assert.Single(launcher.ElementsBeforeSelf(), element => element.Name == ui + "Border");
+        Assert.Contains(portControls.Descendants(ui + "Button"),
+            button => (string?)button.Attribute("Click") == "ChangeGatewayPortButton_Click");
+        var gatewaySwitch = Assert.Single(launcher.ElementsAfterSelf());
+        Assert.Equal("GatewayStartStopButton", (string?)gatewaySwitch.Attribute(x + "Name"));
+        Assert.Equal("打开外置侧边栏", (string?)launcher.Attribute("AutomationProperties.Name"));
+        Assert.Equal("打开外置侧边栏", (string?)launcher.Attribute("ToolTipService.ToolTip"));
+        Assert.Null(launcher.Attribute("IsTabStop"));
+        Assert.Equal("OpenExternalSidebarButton_Click", (string?)launcher.Attribute("Click"));
+
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        var handler = source.IndexOf("private void OpenExternalSidebarButton_Click(", StringComparison.Ordinal);
+        var next = source.IndexOf("private void GatewayStartStopButton_Click(", StringComparison.Ordinal);
+        Assert.True(handler >= 0 && next > handler);
+        Assert.Contains("ShowInspirationWindow()", source[handler..next], StringComparison.Ordinal);
+        Assert.DoesNotContain("RootNavView.SelectedItem", source[handler..next], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Drag_and_keyboard_accessible_menu_share_the_same_navigation_order_persistence()
     {
         var page = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
