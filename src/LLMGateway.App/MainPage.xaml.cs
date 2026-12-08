@@ -1855,10 +1855,10 @@ private void UpdateGatewayStatus()
 
             ProjectMemoryEmbeddingModelCombo.SelectedItem = selected ?? ProjectMemoryEmbeddingModelCombo.Items[0];
             ProjectMemoryEmbeddingModelHint.Text = options.Length == 0
-                ? "没有可用的 Embedding 模型。请先在供应商中添加支持 OpenAI Embeddings API 的模型，并将模型类型设为“向量”。"
+                ? "暂无可用向量模型。请在“供应商”添加支持 OpenAI Embeddings API 的模型，并将类型设为“向量”。"
                 : selected is { IsAvailable: false }
-                    ? "当前设置的模型不可用，旧记忆仍可通过关键词搜索。"
-                    : $"可用模型：{options.Length} 个。自动模式会使用第一个。";
+                    ? "当前模型不可用。请重新选择；现有记忆仍支持关键词搜索。"
+                    : $"共 {options.Length} 个可用模型；选择“自动”时使用首个。";
         }
         finally
         {
@@ -1900,7 +1900,7 @@ private void UpdateGatewayStatus()
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存设置", "Agent 长期记忆的 Embedding 模型选择未保存，请重试。", exception);
+            await ShowMessageAsync("保存失败", "无法保存长期记忆的向量模型设置，请重试。", exception);
         }
     }, nameof(ProjectMemoryEmbeddingModelCombo_SelectionChanged), ShowAsyncEventFailure);
 
@@ -11108,7 +11108,7 @@ private void UpdateGatewayStatus()
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存设置", "详细请求记录开关未保存，请重试。", exception);
+            await ShowMessageAsync("保存失败", "无法保存详细请求记录设置，请重试。", exception);
         }
     }, nameof(DetailedLoggingSwitch_Toggled), ShowAsyncEventFailure);
 
@@ -11127,7 +11127,7 @@ private void UpdateGatewayStatus()
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存设置", "关闭行为设置未保存，请重试。", exception);
+            await ShowMessageAsync("保存失败", "无法保存托盘最小化设置，请重试。", exception);
         }
     }, nameof(CloseToTraySwitch_Toggled), ShowAsyncEventFailure);
 
@@ -11171,7 +11171,7 @@ private void UpdateGatewayStatus()
             AutoStartSwitch.IsOn = !AutoStartSwitch.IsOn;
             AutoStartSilentSwitch.IsEnabled = AutoStartSwitch.IsOn;
             _updatingWindowSettings = false;
-            await ShowMessageAsync("未能保存设置", "开机自启动设置未保存，请重试。", exception);
+            await ShowMessageAsync("保存失败", "无法保存开机自启动设置，请重试。", exception);
         }
     }, nameof(AutoStartSwitch_Toggled), ShowAsyncEventFailure);
 
@@ -11216,7 +11216,7 @@ private void UpdateGatewayStatus()
             _updatingWindowSettings = true;
             AutoStartSilentSwitch.IsOn = !AutoStartSilentSwitch.IsOn;
             _updatingWindowSettings = false;
-            await ShowMessageAsync("未能保存设置", "开机静默启动设置未保存，请重试。", exception);
+            await ShowMessageAsync("保存失败", "无法保存开机静默启动设置，请重试。", exception);
         }
     }, nameof(AutoStartSilentSwitch_Toggled), ShowAsyncEventFailure);
 
@@ -11354,7 +11354,7 @@ private void UpdateGatewayStatus()
         var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), 480, 2160);
         var applied = await ApplySidebarDimensionsAsync(w, h);
         if (applied)
-            await ShowMessageAsync("已应用尺寸", $"外置侧边栏尺寸已设置为 {w}×{h} 像素。", null);
+            await ShowMessageAsync("已应用尺寸", $"外置侧边栏已调整为 {w} × {h} 像素。", null);
     }, nameof(ApplySidebarSizeButton_Click), ShowAsyncEventFailure);
 
     private async Task<bool> ApplySidebarDimensionsAsync(int width, int height)
@@ -11398,7 +11398,7 @@ private void UpdateGatewayStatus()
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能保存侧边栏尺寸", exception.Message, exception);
+            await ShowMessageAsync("侧边栏尺寸保存失败", exception.Message, exception);
             return false;
         }
     }
