@@ -952,7 +952,7 @@
                                     <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
                                     <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
                                 </Grid>
-                                <TextBlock Text="用于理解并检索项目记忆，让你在不同工具和工作区之间共享项目规范与上下文。"
+                                <TextBlock Text="检索项目记忆，在不同工具和工作区之间共享规范与上下文。"
                                            Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
                                           Header="Embedding 模型"
@@ -972,15 +972,15 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口后最小化到系统托盘保持运行（默认开启）" Toggled="CloseToTraySwitch_Toggled" />
+                                <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口时最小化到托盘" Toggled="CloseToTraySwitch_Toggled" />
                                 <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动" Toggled="AutoStartSwitch_Toggled" />
-                                <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机时静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
-                                <TextBlock Text="关闭“最小化到托盘”后，点关闭按钮会直接退出软件。" Opacity="0.68" TextWrapping="Wrap" />
+                                <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
+                                <TextBlock Text="关闭托盘最小化后，点关闭按钮会退出网关。" Opacity="0.68" TextWrapping="Wrap" />
 
                                 <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                                     <StackPanel Spacing="10">
-                                        <TextBlock Text="外置侧边栏尺寸与位置记忆" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                        <TextBlock Text="外置侧边栏可拖动和调整大小，位置与尺寸会自动保存；锁定后将固定不动。也可以直接选择预设尺寸：" Opacity="0.68" TextWrapping="Wrap" />
+                                        <TextBlock Text="外置侧边栏尺寸与位置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock Text="拖动或调整大小后会自动保存；锁定时无法调整。也可以选择预设尺寸。" Opacity="0.68" TextWrapping="Wrap" />
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <TextBlock Text="快捷预设：" VerticalAlignment="Center" Opacity="0.8" FontSize="12" />
                                             <Button Content="紧凑 (380×600)" Click="SidebarPresetCompact_Click" Padding="10,4" />
@@ -1000,16 +1000,14 @@
                                         <ToggleSwitch x:Name="SidebarOpenAiQuotaVisibilitySwitch"
                                                       Header="显示 OpenAI OAuth 额度"
                                                       IsOn="True"
-                                                      IsEnabled="False"
                                                       AutomationProperties.AutomationId="SidebarOpenAiQuotaVisibilitySwitch"
                                                       Toggled="SidebarOpenAiQuotaVisibilitySwitch_Toggled" />
                                         <ToggleSwitch x:Name="SidebarGoogleQuotaVisibilitySwitch"
                                                       Header="显示 Google OAuth 额度"
                                                       IsOn="True"
-                                                      IsEnabled="False"
                                                       AutomationProperties.AutomationId="SidebarGoogleQuotaVisibilitySwitch"
                                                       Toggled="SidebarGoogleQuotaVisibilitySwitch_Toggled" />
-                                        <TextBlock Text="仅控制外置侧边栏“成本”页中的额度卡片；关闭后不再为该类账号刷新额度。"
+                                        <TextBlock Text="控制外置侧边栏“成本”页的额度卡片。关闭后将停止刷新对应账号的额度。"
                                                    Opacity="0.68" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
@@ -1018,8 +1016,8 @@
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="详细请求记录" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <ToggleSwitch x:Name="DetailedLoggingSwitch" Header="记录 Prompt / Response 正文（默认关闭）" Toggled="DetailedLoggingSwitch_Toggled" />
-                                <TextBlock Text="默认不保存请求和响应正文以保护隐私。开启后，正文会写入 %LOCALAPPDATA%\LLMGateway\request-bodies.log。" Opacity="0.68" TextWrapping="Wrap" />
+                                <ToggleSwitch x:Name="DetailedLoggingSwitch" Header="记录请求和响应正文" Toggled="DetailedLoggingSwitch_Toggled" />
+                                <TextBlock Text="开启后，请求和响应正文会写入 %LOCALAPPDATA%\LLMGateway\request-bodies.log，可能含有私人内容。" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
