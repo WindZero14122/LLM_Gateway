@@ -30,6 +30,7 @@ public static class SidebarPilotWindows
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder buffer, int capacity);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 
     public static IntPtr[] VisibleWindows(int processId, string titlePrefix)
     {
@@ -203,6 +204,9 @@ function Read-ValidPng {
 
 function Save-AppWindow {
     param([IntPtr]$Handle, [string]$Name, [int]$MinWidth, [int]$MinHeight)
+    # Prevent hovering native tooltips from expanding the same-process capture.
+    [void][SidebarPilotWindows]::SetCursorPos($workArea.Left + 2, $workArea.Top + 2)
+    Start-Sleep -Milliseconds 350
     $pending = Join-Path $captureRoot "$Name.png"
     $destination = Join-Path $ArtifactDirectory "$Name.png"
     $target = $Handle.ToInt64().ToString()
@@ -318,6 +322,11 @@ try {
     }
     $manifest.status = 'passed'
     Write-Host "Verified real WinUI navigation, Statistics tabs, log refresh, and About on $Revision."
+} catch {
+    if ($mainWindow) {
+        Invoke-WinApp -Command @('ui', 'inspect', '-w', $mainWindow, '--depth', '7') -AllowFailure | Out-Host
+    }
+    throw
 } finally {
     $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $ArtifactDirectory 'manifest.json') -Encoding UTF8
     if ($null -ne $app) {
