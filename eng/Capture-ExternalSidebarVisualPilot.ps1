@@ -75,6 +75,17 @@ function Wait-ForAppWindow {
     throw "No matching top-level window for PID $($Process.Id) appeared for '$TitlePrefix'."
 }
 
+function Get-LauncherElement {
+    param([string]$WindowHandle)
+    $json = Invoke-WinApp -Command @('ui', 'get-property', 'OpenExternalSidebarButton', '-w', $WindowHandle, '-p', 'Name', '--json')
+    $element = ($json -join [Environment]::NewLine | ConvertFrom-Json).element
+    if ($null -eq $element -or $element.isOffscreen -or -not $element.isEnabled -or
+        $element.name -cne '打开外置侧边栏' -or $element.type -ne 'Button' -or -not $element.isInvokable) {
+        throw 'The visible toolbar button must retain its original automation name and InvokePattern.'
+    }
+    return $element
+}
+
 function Read-ValidPng {
     param([string]$Path, [int]$MinWidth, [int]$MinHeight)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
@@ -169,6 +180,7 @@ $manifest = [ordered]@{
     automation_engine = 'Microsoft WinApp CLI v0.8.0'
     launcher = $null
     interaction = $null
+    launcher_geometry = [ordered]@{}
     status = 'incomplete'
     images = @()
 }
@@ -189,18 +201,32 @@ try {
     }
 
     Invoke-WinApp -Command @('ui', 'wait-for', '复制 Base URL', '-w', $mainWindow, '--timeout', '20000') | Out-Host
-    $launcher = if ($Variant -eq 'before') { 'NavItemInspiration' } else { 'OpenExternalSidebarButton' }
-    $absent = if ($Variant -eq 'before') { 'OpenExternalSidebarButton' } else { 'NavItemInspiration' }
+    $launcher = 'OpenExternalSidebarButton'
     $manifest['launcher'] = $launcher
     Invoke-WinApp -Command @('ui', 'wait-for', $launcher, '-w', $mainWindow, '--timeout', '15000') | Out-Host
-    Invoke-WinApp -Command @('ui', 'wait-for', $absent, '-w', $mainWindow, '--gone', '--timeout', '5000') | Out-Host
+    Invoke-WinApp -Command @('ui', 'wait-for', 'NavItemInspiration', '-w', $mainWindow, '--gone', '--timeout', '5000') | Out-Host
     if (@([SidebarPilotWindows]::VisibleWindows($app.Id, '侧边栏-')).Count -ne 0) {
         throw 'The companion window should not exist before invoking the actual launcher.'
     }
-    Start-Sleep -Milliseconds 1200
-    $manifest['images'] += Save-AppWindow -Handle $main -Name "$Variant-home" -MinWidth 900 -MinHeight 580
+    Start-Sleep -Milliseconds 1000
+    $normalLauncher = Get-LauncherElement -WindowHandle $mainWindow
+    $manifest['launcher_geometry']['normal'] = @{ x = $normalLauncher.x; y = $normalLauncher.y; width = $normalLauncher.width; height = $normalLauncher.height }
+    $manifest['images'] += Save-AppWindow -Handle $main -Name "$Variant-home-normal" -MinWidth 900 -MinHeight 580
 
-    $action = if ($Variant -eq 'before') { 'select' } else { 'invoke' }
+    $narrowWidth = 720
+    if (-not [SidebarPilotWindows]::MoveWindow($main, $workArea.Left + 12, $workArea.Top + 12, $narrowWidth, $height, $true)) {
+        throw 'The actual Home window could not be resized to the narrow comparison size.'
+    }
+    Start-Sleep -Milliseconds 1000
+    $narrowLauncher = Get-LauncherElement -WindowHandle $mainWindow
+    $manifest['launcher_geometry']['narrow'] = @{ x = $narrowLauncher.x; y = $narrowLauncher.y; width = $narrowLauncher.width; height = $narrowLauncher.height }
+    if ($narrowLauncher.x -lt $workArea.Left -or ($narrowLauncher.x + $narrowLauncher.width) -gt ($workArea.Left + 12 + $narrowWidth) -or
+        [Math]::Abs($narrowLauncher.width - $normalLauncher.width) -gt 2 -or
+        [Math]::Abs($narrowLauncher.height - $normalLauncher.height) -gt 2) {
+        throw 'The toolbar button is clipped at the narrow window size.'
+    }
+    $manifest['images'] += Save-AppWindow -Handle $main -Name "$Variant-home-narrow" -MinWidth 680 -MinHeight 580
+    $action = 'invoke'
     Invoke-WinApp -Command @('ui', 'invoke', $launcher, '-w', $mainWindow, '--action', $action) -AllowFailure | Out-Host
     if ($script:WinAppExit -ne 0) {
         Invoke-WinApp -Command @('ui', 'click', $launcher, '-w', $mainWindow) | Out-Host

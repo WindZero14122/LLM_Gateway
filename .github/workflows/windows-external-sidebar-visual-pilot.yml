@@ -1,4 +1,4 @@
-name: Windows external sidebar visual pilot
+name: Windows Gemini sidebar visual review
 
 on:
   push:
@@ -23,9 +23,9 @@ jobs:
       matrix:
         include:
           - label: before
-            revision: 5738819299d0c15a2d78f5153b397ba2bbf7e86b
-          - label: after
             revision: c73b0ced1e2fa8aecc5738928e6c60dab5f4e8c0
+          - label: after
+            revision: b5d340d238849a2cbf1e93b2976a8b95e1fa26f2
     steps:
       - name: Check out capture script
         uses: actions/checkout@v4
@@ -104,6 +104,13 @@ jobs:
             Revision = $env:CAPTURE_REVISION
           }
           & ./pilot/eng/Capture-ExternalSidebarVisualPilot.ps1 @arguments
+      - name: Run sidebar layout regression tests on the candidate
+        if: always() && matrix.label == 'after'
+        shell: pwsh
+        working-directory: source
+        run: |
+          dotnet test ./tests/LLMGateway.Tests/LLMGateway.Tests.csproj -c Release -p:EnableMsixTooling=false --filter 'FullyQualifiedName~LLMGateway.Tests.SidebarWindowLayoutTests' --logger 'console;verbosity=normal'
+          if ($LASTEXITCODE -ne 0) { throw 'Sidebar layout regression tests failed.' }
       - name: Upload only validated app captures
         if: always()
         uses: actions/upload-artifact@v4
