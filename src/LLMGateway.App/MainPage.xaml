@@ -967,6 +967,9 @@
                         <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
                         <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <controls:ElementMarkerSettingsControl Loaded="ElementMarkerSettingsControl_Loaded" />
+                        </Border>
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口后最小化到系统托盘保持运行（默认开启）" Toggled="CloseToTraySwitch_Toggled" />
@@ -1096,13 +1099,7 @@
 
                         <!-- 列表视图 -->
                         <Grid x:Name="ProviderListPanel" Grid.Row="1" RowSpacing="8">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Button Grid.Row="0" Content="添加 ACP 供应商" AutomationProperties.AutomationId="AddAcpProvider" Click="AddAcpProvider_Click" />
                             <ListView x:Name="ProviderList"
-                                      Grid.Row="1"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"

@@ -75,18 +75,6 @@ public sealed partial class MainPage
         }
         return results;
     }
-    private void AddAcpProvider_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        try
-        {
-            await ShowAcpConfigurationAsync(null);
-        }
-        catch (Exception exception)
-        {
-            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
-        }
-    }, nameof(AddAcpProvider_Click), ShowAsyncEventFailure);
-
     private void ConfigureAcp_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         try
