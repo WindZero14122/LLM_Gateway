@@ -33,6 +33,14 @@ public static class SidebarPilotWindows
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(IntPtr hwnd, StringBuilder buffer, int capacity);
     [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr hwnd, int x, int y, int width, int height, bool repaint);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern void mouse_event(uint flags, int dx, int dy, int data, IntPtr extra);
+    public static void SendWheel(int delta) { mouse_event(0x0800, 0, 0, delta, IntPtr.Zero); }
+    public static void Click() {
+        mouse_event(0x0002, 0, 0, 0, IntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, IntPtr.Zero);
+    }
 
     public static IntPtr[] VisibleWindows(int processId, string titlePrefix)
     {
@@ -209,6 +217,29 @@ function Bring-MarkerIntoView {
             if (-not $Node.Current.IsOffscreen) { return }
         }
         $ancestor = $walker.GetParent($ancestor)
+    }
+    # WinUI may not expose a ScrollPattern for a ScrollViewer around plain panels.
+    # Send real wheel input to the Settings viewport on this disposable desktop.
+    [void][SidebarPilotWindows]::SetForegroundWindow($main)
+    if ([SidebarPilotWindows]::GetForegroundWindow() -ne $main) {
+        [void][SidebarPilotWindows]::SetCursorPos($workArea.Left + [int]($wideWidth / 2), $workArea.Top + 28)
+        [SidebarPilotWindows]::Click()
+    }
+    if ([SidebarPilotWindows]::GetForegroundWindow() -ne $main) {
+        throw 'Could not focus the isolated application for Settings wheel scrolling.'
+    }
+    [void][SidebarPilotWindows]::SetCursorPos($workArea.Left + $wideWidth - 125, $workArea.Top + [int]($height / 2))
+    for ($i = 0; $i -lt 26 -and $Node.Current.IsOffscreen; $i++) {
+        [SidebarPilotWindows]::SendWheel(-120)
+        Start-Sleep -Milliseconds 150
+    }
+    if (-not $Node.Current.IsOffscreen) { return }
+    try {
+        $Node.SetFocus()
+        Start-Sleep -Milliseconds 250
+        if (-not $Node.Current.IsOffscreen) { return }
+    } catch {
+        Write-Warning "The off-screen WinUI toggle could not receive keyboard focus."
     }
     throw 'The native Settings switch could not be scrolled into the visible window.'
 }
