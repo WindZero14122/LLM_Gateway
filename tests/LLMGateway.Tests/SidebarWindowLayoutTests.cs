@@ -462,7 +462,10 @@ public sealed class SidebarWindowLayoutTests
         Assert.Equal("1", (string?)actions.Attribute("Grid.Row"));
         Assert.Equal("2", (string?)actions.Attribute("Grid.ColumnSpan"));
         var header = actions.Parent!;
-        var wide = Assert.Single(header.Descendants(ui + "VisualState"),
+        Assert.Equal("HomeHeaderGrid", (string?)header.Attribute(x + "Name"));
+        var pageContent = Assert.Single(markup.Root.Elements(ui + "Grid"));
+        var visualStates = Assert.Single(pageContent.Elements(ui + "VisualStateManager.VisualStateGroups"));
+        var wide = Assert.Single(visualStates.Descendants(ui + "VisualState"),
             state => (string?)state.Attribute(x + "Name") == "HomeHeaderWide");
         var wideTrigger = Assert.Single(wide.Descendants(ui + "AdaptiveTrigger"));
         Assert.Equal("760", (string?)wideTrigger.Attribute("MinWindowWidth"));

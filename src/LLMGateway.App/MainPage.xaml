@@ -54,6 +54,29 @@
         </DataTemplate>
     </Page.Resources>
 
+    <Grid>
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="HomeHeaderStates">
+                <VisualState x:Name="HomeHeaderCompact">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="0" />
+                    </VisualState.StateTriggers>
+                </VisualState>
+                <VisualState x:Name="HomeHeaderWide">
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="760" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="HomeHeaderGrid.RowSpacing" Value="0" />
+                        <Setter Target="HomeHeaderTitle.(Grid.ColumnSpan)" Value="1" />
+                        <Setter Target="HomeHeaderActions.(Grid.Row)" Value="0" />
+                        <Setter Target="HomeHeaderActions.(Grid.Column)" Value="1" />
+                        <Setter Target="HomeHeaderActions.(Grid.ColumnSpan)" Value="1" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+
     <NavigationView x:Name="RootNavView"
                     PaneTitle="LLM Gateway"
                     IsBackButtonVisible="Collapsed"
@@ -89,27 +112,6 @@
                     <!-- ============ 首页 ============ -->
                     <StackPanel x:Name="HomeSection" Spacing="12">
                         <Grid x:Name="HomeHeaderGrid" ColumnSpacing="16" RowSpacing="8">
-                            <VisualStateManager.VisualStateGroups>
-                                <VisualStateGroup x:Name="HomeHeaderStates">
-                                    <VisualState x:Name="HomeHeaderCompact">
-                                        <VisualState.StateTriggers>
-                                            <AdaptiveTrigger MinWindowWidth="0" />
-                                        </VisualState.StateTriggers>
-                                    </VisualState>
-                                    <VisualState x:Name="HomeHeaderWide">
-                                        <VisualState.StateTriggers>
-                                            <AdaptiveTrigger MinWindowWidth="760" />
-                                        </VisualState.StateTriggers>
-                                        <VisualState.Setters>
-                                            <Setter Target="HomeHeaderGrid.RowSpacing" Value="0" />
-                                            <Setter Target="HomeHeaderTitle.(Grid.ColumnSpan)" Value="1" />
-                                            <Setter Target="HomeHeaderActions.(Grid.Row)" Value="0" />
-                                            <Setter Target="HomeHeaderActions.(Grid.Column)" Value="1" />
-                                            <Setter Target="HomeHeaderActions.(Grid.ColumnSpan)" Value="1" />
-                                        </VisualState.Setters>
-                                    </VisualState>
-                                </VisualStateGroup>
-                            </VisualStateManager.VisualStateGroups>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
@@ -1628,4 +1630,5 @@
             </Grid>
         </NavigationView.Content>
     </NavigationView>
+    </Grid>
 </Page>
