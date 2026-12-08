@@ -72,6 +72,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarQuotaVisibilitySettings.cs" Link="Sidebar\SidebarQuotaVisibilitySettings.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarQuotaRefreshRules.cs" Link="Sidebar\SidebarQuotaRefreshRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RequestLogModelText.cs" Link="RequestLog\RequestLogModelText.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainNavigationOrder.cs" Link="UI/MainNavigationOrder.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolDragRules.cs" Link="RacePools\RacePoolDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexModelOrderDragRules.cs" Link="Codex\CodexModelOrderDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerCatalog.cs" Link="RacePools\RacePoolPickerCatalog.cs" />

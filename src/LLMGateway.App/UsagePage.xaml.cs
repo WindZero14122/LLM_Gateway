@@ -631,10 +631,11 @@ public sealed partial class UsagePage : Page
     private string GetSortHeader(string key, string label)
         => _usageGroupSortKey != key ? label : label + (_usageGroupSortDescending ? " ↓" : " ↑");
 
-    private string CurrentUsageViewKey()
-        => UsageViewSelectorBar.SelectedItem is SelectorBarItem item
-            ? item.Tag?.ToString() ?? "overview"
-            : "overview";
+    private string _selectedUsageSubview = "overview";
+
+    private string CurrentUsageViewKey() => _selectedUsageSubview;
+
+    public bool IsActive => _isActive;
 
     private void UpdateUsageSubviewVisibility()
     {
@@ -644,10 +645,18 @@ public sealed partial class UsagePage : Page
         SearchUsageSection.Visibility = view == "search" ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void UsageViewSelectorBar_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    public Task SelectSubviewAsync(string view, bool reloadSummary) => UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        if (view is not ("overview" or "race" or "search"))
+            return;
+
+        _selectedUsageSubview = view;
         UpdateUsageSubviewVisibility();
-        var view = CurrentUsageViewKey();
+        if (reloadSummary)
+        {
+            await RefreshFromNavigationAsync();
+            return;
+        }
         if (view != "race")
         {
             _usageRaceLoadVersion++;
@@ -708,7 +717,7 @@ public sealed partial class UsagePage : Page
                 UsageErrorInfoBar.IsOpen = true;
             }
         }
-    }, nameof(UsageViewSelectorBar_SelectionChanged), _ =>
+    }, nameof(SelectSubviewAsync), _ =>
     {
         UsageErrorInfoBar.Message = "无法切换统计视图，请重试刷新。";
         UsageErrorInfoBar.IsOpen = true;

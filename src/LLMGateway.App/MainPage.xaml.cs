@@ -130,6 +130,9 @@ public sealed partial class MainPage : Page
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
     private bool _modelTestRunning;
+    private const string RequestLogsSubview = "logs";
+    private string _statisticsSubview = "overview";
+    private bool _synchronizingStatisticsTabs;
     private int _logsLoadVersion;
     private int _homeLoadVersion;
     private bool _homeRefreshRunning;
@@ -375,9 +378,9 @@ public sealed partial class MainPage : Page
                 ProviderCredentialBulkActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
             }
 
-            if (LogsSectionState.IsLoaded)
+            if (UsageSectionState.IsLoaded && StatisticsSection is { } statisticsSection)
             {
-                LogsSection.Margin = MainContentStackPanel.Margin;
+                statisticsSection.Margin = MainContentStackPanel.Margin;
             }
 
             if (SkillsSectionState.IsLoaded)
@@ -599,6 +602,7 @@ private void UpdateGatewayStatus()
     {
         var app = (App)Application.Current;
         var running = app.GatewayRunning;
+        UpdateAboutGatewayStatus(running);
         GatewayStartStopButton.Content = new SymbolIcon { Symbol = running ? Symbol.Stop : Symbol.Play };
         var gatewayAction = running ? "停止网关服务" : "启动网关服务";
         AutomationProperties.SetName(GatewayStartStopButton, gatewayAction);
@@ -630,12 +634,21 @@ private void UpdateGatewayStatus()
             UpdateLocalApiUsageHint();
         if (ConnectionsSectionState.IsLoaded)
             SettingsApiBaseUrlText.Text = apiBaseUrl;
-        if (LogsSectionState.IsLoaded)
-            LogsEmptyHint.Message = $"暂无请求记录。客户端向 {apiBaseUrl} 发起请求后，记录会显示在这里。";
-        if (AboutSectionState.IsLoaded)
-            AboutApiBaseText.Text = $"本地 API 地址：{apiBaseUrl}";
+        if (LogsSectionState.IsLoaded && LogsEmptyHint is { } logsHint)
+            logsHint.Message = $"客户端向 {apiBaseUrl} 发起请求后，记录会显示在这里。";
+        if (AboutSectionState.IsLoaded && AboutApiBaseText is { } aboutAddress)
+        {
+            aboutAddress.Text = $"本地 API 地址：{apiBaseUrl}";
+            UpdateAboutGatewayStatus(((App)Application.Current).GatewayRunning);
+        }
         if (SearchSectionState.IsLoaded)
             SearchProxyEndpointHintText.Text = $"HTTP: {GatewayHost.BuildListenUrl(port)}/v1/search · MCP: web_search";
+    }
+
+    private void UpdateAboutGatewayStatus(bool running)
+    {
+        if (AboutSectionState.IsLoaded && AboutGatewayStatusText is { } status)
+            status.Text = running ? "网关运行中" : "网关未运行";
     }
 
     private void UpdateLocalApiUsageHint()
@@ -918,19 +931,23 @@ private void UpdateGatewayStatus()
         // 菜单重排或首次加载时，NavigationView 可能短暂产生 SelectedItem=null；
         // 默认保持首页可见，避免所有区块被折叠后只能切页才能恢复。
         var selectedTag = string.IsNullOrWhiteSpace(tag) ? "home" : tag;
+        if (selectedTag == RequestLogsSubview)
+        {
+            _statisticsSubview = RequestLogsSubview;
+            selectedTag = "usage";
+        }
         var sectionChanged = !string.Equals(_currentSectionTag, selectedTag, StringComparison.Ordinal);
         _currentSectionTag = selectedTag;
         var isSkills = selectedTag == "skills";
         var isProjectMemory = selectedTag == "project-memory";
         var isProviders = selectedTag == "providers";
-        var isLogs = selectedTag == "logs";
+        var isStatistics = selectedTag == "usage";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
-        MainScrollViewer.Visibility = isSkills || isProjectMemory || isProviders || isLogs ? Visibility.Collapsed : Visibility.Visible;
+        MainScrollViewer.Visibility = isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
         ProvidersSectionState.SetVisible(isProviders);
-        LogsSectionState.SetVisible(isLogs);
         HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
         ModelSelectorSectionState.SetVisible(selectedTag == "racepools");
-        UsageSectionState.SetVisible(selectedTag == "usage");
+        ApplyStatisticsSubviewVisibility(isStatistics);
         KeysSectionState.SetVisible(selectedTag == "keys");
         SearchSectionState.SetVisible(selectedTag == "search");
         ConnectionsSectionState.SetVisible(selectedTag == "connections");
@@ -938,8 +955,6 @@ private void UpdateGatewayStatus()
         ProjectMemorySectionState.SetVisible(isProjectMemory);
         SettingsSectionState.SetVisible(selectedTag == "settings");
         AboutSectionState.SetVisible(selectedTag == "about");
-        if (selectedTag != "usage")
-            DeactivateUsagePage();
 
         if (sectionChanged)
         {
@@ -964,9 +979,9 @@ private void UpdateGatewayStatus()
                         ProviderModelList.ScrollIntoView(ProviderModels[0], ScrollIntoViewAlignment.Leading);
                     }
                 }
-                else if (isLogs && Logs.Count > 0)
+                else if (isStatistics && StatisticsUsageScrollViewer is { } statisticsScroll)
                 {
-                    LogList.ScrollIntoView(Logs[0], ScrollIntoViewAlignment.Leading);
+                    statisticsScroll.ChangeView(null, 0, null, disableAnimation: true);
                 }
             });
         }
@@ -977,14 +992,14 @@ private void UpdateGatewayStatus()
         if (e.Content is UsagePage page)
         {
             _usagePage = page;
-            if (_currentSectionTag != "usage")
+            if (_currentSectionTag != "usage" || IsRequestLogsVisible)
                 page.Deactivate();
         }
     }
 
     private void DeactivateUsagePage()
     {
-        if (UsageSectionState.IsLoaded && UsageFrame.Content is UsagePage page)
+        if (UsageSectionState.IsLoaded && UsageFrame?.Content is UsagePage page)
         {
             _usagePage = page;
             page.Deactivate();
@@ -995,21 +1010,101 @@ private void UpdateGatewayStatus()
         }
     }
 
+    private bool IsRequestLogsVisible => _currentSectionTag == "usage" && _statisticsSubview == RequestLogsSubview;
+
+    private void ApplyStatisticsSubviewVisibility(bool sectionVisible)
+    {
+        var showLogs = sectionVisible && _statisticsSubview == RequestLogsSubview;
+        if (!showLogs && LogsSectionState.SectionVisibility == Visibility.Visible)
+            _logsLoadVersion++;
+
+        _synchronizingStatisticsTabs = true;
+        try
+        {
+            UsageSectionState.SetVisible(sectionVisible);
+            LogsSectionState.SetVisible(showLogs);
+            if (sectionVisible && StatisticsTabs is { } tabs && StatisticsUsageScrollViewer is { } usageScroll)
+            {
+                StatisticsSection.Margin = MainContentStackPanel.Margin;
+                usageScroll.Visibility = showLogs ? Visibility.Collapsed : Visibility.Visible;
+                var selection = tabs.Items.FirstOrDefault(item => Equals(item.Tag, _statisticsSubview));
+                if (selection is not null && !ReferenceEquals(tabs.SelectedItem, selection))
+                    tabs.SelectedItem = selection;
+            }
+        }
+        finally
+        {
+            _synchronizingStatisticsTabs = false;
+        }
+
+        if (!sectionVisible || showLogs)
+            DeactivateUsagePage();
+    }
+
+    private void StatisticsTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args) =>
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (_synchronizingStatisticsTabs || !_sectionsReady || _currentSectionTag != "usage" ||
+                sender.SelectedItem?.Tag is not string tab || tab == _statisticsSubview)
+                return;
+
+            _statisticsSubview = tab;
+            ApplyStatisticsSubviewVisibility(sectionVisible: true);
+            StatisticsUsageScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
+            await Task.Yield();
+            if (_currentSectionTag == "usage" && _statisticsSubview == tab)
+                await ActivateStatisticsSubviewAsync(tabChanged: true);
+        }, nameof(StatisticsTabs_SelectionChanged), ShowAsyncEventFailure);
+
+    private void OpenRequestLogs_Click(object sender, RoutedEventArgs e)
+    {
+        _statisticsSubview = RequestLogsSubview;
+        RootNavView.SelectedItem = NavItemUsage;
+    }
+
+    private async Task ActivateStatisticsSubviewAsync(bool tabChanged)
+    {
+        if (_currentSectionTag != "usage" || !UsageSectionState.IsLoaded || UsageFrame is null)
+            return;
+
+        if (IsRequestLogsVisible)
+        {
+            if (LogsSection is null)
+            {
+                // The Statistics host and its request log child are both lazily loaded.
+                ApplyStatisticsSubviewVisibility(sectionVisible: true);
+                await Task.Yield();
+            }
+            if (!IsRequestLogsVisible || LogsSection is null)
+                return;
+            UpdateGatewayUrls();
+            await LoadDiagnosticsLookupAsync();
+            if (IsRequestLogsVisible)
+                await LoadLogsAsync();
+            return;
+        }
+
+        var view = _statisticsSubview;
+        if (UsageFrame.Content is not UsagePage usagePage)
+        {
+            UsageFrame.Navigate(typeof(UsagePage), _usagePageHost);
+            _usagePage = UsageFrame.Content as UsagePage;
+            if (_usagePage is { } openedPage && view != "overview")
+                await openedPage.SelectSubviewAsync(view, reloadSummary: false);
+            return;
+        }
+
+        _usagePage = usagePage;
+        await usagePage.SelectSubviewAsync(view, reloadSummary: !tabChanged || !usagePage.IsActive);
+    }
+
     private async Task EnsureSelectedSectionInitializedAsync(string? tag)
     {
         switch (tag)
         {
             case "usage":
-                if (UsageFrame.Content is not UsagePage usagePage)
-                {
-                    UsageFrame.Navigate(typeof(UsagePage), _usagePageHost);
-                    _usagePage = UsageFrame.Content as UsagePage;
-                }
-                else
-                {
-                    _usagePage = usagePage;
-                    _ = usagePage.RefreshFromNavigationAsync();
-                }
+            case RequestLogsSubview:
+                await ActivateStatisticsSubviewAsync(tabChanged: false);
                 break;
             case "providers":
                 if (!_providerReorderingInitialized)
@@ -1095,10 +1190,6 @@ private void UpdateGatewayStatus()
                 break;
             case "keys":
                 UpdateLocalApiUsageHint();
-                break;
-            case "logs":
-                LogsSection.Margin = MainContentStackPanel.Margin;
-                _ = LoadLogsAsync();
                 break;
             case "skills":
                 SkillsSection.Padding = ActualWidth >= WidePageMarginThreshold
@@ -1429,33 +1520,28 @@ private void UpdateGatewayStatus()
             var items = RootNavView.MenuItems;
             var byTag = items.OfType<NavigationViewItem>()
                 .GroupBy(static item => item.Tag?.ToString() ?? string.Empty)
-                .ToDictionary(static group => group.Key, static group => group.First());
-            if (byTag.Count != items.Count)
-            {
+                .ToDictionary(static group => group.Key, static group => group.First(), StringComparer.Ordinal);
+            if (byTag.Count != items.Count || byTag.ContainsKey(string.Empty))
                 return;
+
+            var defaultTags = items.OfType<NavigationViewItem>()
+                .Select(static item => item.Tag!.ToString()!)
+                .ToArray();
+            var restoredTags = MainNavigationOrder.Resolve(saved, defaultTags);
+            if (!restoredTags.SequenceEqual(defaultTags, StringComparer.Ordinal))
+            {
+                var selected = RootNavView.SelectedItem as NavigationViewItem;
+                items.Clear();
+                foreach (var tag in restoredTags)
+                    items.Add(byTag[tag]);
+
+                if (selected is not null && items.Contains(selected))
+                    RootNavView.SelectedItem = selected;
             }
 
-            var selected = RootNavView.SelectedItem as NavigationViewItem;
-            items.Clear();
-            foreach (var tag in saved.Split('|', StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (byTag.Remove(tag, out var item))
-                {
-                    items.Add(item);
-                }
-            }
-
-            // 版本升级新增的导航项按默认顺序补在末尾，避免丢失入口。
-            foreach (var item in byTag.Values)
-            {
-                items.Add(item);
-            }
-
-            // 菜单重建会清空选择触发 SelectionChanged（全部区块隐藏），恢复原选中项。
-            if (selected is not null && items.Contains(selected))
-            {
-                RootNavView.SelectedItem = selected;
-            }
+            var persistedOrder = string.Join("|", restoredTags);
+            if (!string.Equals(saved, persistedOrder, StringComparison.Ordinal))
+                await _repository.SetAppSettingAsync(NavOrderSettingKey, persistedOrder);
         }
         catch (Exception)
         {
@@ -2908,7 +2994,7 @@ private void UpdateGatewayStatus()
         try
         {
             var recent = await _usageLedger.GetRecentAsync(200);
-            if (version != _logsLoadVersion)
+            if (version != _logsLoadVersion || !IsRequestLogsVisible)
             {
                 return;
             }
@@ -2917,14 +3003,15 @@ private void UpdateGatewayStatus()
             _logs.ReplaceAll(entries);
             _recentRequests.ReplaceAll(entries.Take(20));
             LogsEmptyHint.Visibility = entries.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_currentSectionTag == "logs" && entries.Length > 0)
+            if (entries.Length > 0)
             {
                 LogList.ScrollIntoView(entries[0], ScrollIntoViewAlignment.Leading);
             }
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法加载请求日志", "无法读取请求日志，请重试。", exception);
+            if (version == _logsLoadVersion && IsRequestLogsVisible)
+                await ShowMessageAsync("无法加载请求日志", "无法读取请求日志，请重试。", exception);
         }
     }
 

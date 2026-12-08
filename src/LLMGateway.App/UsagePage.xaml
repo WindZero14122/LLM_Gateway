@@ -12,19 +12,13 @@
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <TextBlock Text="使用统计" Style="{ThemeResource SubtitleTextBlockStyle}" />
+        <TextBlock Text="用量" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
         <ComboBox x:Name="UsageRangeCombo" Grid.Column="1" MinWidth="150" VerticalAlignment="Center"
                   AutomationProperties.Name="统计时间范围" AutomationProperties.AutomationId="UsageRangeCombo"
                   SelectionChanged="UsageRangeCombo_SelectionChanged" />
         <Button x:Name="RefreshUsageButton" Grid.Column="2" Content="刷新" VerticalAlignment="Center"
                 AutomationProperties.AutomationId="RefreshUsageButton" Click="RefreshUsageButton_Click" />
     </Grid>
-    <SelectorBar x:Name="UsageViewSelectorBar" AutomationProperties.AutomationId="UsageViewSelectorBar"
-                 SelectionChanged="UsageViewSelectorBar_SelectionChanged">
-        <SelectorBarItem Text="总览" Tag="overview" IsSelected="True" AutomationProperties.AutomationId="UsageOverviewTab" />
-        <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
-        <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
-    </SelectorBar>
     <TextBlock Text="请求与成功率按逻辑请求统计，Token 与成本按上游尝试累计。估算成本按 1 USD = 6.8 CNY 折算，缺少数据时显示“未知”。"
                Opacity="0.68" TextWrapping="Wrap" />
     <Grid ColumnSpacing="12">
