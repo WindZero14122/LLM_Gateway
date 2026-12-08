@@ -205,7 +205,7 @@ public sealed partial class MainPage
             dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = !value;
         }
 
-        dialog.PrimaryButtonClick += (sender, args) =>
+        dialog.PrimaryButtonClick += (dialogSender, args) =>
         {
             args.Cancel = true;
             if (busy) return;
@@ -247,7 +247,7 @@ public sealed partial class MainPage
                 finally { SetBusy(false); deferral.Complete(); }
             }, "MainPage.Basalt.Apply", ShowAsyncEventFailure);
         };
-        dialog.SecondaryButtonClick += (sender, args) =>
+        dialog.SecondaryButtonClick += (dialogSender, args) =>
         {
             args.Cancel = true;
             if (busy) return;
