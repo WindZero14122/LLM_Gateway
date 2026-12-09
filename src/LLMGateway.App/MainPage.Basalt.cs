@@ -42,7 +42,7 @@ public sealed partial class MainPage
         {
             XamlRoot = XamlRoot,
             Title = "放弃 Basalt 草稿？",
-            Content = "未应用的托管配置不会保存。",
+            Content = "本次未保存的修改会丢弃。已保存的程序和模型文件不受影响。",
             PrimaryButtonText = "放弃草稿",
             CloseButtonText = "继续编辑",
             DefaultButton = ContentDialogButton.Close
@@ -72,7 +72,12 @@ public sealed partial class MainPage
         bool IsCurrentLoad() => ReferenceEquals(BasaltManagedEditorHost.Content, loadingNotice) && _currentProvider?.Id == provider.Id;
 
         BasaltManagedConfiguration? current;
-        try { current = await BasaltProcessManager.ReadConfigurationAsync(_dataDirectories, provider.Id); }
+        BasaltManagedConfiguration? draft;
+        try
+        {
+            current = await BasaltProcessManager.ReadConfigurationAsync(_dataDirectories, provider.Id);
+            draft = await BasaltProcessManager.ReadSetupDraftAsync(_dataDirectories, provider.Id);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
             if (IsCurrentLoad())
@@ -85,7 +90,7 @@ public sealed partial class MainPage
         }
         if (!IsCurrentLoad()) return;
 
-        var executable = new TextBox { Header = "Basalt 可执行文件", IsReadOnly = true, Text = current?.ExecutablePath ?? "" };
+        var executable = new TextBox { Header = "Basalt 可执行文件", IsReadOnly = true, Text = (draft ?? current)?.ExecutablePath ?? "" };
         var lastAppliedJson = current?.ConfigurationJson ?? BasaltManagedConfiguration.InitialJson;
         var advanced = new TextBox
         {
@@ -93,7 +98,8 @@ public sealed partial class MainPage
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 150, MaxHeight = 315, MaxLength = 262_144
         };
         // Set Text only after AcceptsReturn is enabled; single-line TextBox truncates multiline JSON.
-        advanced.Text = lastAppliedJson;
+        var lastSavedJson = draft?.ConfigurationJson ?? lastAppliedJson;
+        advanced.Text = lastSavedJson;
         var models = new ComboBox { Header = "配置中的模型", HorizontalAlignment = HorizontalAlignment.Stretch };
         var alias = new TextBox { Header = "模型别名", MaxLength = 128 };
         var context = new NumberBox { Header = "上下文上限（token，可留空使用 Basalt 默认值）", Minimum = 1, Maximum = 1048576 };
@@ -147,6 +153,24 @@ public sealed partial class MainPage
 
         bool HasFieldEdits() => loadedIndex >= 0 && !ReadFields().Equals(loadedFields);
         bool HasDraft() => HasFieldEdits() || executable.Text != baselinePath || advanced.Text != baselineJson;
+
+        async Task<bool> PersistSetupAsync(bool executableOnly = false)
+        {
+            try
+            {
+                var candidate = new BasaltManagedConfiguration(executable.Text, executableOnly ? lastSavedJson : advanced.Text);
+                await BasaltProcessManager.SaveSetupDraftAsync(_dataDirectories, provider.Id, candidate);
+                baselinePath = candidate.ExecutablePath;
+                lastSavedJson = candidate.ConfigurationJson;
+                if (!executableOnly) baselineJson = advanced.Text;
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
+            {
+                Report("配置未保存，当前选择仍保留在页面。请检查配置和数据目录后再试。");
+                return false;
+            }
+        }
 
         void LoadFields(int index)
         {
@@ -208,7 +232,7 @@ public sealed partial class MainPage
                 revertingSelection = true;
                 try { models.SelectedIndex = loadedIndex; }
                 finally { revertingSelection = false; }
-                Report("请先将当前模型参数写入草稿，再切换模型。");
+                Report("请先保存当前模型参数，再切换模型。");
                 return;
             }
             LoadFields(models.SelectedIndex);
@@ -236,7 +260,15 @@ public sealed partial class MainPage
         {
             await RunEditorActionAsync(async () =>
             {
-                if (await PickAsync(".exe") is { } path) executable.Text = path;
+                if (await PickAsync(".exe") is not { } path) return;
+                if (!string.Equals(Path.GetFileName(path), "basalt.exe", StringComparison.OrdinalIgnoreCase))
+                {
+                    Report("请选择 Basalt 安装目录中的 basalt.exe。");
+                    return;
+                }
+                executable.Text = path;
+                if (await PersistSetupAsync(executableOnly: true))
+                    Report("Basalt 程序路径已保存。不用先启动即可保留。");
             }, showProgress: false);
         });
         _basaltAddModel = () => RunEditorActionAsync(async () =>
@@ -245,16 +277,17 @@ public sealed partial class MainPage
             var recovered = false;
             if (!BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root))
             {
-                if (!BasaltManagedConfiguration.TryReadDraft(lastAppliedJson, out root))
+                if (!BasaltManagedConfiguration.TryReadDraft(lastSavedJson, out root) &&
+                    !BasaltManagedConfiguration.TryReadDraft(lastAppliedJson, out root))
                 {
-                    Report("上次保存的高级配置无法读取，当前配置和模型文件均未更改。");
+                    Report("没有可恢复的有效配置，当前设置和模型文件均未更改。");
                     return;
                 }
                 var dialog = new ContentDialog
                 {
                     XamlRoot = XamlRoot,
                     Title = "恢复上次的配置并添加模型？",
-                    Content = "当前高级配置无法读取。继续会放弃未应用的模型和推理参数，再把选中的文件加到上次的配置中。不会删除模型文件，也不会立即启动。",
+                    Content = "当前高级配置无法读取。继续会放弃未保存的修改，再把选中的文件加到上次的有效配置中。不会删除模型文件，也不会启动。",
                     PrimaryButtonText = "恢复并添加",
                     CloseButtonText = "保留草稿",
                     DefaultButton = ContentDialogButton.Close
@@ -278,16 +311,17 @@ public sealed partial class MainPage
                 advanced.Text = root.ToJsonString(json);
                 RefreshModelChoices(Entries(root).Count - 1);
                 models.StartBringIntoView();
+                if (!await PersistSetupAsync()) return;
                 Report(filled
-                    ? "已添加模型并预填起步参数。可以直接点击「应用并启动」。"
-                    : "已添加模型。未设置的参数使用 Basalt 默认值，可以直接点击「应用并启动」。");
+                    ? "模型已保存，并已预填起步参数。准备好后可点击「应用并启动」。"
+                    : "模型已保存。准备好后可点击「应用并启动」。");
             }
             catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException)
             {
                 Report("无法添加模型，当前高级配置未被替换。请检查模型文件和草稿。");
             }
         }, showProgress: false);
-        bool TryStageModel(bool reportSuccess = false)
+        bool TryStageModel()
         {
             if (!HasFieldEdits()) return true;
             try
@@ -304,7 +338,6 @@ public sealed partial class MainPage
                 if (edited.Vision != loadedFields.Vision) PutText("vision", edited.Vision);
                 advanced.Text = root.ToJsonString(json);
                 RefreshModelChoices(loadedIndex);
-                if (reportSuccess) Report("已写入草稿。点击「应用并启动」后才会生效。");
                 return true;
 
                 void PutText(string name, string value)
@@ -325,13 +358,11 @@ public sealed partial class MainPage
                 return false;
             }
         }
-        var update = ButtonFor("写入模型草稿", "BasaltUpdateModel", () =>
+        var update = ButtonFor("保存配置", "BasaltUpdateModel", () => RunEditorActionAsync(async () =>
         {
-            if (loadedIndex < 0) Report("请先添加或选择一个模型。");
-            else if (!HasFieldEdits()) Report("当前模型参数已与草稿一致。");
-            else _ = TryStageModel(reportSuccess: true);
-            return Task.CompletedTask;
-        });
+            if (TryStageModel() && await PersistSetupAsync())
+                Report("配置已保存，尚未应用到托管实例。");
+        }, showProgress: false));
         var fill = ButtonFor("补齐起步参数", "BasaltFillStarterDefaults", () =>
         {
             if (loadedIndex < 0)
@@ -385,7 +416,7 @@ public sealed partial class MainPage
 
         var hint = new TextBlock
         {
-            Text = "选好 Basalt 程序和模型文件，就可以点击「应用并启动」。不必编辑高级 JSON。",
+            Text = "程序和模型文件选中即保存。点击「应用并启动」才会运行，不必编辑高级 JSON。",
             TextWrapping = TextWrapping.Wrap
         };
         var advancedSection = new Expander
@@ -395,7 +426,7 @@ public sealed partial class MainPage
         };
         var apply = ButtonFor("应用并启动", "BasaltApply", () => RunEditorActionAsync(async () =>
         {
-            if (!TryStageModel()) return;
+            if (!TryStageModel() || !await PersistSetupAsync()) return;
             if (HasPendingProviderDetails() && !await SaveCurrentProviderDetailsAsync())
             {
                 Report("请先保存供应商设置，再应用托管配置。");
@@ -444,7 +475,7 @@ public sealed partial class MainPage
             {
                 Report(appliedThisRun
                     ? "运行配置已应用，但网关模型列表未同步完成。可再次点击「应用并启动」重试。"
-                    : "未能完成应用。请检查端口、模型文件与显存；没有接管任何外部实例。");
+                    : "配置已保存，但未能启动。请检查端口、模型文件与显存。");
             }
         }));
         apply.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
