@@ -385,8 +385,27 @@ try {
         throw 'Basalt choices did not restore the prefilled KV and inherited vision values.'
     }
     $manifest.checks += 'native KV and vision ComboBox controls restore persisted selection'
-    $visionChoice.SetFocus()
-    Start-Sleep -Milliseconds 350
+    # Focusing a WinUI child is not enough to scroll it into the viewport.
+    $ancestor = $visionChoice
+    $scroll = $null
+    while ($null -ne $ancestor) {
+        $pattern = $null
+        if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+            $pattern.Current.VerticallyScrollable) {
+            $scroll = $pattern
+            break
+        }
+        $ancestor = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ancestor)
+    }
+    if ($null -eq $scroll) { throw 'Could not find the scrollable Basalt settings panel.' }
+    foreach ($percent in @(100, 85, 70, 55, 40)) {
+        $scroll.SetScrollPercent(-1, $percent)
+        Start-Sleep -Milliseconds 250
+        if (-not $visionChoice.Current.IsOffscreen -and -not $kvChoice.Current.IsOffscreen) { break }
+    }
+    if ($visionChoice.Current.IsOffscreen -or $kvChoice.Current.IsOffscreen) {
+        throw 'Could not bring both dropdowns into the viewport.'
+    }
     $manifest.images += Save-AppWindow -Handle $main -Name '04-basalt-parameter-dropdowns' -MinWidth 900 -MinHeight 580
     $manifest.status = 'passed'
     Write-Host "Verified native Basalt editor, picker cancel, and starter preset on $Revision."
