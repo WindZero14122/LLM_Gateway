@@ -4,6 +4,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Providers.Protocols;
 
 namespace LLMGateway.Providers;
 
@@ -44,10 +45,43 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         }
 
         var execution = request.ExecutionContext;
+        var gemini = execution?.Protocol == UpstreamProtocol.GoogleGemini;
+        var includeGeminiUsage = false;
+        if (gemini)
+        {
+            try
+            {
+                var rawChat = request.RawJson;
+                if (request.IsStreaming)
+                {
+                    using var body = JsonDocument.Parse(rawChat);
+                    includeGeminiUsage = body.RootElement.TryGetProperty("stream_options", out var options) &&
+                        options.ValueKind == JsonValueKind.Object && options.TryGetProperty("include_usage", out var usage) &&
+                        usage.ValueKind == JsonValueKind.True;
+                }
+
+                request = request with
+                {
+                    Endpoint = GeminiTextProtocolAdapter.CreateEndpoint(new Uri(execution!.BaseUrl), execution.UpstreamModelId!, request.IsStreaming),
+                    RawJson = GeminiTextProtocolAdapter.BuildRequest(rawChat),
+                    Utf8Body = null,
+                    Authentication = UpstreamAuthentication.GoogleApiKeyHeader,
+                    Headers = null
+                };
+            }
+            catch (NotSupportedException exception)
+            {
+                throw new ProtocolAdapterException("unsupported_protocol_feature", exception.Message);
+            }
+            catch (Exception exception) when (exception is ArgumentException or JsonException or UriFormatException)
+            {
+                throw new ProtocolAdapterException("invalid_protocol_payload", "Invalid Gemini API address, model ID, or text request.");
+            }
+        }
         var commandCode = execution is not null &&
                           (execution.Kind == ProviderKind.CommandCodeApiKey || IsCommandCodeBaseUrl(execution.BaseUrl));
         var networkOptions = execution?.NetworkOptions ?? ProviderNetworkOptions.Direct;
-        using var clientLease = commandCode && networkOptions.Mode != ProviderProxyMode.Direct
+        using var clientLease = (commandCode || gemini) && networkOptions.Mode != ProviderProxyMode.Direct
             ? _httpClientResolver.AcquireClient(networkOptions, ProviderHttpPurpose.Inference)
             : null;
         var sendClient = clientLease?.Client ?? _httpClient;
@@ -168,7 +202,38 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
                     ProviderCredentialId: credentialId));
-                return new UpstreamResponse(response, clientLease?.Transfer());
+                if (gemini)
+                {
+                    try
+                    {
+                        if (request.IsStreaming)
+                        {
+                            if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+                                throw new ProtocolAdapterException("invalid_upstream_response", "Expected a Gemini SSE response.");
+                            response.Content = GeminiChatResponseContent.Create(response.Content, execution!.UpstreamModelId!, includeGeminiUsage);
+                        }
+                        else
+                        {
+                            using var original = response.Content;
+                            await original.LoadIntoBufferAsync(20 * 1024 * 1024, cancellationToken).ConfigureAwait(false);
+                            var nativeBody = await original.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                            response.Content = new StringContent(
+                                GeminiTextProtocolAdapter.ConvertCompletion(nativeBody, execution!.UpstreamModelId!),
+                                Encoding.UTF8, "application/json");
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        response.Dispose();
+                        throw new ProtocolAdapterException("invalid_upstream_response", "Invalid Gemini response.");
+                    }
+                    catch
+                    {
+                        response.Dispose();
+                        throw;
+                    }
+                }
+                return CreateResult(response, clientLease?.Transfer(), gemini);
             }
 
             if (response.StatusCode == HttpStatusCode.Unauthorized &&
@@ -255,7 +320,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
                 observe?.Invoke((int)response.StatusCode, stopwatch.ElapsedMilliseconds, null, ReadTrace(response));
                 execution?.AttemptCollector?.Add(new UpstreamTransportAttempt(attemptIndex, (int)response.StatusCode, stopwatch.ElapsedMilliseconds,
                     ProviderCredentialId: credentialId));
-                return new UpstreamResponse(response, clientLease?.Transfer());
+                return CreateResult(response, clientLease?.Transfer(), gemini);
             }
 
             var originalContent = response.Content;
@@ -296,7 +361,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
 
             if (!shouldRetry)
             {
-                return new UpstreamResponse(response, clientLease?.Transfer());
+                return CreateResult(response, clientLease?.Transfer(), gemini);
             }
 
             response.Dispose();
@@ -351,6 +416,19 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
     private static string? ReadTrace(HttpResponseMessage response)
         => response.Headers.TryGetValues("x-request-id", out var ids) ? ids.FirstOrDefault() : response.Headers.TryGetValues("request-id", out var other) ? other.FirstOrDefault() : null;
 
+    private static UpstreamResponse CreateResult(HttpResponseMessage response, IDisposable? lease, bool gemini)
+    {
+        if (gemini && !response.IsSuccessStatusCode)
+        {
+            response.Content.Dispose();
+            response.Content = new StringContent(JsonSerializer.Serialize(new
+            {
+                error = new { code = "gemini_upstream_error", message = "The Gemini upstream rejected the request." }
+            }), Encoding.UTF8, "application/json");
+        }
+        return new UpstreamResponse(response, lease);
+    }
+
     private static HttpRequestMessage CreateRequestMessage(
         UpstreamRequest request,
         string rawJson,
@@ -367,6 +445,10 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         if (request.Authentication == UpstreamAuthentication.ApiKeyHeader)
         {
             message.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+        }
+        else if (request.Authentication == UpstreamAuthentication.GoogleApiKeyHeader)
+        {
+            message.Headers.Add("x-goog-api-key", apiKey);
         }
         else
         {

@@ -584,6 +584,26 @@ public sealed class ModelTestService(
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
         var baseUrl = provider.BaseUrl.TrimEnd('/');
         var protocol = GetUpstreamProtocol(provider, model);
+        if (protocol == UpstreamProtocol.GoogleGemini)
+        {
+            using var lease = _httpClientResolver.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest);
+            var nativeClient = new OpenAiCompatibleUpstreamClient(lease.Client, credentialDispatchValidator: _credentialDispatchValidator);
+            var streaming = IsStreamingPayload(payload);
+            if (streaming)
+            {
+                var chat = System.Text.Json.Nodes.JsonNode.Parse(payload)!.AsObject();
+                chat["stream_options"] = new System.Text.Json.Nodes.JsonObject { ["include_usage"] = true };
+                payload = chat.ToJsonString();
+            }
+            await using var native = await nativeClient.SendAsync(new UpstreamRequest(
+                new Uri(provider.BaseUrl), apiKey, payload, streaming, ExecutionContext:
+                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, model.UpstreamModelId, protocol,
+                    AllowRetry: false, ProviderCredentialId: _providerCredentialId,
+                    ProviderId: provider.Id, ProviderProtocol: provider.Protocol)), requestCancellationToken).ConfigureAwait(false);
+            var translated = await UpstreamResponseReader.ReadUtf8StringAsync(native.Content, requestCancellationToken).ConfigureAwait(false);
+            runState.LastUsage = OpenAiUsageParser.Parse(translated);
+            return (native.StatusCode, translated);
+        }
         var useResponses = protocol == UpstreamProtocol.Responses;
         var useAnthropic = protocol == UpstreamProtocol.AnthropicMessages;
         var outboundPayload = useResponses

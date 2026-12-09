@@ -1177,6 +1177,7 @@
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
                                             <ComboBoxItem Content="System One" Tag="SystemOne" />
+                                            <ComboBoxItem Content="Google Gemini（原生 API）" Tag="GoogleGemini" />
                                         </ComboBox>
                                         <StackPanel x:Name="ProviderKeyRow" Orientation="Horizontal" Spacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" HorizontalAlignment="Stretch" Width="280" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />

@@ -470,7 +470,7 @@ public static class ResponsesEndpoint
                     statelessUpstream: isCompactionTurn || provider.Kind == ProviderKind.SenseNovaResponsesApiKey ||
                         (upstreamProtocol == UpstreamProtocol.Responses && CommandCodeProviderIdentity.IsCommandCode(provider)) ||
                         upstreamProtocol == UpstreamProtocol.AnthropicMessages ||
-                        (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol == UpstreamProtocol.ChatCompletions),
+                        (provider.Kind != ProviderKind.CodexOAuth && upstreamProtocol is UpstreamProtocol.ChatCompletions or UpstreamProtocol.GoogleGemini),
                     conversationPartition,
                     preserveNativeCompaction: provider.Kind == ProviderKind.CodexOAuth,
                     preserveNativeAgentMessages: provider.Kind == ProviderKind.CodexOAuth,
@@ -758,7 +758,7 @@ public static class ResponsesEndpoint
                 usageCapture.ResponsePayload = adapted.Body;
                 usageCapture.ResponseStreaming = compactionUpstreamStreaming;
             }
-            else if (upstreamProtocol == UpstreamProtocol.ChatCompletions)
+            else if (upstreamProtocol is UpstreamProtocol.ChatCompletions or UpstreamProtocol.GoogleGemini)
             {
                 var attempts = usageCapture.AttemptCollector = new UpstreamAttemptCollector();
                 var adapted = await responsesChatCompletionsAdapter.ExecuteAsync(
@@ -776,7 +776,8 @@ public static class ResponsesEndpoint
                     providerCredentialId,
                     authenticationFailoverResolver,
                     attempts,
-                    providerCredentialRevision).ConfigureAwait(false);
+                    providerCredentialRevision,
+                    upstreamProtocol).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;

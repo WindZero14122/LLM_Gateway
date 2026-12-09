@@ -10,5 +10,6 @@ public enum UpstreamProtocol
     Responses = 1,
     AnthropicMessages = 2,
     SystemOne = 3,
-    OpenAiDecisions = 4
+    OpenAiDecisions = 4,
+    GoogleGemini = 5
 }

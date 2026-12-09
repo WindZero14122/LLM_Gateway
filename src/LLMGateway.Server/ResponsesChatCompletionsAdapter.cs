@@ -37,7 +37,8 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         string? providerCredentialId = null,
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
         UpstreamAttemptCollector? attemptCollector = null,
-        int? providerCredentialRevision = null)
+        int? providerCredentialRevision = null,
+        UpstreamProtocol upstreamProtocol = UpstreamProtocol.ChatCompletions)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -48,6 +49,12 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
 
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
         chatJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, chatJson);
+        if (streaming && upstreamProtocol == UpstreamProtocol.GoogleGemini)
+        {
+            var chat = System.Text.Json.Nodes.JsonNode.Parse(chatJson)!.AsObject();
+            chat["stream_options"] = new System.Text.Json.Nodes.JsonObject { ["include_usage"] = true };
+            chatJson = chat.ToJsonString();
+        }
         var request = new UpstreamRequest(
             ProviderUpstreamRequestFactory.ChatCompletionsEndpoint(provider),
             apiKey,
@@ -55,8 +62,9 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             streaming,
             ProviderUpstreamRequestFactory.UpstreamHeaders(provider, context.Request.Headers, context.TraceIdentifier, chatJson),
             UpstreamAuthentication.Bearer,
-            new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions,
-                AllowRetry: true, ProviderCredentialId: providerCredentialId,
+            new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, upstreamProtocol,
+                AllowRetry: true, NetworkOptions: upstreamProtocol == UpstreamProtocol.GoogleGemini ? provider.NetworkOptions : null,
+                ProviderCredentialId: providerCredentialId,
                 AuthenticationFailoverResolver: authenticationFailoverResolver,
                 AttemptCollector: attemptCollector,
                 ProviderId: provider.Id,

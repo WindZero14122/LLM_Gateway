@@ -5,7 +5,8 @@ namespace LLMGateway.Providers;
 public enum UpstreamAuthentication
 {
     Bearer,
-    ApiKeyHeader
+    ApiKeyHeader,
+    GoogleApiKeyHeader
 }
 
 public sealed record UpstreamTransportAttempt(
