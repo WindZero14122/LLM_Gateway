@@ -1,0 +1,107 @@
+name: Windows Gemini native provider UI
+
+on:
+  push:
+    branches: [ci/gemini-native-evidence]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: basalt-detail-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  basalt-detail:
+    name: Native WinUI Gemini provider
+    runs-on: windows-2025
+    timeout-minutes: 27
+    env:
+      WINAPP_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - name: Check out capture script
+        uses: actions/checkout@v4
+        with:
+          path: pilot
+          persist-credentials: false
+      - name: Check out exact app revision
+        uses: actions/checkout@v4
+        with:
+          ref: 4f1271d146b42237a953d8395b800f59f081b148
+          path: source
+          persist-credentials: false
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: source/global.json
+      - name: Publish native desktop app without installing
+        shell: pwsh
+        working-directory: source
+        env:
+          EXPECTED_REVISION: 4f1271d146b42237a953d8395b800f59f081b148
+        run: |
+          $actualRevision = (git rev-parse HEAD).Trim()
+          if ($actualRevision -ne $env:EXPECTED_REVISION) { throw "App revision mismatch: $actualRevision" }
+          $root = Join-Path $env:RUNNER_TEMP 'sidebar-pilot-app'
+          $project = './src/LLMGateway.App/LLMGateway.App.csproj'
+          $settings = @(
+            '-r', 'win-x64',
+            '-p:Configuration=Release',
+            '-p:Platform=x64',
+            '-p:PlatformTarget=x64',
+            '-p:WindowsPackageType=None',
+            '-p:WindowsAppSDKSelfContained=true',
+            '-p:SelfContained=true',
+            '-p:PublishReadyToRun=false',
+            '-p:PublishTrimmed=false',
+            '-p:EnableMsixTooling=false'
+          )
+          dotnet restore $project --configfile ./NuGet.Config @settings
+          if ($LASTEXITCODE -ne 0) { throw 'Restoring the native app failed.' }
+          dotnet publish $project --no-restore -o $root @settings
+          if ($LASTEXITCODE -ne 0) { throw 'Publishing the native app failed.' }
+          foreach ($resource in @('LLMGateway.exe', 'LLMGateway.pri', 'MainPage.xbf')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $root $resource) -PathType Leaf)) {
+              throw "The native build is missing $resource."
+            }
+          }
+      - name: Fetch verified Microsoft WinApp CLI binary
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'sidebar-pilot-winapp'
+          $zip = Join-Path $env:RUNNER_TEMP 'sidebar-pilot-winapp-v0.8.0.zip'
+          $uri = 'https://github.com/microsoft/WinAppCli/releases/download/v0.8.0/winappcli-x64.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $zip -MaximumRetryCount 3
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+          if ($hash -ine '67a8e1d39421a5ef5309c7017327c6a70ea6215a0e56e47ec22a7e9ec3b914e6') {
+            throw 'Microsoft WinApp CLI release file digest mismatch; refusing to execute.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $root
+          $exe = @(Get-ChildItem -LiteralPath $root -Filter winapp.exe -File -Recurse)
+          if ($exe.Count -ne 1) { throw "Expected one portable winapp.exe; found $($exe.Count)." }
+          & $exe[0].FullName --version
+          if ($LASTEXITCODE -ne 0) { throw 'The verified WinApp CLI binary could not execute on this runner.' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SIDEBAR_PILOT_WINAPP=$($exe[0].FullName)" -Encoding UTF8
+      - name: Open the real launcher and capture app windows
+        shell: powershell
+        env:
+          CAPTURE_REVISION: 4f1271d146b42237a953d8395b800f59f081b148
+        run: |
+          $arguments = @{
+            AppExecutable = Join-Path $env:RUNNER_TEMP 'sidebar-pilot-app/LLMGateway.exe'
+            WinAppExecutable = $env:SIDEBAR_PILOT_WINAPP
+            ArtifactDirectory = Join-Path $env:RUNNER_TEMP 'sidebar-pilot-captures'
+            Revision = $env:CAPTURE_REVISION
+          }
+          & ./pilot/eng/Capture-GeminiProvider.ps1 @arguments
+      - name: Upload only validated app captures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemini-provider-captures
+          path: |
+            ${{ runner.temp }}/sidebar-pilot-captures/*.png
+            ${{ runner.temp }}/sidebar-pilot-captures/manifest.json
+          if-no-files-found: warn
+          retention-days: 7
+
