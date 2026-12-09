@@ -70,6 +70,7 @@ public sealed partial class InspirationWindow : Window
     {
         InitializeComponent();
         ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        InitializeTabStrip();
         _navigationPage = PageContent;
         _projectScopePage = PageContent;
         PageContent.PageLevelChanged += level =>
@@ -131,7 +132,12 @@ public sealed partial class InspirationWindow : Window
         ISidebarCostDataSource costDataSource = new SidebarCostDataSource(directories, static () =>
             Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317));
         CostPageContent.Initialize(costDataSource);
-        Activated += (_, _) => UpdatePageActivation();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated)
+                CancelTabDrag();
+            UpdatePageActivation();
+        };
         _boundsDebounceTimer = DispatcherQueue.CreateTimer();
         _boundsDebounceTimer.Interval = TimeSpan.FromMilliseconds(500);
         _boundsDebounceTimer.IsRepeating = false;
@@ -155,6 +161,7 @@ public sealed partial class InspirationWindow : Window
             PageContent.Loaded -= OnPageLoadedForDpi;
             if (_dpiRoot is not null) _dpiRoot.Changed -= OnSidebarXamlRootChanged;
             _dpiRoot = null;
+            ShutdownTabStrip();
             PageContent.Shutdown();
             if (_nonClientPointerSource is not null)
                 _nonClientPointerSource.WindowRectChanging -= NonClientPointerSource_WindowRectChanging;
@@ -310,21 +317,18 @@ public sealed partial class InspirationWindow : Window
         ShowWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), SwHide);
     }
 
-    private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Inspiration);
-    private void FilesTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Files);
-    private void CostTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Cost);
-    private void BrowserTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Browser);
-    private void TerminalTabButton_Click(object sender, RoutedEventArgs e) => SelectTab(SidebarTab.Terminal);
+    private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Inspiration);
+    private void FilesTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Files);
+    private void CostTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Cost);
+    private void BrowserTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Browser);
+    private void TerminalTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Terminal);
 
     private void SelectTab(SidebarTab tab)
     {
         HideProjectPicker();
         _selectedTab = tab;
-        InspirationTabButton.IsChecked = tab == SidebarTab.Inspiration;
-        FilesTabButton.IsChecked = tab == SidebarTab.Files;
-        CostTabButton.IsChecked = tab == SidebarTab.Cost;
-        BrowserTabButton.IsChecked = tab == SidebarTab.Browser;
-        TerminalTabButton.IsChecked = tab == SidebarTab.Terminal;
+        SyncTabCheckedStates();
+        GetTabButton(tab).StartBringIntoView();
         PageContent.Visibility = tab == SidebarTab.Inspiration ? Visibility.Visible : Visibility.Collapsed;
         FilesPageContent.Visibility = tab == SidebarTab.Files ? Visibility.Visible : Visibility.Collapsed;
         CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
@@ -383,6 +387,18 @@ public sealed partial class InspirationWindow : Window
 
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
+            var savedTabOrder = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey);
+            var resolvedTabOrder = SidebarTabStripLogic.ParseOrder(savedTabOrder);
+            if (!_userReorderedTabs && !_windowClosed)
+            {
+                ApplyTabOrder(resolvedTabOrder, persist: false);
+                var canonicalOrder = SidebarTabStripLogic.SerializeOrder(resolvedTabOrder);
+                if (!string.IsNullOrWhiteSpace(savedTabOrder) &&
+                    !string.Equals(savedTabOrder, canonicalOrder, StringComparison.Ordinal))
+                {
+                    _ = PersistTabOrderAsync(resolvedTabOrder);
+                }
+            }
             var pinEnabled = bool.TryParse(pin, out var configuredPin) && configuredPin;
             if (AppWindow.Presenter is OverlappedPresenter presenter)
                 presenter.IsAlwaysOnTop = pinEnabled;

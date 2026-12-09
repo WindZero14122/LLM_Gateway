@@ -13,28 +13,61 @@
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
         <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="4"
               Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <ScrollViewer Grid.Column="0" Margin="4,0,0,0"
+            <ScrollViewer x:Name="TabStripScrollViewer" Grid.Column="0" Margin="0"
                           HorizontalAlignment="Stretch" VerticalAlignment="Center"
                           HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                           IsHorizontalRailEnabled="True" BringIntoViewOnFocusChange="True"
+                          PointerWheelChanged="TabStripScrollViewer_PointerWheelChanged"
                           AutomationProperties.Name="侧边栏标签页">
-                <Grid ColumnDefinitions="*,*,*,*,*" ColumnSpacing="2">
-                    <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
-                                  Click="InspirationTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch" />
-                    <ToggleButton x:Name="FilesTabButton" Grid.Column="1" Content="文件" IsChecked="False"
-                                  Click="FilesTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
-                                  AutomationProperties.Name="文件（当前项目）" />
-                    <ToggleButton x:Name="CostTabButton" Grid.Column="2" Content="成本" IsChecked="False"
-                                  Click="CostTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
-                                  AutomationProperties.AutomationId="SidebarCostTabButton"
-                                  AutomationProperties.Name="成本（全网关）" />
-                    <ToggleButton x:Name="BrowserTabButton" Grid.Column="3" Content="浏览器" IsChecked="False"
-                                  Click="BrowserTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
-                                  AutomationProperties.AutomationId="SidebarBrowserTabButton" />
-                    <ToggleButton x:Name="TerminalTabButton" Grid.Column="4" Content="终端" IsChecked="False"
-                                  Click="TerminalTabButton_Click" MinWidth="0" Padding="2,5" HorizontalAlignment="Stretch"
-                                  AutomationProperties.AutomationId="SidebarTerminalTabButton" />
+                <Grid x:Name="TabStripHost" HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <StackPanel x:Name="TabStripPanel" Orientation="Horizontal" Spacing="4"
+                                HorizontalAlignment="Left" VerticalAlignment="Center">
+                        <ToggleButton x:Name="InspirationTabButton" Content="灵感" IsChecked="True"
+                                      Click="InspirationTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="灵感（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarInspirationTabButton"
+                                      AutomationProperties.Name="灵感" />
+                        <ToggleButton x:Name="FilesTabButton" Content="文件" IsChecked="False"
+                                      Click="FilesTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="文件（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarFilesTabButton"
+                                      AutomationProperties.Name="文件（当前项目）" />
+                        <ToggleButton x:Name="CostTabButton" Content="成本" IsChecked="False"
+                                      Click="CostTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="成本（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarCostTabButton"
+                                      AutomationProperties.Name="成本（全网关）" />
+                        <ToggleButton x:Name="BrowserTabButton" Content="浏览器" IsChecked="False"
+                                      Click="BrowserTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="浏览器（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarBrowserTabButton"
+                                      AutomationProperties.Name="浏览器" />
+                        <ToggleButton x:Name="TerminalTabButton" Content="终端" IsChecked="False"
+                                      Click="TerminalTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="终端（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarTerminalTabButton"
+                                      AutomationProperties.Name="终端" />
+                    </StackPanel>
+                    <Border x:Name="TabDropIndicator" Width="2" Height="24"
+                            HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="1"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            IsHitTestVisible="False" Visibility="Collapsed" />
                 </Grid>
             </ScrollViewer>
             <Button x:Name="PageNavigationButton" Grid.Column="1"
