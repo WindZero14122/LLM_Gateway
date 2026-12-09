@@ -26,12 +26,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: e4e26b66bb292e11f30003bc946f0feaf31e4337
+          ref: 28b322ae42631fa9fdc84b105d0dac40f9def2d8
           persist-credentials: false
       - name: Verify exact candidate SHA
         shell: pwsh
         run: |
-          if ((git rev-parse HEAD).Trim() -ne 'e4e26b66bb292e11f30003bc946f0feaf31e4337') { throw 'Candidate SHA mismatch.' }
+          if ((git rev-parse HEAD).Trim() -ne '28b322ae42631fa9fdc84b105d0dac40f9def2d8') { throw 'Candidate SHA mismatch.' }
       - uses: actions/checkout@v4
         if: matrix.smoke == 'upgrade'
         with:

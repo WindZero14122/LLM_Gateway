@@ -50,9 +50,21 @@ public static class SidebarPilotWindows
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int x, y; }
     public static IntPtr TopWindowAt(int x, int y) { return GetAncestor(WindowFromPoint(new Point { x = x, y = y }), 2); }
-    public static void Mouse(uint flags, int data = 0)
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    public static void MoveHeldPointer(int x, int y)
     {
-        var packet = new Input { type = 0, mouse = new MouseInput { flags = flags, data = data } };
+        // Send absolute mouse motion through the same native input queue as the held button.
+        var left = GetSystemMetrics(76);
+        var top = GetSystemMetrics(77);
+        var width = GetSystemMetrics(78);
+        var height = GetSystemMetrics(79);
+        var nx = (int)((x - left + 0.5) * 65536 / width);
+        var ny = (int)((y - top + 0.5) * 65536 / height);
+        Mouse(0xC001, 0, nx, ny);
+    }
+    public static void Mouse(uint flags, int data, int x = 0, int y = 0)
+    {
+        var packet = new Input { type = 0, mouse = new MouseInput { flags = flags, data = data, x = x, y = y } };
         if (SendInput(1, new[] { packet }, Marshal.SizeOf(typeof(Input))) != 1)
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
@@ -354,12 +366,12 @@ with sqlite3.connect(sys.argv[1]) as db:
     Write-Host "ProviderList=$list first heading=$card; pointer ($x,$y) -> ($x,$dragY)."
     if (-not [SidebarPilotWindows]::SetCursorPos($x, $y)) { throw 'Cannot position the pointer.' }
     Start-Sleep -Milliseconds 200
-    [SidebarPilotWindows]::Mouse(2, 0) # left button down
+    [SidebarPilotWindows]::Mouse(2, 0, 0, 0) # left button down
     try {
         Start-Sleep -Milliseconds 240
         for ($n=1; $n -le 12; $n++) {
             $nextY = [int]($y + ($dragY - $y) * $n / 12)
-            if (-not [SidebarPilotWindows]::SetCursorPos($x, $nextY)) { throw 'Cannot move the held pointer.' }
+            [SidebarPilotWindows]::MoveHeldPointer($x, $nextY)
             Start-Sleep -Milliseconds 38
         }
         $deadline = [DateTime]::UtcNow.AddSeconds(3)
@@ -372,13 +384,13 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         if ((Get-ProviderScrollPercent) -ne $before) { throw 'The drag moved the viewport before wheel input.' }
         for ($i=0; $i -lt 36; $i++) {
-            [SidebarPilotWindows]::Mouse(2048, -120) # mouse wheel only; cursor remains fixed
+            [SidebarPilotWindows]::Mouse(2048, -120, 0, 0) # mouse wheel only; cursor remains fixed
             Start-Sleep -Milliseconds 100
         }
         $after = Get-ProviderScrollPercent
         if ($after -le $before) { throw "Viewport did not scroll during the drag ($before -> $after)." }
         $afterDown = $after
-        [SidebarPilotWindows]::Mouse(2048, 120)
+        [SidebarPilotWindows]::Mouse(2048, 120, 0, 0)
         Start-Sleep -Milliseconds 350
         $afterUp = Get-ProviderScrollPercent
         if ($afterUp -ge $afterDown -or $afterUp -le $before) {
@@ -386,7 +398,7 @@ with sqlite3.connect(sys.argv[1]) as db:
         }
         $manifest.checks += "while mouse remained fixed and pressed, wheel scrolled down then up ($before -> $afterDown -> $afterUp percent)"
     } finally {
-        [SidebarPilotWindows]::Mouse(4, 0) # always release on failure too
+        [SidebarPilotWindows]::Mouse(4, 0, 0, 0) # always release on failure too
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(12)
     do {
