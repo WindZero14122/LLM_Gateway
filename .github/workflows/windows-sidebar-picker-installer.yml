@@ -3,7 +3,6 @@ name: Windows Sidebar 1.2.9 EXE candidate
 on:
   push:
     branches: [ci/sidebar-picker-evidence]
-    paths: ['.github/workflows/windows-sidebar-picker-installer.yml']
 
 permissions:
   contents: read
