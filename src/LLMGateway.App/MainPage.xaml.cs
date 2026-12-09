@@ -4567,7 +4567,8 @@ private void UpdateGatewayStatus()
                 ? "Google 服务地址（自动管理）"
             : isWorkBuddy
                 ? "WorkBuddy 服务地址（https://copilot.tencent.com）"
-            : provider.Protocol == UpstreamProtocol.SystemOne ? "System One URL" : "OpenAI Compatible Base URL";
+            : provider.Protocol == UpstreamProtocol.SystemOne ? "System One URL"
+            : provider.Protocol == UpstreamProtocol.GoogleGemini ? "Gemini API 地址" : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth && !isBailianMedia && !isBasalt;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
         DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) switch
