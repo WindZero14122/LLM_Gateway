@@ -65,6 +65,23 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Basalt_workflow_gates_empty_launch_and_retries_catalog_without_applying()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
+        var retryStart = source.IndexOf("var retrySync = ButtonFor(", StringComparison.Ordinal);
+        var retryEnd = source.IndexOf("apply.Style =", retryStart, StringComparison.Ordinal);
+        Assert.True(retryStart >= 0 && retryEnd > retryStart);
+        var retry = source[retryStart..retryEnd];
+        Assert.Contains("GetRunningModels(", retry, StringComparison.Ordinal);
+        Assert.Contains("await SyncCatalogAsync(modelsToSync)", retry, StringComparison.Ordinal);
+        Assert.DoesNotContain("ApplyAsync(", retry, StringComparison.Ordinal);
+        Assert.Contains("HasLaunchModels() &&", source, StringComparison.Ordinal);
+        var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("runningAliases.Contains(model.UpstreamModelId)", main, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Credential_row_actions_include_the_alias_in_accessible_names()
     {
         var doc = XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));

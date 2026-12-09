@@ -1515,8 +1515,11 @@
                                         <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                                             <Button x:Name="AddProviderModelButton" Content="添加模型" Click="AddProviderModelButton_Click" />
                                             <Button x:Name="BasaltAddModelButton" AutomationProperties.AutomationId="BasaltPickModel" Content="添加模型文件" Click="BasaltAddModelButton_Click" Visibility="Collapsed" IsEnabled="False" />
-                                            <Button x:Name="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
+                                            <Button x:Name="ProviderTestAllModelsButton" AutomationProperties.AutomationId="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>
+                                        <TextBlock x:Name="BasaltTestUnavailableHint" Grid.Row="1" Grid.ColumnSpan="2"
+                                                   Text="启动并验证模型后，才能测试。" TextWrapping="Wrap"
+                                                   Style="{ThemeResource CaptionTextBlockStyle}" Visibility="Collapsed" />
                                     </Grid>
                                     <ListView Grid.Row="2" x:Name="ProviderModelList"
                                               HorizontalAlignment="Stretch"
@@ -1538,10 +1541,11 @@
                                                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                                                     <TextBlock Text="{x:Bind Alias}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                                                     <Button Grid.Column="1" Content="移除" Tag="{x:Bind Target}" Click="BasaltRemovePendingModel_Click"
+                                                                            Visibility="{x:Bind RemoveVisibility}" ToolTipService.ToolTip="仅从配置移除，不删除磁盘文件"
                                                                             AutomationProperties.AutomationId="{x:Bind RemoveAutomationId}"
                                                                             AutomationProperties.Name="{x:Bind RemoveName}" />
                                                                 </Grid>
-                                                                <TextBlock Text="已保存 · 待应用" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                <TextBlock Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" />
                                                                 <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             </StackPanel>
                                                         </Border>
