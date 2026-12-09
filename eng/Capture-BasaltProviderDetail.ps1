@@ -33,8 +33,29 @@ public static class SidebarPilotWindows
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
-    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, int data, UIntPtr extra);
-    public static void Mouse(uint flags, int data = 0) { mouse_event(flags, 0, 0, data, UIntPtr.Zero); }
+    [StructLayout(LayoutKind.Sequential)] private struct MouseInput
+    {
+        public int x, y, data;
+        public uint flags, time;
+        public UIntPtr extra;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct Input
+    {
+        public uint type;
+        public MouseInput mouse;
+    }
+    [DllImport("user32.dll", SetLastError = true)] private static extern uint SendInput(uint count, Input[] input, int size);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [StructLayout(LayoutKind.Sequential)] private struct Point { public int x, y; }
+    public static IntPtr TopWindowAt(int x, int y) { return GetAncestor(WindowFromPoint(new Point { x = x, y = y }), 2); }
+    public static void Mouse(uint flags, int data = 0)
+    {
+        var packet = new Input { type = 0, mouse = new MouseInput { flags = flags, data = data } };
+        if (SendInput(1, new[] { packet }, Marshal.SizeOf(typeof(Input))) != 1)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
 
     public static IntPtr[] VisibleWindows(int processId, string titlePrefix)
     {
@@ -322,15 +343,32 @@ with sqlite3.connect(sys.argv[1]) as db:
     if ($before -ne 0 -or $dragY -lt $list.Top + 96 -or $dragY -gt $list.Bottom - 96) {
         throw "Invalid list viewport for a wheel-only test: scroll=$before."
     }
-    [void][SidebarPilotWindows]::SetCursorPos($x, $y)
+    if ([SidebarPilotWindows]::GetForegroundWindow() -ne $main) {
+        [void]$shell.AppActivate($app.Id)
+        Start-Sleep -Milliseconds 200
+    }
+    if ([SidebarPilotWindows]::GetForegroundWindow() -ne $main -or
+        [SidebarPilotWindows]::TopWindowAt($x, $y) -ne $main) {
+        throw "Fixture window is not foreground or is obstructed at ($x,$y)."
+    }
+    Write-Host "ProviderList=$list first heading=$card; pointer ($x,$y) -> ($x,$dragY)."
+    if (-not [SidebarPilotWindows]::SetCursorPos($x, $y)) { throw 'Cannot position the pointer.' }
+    Start-Sleep -Milliseconds 200
     [SidebarPilotWindows]::Mouse(2, 0) # left button down
     try {
-        Start-Sleep -Milliseconds 160
-        [void][SidebarPilotWindows]::SetCursorPos($x, $dragY)
-        Start-Sleep -Milliseconds 340
-        if (-not (Test-Path -LiteralPath $trace) -or
-            -not ((Get-Content -LiteralPath $trace -Raw) -match 'provider-sort dragging')) {
-            throw 'The fixture did not enter the actual provider reorder session.'
+        Start-Sleep -Milliseconds 240
+        for ($n=1; $n -le 12; $n++) {
+            $nextY = [int]($y + ($dragY - $y) * $n / 12)
+            if (-not [SidebarPilotWindows]::SetCursorPos($x, $nextY)) { throw 'Cannot move the held pointer.' }
+            Start-Sleep -Milliseconds 38
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(3)
+        do {
+            Start-Sleep -Milliseconds 120
+            $dragTrace = if (Test-Path -LiteralPath $trace) { Get-Content -LiteralPath $trace -Raw }
+        } until ($dragTrace -match 'provider-sort dragging' -or [DateTime]::UtcNow -ge $deadline)
+        if ($dragTrace -notmatch 'provider-sort dragging') {
+            throw "The fixture did not enter provider reorder. Trace: $dragTrace"
         }
         if ((Get-ProviderScrollPercent) -ne $before) { throw 'The drag moved the viewport before wheel input.' }
         for ($i=0; $i -lt 36; $i++) {

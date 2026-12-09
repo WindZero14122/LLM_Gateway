@@ -42,6 +42,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Build self-contained Inno Setup EXE
+        id: build_exe
         shell: pwsh
         env:
           CANDIDATE_ARCH: ${{ matrix.architecture }}
@@ -66,6 +67,8 @@ jobs:
           & ./eng/Build-Installer.ps1 -Architecture $env:CANDIDATE_ARCH -KeepStaging:($env:CANDIDATE_SMOKE -eq 'upgrade')
           $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
           $installer = Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe" -ErrorAction Stop
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version=$version"
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "file=Release/$($installer.Name)"
           Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256
           if ($env:CANDIDATE_SMOKE -eq 'clean') {
             $testDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
@@ -262,7 +265,7 @@ jobs:
         if: matrix.smoke == 'clean'
         uses: actions/upload-artifact@v4
         with:
-          name: candidate-1.2.0-exe-${{ matrix.architecture }}
-          path: Release/LLMGateway-Setup-1.2.0-${{ matrix.architecture }}.exe
+          name: candidate-${{ steps.build_exe.outputs.version }}-exe-${{ matrix.architecture }}
+          path: ${{ steps.build_exe.outputs.file }}
           if-no-files-found: error
           retention-days: 3
