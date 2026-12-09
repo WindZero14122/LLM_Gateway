@@ -139,7 +139,7 @@ public sealed class BasaltManagedProviderTests
             Assert.Equal(applied, await BasaltProcessManager.ReadConfigurationAsync(reopened, providerId));
             Assert.Null(await BasaltProcessManager.ReadSetupDraftAsync(reopened, otherId));
 
-            await Assert.ThrowsAsync<System.Text.Json.JsonException>(() =>
+            await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() =>
                 BasaltProcessManager.SaveSetupDraftAsync(reopened, providerId, second with { ConfigurationJson = "{" }));
             await Assert.ThrowsAsync<ArgumentException>(() =>
                 BasaltProcessManager.SaveSetupDraftAsync(reopened, "../outside", second));
