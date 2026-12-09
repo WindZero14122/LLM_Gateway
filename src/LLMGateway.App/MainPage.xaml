@@ -1535,7 +1535,12 @@
                                                                 Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                                                 Padding="12" Margin="0,0,0,8" CornerRadius="10">
                                                             <StackPanel Spacing="4">
-                                                                <TextBlock Text="{x:Bind Alias}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                                    <TextBlock Text="{x:Bind Alias}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                                    <Button Grid.Column="1" Content="移除" Tag="{x:Bind Target}" Click="BasaltRemovePendingModel_Click"
+                                                                            AutomationProperties.AutomationId="{x:Bind RemoveAutomationId}"
+                                                                            AutomationProperties.Name="{x:Bind RemoveName}" />
+                                                                </Grid>
                                                                 <TextBlock Text="已保存 · 待应用" Style="{ThemeResource CaptionTextBlockStyle}" />
                                                                 <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             </StackPanel>

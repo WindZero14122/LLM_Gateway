@@ -12,7 +12,14 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
 
-public sealed record BasaltPendingModelCard(string Alias, string Detail, string AutomationId);
+public sealed record BasaltModelCardTarget(string ProviderId, string Alias);
+public sealed record BasaltPendingModelCard(BasaltModelCardTarget Target, string Detail)
+{
+    public string Alias => Target.Alias;
+    public string AutomationId => "BasaltPendingModel-" + Alias;
+    public string RemoveAutomationId => "BasaltRemovePendingModel-" + Alias;
+    public string RemoveName => "移除待应用模型 " + Alias;
+}
 
 public sealed partial class MainPage
 {
@@ -26,6 +33,7 @@ public sealed partial class MainPage
     private Action? _basaltRefreshRuntimeState;
     private Action? _basaltRefreshPendingCards;
     private Func<Task>? _basaltAddModel;
+    private Func<string, Task>? _basaltRemoveModel;
 
     private void ResetBasaltEditor()
     {
@@ -37,6 +45,7 @@ public sealed partial class MainPage
         BasaltPendingModelCards.ItemsSource = null;
         BasaltPendingModelCards.Visibility = Visibility.Collapsed;
         _basaltAddModel = null;
+        _basaltRemoveModel = null;
         BasaltAddModelButton.IsEnabled = false;
         BasaltManagedEditorHost.Content = null;
     }
@@ -63,6 +72,14 @@ public sealed partial class MainPage
     {
         if (_basaltEditorBusy || _basaltAddModel is not { } add) return;
         _ = UiAsyncEventGuard.RunSafeAsync(add, nameof(BasaltAddModelButton_Click), ShowAsyncEventFailure);
+    }
+
+    private void BasaltRemovePendingModel_Click(object sender, RoutedEventArgs e)
+    {
+        if (_basaltEditorBusy || _basaltRemoveModel is not { } remove ||
+            sender is not Button { Tag: BasaltModelCardTarget target } ||
+            target.ProviderId != _currentProviderId || target.ProviderId != _basaltEditorProviderId) return;
+        _ = UiAsyncEventGuard.RunSafeAsync(() => remove(target.Alias), nameof(BasaltRemovePendingModel_Click), ShowAsyncEventFailure);
     }
 
     private async Task LoadBasaltEditorAsync(StoredProvider provider)
@@ -207,14 +224,16 @@ public sealed partial class MainPage
         bool HasFieldEdits() => loadedIndex >= 0 && !ReadFields().Equals(loadedFields);
         bool HasDraft() => HasFieldEdits() || executable.Text != baselinePath || advanced.Text != baselineJson;
 
-        async Task<bool> PersistSetupAsync(bool executableOnly = false)
+        async Task<bool> PersistSetupAsync(bool executableOnly = false, string? replacementJson = null)
         {
             try
             {
-                var candidate = new BasaltManagedConfiguration(executable.Text, executableOnly ? lastSavedJson : advanced.Text);
+                var candidate = new BasaltManagedConfiguration(executable.Text,
+                    executableOnly ? lastSavedJson : replacementJson ?? advanced.Text);
                 await BasaltProcessManager.SaveSetupDraftAsync(_dataDirectories, provider.Id, candidate);
                 baselinePath = candidate.ExecutablePath;
                 lastSavedJson = candidate.ConfigurationJson;
+                if (replacementJson is not null) advanced.Text = replacementJson;
                 if (!executableOnly) baselineJson = advanced.Text;
                 RefreshPendingCards();
                 return true;
@@ -459,23 +478,40 @@ public sealed partial class MainPage
             Report("已补齐起步参数，原有配置不变。点击「应用并启动」后生效。");
             return Task.CompletedTask;
         });
-        var remove = ButtonFor("从草稿移除模型", "BasaltRemoveModel", () =>
+        _basaltRemoveModel = aliasToRemove => RunEditorActionAsync(async () =>
         {
-            try
+            if (HasDraft())
             {
-                var selected = models.SelectedIndex;
-                if (selected < 0) return Task.CompletedTask;
-                var root = Parse();
-                Entries(root).RemoveAt(selected);
-                advanced.Text = root.ToJsonString(json);
-                RefreshModelChoices(Math.Max(0, selected - 1));
+                Report("还有未保存的修改。请先保存配置，再移除模型。");
+                return;
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentOutOfRangeException)
+            if (!BasaltManagedConfiguration.TryReadDraft(lastSavedJson, out var root))
             {
-                Report("请检查高级 JSON。");
+                Report("已保存配置无法读取，模型未移除。");
+                return;
             }
-            return Task.CompletedTask;
-        });
+            var selectedAlias = models.SelectedItem as string;
+            if (!BasaltManagedConfiguration.RemoveDraftModel(root, aliasToRemove))
+            {
+                Report("这个模型已不在保存的配置里。");
+                return;
+            }
+            if (!await PersistSetupAsync(replacementJson: root.ToJsonString(json))) return;
+            var selected = 0;
+            foreach (var entry in Entries(root))
+            {
+                if (string.Equals(entry?["alias"]?.GetValue<string>(), selectedAlias, StringComparison.OrdinalIgnoreCase))
+                    break;
+                selected++;
+            }
+            RefreshModelChoices(selected);
+            Report(GetBasaltManager()?.CanDispatch(provider.Id, provider.BaseUrl) == true
+                ? "已移除模型，原文件未删除。重新应用配置后，运行中的实例才会更新。"
+                : "已移除模型并保存，原文件未删除。");
+        }, showProgress: false);
+        var remove = ButtonFor("移除模型", "BasaltRemoveModel", () =>
+            models.SelectedItem is string selected && _basaltRemoveModel is { } removeSelected
+                ? removeSelected(selected) : Task.CompletedTask);
         StackPanel Section(string heading, params UIElement[] children)
         {
             var label = new TextBlock
@@ -596,6 +632,8 @@ public sealed partial class MainPage
             foreach (var control in controls) control.IsEnabled = !_basaltEditorBusy;
             foreach (var field in modelFields) field.IsEnabled = !_basaltEditorBusy && loadedIndex >= 0;
             BasaltAddModelButton.IsEnabled = !_basaltEditorBusy;
+            BasaltPendingModelCards.IsEnabled = !_basaltEditorBusy;
+            remove.IsEnabled = !_basaltEditorBusy && loadedIndex >= 0;
             apply.IsEnabled = !_basaltEditorBusy && manager is not null;
             stop.IsEnabled = !_basaltEditorBusy && manager?.CanDispatch(provider.Id, provider.BaseUrl) == true;
         };
@@ -606,9 +644,8 @@ public sealed partial class MainPage
             var candidates = BasaltManagedConfiguration.ListPendingModels(lastSavedJson, lastAppliedJson,
                 ProviderModels.Where(item => item.Source.ProviderId == provider.Id).Select(item => item.Source.UpstreamModelId));
             BasaltPendingModelCards.ItemsSource = candidates.Select(candidate => new BasaltPendingModelCard(
-                candidate.Alias,
-                candidate.Context is int limit ? $"{candidate.FileName} · 上下文 {limit:N0}" : candidate.FileName,
-                "BasaltPendingModel-" + candidate.Alias)).ToArray();
+                new BasaltModelCardTarget(provider.Id, candidate.Alias),
+                candidate.Context is int limit ? $"{candidate.FileName} · 上下文 {limit:N0}" : candidate.FileName)).ToArray();
             BasaltPendingModelCards.Visibility = candidates.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
 

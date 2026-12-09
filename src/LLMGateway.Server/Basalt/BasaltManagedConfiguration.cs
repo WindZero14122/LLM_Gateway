@@ -109,6 +109,18 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         return pending;
     }
 
+    public static bool RemoveDraftModel(JsonObject draft, string alias)
+    {
+        var models = draft["models"]!.AsArray();
+        for (int i = 0; i < models.Count; i++)
+        {
+            if (!string.Equals(models[i]!["alias"]!.GetValue<string>(), alias, StringComparison.OrdinalIgnoreCase)) continue;
+            models.RemoveAt(i);
+            return true;
+        }
+        return false;
+    }
+
     public static bool AddDraftModel(JsonObject draft, string path)
     {
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".basalt", StringComparison.OrdinalIgnoreCase))

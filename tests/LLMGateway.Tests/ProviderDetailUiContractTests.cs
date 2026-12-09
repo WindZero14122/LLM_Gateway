@@ -26,6 +26,8 @@ public sealed class ProviderDetailUiContractTests
         var pending = Named("BasaltPendingModelCards");
         Assert.Equal("Collapsed", (string?)pending.Attribute("Visibility"));
         Assert.Same(Named("ProviderModelList"), pending.Parent?.Parent);
+        var pendingRemove = Assert.Single(pending.Descendants(), node => (string?)node.Attribute("Click") == "BasaltRemovePendingModel_Click");
+        Assert.Equal("移除", (string?)pendingRemove.Attribute("Content"));
 
         var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var basaltSource = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
