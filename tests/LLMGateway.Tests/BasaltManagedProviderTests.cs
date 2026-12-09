@@ -314,4 +314,40 @@ public sealed class BasaltManagedProviderTests
         Assert.Throws<ArgumentException>(() => Config(root).CreateLaunchConfiguration(18082, checkFiles: false));
     }
 
+    [Fact]
+    public async Task LaunchConfigWithActiveModelAliasOnlyIncludesTheSelectedModelAndChecksItsFile()
+    {
+        var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var exeFile = Path.Combine(folder, "basalt.exe");
+        var activeFile = Path.Combine(folder, "active.basalt");
+        var inactiveMissingFile = Path.Combine(folder, "inactive-missing.basalt");
+        try
+        {
+            await File.WriteAllTextAsync(exeFile, "exe");
+            await File.WriteAllTextAsync(activeFile, "weights");
+            var root = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialJson);
+            BasaltManagedConfiguration.AddDraftModel(root, activeFile);
+            BasaltManagedConfiguration.AddDraftModel(root, inactiveMissingFile);
+
+            var activeConfig = new BasaltManagedConfiguration(
+                exeFile,
+                root.ToJsonString(),
+                ActiveModelAlias: "ACTIVE");
+
+            var launch = activeConfig.CreateLaunchConfiguration(18082, checkFiles: true);
+            var launchedModels = launch["models"]!.AsArray();
+            var launched = Assert.Single(launchedModels)!.AsObject();
+            Assert.Equal("active", launched["alias"]!.GetValue<string>());
+            Assert.Equal(activeFile, launched["model"]!.GetValue<string>());
+
+            var unknownConfig = activeConfig with { ActiveModelAlias = "nonexistent" };
+            Assert.Throws<ArgumentException>(() => unknownConfig.CreateLaunchConfiguration(18082, checkFiles: false));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
 }

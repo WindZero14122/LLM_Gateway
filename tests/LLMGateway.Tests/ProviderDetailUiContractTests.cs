@@ -23,18 +23,30 @@ public sealed class ProviderDetailUiContractTests
         Assert.Same(ordinary.Parent, basalt.Parent);
         Assert.Same(ordinary, basalt.ElementsBeforeSelf().Last());
         Assert.Equal("Collapsed", (string?)basalt.Attribute("Visibility"));
-        var pending = Named("BasaltPendingModelCards");
-        Assert.Equal("Collapsed", (string?)pending.Attribute("Visibility"));
-        Assert.Same(Named("ProviderModelList"), pending.Parent?.Parent);
-        var pendingRemove = Assert.Single(pending.Descendants(), node => (string?)node.Attribute("Click") == "BasaltRemovePendingModel_Click");
-        Assert.Equal("移除", (string?)pendingRemove.Attribute("Content"));
+        Assert.DoesNotContain(doc.Descendants(), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == "BasaltPendingModelCards");
+
+        var modelList = Named("ProviderModelList");
+        var ns = doc.Root!.Name.Namespace;
+        var modelTemplate = Assert.Single(modelList.Descendants(ns + "DataTemplate"), element =>
+            (string?)element.Attribute(XamlNamespace + "DataType") == "local:ProviderModelCard");
+        var actionGrid = Assert.Single(modelTemplate.Descendants(ns + "Grid"), element =>
+            (string?)element.Attribute("ColumnDefinitions") == "*,*,*,*,Auto");
+        Assert.Equal(4, actionGrid.Elements(ns + "Button").Count());
+        var toggleContainer = Assert.Single(actionGrid.Elements(ns + "Border"), element =>
+            (string?)element.Attribute("Tapped") == "ProviderModelToggleContainer_Tapped");
+        var toggle = Assert.Single(toggleContainer.Elements(ns + "ToggleSwitch"));
+        Assert.Equal("ProviderModelToggleSwitch_Toggled", (string?)toggle.Attribute("Toggled"));
+        Assert.Equal("{x:Bind CanToggleEnabled, Mode=OneWay}", (string?)toggle.Attribute("IsEnabled"));
 
         var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var basaltSource = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
         Assert.Contains("BasaltAddModelButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;", main, StringComparison.Ordinal);
         Assert.Contains("AddProviderModelButton.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;", main, StringComparison.Ordinal);
         Assert.Contains("BasaltManagedEditorHost.Content = body;", basaltSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("BasaltConfiguredModels", basaltSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ConfigureBasalt_Click", main + basaltSource, StringComparison.Ordinal);
+        Assert.Contains("HasActiveLaunchModel() &&", basaltSource, StringComparison.Ordinal);
     }
 
     [Fact]

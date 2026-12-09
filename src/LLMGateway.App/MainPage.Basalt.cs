@@ -12,22 +12,6 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
 
-public sealed record BasaltModelCardTarget(string ProviderId, string Alias);
-public sealed record BasaltPendingModelCard(BasaltModelCardTarget Target, string Detail, BasaltPendingModelChange Change)
-{
-    public string Alias => Target.Alias;
-    public string AutomationId => "BasaltPendingModel-" + Alias;
-    public string RemoveAutomationId => "BasaltRemovePendingModel-" + Alias;
-    public string RemoveName => "从配置移除模型 " + Alias;
-    public Visibility RemoveVisibility => Change == BasaltPendingModelChange.Removed ? Visibility.Collapsed : Visibility.Visible;
-    public string StatusText => Change switch
-    {
-        BasaltPendingModelChange.Modified => "已修改 · 待生效",
-        BasaltPendingModelChange.Removed => "待移除",
-        _ => "新增 · 待应用"
-    };
-}
-
 public sealed partial class MainPage
 {
     private BasaltProcessManager? GetBasaltManager()
@@ -80,6 +64,9 @@ public sealed partial class MainPage
     private Action? _basaltRefreshPendingCards;
     private Func<Task>? _basaltAddModel;
     private Func<string, Task>? _basaltRemoveModel;
+    private Action<string>? _basaltSelectModelForEdit;
+    private Func<string?, Task>? _basaltOnActiveModelChanged;
+    private Action? _basaltNotifyLockedToggle;
 
     private void ResetBasaltEditor()
     {
@@ -88,10 +75,11 @@ public sealed partial class MainPage
         _basaltDiscardDraft = null;
         _basaltRefreshRuntimeState = null;
         _basaltRefreshPendingCards = null;
-        BasaltPendingModelCards.ItemsSource = null;
-        BasaltPendingModelCards.Visibility = Visibility.Collapsed;
         _basaltAddModel = null;
         _basaltRemoveModel = null;
+        _basaltSelectModelForEdit = null;
+        _basaltOnActiveModelChanged = null;
+        _basaltNotifyLockedToggle = null;
         BasaltAddModelButton.IsEnabled = false;
         BasaltManagedEditorHost.Content = null;
     }
@@ -118,14 +106,6 @@ public sealed partial class MainPage
     {
         if (_basaltEditorBusy || _basaltAddModel is not { } add) return;
         _ = UiAsyncEventGuard.RunSafeAsync(add, nameof(BasaltAddModelButton_Click), ShowAsyncEventFailure);
-    }
-
-    private void BasaltRemovePendingModel_Click(object sender, RoutedEventArgs e)
-    {
-        if (_basaltEditorBusy || _basaltRemoveModel is not { } remove ||
-            sender is not Button { Tag: BasaltModelCardTarget target } ||
-            target.ProviderId != _currentProviderId || target.ProviderId != _basaltEditorProviderId) return;
-        _ = UiAsyncEventGuard.RunSafeAsync(() => remove(target.Alias), nameof(BasaltRemovePendingModel_Click), ShowAsyncEventFailure);
     }
 
     private async Task LoadBasaltEditorAsync(StoredProvider provider)
@@ -163,10 +143,13 @@ public sealed partial class MainPage
         var executable = new TextBox { Header = "Basalt 可执行文件", IsReadOnly = true, Text = (draft ?? current)?.ExecutablePath ?? "" };
         var lastAppliedJson = current?.ConfigurationJson ?? BasaltManagedConfiguration.InitialJson;
         var lastAppliedPath = current?.ExecutablePath ?? "";
+        var lastAppliedActiveAlias = current?.ActiveModelAlias;
+        var activeAlias = draft?.ActiveModelAlias ?? current?.ActiveModelAlias;
         bool SyncPending() => _basaltCatalogSyncPending.Contains(provider.Id);
         var applyFailed = false;
         var pendingCount = 0;
         Action updateButtons = static () => { };
+        Action refreshCards = static () => { };
         var advanced = new TextBox
         {
             Header = "Basalt JSON（server / engine / models）",
@@ -175,7 +158,12 @@ public sealed partial class MainPage
         // Set Text only after AcceptsReturn is enabled; single-line TextBox truncates multiline JSON.
         var lastSavedJson = draft?.ConfigurationJson ?? lastAppliedJson;
         advanced.Text = lastSavedJson;
-        var models = new ComboBox { Header = "配置中的模型", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var currentModelLabel = new TextBlock
+        {
+            Text = "尚未添加模型，请点击右侧「添加模型文件」",
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        };
         var alias = new TextBox { Header = "模型别名", MaxLength = 128 };
         var context = Choice("上下文上限", [("", "继承默认"), .. ModelContextWindowTiers.Options.Select(
             tier => (tier.TokenCount.ToString(CultureInfo.InvariantCulture), tier.Label.ToUpperInvariant()))]);
@@ -208,7 +196,7 @@ public sealed partial class MainPage
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetAutomationId(executable, "BasaltExecutable");
         AutomationProperties.SetAutomationId(advanced, "BasaltAdvancedConfiguration");
-        AutomationProperties.SetAutomationId(models, "BasaltConfiguredModels");
+        AutomationProperties.SetAutomationId(currentModelLabel, "BasaltCurrentModelLabel");
         AutomationProperties.SetAutomationId(context, "BasaltContextWindow");
         AutomationProperties.SetAutomationId(gpu, "BasaltGpu");
         AutomationProperties.SetAutomationId(kv, "BasaltKvFormat");
@@ -260,16 +248,18 @@ public sealed partial class MainPage
         var json = new JsonSerializerOptions { WriteIndented = true };
         var baselinePath = executable.Text;
         var baselineJson = advanced.Text;
+        var baselineActiveAlias = activeAlias;
         var loadedJson = advanced.Text;
         var loadedIndex = -1;
+        var loadedAlias = "";
         var loading = false;
-        var revertingSelection = false;
         var modelFields = new Control[] { alias, context, kv, gpu, vision, visionGpu, running, spec };
         var contextChoices = context.Items.Count;
         var gpuChoices = gpu.Items.Count;
         var kvChoices = kv.Items.Count;
         var visionChoices = vision.Items.Count;
         var loadedFields = ReadFields();
+        var pendingAliasRenames = new List<(string OldAlias, string NewAlias)>();
 
         string ReadVisionValue()
         {
@@ -286,18 +276,42 @@ public sealed partial class MainPage
         bool HasFieldEdits() => loadedIndex >= 0 && !ReadFields().Equals(loadedFields);
         bool HasDraft() => HasFieldEdits() || executable.Text != baselinePath || advanced.Text != baselineJson;
 
+        async Task ApplyPendingRenamesToRepositoryAsync()
+        {
+            if (pendingAliasRenames.Count == 0) return;
+            var snapshot = await _repository.LoadAsync();
+            var existing = snapshot.ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
+            var changed = false;
+            foreach (var (oldAlias, newAlias) in pendingAliasRenames)
+            {
+                var target = existing.FirstOrDefault(m => string.Equals(m.UpstreamModelId, oldAlias, StringComparison.OrdinalIgnoreCase));
+                if (target is null) continue;
+                var nextDisplayName = string.Equals(target.DisplayName, oldAlias, StringComparison.OrdinalIgnoreCase)
+                    ? newAlias
+                    : target.DisplayName;
+                var updated = target with { UpstreamModelId = newAlias, DisplayName = nextDisplayName };
+                await _repository.UpsertProviderModelAsync(updated);
+                existing = existing.Select(m => m.Id == updated.Id ? updated : m).ToArray();
+                changed = true;
+            }
+            pendingAliasRenames.Clear();
+            if (changed) await AfterSaveAsync();
+        }
+
         async Task<bool> PersistSetupAsync(bool executableOnly = false, string? replacementJson = null)
         {
             try
             {
                 var candidate = new BasaltManagedConfiguration(executable.Text,
-                    executableOnly ? lastSavedJson : replacementJson ?? advanced.Text);
+                    executableOnly ? lastSavedJson : replacementJson ?? advanced.Text, activeAlias);
                 await BasaltProcessManager.SaveSetupDraftAsync(_dataDirectories, provider.Id, candidate);
                 baselinePath = candidate.ExecutablePath;
                 lastSavedJson = candidate.ConfigurationJson;
+                baselineActiveAlias = activeAlias;
                 if (replacementJson is not null) advanced.Text = replacementJson;
                 if (!executableOnly) baselineJson = advanced.Text;
-                RefreshPendingCards();
+                await ApplyPendingRenamesToRepositoryAsync();
+                refreshCards();
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
@@ -312,8 +326,13 @@ public sealed partial class MainPage
             loading = true;
             try
             {
-                var row = index >= 0 ? Entries(Parse())[index] as JsonObject : null;
-                alias.Text = ReadString(row?["alias"]);
+                var entries = Entries(Parse());
+                var row = index >= 0 && index < entries.Count ? entries[index] as JsonObject : null;
+                loadedAlias = ReadString(row?["alias"]);
+                alias.Text = loadedAlias;
+                currentModelLabel.Text = row is null
+                    ? "尚未添加模型，请点击右侧「添加模型文件」"
+                    : $"当前编辑模型：{loadedAlias}";
                 var contextValue = row?["max-context"];
                 SelectChoice(context, double.IsNaN(ReadNumber(contextValue)) ? ""
                     : ReadNumber(contextValue).ToString(CultureInfo.InvariantCulture), contextChoices);
@@ -341,43 +360,41 @@ public sealed partial class MainPage
 
         void RefreshModelChoices(int selected)
         {
-            revertingSelection = true;
             try
             {
-                models.Items.Clear();
-                foreach (var item in Entries(Parse()))
-                {
-                    var name = (item as JsonObject)?["alias"] as JsonValue;
-                    models.Items.Add(name is not null && name.TryGetValue<string>(out var text) ? text : "（未命名）");
-                }
-                models.SelectedIndex = models.Items.Count > 0 ? Math.Clamp(selected, 0, models.Items.Count - 1) : -1;
-                LoadFields(models.SelectedIndex);
+                var count = Entries(Parse()).Count;
+                var targetIndex = count > 0 ? Math.Clamp(selected, 0, count - 1) : -1;
+                LoadFields(targetIndex);
             }
             catch (JsonException)
             {
-                models.Items.Clear();
                 LoadFields(-1);
             }
             finally
             {
                 loadedJson = advanced.Text;
-                revertingSelection = false;
             }
         }
 
-        models.SelectionChanged += (_, _) =>
+        void SelectModelByAlias(string targetAlias)
         {
-            if (revertingSelection) return;
-            if (HasFieldEdits())
+            try
             {
-                revertingSelection = true;
-                try { models.SelectedIndex = loadedIndex; }
-                finally { revertingSelection = false; }
-                Report("请先保存当前模型参数，再切换模型。");
-                return;
+                var entries = Entries(Parse());
+                for (var i = 0; i < entries.Count; i++)
+                {
+                    if (string.Equals(entries[i]?["alias"]?.GetValue<string>(), targetAlias, StringComparison.OrdinalIgnoreCase))
+                    {
+                        LoadFields(i);
+                        refreshCards();
+                        updateButtons();
+                        return;
+                    }
+                }
             }
-            LoadFields(models.SelectedIndex);
-        };
+            catch (JsonException) { }
+        }
+
         void OnFieldsChanged()
         {
             if (!loading)
@@ -401,9 +418,26 @@ public sealed partial class MainPage
         advanced.TextChanged += (_, _) => { if (!loading) updateButtons(); };
         advanced.LostFocus += (_, _) =>
         {
-            if (advanced.Text != loadedJson) RefreshModelChoices(models.SelectedIndex);
+            if (advanced.Text != loadedJson)
+            {
+                RefreshModelChoices(loadedIndex);
+                refreshCards();
+            }
         };
-        RefreshModelChoices(0);
+        var initialIndex = 0;
+        if (!string.IsNullOrWhiteSpace(activeAlias) && BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var initialRoot))
+        {
+            var initialEntries = Entries(initialRoot);
+            for (var i = 0; i < initialEntries.Count; i++)
+            {
+                if (string.Equals(initialEntries[i]?["alias"]?.GetValue<string>(), activeAlias, StringComparison.OrdinalIgnoreCase))
+                {
+                    initialIndex = i;
+                    break;
+                }
+            }
+        }
+        RefreshModelChoices(initialIndex);
 
         var progress = new ProgressRing { Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left };
         var browse = ButtonFor("选择 basalt.exe", "BasaltPickExecutable", async () =>
@@ -458,10 +492,24 @@ public sealed partial class MainPage
                     return;
                 }
                 var filled = BasaltManagedConfiguration.AddDraftModel(root, path);
+                var addedEntry = Entries(root)[^1]!.AsObject();
+                var addedAlias = addedEntry["alias"]!.GetValue<string>();
+                var addedContext = addedEntry["max-context"] is JsonValue cv && cv.TryGetValue<int>(out var ctx) && ctx > 0
+                    ? ctx : (int?)null;
+                var shouldEnable = string.IsNullOrWhiteSpace(activeAlias) &&
+                    !(_snapshot?.ProviderModels.Any(m => m.ProviderId == provider.Id && m.Enabled) ?? false);
+                if (shouldEnable) activeAlias = addedAlias;
                 advanced.Text = root.ToJsonString(json);
                 RefreshModelChoices(Entries(root).Count - 1);
-                models.StartBringIntoView();
                 if (!await PersistSetupAsync()) return;
+                var existingModels = (await _repository.LoadAsync()).ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
+                if (!existingModels.Any(m => string.Equals(m.UpstreamModelId, addedAlias, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, addedAlias, addedAlias,
+                        "{}", shouldEnable, existingModels.Length * 10 + 10, ContextWindowTokens: addedContext));
+                    await AfterSaveAsync();
+                }
                 Report(filled
                     ? "模型已保存，并已预填起步参数。准备好后可点击「应用并启动」。"
                     : "模型已保存。准备好后可点击「应用并启动」。");
@@ -479,7 +527,18 @@ public sealed partial class MainPage
                 var edited = ReadFields();
                 var root = Parse();
                 var row = Entries(root)[loadedIndex]!.AsObject();
-                if (edited.Alias != loadedFields.Alias) row["alias"] = edited.Alias.Trim();
+                var oldAlias = loadedFields.Alias;
+                var newAlias = edited.Alias.Trim();
+                if (edited.Alias != oldAlias)
+                {
+                    row["alias"] = newAlias;
+                    if (!string.IsNullOrWhiteSpace(oldAlias) && !string.Equals(oldAlias, newAlias, StringComparison.OrdinalIgnoreCase))
+                    {
+                        pendingAliasRenames.Add((oldAlias, newAlias));
+                        if (string.Equals(activeAlias, oldAlias, StringComparison.OrdinalIgnoreCase))
+                            activeAlias = newAlias;
+                    }
+                }
                 if (edited.Context != loadedFields.Context)
                 {
                     if (edited.Context.Length == 0) row.Remove("max-context");
@@ -552,7 +611,14 @@ public sealed partial class MainPage
         });
         _basaltRemoveModel = aliasToRemove => RunEditorActionAsync(async () =>
         {
-            if (HasDraft())
+            if (GetBasaltManager()?.GetRunningModels(provider.Id, provider.BaseUrl)
+                .Any(m => string.Equals(m.Alias, aliasToRemove, StringComparison.OrdinalIgnoreCase)) == true)
+            {
+                Report("模型正在运行中，请先点击左侧「停止托管」后再移除。");
+                await ShowMessageAsync("模型正在运行中", "当前模型正在运行。请先点击左侧「停止托管」关闭当前实例，再移除模型。", null);
+                return;
+            }
+            if (HasFieldEdits())
             {
                 Report("还有未保存的修改。请先保存草稿，再移除模型。");
                 return;
@@ -562,30 +628,45 @@ public sealed partial class MainPage
                 Report("已保存配置无法读取，模型未移除。");
                 return;
             }
-            var selectedAlias = models.SelectedItem as string;
-            if (!BasaltManagedConfiguration.RemoveDraftModel(root, aliasToRemove))
+            var existingModel = _snapshot?.ProviderModels.FirstOrDefault(m =>
+                m.ProviderId == provider.Id && string.Equals(m.UpstreamModelId, aliasToRemove, StringComparison.OrdinalIgnoreCase));
+            if (!await ConfirmDeleteAsync($"移除模型“{existingModel?.DisplayName ?? aliasToRemove}”？",
+                "仅从 Basalt 配置和网关模型列表中移除，不会删除磁盘上的 .basalt 文件。"))
             {
-                Report("这个模型已不在保存的配置里。");
                 return;
             }
-            if (!await PersistSetupAsync(replacementJson: root.ToJsonString(json))) return;
-            var selected = 0;
-            foreach (var entry in Entries(root))
+            var previousAlias = loadedAlias;
+            if (!BasaltManagedConfiguration.RemoveDraftModel(root, aliasToRemove))
             {
-                if (string.Equals(entry?["alias"]?.GetValue<string>(), selectedAlias, StringComparison.OrdinalIgnoreCase))
-                    break;
-                selected++;
+                if (existingModel is not null)
+                {
+                    await _repository.DeleteProviderModelAsync(existingModel.Id);
+                    await AfterSaveAsync();
+                }
+                Report("已移除模型并保存，原文件未删除。");
+                return;
+            }
+            if (string.Equals(activeAlias, aliasToRemove, StringComparison.OrdinalIgnoreCase))
+                activeAlias = null;
+            if (!await PersistSetupAsync(replacementJson: root.ToJsonString(json))) return;
+            if (existingModel is not null)
+            {
+                await _repository.DeleteProviderModelAsync(existingModel.Id);
+                await AfterSaveAsync();
+            }
+            var selected = 0;
+            if (!string.Equals(previousAlias, aliasToRemove, StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (var entry in Entries(root))
+                {
+                    if (string.Equals(entry?["alias"]?.GetValue<string>(), previousAlias, StringComparison.OrdinalIgnoreCase))
+                        break;
+                    selected++;
+                }
             }
             RefreshModelChoices(selected);
-            Report(GetBasaltManager()?.CanDispatch(provider.Id, provider.BaseUrl) == true
-                ? Entries(root).Count == 0
-                    ? "草稿已无模型，原文件未删除。请选择「停止托管」，或添加新模型再应用。"
-                    : "已从草稿移除模型，原文件未删除。应用更改并重启后才会从运行实例移除。"
-                : "已移除模型并保存，原文件未删除。");
+            Report("已移除模型并保存，原文件未删除。");
         }, showProgress: false);
-        var remove = ButtonFor("移除模型", "BasaltRemoveModel", () =>
-            models.SelectedItem is string selected && _basaltRemoveModel is { } removeSelected
-                ? removeSelected(selected) : Task.CompletedTask);
         StackPanel Section(string heading, params UIElement[] children)
         {
             var label = new TextBlock
@@ -620,8 +701,12 @@ public sealed partial class MainPage
                 var old = existing.FirstOrDefault(m => string.Equals(m.UpstreamModelId, model.Alias, StringComparison.OrdinalIgnoreCase));
                 if (old is not null)
                 {
-                    if (model.Context.HasValue && old.ContextWindowTokens != model.Context)
-                        await _repository.UpsertProviderModelAsync(old with { ContextWindowTokens = model.Context });
+                    if (!old.Enabled || (model.Context.HasValue && old.ContextWindowTokens != model.Context))
+                        await _repository.UpsertProviderModelAsync(old with
+                        {
+                            Enabled = true,
+                            ContextWindowTokens = model.Context ?? old.ContextWindowTokens
+                        });
                     continue;
                 }
                 await _repository.UpsertProviderModelAsync(new StoredProviderModel(
@@ -630,11 +715,15 @@ public sealed partial class MainPage
             }
             await AfterSaveAsync();
             _basaltCatalogSyncPending.Remove(provider.Id);
-            RefreshPendingCards();
+            refreshCards();
         }
 
         bool HasLaunchModels() => BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root) && Entries(root).Count > 0;
+        bool HasActiveLaunchModel() => !string.IsNullOrWhiteSpace(activeAlias) &&
+            BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root) &&
+            Entries(root).Any(entry => string.Equals(entry?["alias"]?.GetValue<string>(), activeAlias, StringComparison.OrdinalIgnoreCase));
         bool HasAppliedChanges() => HasFieldEdits() || executable.Text != lastAppliedPath ||
+            !string.Equals(activeAlias, lastAppliedActiveAlias, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(advanced.Text, lastAppliedJson, StringComparison.Ordinal);
 
         var apply = ButtonFor("应用并启动", "BasaltApply", () => RunEditorActionAsync(async () =>
@@ -642,7 +731,12 @@ public sealed partial class MainPage
             if (!TryStageModel()) return;
             if (!HasLaunchModels())
             {
-                Report("请添加模型并检查配置，再应用。");
+                Report("请先点击右侧「添加模型文件」添加模型，再应用。");
+                return;
+            }
+            if (!HasActiveLaunchModel())
+            {
+                Report("请先在右侧开启一个要使用的模型。");
                 return;
             }
             if (!await PersistSetupAsync()) return;
@@ -662,9 +756,13 @@ public sealed partial class MainPage
                 Report("找不到 Basalt 程序。请重新选择 basalt.exe 后重试。");
                 return;
             }
-            if (Entries(Parse()).Any(entry => !File.Exists(entry!["model"]!.GetValue<string>())))
+            var activeModelEntry = Entries(Parse())
+                .OfType<JsonObject>()
+                .FirstOrDefault(entry => string.Equals(entry["alias"]?.GetValue<string>(), activeAlias, StringComparison.OrdinalIgnoreCase));
+            var activeModelPath = activeModelEntry?["model"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(activeModelPath) || !File.Exists(activeModelPath))
             {
-                Report("找不到至少一个模型文件。请移除失效的条目并重新添加模型文件后重试。");
+                Report("找不到当前启用模型的 .basalt 文件。请移除失效的条目并重新添加模型文件后重试。");
                 return;
             }
 
@@ -672,7 +770,7 @@ public sealed partial class MainPage
             try
             {
                 Report("正在校验配置并验证推理，请勿关闭网关。");
-                available = await manager.ApplyAsync(provider.Id, new BasaltManagedConfiguration(executable.Text, advanced.Text));
+                available = await manager.ApplyAsync(provider.Id, new BasaltManagedConfiguration(executable.Text, advanced.Text, activeAlias));
             }
             catch (Exception exception)
             {
@@ -685,10 +783,11 @@ public sealed partial class MainPage
             _basaltCatalogSyncPending.Add(provider.Id);
             lastAppliedPath = executable.Text;
             lastAppliedJson = advanced.Text;
+            lastAppliedActiveAlias = activeAlias;
             try
             {
                 await SyncCatalogAsync(available);
-                Report($"已生效，短推理验证通过；已同步 {available.Count} 个模型。");
+                Report($"已生效，短推理验证通过；当前模型 {activeAlias}。");
             }
             catch (Exception)
             {
@@ -722,7 +821,7 @@ public sealed partial class MainPage
             try { await manager.StopAsync(provider.Id); Report("已停止托管实例。"); }
             catch (InvalidOperationException) { Report("实例仍在处理请求或暂不可达。请等待请求结束，再试停止托管。"); }
         }));
-        var controls = new Control[] { browse, models, alias, context, gpu, kv, vision, visionGpu, running, spec, update, fill, remove, advanced };
+        var controls = new Control[] { browse, alias, context, gpu, kv, vision, visionGpu, running, spec, update, fill, advanced };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { apply, retrySync, stop } };
         var body = new StackPanel
         {
@@ -731,7 +830,7 @@ public sealed partial class MainPage
             {
                 Section("运行状态", runtimeStatus, status, actions, progress, hint),
                 Section("Basalt 程序", executable, browse),
-                Section("模型草稿", models, alias, remove),
+                Section("模型草稿", currentModelLabel, alias),
                 Section("常用推理参数", context, gpu, kv, vision, visionGpu, running, spec, fill, update),
                 advancedSection
             }
@@ -760,6 +859,67 @@ public sealed partial class MainPage
             return GetBasaltManager()?.CanDispatch(active.Id, active.BaseUrl) == true;
         }
 
+        refreshCards = () =>
+        {
+            if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
+            var active = _currentProvider?.Id == provider.Id ? _currentProvider! : provider;
+            var runningNow = IsManagedRunning();
+            var runningAliases = BasaltRunningAliases(active);
+            var savedMap = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+            if (BasaltManagedConfiguration.TryReadDraft(lastSavedJson, out var savedRoot))
+            {
+                foreach (var entry in Entries(savedRoot).OfType<JsonObject>())
+                {
+                    var key = entry["alias"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(key)) savedMap[key] = entry;
+                }
+            }
+            var appliedMap = new Dictionary<string, JsonObject>(StringComparer.OrdinalIgnoreCase);
+            if (BasaltManagedConfiguration.TryReadDraft(lastAppliedJson, out var appliedRoot))
+            {
+                foreach (var entry in Entries(appliedRoot).OfType<JsonObject>())
+                {
+                    var key = entry["alias"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(key)) appliedMap[key] = entry;
+                }
+            }
+
+            var pendingItems = 0;
+            foreach (var card in ProviderModels.Where(item => item.Source.ProviderId == provider.Id))
+            {
+                var aliasKey = card.Source.UpstreamModelId;
+                var isModelRunning = runningNow && runningAliases.Contains(aliasKey);
+                savedMap.TryGetValue(aliasKey, out var savedEntry);
+                appliedMap.TryGetValue(aliasKey, out var appliedEntry);
+
+                BasaltPendingModelChange? change = null;
+                if (savedEntry is null)
+                    change = BasaltPendingModelChange.Removed;
+                else if (appliedEntry is null)
+                    change = BasaltPendingModelChange.Added;
+                else if (!JsonNode.DeepEquals(savedEntry, appliedEntry))
+                    change = BasaltPendingModelChange.Modified;
+
+                if (change is not null) pendingItems++;
+
+                var fileName = savedEntry?["model"] is JsonValue mv && mv.TryGetValue<string>(out var filePath)
+                    ? Path.GetFileName(filePath)
+                    : appliedEntry?["model"] is JsonValue amv && amv.TryGetValue<string>(out var appliedPath)
+                        ? Path.GetFileName(appliedPath)
+                        : null;
+                var draftContext = savedEntry?["max-context"] is JsonValue cv && cv.TryGetValue<int>(out var ctx) && ctx > 0
+                    ? ctx
+                    : (int?)null;
+                var isSelectedForEdit = !string.IsNullOrWhiteSpace(loadedAlias) &&
+                    string.Equals(aliasKey, loadedAlias, StringComparison.OrdinalIgnoreCase);
+
+                card.ApplyBasaltState(runningNow, isModelRunning, change, fileName, draftContext, isSelectedForEdit);
+            }
+
+            pendingCount = pendingItems;
+            RefreshBasaltTestButton();
+        };
+
         updateButtons = () =>
         {
             if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
@@ -768,42 +928,29 @@ public sealed partial class MainPage
             foreach (var control in controls) control.IsEnabled = ready;
             foreach (var field in modelFields) field.IsEnabled = ready && loadedIndex >= 0;
             BasaltAddModelButton.IsEnabled = ready;
-            BasaltPendingModelCards.IsEnabled = ready;
-            remove.IsEnabled = ready && loadedIndex >= 0;
             fill.IsEnabled = ready && loadedIndex >= 0;
             update.IsEnabled = ready && HasDraft();
             apply.Content = applyFailed ? "重试应用" : runningNow ? "应用更改并重启" : "应用并启动";
             apply.IsEnabled = ready && GetBasaltManager() is not null && executable.Text.Length > 0 &&
-                HasLaunchModels() && (!runningNow || HasAppliedChanges());
+                HasLaunchModels() && HasActiveLaunchModel() && (!runningNow || HasAppliedChanges());
             retrySync.Visibility = runningNow && SyncPending() ? Visibility.Visible : Visibility.Collapsed;
             retrySync.IsEnabled = ready;
             stop.IsEnabled = ready && runningNow;
-            RefreshBasaltTestButton();
+            refreshCards();
             if (ready) UpdateRuntimeSummary(runningNow);
         };
-
-        void RefreshPendingCards()
-        {
-            if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
-            var candidates = BasaltManagedConfiguration.ListPendingModels(lastSavedJson, lastAppliedJson,
-                ProviderModels.Where(item => item.Source.ProviderId == provider.Id).Select(item => item.Source.UpstreamModelId));
-            pendingCount = candidates.Count;
-            BasaltPendingModelCards.ItemsSource = candidates.Select(candidate => new BasaltPendingModelCard(
-                new BasaltModelCardTarget(provider.Id, candidate.Alias),
-                candidate.Context is int limit ? $"{candidate.FileName} · 上下文 {limit:N0}" : candidate.FileName, candidate.Change)).ToArray();
-            BasaltPendingModelCards.Visibility = pendingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-            RefreshBasaltTestButton();
-        }
 
         void UpdateRuntimeSummary(bool runningNow)
         {
             var text = GetBasaltManager() is null ? "网关未启动。可先保存草稿，启动网关后再应用。" :
                 runningNow && SyncPending() ? "托管实例已启动，模型列表待同步。" :
                 runningNow && HasAppliedChanges() && !HasLaunchModels() ? "网关托管中 · 请停止托管，或补全有效的模型配置再应用。" :
-                runningNow && pendingCount > 0 ? $"网关托管中 · {pendingCount} 项模型变更待生效" :
+                !HasLaunchModels() ? "尚未启动 · 请点击右侧「添加模型文件」" :
+                !HasActiveLaunchModel() ? (runningNow ? "网关托管中 · 请在右侧开启一个要使用的模型" : "尚未启动 · 请在右侧开启一个要使用的模型") :
+                runningNow && pendingCount > 0 ? $"网关托管中 · 当前模型 {lastAppliedActiveAlias ?? activeAlias} · 有配置变更待生效" :
                 runningNow && HasAppliedChanges() ? "网关托管中 · 有配置变更待生效" :
-                runningNow ? "网关托管中 · 配置已生效" :
-                pendingCount > 0 ? $"尚未启动 · {pendingCount} 项模型变更待应用" : "尚未启动";
+                runningNow ? $"网关托管中 · 当前模型 {lastAppliedActiveAlias ?? activeAlias}" :
+                pendingCount > 0 ? $"尚未启动 · 已选择模型 {activeAlias}" : $"尚未启动 · 已选择模型 {activeAlias}";
             if (runtimeStatus.Text == text) return;
             runtimeStatus.Text = text;
             RaiseLiveRegionChanged(runtimeStatus);
@@ -814,13 +961,119 @@ public sealed partial class MainPage
         {
             executable.Text = baselinePath;
             advanced.Text = baselineJson;
+            activeAlias = baselineActiveAlias;
+            pendingAliasRenames.Clear();
             RefreshModelChoices(0);
             updateButtons();
         };
         _basaltRefreshRuntimeState = () => updateButtons();
-        _basaltRefreshPendingCards = RefreshPendingCards;
+        _basaltRefreshPendingCards = refreshCards;
+        _basaltSelectModelForEdit = targetAlias =>
+        {
+            if (_basaltEditorBusy || _basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
+            if (string.Equals(targetAlias, loadedAlias, StringComparison.OrdinalIgnoreCase)) return;
+            if (HasFieldEdits())
+            {
+                Report("请先保存当前模型参数，再切换编辑模型。");
+                status.StartBringIntoView();
+                return;
+            }
+            SelectModelByAlias(targetAlias);
+        };
+        _basaltOnActiveModelChanged = async newActiveAlias =>
+        {
+            if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
+            activeAlias = newActiveAlias;
+            await PersistSetupAsync(executableOnly: true);
+            if (!string.IsNullOrWhiteSpace(newActiveAlias) && !HasFieldEdits())
+                SelectModelByAlias(newActiveAlias);
+            updateButtons();
+        };
+        _basaltNotifyLockedToggle = () =>
+        {
+            Report("请先点击左侧「停止托管」关闭当前实例，再切换模型。");
+        };
+
+        async Task EnsureDraftModelsSyncedAsync()
+        {
+            if (!BasaltManagedConfiguration.TryReadDraft(lastSavedJson, out var savedRoot)) return;
+            var entries = Entries(savedRoot).OfType<JsonObject>().ToArray();
+            if (entries.Length == 0) return;
+
+            var snapshot = await _repository.LoadAsync();
+            var existing = snapshot.ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
+            var runningAliases = BasaltRunningAliases(provider);
+            string? resolvedActive = null;
+
+            if (runningAliases.Count > 0)
+            {
+                resolvedActive = entries
+                    .Select(e => e["alias"]?.GetValue<string>())
+                    .FirstOrDefault(a => !string.IsNullOrWhiteSpace(a) && runningAliases.Contains(a!));
+            }
+            if (resolvedActive is null && !string.IsNullOrWhiteSpace(activeAlias) &&
+                entries.Any(e => string.Equals(e["alias"]?.GetValue<string>(), activeAlias, StringComparison.OrdinalIgnoreCase)))
+            {
+                resolvedActive = entries
+                    .Select(e => e["alias"]?.GetValue<string>())
+                    .FirstOrDefault(a => string.Equals(a, activeAlias, StringComparison.OrdinalIgnoreCase));
+            }
+            if (resolvedActive is null)
+            {
+                var firstEnabled = existing.FirstOrDefault(m => m.Enabled &&
+                    entries.Any(e => string.Equals(e["alias"]?.GetValue<string>(), m.UpstreamModelId, StringComparison.OrdinalIgnoreCase)));
+                if (firstEnabled is not null)
+                    resolvedActive = firstEnabled.UpstreamModelId;
+                else if (existing.Length == 0)
+                    resolvedActive = entries[0]["alias"]?.GetValue<string>();
+            }
+
+            activeAlias = resolvedActive;
+            baselineActiveAlias = resolvedActive;
+
+            var changed = false;
+            var sort = existing.Length * 10;
+            foreach (var entry in entries)
+            {
+                var entryAlias = entry["alias"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(entryAlias)) continue;
+                var shouldEnable = !string.IsNullOrWhiteSpace(resolvedActive) &&
+                    string.Equals(entryAlias, resolvedActive, StringComparison.OrdinalIgnoreCase);
+                var contextLimit = entry["max-context"] is JsonValue cv && cv.TryGetValue<int>(out var ctx) && ctx > 0
+                    ? ctx : (int?)null;
+                if (!existing.Any(m => string.Equals(m.UpstreamModelId, entryAlias, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, entryAlias, entryAlias,
+                        "{}", shouldEnable, sort += 10, ContextWindowTokens: contextLimit));
+                    changed = true;
+                }
+            }
+            foreach (var row in existing)
+            {
+                var shouldEnable = !string.IsNullOrWhiteSpace(resolvedActive) &&
+                    string.Equals(row.UpstreamModelId, resolvedActive, StringComparison.OrdinalIgnoreCase);
+                if (row.Enabled != shouldEnable)
+                {
+                    await _repository.UpsertProviderModelAsync(row with { Enabled = shouldEnable });
+                    changed = true;
+                }
+            }
+
+            if (changed)
+            {
+                await AfterSaveAsync();
+            }
+            if (!string.IsNullOrWhiteSpace(resolvedActive) && !HasFieldEdits() &&
+                !string.Equals(loadedAlias, resolvedActive, StringComparison.OrdinalIgnoreCase))
+            {
+                SelectModelByAlias(resolvedActive);
+            }
+        }
+
         BasaltManagedEditorHost.Content = body;
-        RefreshPendingCards();
+        await EnsureDraftModelsSyncedAsync();
+        if (!IsCurrentLoad()) return;
         progress.Visibility = Visibility.Collapsed;
         updateButtons();
     }
