@@ -86,11 +86,14 @@ public sealed partial class MainPage
         if (!IsCurrentLoad()) return;
 
         var executable = new TextBox { Header = "Basalt 可执行文件", IsReadOnly = true, Text = current?.ExecutablePath ?? "" };
+        var lastAppliedJson = current?.ConfigurationJson ?? BasaltManagedConfiguration.InitialJson;
         var advanced = new TextBox
         {
-            Header = "Basalt JSON（server / engine / models）", Text = current?.ConfigurationJson ?? BasaltManagedConfiguration.InitialJson,
+            Header = "Basalt JSON（server / engine / models）",
             AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 150, MaxHeight = 315, MaxLength = 262_144
         };
+        // Set Text only after AcceptsReturn is enabled; single-line TextBox truncates multiline JSON.
+        advanced.Text = lastAppliedJson;
         var models = new ComboBox { Header = "配置中的模型", HorizontalAlignment = HorizontalAlignment.Stretch };
         var alias = new TextBox { Header = "模型别名", MaxLength = 128 };
         var context = new NumberBox { Header = "上下文上限（token，可留空使用 Basalt 默认值）", Minimum = 1, Maximum = 1048576 };
@@ -242,7 +245,7 @@ public sealed partial class MainPage
             var recovered = false;
             if (!BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root))
             {
-                if (advanced.Text == baselineJson || !BasaltManagedConfiguration.TryReadDraft(baselineJson, out root))
+                if (!BasaltManagedConfiguration.TryReadDraft(lastAppliedJson, out root))
                 {
                     Report("上次保存的高级配置无法读取，当前配置和模型文件均未更改。");
                     return;
@@ -331,7 +334,12 @@ public sealed partial class MainPage
         });
         var fill = ButtonFor("补齐起步参数", "BasaltFillStarterDefaults", () =>
         {
-            if (loadedIndex < 0 || !TryStageModel()) return Task.CompletedTask;
+            if (loadedIndex < 0)
+            {
+                Report("请先添加或选择一个模型。");
+                return Task.CompletedTask;
+            }
+            if (!TryStageModel()) return Task.CompletedTask;
             if (!BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root))
             {
                 Report("当前配置无法读取，未更改参数。");
@@ -405,7 +413,7 @@ public sealed partial class MainPage
                 var available = await manager.ApplyAsync(provider.Id, new BasaltManagedConfiguration(executable.Text, advanced.Text));
                 appliedThisRun = true;
                 baselinePath = executable.Text;
-                baselineJson = advanced.Text;
+                lastAppliedJson = baselineJson = advanced.Text;
                 var snapshot = await _repository.LoadAsync();
                 var existing = snapshot.ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
                 var usable = available.Select(m => m.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);

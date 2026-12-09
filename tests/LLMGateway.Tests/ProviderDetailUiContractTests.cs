@@ -33,6 +33,18 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Basalt_json_is_loaded_only_after_enabling_multiline_input()
+    {
+        var path = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.Basalt.cs");
+        var code = File.ReadAllText(path);
+        var initializer = code.IndexOf("var advanced = new TextBox", StringComparison.Ordinal);
+        var multiline = code.IndexOf("AcceptsReturn = true", initializer, StringComparison.Ordinal);
+        var firstAssignment = code.IndexOf("advanced.Text = lastAppliedJson;", initializer, StringComparison.Ordinal);
+        Assert.True(initializer >= 0 && multiline > initializer && firstAssignment > multiline);
+        Assert.DoesNotContain("Text = current?.ConfigurationJson", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Credential_row_actions_include_the_alias_in_accessible_names()
     {
         var doc = XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));
