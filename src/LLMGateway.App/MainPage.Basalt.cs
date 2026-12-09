@@ -238,32 +238,50 @@ public sealed partial class MainPage
         });
         _basaltAddModel = () => RunEditorActionAsync(async () =>
         {
-            if (await PickAsync(".basalt") is not { } path || !TryStageModel()) return;
+            if (await PickAsync(".basalt") is not { } path) return;
+            var recovered = false;
+            if (!BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root))
+            {
+                if (advanced.Text == baselineJson || !BasaltManagedConfiguration.TryReadDraft(baselineJson, out root))
+                {
+                    Report("上次保存的高级配置无法读取，当前配置和模型文件均未更改。");
+                    return;
+                }
+                var dialog = new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "恢复上次的配置并添加模型？",
+                    Content = "当前高级配置无法读取。继续会放弃未应用的模型和推理参数，再把选中的文件加到上次的配置中。不会删除模型文件，也不会立即启动。",
+                    PrimaryButtonText = "恢复并添加",
+                    CloseButtonText = "保留草稿",
+                    DefaultButton = ContentDialogButton.Close
+                };
+                if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary) return;
+                recovered = true;
+            }
             try
             {
-                var root = Parse();
-                var rows = Entries(root);
-                var stem = new string(Path.GetFileNameWithoutExtension(path).ToLowerInvariant()
-                    .Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-').Take(96).ToArray());
-                if (stem.Length == 0) stem = "model";
-                var used = rows.Select(row => row?["alias"]?.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var proposed = stem;
-                for (var suffix = 2; used.Contains(proposed); suffix++) proposed = stem + "-" + suffix;
-                var row = new JsonObject { ["alias"] = proposed, ["model"] = path };
-                if (stem.StartsWith("qwen4-35b-a3b", StringComparison.Ordinal))
+                if (!recovered)
                 {
-                    row["kv"] = "int8";
-                    row["max-running"] = 1;
-                    row["spec"] = 0;
+                    if (!TryStageModel()) return;
+                    root = BasaltManagedConfiguration.ReadDraft(advanced.Text);
                 }
-                rows.Add(row);
+                if (Entries(root).Count >= 24)
+                {
+                    Report("最多可配置 24 个模型，请先移除一个模型。");
+                    return;
+                }
+                var filled = BasaltManagedConfiguration.AddDraftModel(root, path);
                 advanced.Text = root.ToJsonString(json);
-                RefreshModelChoices(rows.Count - 1);
+                RefreshModelChoices(Entries(root).Count - 1);
                 models.StartBringIntoView();
+                Report(filled
+                    ? "已添加模型并预填起步参数。可以直接点击「应用并启动」。"
+                    : "已添加模型。未设置的参数使用 Basalt 默认值，可以直接点击「应用并启动」。");
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException)
+            catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException)
             {
-                Report("请先修正高级 JSON，再添加模型。");
+                Report("无法添加模型，当前高级配置未被替换。请检查模型文件和草稿。");
             }
         }, showProgress: false);
         bool TryStageModel(bool reportSuccess = false)
@@ -311,6 +329,24 @@ public sealed partial class MainPage
             else _ = TryStageModel(reportSuccess: true);
             return Task.CompletedTask;
         });
+        var fill = ButtonFor("补齐起步参数", "BasaltFillStarterDefaults", () =>
+        {
+            if (loadedIndex < 0 || !TryStageModel()) return Task.CompletedTask;
+            if (!BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root))
+            {
+                Report("当前配置无法读取，未更改参数。");
+                return Task.CompletedTask;
+            }
+            if (!BasaltManagedConfiguration.FillStarterDefaults(root, Entries(root)[loadedIndex]!.AsObject()))
+            {
+                Report("没有可补齐的参数。已配置的值和 Basalt 默认值保持不变。");
+                return Task.CompletedTask;
+            }
+            advanced.Text = root.ToJsonString(json);
+            RefreshModelChoices(loadedIndex);
+            Report("已补齐起步参数，原有配置不变。点击「应用并启动」后生效。");
+            return Task.CompletedTask;
+        });
         var remove = ButtonFor("从草稿移除模型", "BasaltRemoveModel", () =>
         {
             try
@@ -341,7 +377,7 @@ public sealed partial class MainPage
 
         var hint = new TextBlock
         {
-            Text = "修改后选择「应用并启动」。从草稿移除模型不会删除原文件。",
+            Text = "选好 Basalt 程序和模型文件，就可以点击「应用并启动」。不必编辑高级 JSON。",
             TextWrapping = TextWrapping.Wrap
         };
         var advancedSection = new Expander
@@ -410,7 +446,7 @@ public sealed partial class MainPage
             try { await manager.StopAsync(provider.Id); Report("已停止托管实例。"); }
             catch (InvalidOperationException) { Report("实例仍在处理请求，未停止。"); }
         }));
-        var controls = new Control[] { browse, models, alias, context, gpu, kv, vision, running, spec, update, remove, advanced };
+        var controls = new Control[] { browse, models, alias, context, gpu, kv, vision, running, spec, update, fill, remove, advanced };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { apply, stop } };
         var body = new StackPanel
         {
@@ -420,7 +456,7 @@ public sealed partial class MainPage
                 Section("运行状态", status, actions, progress, hint),
                 Section("Basalt 程序", executable, browse),
                 Section("模型草稿", models, alias, remove),
-                Section("常用推理参数", context, gpu, kv, vision, running, spec, update),
+                Section("常用推理参数", context, gpu, kv, vision, running, spec, fill, update),
                 advancedSection
             }
         };
