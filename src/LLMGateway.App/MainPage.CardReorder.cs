@@ -142,7 +142,12 @@ public sealed partial class MainPage
         var dy = point.Y - session.Press.Y;
         if (!session.Dragging && dx * dx + dy * dy >= 64)
         {
-            if (!CapturePointer(e.Pointer)) { CancelProviderReorder(); return; }
+            if (!TryCaptureProviderSortPointer(session, e))
+            {
+                TraceProviderSort("capture-refused");
+                CancelProviderReorder();
+                return;
+            }
             session.Dragging = true;
             TraceProviderSort("dragging");
             session.Source.Opacity = 0;
@@ -165,6 +170,30 @@ public sealed partial class MainPage
         UpdateProviderSort(session, point, e.GetCurrentPoint(null).Position);
         if (!_providerSortScroll.IsEnabled) _providerSortScroll.Start();
         e.Handled = true;
+    }
+
+    private bool TryCaptureProviderSortPointer(ProviderSortSession session, PointerRoutedEventArgs e)
+    {
+        if (session.Item is not ProviderCard) return CapturePointer(e.Pointer);
+
+        // ListViewItem may take capture on press to handle selection. Transfer it only after
+        // crossing the drag threshold so a usual click still opens the provider.
+        _providerReleasingCapture = true;
+        try
+        {
+            if (CapturePointer(e.Pointer)) return true;
+            for (var node = e.OriginalSource as DependencyObject; node is not null && !ReferenceEquals(node, this);
+                 node = VisualTreeHelper.GetParent(node))
+            {
+                if (node is not UIElement element ||
+                    element.PointerCaptures?.Any(pointer => pointer.PointerId == session.Pointer.PointerId) != true)
+                    continue;
+                element.ReleasePointerCapture(e.Pointer);
+                return CapturePointer(e.Pointer);
+            }
+            return false;
+        }
+        finally { _providerReleasingCapture = false; }
     }
 
     private void ProviderSort_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
@@ -304,11 +333,14 @@ public sealed partial class MainPage
 
     private void ProviderSort_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {
-        if (_providerSort?.Pointer.PointerId == e.Pointer.PointerId) CancelProviderReorder();
+        if (!_providerReleasingCapture && _providerSort?.Pointer.PointerId == e.Pointer.PointerId) CancelProviderReorder();
     }
     private void ProviderSort_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
-        if (!_providerReleasingCapture && _providerSort?.Pointer.PointerId == e.Pointer.PointerId) CancelProviderReorder();
+        if (_providerReleasingCapture || _providerSort is not { } session || session.Pointer.PointerId != e.Pointer.PointerId) return;
+        if (session.Item is ProviderCard && session.Dragging && !ReferenceEquals(e.OriginalSource, this)) return;
+        TraceProviderSort("capture-lost");
+        CancelProviderReorder();
     }
     private void ProviderSort_KeyDown(object sender, KeyRoutedEventArgs e)
     {
