@@ -1150,7 +1150,6 @@
                                 <RowDefinition Height="*" />
                             </Grid.RowDefinitions>
                             <Button Grid.Row="0" x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
-                            <Button Grid.Row="0" x:Name="ConfigureBasaltButton" AutomationProperties.AutomationId="ConfigureBasalt" Content="Basalt 托管配置" Click="ConfigureBasalt_Click" Visibility="Collapsed" />
                             <Grid x:Name="ProviderDetailGrid" Grid.Row="1" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />
@@ -1286,6 +1285,12 @@
                                             <InfoBar x:Name="ProviderNetworkCheckBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite" />
                                         </StackPanel>
                                         <ToggleSwitch x:Name="DetailEnabledBox" Header="启用供应商" Toggled="ProviderDetailBasicChanged" />
+                                        <Border x:Name="BasaltManagedSettingsPanel" AutomationProperties.AutomationId="BasaltManagedSettings" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
+                                            <StackPanel Spacing="10">
+                                                <TextBlock Text="Basalt 托管配置" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                                                <ContentControl x:Name="BasaltManagedEditorHost" HorizontalContentAlignment="Stretch" IsTabStop="False" />
+                                            </StackPanel>
+                                        </Border>
                                         <StackPanel Spacing="8">
                                             <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                             <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" ValueChanged="ProviderDetailConcurrencyChanged" />
@@ -1509,6 +1514,7 @@
                                         <TextBlock Text="已添加的模型" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                         <StackPanel x:Name="ProviderModelsActions" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
                                             <Button x:Name="AddProviderModelButton" Content="添加模型" Click="AddProviderModelButton_Click" />
+                                            <Button x:Name="BasaltAddModelButton" AutomationProperties.AutomationId="BasaltPickModel" Content="添加模型文件" Click="BasaltAddModelButton_Click" Visibility="Collapsed" IsEnabled="False" />
                                             <Button x:Name="ProviderTestAllModelsButton" Content="测试所有模型" Click="ProviderTestAllModels_Click" />
                                         </StackPanel>
                                     </Grid>

@@ -37,9 +37,13 @@ public sealed class BasaltProcessManager(
         => _instances.TryGetValue(id, out var instance) && instance.Accepting && instance.IsAlive &&
             BasaltManagedConfiguration.MatchesEndpoint(endpoint, instance.Port) ? instance.Models : [];
 
-    public async Task<BasaltManagedConfiguration?> ReadConfigurationAsync(string id, CancellationToken token = default)
+    public Task<BasaltManagedConfiguration?> ReadConfigurationAsync(string id, CancellationToken token = default)
+        => ReadConfigurationAsync(directories, id, token);
+
+    public static async Task<BasaltManagedConfiguration?> ReadConfigurationAsync(
+        IDataDirectoryProvider directories, string id, CancellationToken token = default)
     {
-        var file = ConfigurationPath(id);
+        var file = ConfigurationPath(directories, id);
         if (!File.Exists(file)) return null;
         await using var stream = File.OpenRead(file);
         if (stream.Length > 600_000) throw new InvalidDataException("Basalt configuration exceeds the size limit.");
@@ -73,7 +77,7 @@ public sealed class BasaltProcessManager(
             try
             {
                 candidate = await LaunchAsync(id, port, key, configuration, payload.ToJsonString(Json), token).ConfigureAwait(false);
-                var file = ConfigurationPath(id);
+                var file = ConfigurationPath(directories, id);
                 var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 try
                 {
@@ -159,7 +163,7 @@ public sealed class BasaltProcessManager(
             socket.Bind(new IPEndPoint(IPAddress.Loopback, port));
         }
 
-        var folder = Path.GetDirectoryName(ConfigurationPath(id))!;
+        var folder = Path.GetDirectoryName(ConfigurationPath(directories, id))!;
         Directory.CreateDirectory(folder);
         var generation = Guid.NewGuid().ToString("N");
         var launchFile = Path.Combine(folder, generation + ".json");
@@ -264,7 +268,7 @@ public sealed class BasaltProcessManager(
         return await response.Content.ReadFromJsonAsync<JsonElement>(token).ConfigureAwait(false);
     }
 
-    private string ConfigurationPath(string id)
+    private static string ConfigurationPath(IDataDirectoryProvider directories, string id)
     {
         if (!id.StartsWith("provider-", StringComparison.Ordinal) || !Guid.TryParseExact(id.AsSpan("provider-".Length), "N", out _))
             throw new ArgumentException("Invalid managed Basalt provider ID.");
