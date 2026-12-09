@@ -19,7 +19,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
-          ref: 12183738015aca0c853b0c5ef874c8df6864848b
+          ref: 35d32fb0887baa7e773d97ffd52eb548af1845af
           persist-credentials: false
 
       - name: Set up .NET SDK
@@ -29,7 +29,7 @@ jobs:
 
       - name: Restore
         run: |
-          if ((git rev-parse HEAD).Trim() -ne '12183738015aca0c853b0c5ef874c8df6864848b') { throw 'Unexpected backend snapshot SHA.' }
+          if ((git rev-parse HEAD).Trim() -ne '35d32fb0887baa7e773d97ffd52eb548af1845af') { throw 'Unexpected backend snapshot SHA.' }
           dotnet restore LLMGateway.slnx -r win-x64 -p:Configuration=Release -p:EnableMsixTooling=false
 
       - name: Release build
