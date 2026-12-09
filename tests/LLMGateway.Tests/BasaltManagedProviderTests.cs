@@ -116,6 +116,7 @@ public sealed class BasaltManagedProviderTests
 
         var pending = Assert.Single(BasaltManagedConfiguration.ListPendingModels(json, empty, []));
         Assert.Equal("qwen4-35b-a3b", pending.Alias);
+        Assert.Equal(BasaltPendingModelChange.Added, pending.Change);
         Assert.Equal("Qwen4-35B-A3B.basalt", pending.FileName);
         Assert.Equal(128_000, pending.Context);
         Assert.Single(BasaltManagedConfiguration.ListPendingModels(json, json, []));
@@ -125,7 +126,20 @@ public sealed class BasaltManagedProviderTests
         var changed = Assert.Single(BasaltManagedConfiguration.ListPendingModels(
             saved.ToJsonString(), json, ["qwen4-35b-a3b"]));
         Assert.Equal(16384, changed.Context);
+        Assert.Equal(BasaltPendingModelChange.Modified, changed.Change);
         Assert.Empty(BasaltManagedConfiguration.ListPendingModels("{", json, []));
+    }
+
+    [Fact]
+    public void RemovingAnAppliedModelShowsPendingRemovalOnlyForRegisteredAliases()
+    {
+        var applied = Setup().ToJsonString();
+        var empty = BasaltManagedConfiguration.InitialJson;
+        var removed = Assert.Single(BasaltManagedConfiguration.ListPendingModels(empty, applied, ["QWEN4"]));
+        Assert.Equal("qwen4", removed.Alias);
+        Assert.Equal("weights.basalt", removed.FileName);
+        Assert.Equal(BasaltPendingModelChange.Removed, removed.Change);
+        Assert.Empty(BasaltManagedConfiguration.ListPendingModels(empty, applied, []));
     }
 
     [Fact]

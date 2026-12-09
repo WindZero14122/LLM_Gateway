@@ -4,7 +4,9 @@ using LLMGateway.Core;
 
 namespace LLMGateway.Server.Basalt;
 
-public sealed record BasaltPendingModel(string Alias, string FileName, int? Context);
+public enum BasaltPendingModelChange { Added, Modified, Removed }
+
+public sealed record BasaltPendingModel(string Alias, string FileName, int? Context, BasaltPendingModelChange Change);
 
 public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson)
 {
@@ -97,18 +99,31 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
                 entry => entry!["alias"]!.GetValue<string>(), StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase);
         var pending = new List<BasaltPendingModel>();
+        var savedAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var node in saved["models"]!.AsArray())
         {
             var entry = node!.AsObject();
             var alias = entry["alias"]!.GetValue<string>();
-            if (registered.Contains(alias) && applied.TryGetValue(alias, out var old) && JsonNode.DeepEquals(entry, old))
+            savedAliases.Add(alias);
+            var wasApplied = applied.TryGetValue(alias, out var old);
+            if (registered.Contains(alias) && wasApplied && JsonNode.DeepEquals(entry, old))
                 continue;
+            pending.Add(Describe(alias, entry, wasApplied ? BasaltPendingModelChange.Modified : BasaltPendingModelChange.Added));
+        }
+
+        foreach (var (alias, entry) in applied)
+            if (registered.Contains(alias) && !savedAliases.Contains(alias))
+                pending.Add(Describe(alias, entry!.AsObject(), BasaltPendingModelChange.Removed));
+
+        return pending;
+
+        static BasaltPendingModel Describe(string alias, JsonObject entry, BasaltPendingModelChange change)
+        {
             var path = entry["model"]!.GetValue<string>();
             var context = entry["max-context"] is JsonValue value && value.TryGetValue<int>(out var limit) && limit > 0
                 ? limit : (int?)null;
-            pending.Add(new(alias, Path.GetFileName(path), context));
+            return new(alias, Path.GetFileName(path), context, change);
         }
-        return pending;
     }
 
     public static bool RemoveDraftModel(JsonObject draft, string alias)
