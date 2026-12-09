@@ -175,6 +175,42 @@ public sealed class BasaltManagedProviderTests
     }
 
     [Fact]
+    public async Task RemovingOneSavedCandidateDoesNotDeleteItsFileOrOtherModels()
+    {
+        var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway.Tests", folder);
+        var providerId = "provider-" + Guid.NewGuid().ToString("N");
+        var path = Path.Combine(folder, "first.basalt");
+        var other = Path.Combine(folder, "other.basalt");
+        try
+        {
+            await File.WriteAllTextAsync(path, "synthetic");
+            var draft = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialJson);
+            BasaltManagedConfiguration.AddDraftModel(draft, path);
+            BasaltManagedConfiguration.AddDraftModel(draft, other);
+            var initial = new BasaltManagedConfiguration("", draft.ToJsonString());
+            await BasaltProcessManager.SaveSetupDraftAsync(directories, providerId, initial);
+
+            Assert.True(BasaltManagedConfiguration.RemoveDraftModel(draft, "FIRST"));
+            Assert.False(BasaltManagedConfiguration.RemoveDraftModel(draft, "first"));
+            var changed = initial with { ConfigurationJson = draft.ToJsonString() };
+            await BasaltProcessManager.SaveSetupDraftAsync(directories, providerId, changed);
+
+            var saved = await BasaltProcessManager.ReadSetupDraftAsync(directories, providerId);
+            Assert.NotNull(saved);
+            Assert.Equal("other", Assert.Single(BasaltManagedConfiguration.ListPendingModels(
+                saved.ConfigurationJson, BasaltManagedConfiguration.InitialJson, [])).Alias);
+            Assert.Equal("synthetic", await File.ReadAllTextAsync(path));
+            Assert.Null(await BasaltProcessManager.ReadConfigurationAsync(directories, providerId));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void LaunchConfigPreservesEngineAndModelKnobsAndForcesSafeLoopback()
     {
         var result = Config(Setup()).CreateLaunchConfiguration(18082, checkFiles: false);
