@@ -385,27 +385,25 @@ try {
         throw 'Basalt choices did not restore the prefilled KV and inherited vision values.'
     }
     $manifest.checks += 'native KV and vision ComboBox controls restore persisted selection'
-    # Focusing a WinUI child is not enough to scroll it into the viewport.
-    $ancestor = $visionChoice
-    $scroll = $null
-    while ($null -ne $ancestor) {
-        $pattern = $null
-        if ($ancestor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
-            $pattern.Current.VerticallyScrollable) {
-            $scroll = $pattern
+    # Scroll the actual left-hand WinUI viewport. Offscreen automation flags alone miss clipping.
+    $target = (Get-AppElement 'BasaltManagedStatus').Current.BoundingRectangle
+    $bounds = [System.Windows.Automation.AutomationElement]::FromHandle($main).Current.BoundingRectangle
+    $x = [int]($target.Left + [Math]::Min(30, $target.Width / 2))
+    $y = [int]($target.Top + $target.Height / 2)
+    if (-not [SidebarPilotWindows]::SetCursorPos($x, $y)) { throw 'Could not target the left-hand editor.' }
+    $bothVisible = $false
+    for ($step = 0; $step -lt 28; $step++) {
+        $kvBounds = $kvChoice.Current.BoundingRectangle
+        $visionBounds = $visionChoice.Current.BoundingRectangle
+        if ($kvBounds.Width -gt 0 -and $visionBounds.Width -gt 0 -and
+            $kvBounds.Top -ge ($bounds.Top + 130) -and $visionBounds.Bottom -le ($bounds.Bottom - 45)) {
+            $bothVisible = $true
             break
         }
-        $ancestor = [System.Windows.Automation.TreeWalker]::RawViewWalker.GetParent($ancestor)
+        [SidebarPilotWindows]::Mouse(0x0800, -120)
+        Start-Sleep -Milliseconds 230
     }
-    if ($null -eq $scroll) { throw 'Could not find the scrollable Basalt settings panel.' }
-    foreach ($percent in @(100, 85, 70, 55, 40)) {
-        $scroll.SetScrollPercent(-1, $percent)
-        Start-Sleep -Milliseconds 250
-        if (-not $visionChoice.Current.IsOffscreen -and -not $kvChoice.Current.IsOffscreen) { break }
-    }
-    if ($visionChoice.Current.IsOffscreen -or $kvChoice.Current.IsOffscreen) {
-        throw 'Could not bring both dropdowns into the viewport.'
-    }
+    if (-not $bothVisible) { throw 'Native wheel did not bring both dropdowns inside the window.' }
     $manifest.images += Save-AppWindow -Handle $main -Name '04-basalt-parameter-dropdowns' -MinWidth 900 -MinHeight 580
     $manifest.status = 'passed'
     Write-Host "Verified native Basalt editor, picker cancel, and starter preset on $Revision."

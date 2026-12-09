@@ -3,6 +3,7 @@ name: Windows Basalt 1.2.3 EXE candidate
 on:
   push:
     branches: [ux/basalt-offline-card-checks]
+    paths: ['.github/workflows/windows-basalt-detail-installer.yml']
 
 permissions:
   contents: read
