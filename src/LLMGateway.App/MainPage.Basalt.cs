@@ -13,12 +13,19 @@ using Microsoft.UI.Xaml.Controls;
 namespace LLMGateway.App;
 
 public sealed record BasaltModelCardTarget(string ProviderId, string Alias);
-public sealed record BasaltPendingModelCard(BasaltModelCardTarget Target, string Detail)
+public sealed record BasaltPendingModelCard(BasaltModelCardTarget Target, string Detail, BasaltPendingModelChange Change)
 {
     public string Alias => Target.Alias;
     public string AutomationId => "BasaltPendingModel-" + Alias;
     public string RemoveAutomationId => "BasaltRemovePendingModel-" + Alias;
-    public string RemoveName => "移除待应用模型 " + Alias;
+    public string RemoveName => "从配置移除模型 " + Alias;
+    public Visibility RemoveVisibility => Change == BasaltPendingModelChange.Removed ? Visibility.Collapsed : Visibility.Visible;
+    public string StatusText => Change switch
+    {
+        BasaltPendingModelChange.Modified => "已修改 · 待生效",
+        BasaltPendingModelChange.Removed => "待移除",
+        _ => "新增 · 待应用"
+    };
 }
 
 public sealed partial class MainPage
@@ -26,6 +33,45 @@ public sealed partial class MainPage
     private BasaltProcessManager? GetBasaltManager()
         => (Application.Current as App)?.GetEmbeddedGatewayServices()?.GetService<BasaltProcessManager>();
 
+    private HashSet<string> BasaltRunningAliases(StoredProvider provider)
+        => (GetBasaltManager()?.GetRunningModels(provider.Id, provider.BaseUrl) ?? [])
+            .Select(model => model.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private bool CanTestBasaltModels(StoredProvider provider)
+    {
+        var running = BasaltRunningAliases(provider);
+        return provider.Enabled && _snapshot?.ProviderModels.Any(model => model.ProviderId == provider.Id &&
+            model.Enabled && running.Contains(model.UpstreamModelId)) == true;
+    }
+
+    private void RefreshBasaltTestButton()
+    {
+        if (_currentProvider is not { Kind: ProviderKind.Basalt } provider) return;
+        var testable = CanTestBasaltModels(provider);
+        if (!Equals(ProviderTestAllModelsButton.Content, "测试中…"))
+            ProviderTestAllModelsButton.IsEnabled = testable && !_basaltEditorBusy;
+        BasaltTestUnavailableHint.Visibility = testable ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private static string BasaltApplyErrorMessage(Exception exception) => exception switch
+    {
+        System.Net.Sockets.SocketException { SocketErrorCode: System.Net.Sockets.SocketError.AddressAlreadyInUse }
+            => "托管端口已被占用。请释放该端口，或用空闲端口新建托管供应商，再重试。",
+        JsonException => "高级 JSON 格式无效。请修正后重试。",
+        InvalidOperationException { Message: "Save and enable the managed Basalt provider first." }
+            => "请保存并启用这个 Basalt 供应商后再重试。",
+        InvalidOperationException { Message: "The local Basalt credential is missing." }
+            => "托管凭据缺失。请重新保存供应商设置后重试。",
+        InvalidOperationException { Message: "Basalt rejected the new settings; the previous instance was restored." }
+            => "新配置未生效，上一版实例已恢复。草稿已保留，请检查模型和参数后重试。",
+        InvalidOperationException { Message: "Basalt start failed and the previous instance could not be started." }
+            => "新旧实例均未能启动。草稿已保留，请检查程序、模型文件与可用内存后重试。",
+        UnauthorizedAccessException => "无法访问程序、模型或数据目录。请检查访问权限后重试。",
+        OperationCanceledException => "等待 Basalt 就绪超时。请检查模型能否加载；若资源不足，降低上下文后重试。",
+        _ => "托管配置未能应用。草稿已保留，请检查程序、模型文件和参数后重试。"
+    };
+
+    private readonly HashSet<string> _basaltCatalogSyncPending = new(StringComparer.OrdinalIgnoreCase);
     private string? _basaltEditorProviderId;
     private bool _basaltEditorBusy;
     private Func<bool>? _basaltHasDraft;
@@ -116,6 +162,11 @@ public sealed partial class MainPage
 
         var executable = new TextBox { Header = "Basalt 可执行文件", IsReadOnly = true, Text = (draft ?? current)?.ExecutablePath ?? "" };
         var lastAppliedJson = current?.ConfigurationJson ?? BasaltManagedConfiguration.InitialJson;
+        var lastAppliedPath = current?.ExecutablePath ?? "";
+        bool SyncPending() => _basaltCatalogSyncPending.Contains(provider.Id);
+        var applyFailed = false;
+        var pendingCount = 0;
+        Action updateButtons = static () => { };
         var advanced = new TextBox
         {
             Header = "Basalt JSON（server / engine / models）",
@@ -150,6 +201,9 @@ public sealed partial class MainPage
             TextWrapping = TextWrapping.Wrap,
             Text = ""
         };
+        var runtimeStatus = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetAutomationId(runtimeStatus, "BasaltRuntimeState");
+        AutomationProperties.SetLiveSetting(runtimeStatus, AutomationLiveSetting.Polite);
         AutomationProperties.SetAutomationId(status, "BasaltManagedStatus");
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetAutomationId(executable, "BasaltExecutable");
@@ -326,7 +380,11 @@ public sealed partial class MainPage
         };
         void OnFieldsChanged()
         {
-            if (!loading) advanced.IsReadOnly = HasFieldEdits();
+            if (!loading)
+            {
+                advanced.IsReadOnly = HasFieldEdits();
+                updateButtons();
+            }
         }
         alias.TextChanged += (_, _) => OnFieldsChanged();
         kv.SelectionChanged += (_, _) => OnFieldsChanged();
@@ -340,6 +398,7 @@ public sealed partial class MainPage
         context.SelectionChanged += (_, _) => OnFieldsChanged();
         running.ValueChanged += (_, _) => OnFieldsChanged();
         spec.ValueChanged += (_, _) => OnFieldsChanged();
+        advanced.TextChanged += (_, _) => { if (!loading) updateButtons(); };
         advanced.LostFocus += (_, _) =>
         {
             if (advanced.Text != loadedJson) RefreshModelChoices(models.SelectedIndex);
@@ -347,7 +406,6 @@ public sealed partial class MainPage
         RefreshModelChoices(0);
 
         var progress = new ProgressRing { Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left };
-        Action updateButtons = static () => { };
         var browse = ButtonFor("选择 basalt.exe", "BasaltPickExecutable", async () =>
         {
             await RunEditorActionAsync(async () =>
@@ -464,10 +522,10 @@ public sealed partial class MainPage
                 return false;
             }
         }
-        var update = ButtonFor("保存配置", "BasaltUpdateModel", () => RunEditorActionAsync(async () =>
+        var update = ButtonFor("保存草稿", "BasaltUpdateModel", () => RunEditorActionAsync(async () =>
         {
             if (TryStageModel() && await PersistSetupAsync())
-                Report("配置已保存，尚未应用到托管实例。");
+                Report("草稿已保存。运行中的配置没有改变。");
         }, showProgress: false));
         var fill = ButtonFor("补齐起步参数", "BasaltFillStarterDefaults", () =>
         {
@@ -496,7 +554,7 @@ public sealed partial class MainPage
         {
             if (HasDraft())
             {
-                Report("还有未保存的修改。请先保存配置，再移除模型。");
+                Report("还有未保存的修改。请先保存草稿，再移除模型。");
                 return;
             }
             if (!BasaltManagedConfiguration.TryReadDraft(lastSavedJson, out var root))
@@ -520,7 +578,9 @@ public sealed partial class MainPage
             }
             RefreshModelChoices(selected);
             Report(GetBasaltManager()?.CanDispatch(provider.Id, provider.BaseUrl) == true
-                ? "已移除模型，原文件未删除。重新应用配置后，运行中的实例才会更新。"
+                ? Entries(root).Count == 0
+                    ? "草稿已无模型，原文件未删除。请选择「停止托管」，或添加新模型再应用。"
+                    : "已从草稿移除模型，原文件未删除。应用更改并重启后才会从运行实例移除。"
                 : "已移除模型并保存，原文件未删除。");
         }, showProgress: false);
         var remove = ButtonFor("移除模型", "BasaltRemoveModel", () =>
@@ -539,7 +599,7 @@ public sealed partial class MainPage
 
         var hint = new TextBlock
         {
-            Text = "程序和模型文件选中即保存。点击「应用并启动」才会运行，不必编辑高级 JSON。",
+            Text = "选中文件即保存草稿。改参数后可直接应用，无需先点「保存草稿」。",
             TextWrapping = TextWrapping.Wrap
         };
         var advancedSection = new Expander
@@ -547,9 +607,45 @@ public sealed partial class MainPage
             Header = "高级 JSON", Content = advanced, HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch, IsExpanded = false
         };
+        async Task SyncCatalogAsync(IReadOnlyList<BasaltManagedModel> available)
+        {
+            var snapshot = await _repository.LoadAsync();
+            var existing = snapshot.ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
+            var usable = available.Select(m => m.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var missing in existing.Where(m => m.Enabled && !usable.Contains(m.UpstreamModelId)))
+                await _repository.UpsertProviderModelAsync(missing with { Enabled = false });
+            var sort = existing.Length * 10;
+            foreach (var model in available)
+            {
+                var old = existing.FirstOrDefault(m => string.Equals(m.UpstreamModelId, model.Alias, StringComparison.OrdinalIgnoreCase));
+                if (old is not null)
+                {
+                    if (model.Context.HasValue && old.ContextWindowTokens != model.Context)
+                        await _repository.UpsertProviderModelAsync(old with { ContextWindowTokens = model.Context });
+                    continue;
+                }
+                await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+                    "pm-" + Guid.NewGuid().ToString("N"), provider.Id, model.Alias, model.Alias,
+                    "{}", true, sort += 10, ContextWindowTokens: model.Context));
+            }
+            await AfterSaveAsync();
+            _basaltCatalogSyncPending.Remove(provider.Id);
+            RefreshPendingCards();
+        }
+
+        bool HasLaunchModels() => BasaltManagedConfiguration.TryReadDraft(advanced.Text, out var root) && Entries(root).Count > 0;
+        bool HasAppliedChanges() => HasFieldEdits() || executable.Text != lastAppliedPath ||
+            !string.Equals(advanced.Text, lastAppliedJson, StringComparison.Ordinal);
+
         var apply = ButtonFor("应用并启动", "BasaltApply", () => RunEditorActionAsync(async () =>
         {
-            if (!TryStageModel() || !await PersistSetupAsync()) return;
+            if (!TryStageModel()) return;
+            if (!HasLaunchModels())
+            {
+                Report("请添加模型并检查配置，再应用。");
+                return;
+            }
+            if (!await PersistSetupAsync()) return;
             if (HasPendingProviderDetails() && !await SaveCurrentProviderDetailsAsync())
             {
                 Report("请先保存供应商设置，再应用托管配置。");
@@ -560,45 +656,63 @@ public sealed partial class MainPage
                 Report("请先启动网关。");
                 return;
             }
-            var appliedThisRun = false;
+
+            if (!File.Exists(executable.Text))
+            {
+                Report("找不到 Basalt 程序。请重新选择 basalt.exe 后重试。");
+                return;
+            }
+            if (Entries(Parse()).Any(entry => !File.Exists(entry!["model"]!.GetValue<string>())))
+            {
+                Report("找不到至少一个模型文件。请移除失效的条目并重新添加模型文件后重试。");
+                return;
+            }
+
+            IReadOnlyList<BasaltManagedModel> available;
             try
             {
-                Report("正在校验配置并启动。只做短推理测试，请勿关闭网关。");
-                var available = await manager.ApplyAsync(provider.Id, new BasaltManagedConfiguration(executable.Text, advanced.Text));
-                appliedThisRun = true;
-                baselinePath = executable.Text;
-                lastAppliedJson = baselineJson = advanced.Text;
-                var snapshot = await _repository.LoadAsync();
-                var existing = snapshot.ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
-                var usable = available.Select(m => m.Alias).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                foreach (var missing in existing.Where(m => m.Enabled && !usable.Contains(m.UpstreamModelId)))
-                    await _repository.UpsertProviderModelAsync(missing with { Enabled = false });
-                var sort = existing.Length * 10;
-                foreach (var model in available)
-                {
-                    var old = existing.FirstOrDefault(m => string.Equals(m.UpstreamModelId, model.Alias, StringComparison.OrdinalIgnoreCase));
-                    if (old is not null)
-                    {
-                        if (model.Context.HasValue && old.ContextWindowTokens != model.Context)
-                            await _repository.UpsertProviderModelAsync(old with { ContextWindowTokens = model.Context });
-                        continue;
-                    }
-                    await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, model.Alias, model.Alias,
-                        "{}", true, sort += 10, ContextWindowTokens: model.Context));
-                }
-                await AfterSaveAsync();
-                Report($"已启动，短推理通过；已同步 {available.Count} 个模型。");
+                Report("正在校验配置并验证推理，请勿关闭网关。");
+                available = await manager.ApplyAsync(provider.Id, new BasaltManagedConfiguration(executable.Text, advanced.Text));
             }
-            catch (ArgumentException exception) { Report(exception.Message); }
-            catch (JsonException) { Report("JSON 配置格式无效。"); }
-            catch (InvalidOperationException exception) when (exception.Message.StartsWith("Basalt", StringComparison.Ordinal) ||
-                exception.Message.StartsWith("Save and enable", StringComparison.Ordinal)) { Report(exception.Message); }
+            catch (Exception exception)
+            {
+                applyFailed = true;
+                Report(BasaltApplyErrorMessage(exception));
+                return;
+            }
+
+            applyFailed = false;
+            _basaltCatalogSyncPending.Add(provider.Id);
+            lastAppliedPath = executable.Text;
+            lastAppliedJson = advanced.Text;
+            try
+            {
+                await SyncCatalogAsync(available);
+                Report($"已生效，短推理验证通过；已同步 {available.Count} 个模型。");
+            }
             catch (Exception)
             {
-                Report(appliedThisRun
-                    ? "运行配置已应用，但网关模型列表未同步完成。可再次点击「应用并启动」重试。"
-                    : "配置已保存，但未能启动。请检查端口、模型文件与显存。");
+                Report("实例已启动，但模型列表未同步。可点「重试同步」，不必重新加载模型。");
+            }
+        }));
+        var retrySync = ButtonFor("重试同步", "BasaltRetrySync", () => RunEditorActionAsync(async () =>
+        {
+            var active = _currentProvider?.Id == provider.Id ? _currentProvider! : provider;
+            var modelsToSync = GetBasaltManager()?.GetRunningModels(active.Id, active.BaseUrl);
+            if (!SyncPending() || modelsToSync is not { Count: > 0 })
+            {
+                Report("没有可同步的运行实例，请先应用并启动。");
+                return;
+            }
+
+            try
+            {
+                await SyncCatalogAsync(modelsToSync);
+                Report($"模型列表已同步（{modelsToSync.Count} 个），未重新加载模型。");
+            }
+            catch (Exception)
+            {
+                Report("实例仍在运行，但模型列表未同步。请稍后重试同步。");
             }
         }));
         apply.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
@@ -606,16 +720,16 @@ public sealed partial class MainPage
         {
             if (GetBasaltManager() is not { } manager) return;
             try { await manager.StopAsync(provider.Id); Report("已停止托管实例。"); }
-            catch (InvalidOperationException) { Report("实例仍在处理请求，未停止。"); }
+            catch (InvalidOperationException) { Report("实例仍在处理请求或暂不可达。请等待请求结束，再试停止托管。"); }
         }));
         var controls = new Control[] { browse, models, alias, context, gpu, kv, vision, visionGpu, running, spec, update, fill, remove, advanced };
-        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { apply, stop } };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { apply, retrySync, stop } };
         var body = new StackPanel
         {
             Spacing = 14,
             Children =
             {
-                Section("运行状态", status, actions, progress, hint),
+                Section("运行状态", runtimeStatus, status, actions, progress, hint),
                 Section("Basalt 程序", executable, browse),
                 Section("模型草稿", models, alias, remove),
                 Section("常用推理参数", context, gpu, kv, vision, visionGpu, running, spec, fill, update),
@@ -640,16 +754,32 @@ public sealed partial class MainPage
             }
         }
 
+        bool IsManagedRunning()
+        {
+            var active = _currentProvider?.Id == provider.Id ? _currentProvider! : provider;
+            return GetBasaltManager()?.CanDispatch(active.Id, active.BaseUrl) == true;
+        }
+
         updateButtons = () =>
         {
-            var manager = GetBasaltManager();
-            foreach (var control in controls) control.IsEnabled = !_basaltEditorBusy;
-            foreach (var field in modelFields) field.IsEnabled = !_basaltEditorBusy && loadedIndex >= 0;
-            BasaltAddModelButton.IsEnabled = !_basaltEditorBusy;
-            BasaltPendingModelCards.IsEnabled = !_basaltEditorBusy;
-            remove.IsEnabled = !_basaltEditorBusy && loadedIndex >= 0;
-            apply.IsEnabled = !_basaltEditorBusy && manager is not null;
-            stop.IsEnabled = !_basaltEditorBusy && manager?.CanDispatch(provider.Id, provider.BaseUrl) == true;
+            if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
+            var ready = !_basaltEditorBusy;
+            var runningNow = IsManagedRunning();
+            foreach (var control in controls) control.IsEnabled = ready;
+            foreach (var field in modelFields) field.IsEnabled = ready && loadedIndex >= 0;
+            BasaltAddModelButton.IsEnabled = ready;
+            BasaltPendingModelCards.IsEnabled = ready;
+            remove.IsEnabled = ready && loadedIndex >= 0;
+            fill.IsEnabled = ready && loadedIndex >= 0;
+            update.IsEnabled = ready && HasDraft();
+            apply.Content = applyFailed ? "重试应用" : runningNow ? "应用更改并重启" : "应用并启动";
+            apply.IsEnabled = ready && GetBasaltManager() is not null && executable.Text.Length > 0 &&
+                HasLaunchModels() && (!runningNow || HasAppliedChanges());
+            retrySync.Visibility = runningNow && SyncPending() ? Visibility.Visible : Visibility.Collapsed;
+            retrySync.IsEnabled = ready;
+            stop.IsEnabled = ready && runningNow;
+            RefreshBasaltTestButton();
+            if (ready) UpdateRuntimeSummary(runningNow);
         };
 
         void RefreshPendingCards()
@@ -657,18 +787,26 @@ public sealed partial class MainPage
             if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
             var candidates = BasaltManagedConfiguration.ListPendingModels(lastSavedJson, lastAppliedJson,
                 ProviderModels.Where(item => item.Source.ProviderId == provider.Id).Select(item => item.Source.UpstreamModelId));
+            pendingCount = candidates.Count;
             BasaltPendingModelCards.ItemsSource = candidates.Select(candidate => new BasaltPendingModelCard(
                 new BasaltModelCardTarget(provider.Id, candidate.Alias),
-                candidate.Context is int limit ? $"{candidate.FileName} · 上下文 {limit:N0}" : candidate.FileName)).ToArray();
-            BasaltPendingModelCards.Visibility = candidates.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+                candidate.Context is int limit ? $"{candidate.FileName} · 上下文 {limit:N0}" : candidate.FileName, candidate.Change)).ToArray();
+            BasaltPendingModelCards.Visibility = pendingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+            RefreshBasaltTestButton();
         }
 
-        void RefreshRuntimeState()
+        void UpdateRuntimeSummary(bool runningNow)
         {
-            updateButtons();
-            if (!_basaltEditorBusy)
-                Report(GetBasaltManager() is not { } manager ? "网关未启动。仍可编辑草稿。" :
-                    manager.CanDispatch(provider.Id, provider.BaseUrl) ? "网关托管中" : "尚未启动");
+            var text = GetBasaltManager() is null ? "网关未启动。可先保存草稿，启动网关后再应用。" :
+                runningNow && SyncPending() ? "托管实例已启动，模型列表待同步。" :
+                runningNow && HasAppliedChanges() && !HasLaunchModels() ? "网关托管中 · 请停止托管，或补全有效的模型配置再应用。" :
+                runningNow && pendingCount > 0 ? $"网关托管中 · {pendingCount} 项模型变更待生效" :
+                runningNow && HasAppliedChanges() ? "网关托管中 · 有配置变更待生效" :
+                runningNow ? "网关托管中 · 配置已生效" :
+                pendingCount > 0 ? $"尚未启动 · {pendingCount} 项模型变更待应用" : "尚未启动";
+            if (runtimeStatus.Text == text) return;
+            runtimeStatus.Text = text;
+            RaiseLiveRegionChanged(runtimeStatus);
         }
 
         _basaltHasDraft = HasDraft;
@@ -677,13 +815,13 @@ public sealed partial class MainPage
             executable.Text = baselinePath;
             advanced.Text = baselineJson;
             RefreshModelChoices(0);
-            RefreshRuntimeState();
+            updateButtons();
         };
-        _basaltRefreshRuntimeState = RefreshRuntimeState;
+        _basaltRefreshRuntimeState = () => updateButtons();
         _basaltRefreshPendingCards = RefreshPendingCards;
         BasaltManagedEditorHost.Content = body;
         RefreshPendingCards();
         progress.Visibility = Visibility.Collapsed;
-        RefreshRuntimeState();
+        updateButtons();
     }
 }

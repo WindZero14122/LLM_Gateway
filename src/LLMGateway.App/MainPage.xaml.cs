@@ -4582,6 +4582,8 @@ private void UpdateGatewayStatus()
         DetailProtocolBox.IsEnabled = !isOAuth && !isBailianMedia && !isFixedResponses && provider.Protocol != UpstreamProtocol.SystemOne;
         SystemOneModelCatalogHint.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
         ProviderTestAllModelsButton.Visibility = isBailianMedia || provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
+        ProviderTestAllModelsButton.IsEnabled = !isBasalt;
+        BasaltTestUnavailableHint.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
         AddProviderModelButton.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
         var supportsMultipleProviderKeys = provider.Kind == ProviderKind.OpenAiCompatibleApiKey;
         ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys && provider.Protocol != UpstreamProtocol.SystemOne
@@ -9024,6 +9026,12 @@ private void UpdateGatewayStatus()
             !await ResolveProviderCredentialDraftAsync("批量测试模型")) return;
         provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
 
+        if (provider.Kind == ProviderKind.Basalt && (_basaltEditorBusy || !CanTestBasaltModels(provider)))
+        {
+            await ShowMessageAsync("没有可测试的模型", "请先启动 Basalt 并验证至少一个已启用的模型。", null);
+            return;
+        }
+
         var providerDecisionModels = _snapshot?.ProviderModels
             .Where(model => model.ProviderId == provider.Id && model.Enabled &&
                 DecisionModelProtocolPolicy.IsDecisionModel(
@@ -9066,8 +9074,9 @@ private void UpdateGatewayStatus()
         {
             if (button is not null)
             {
-                button.IsEnabled = true;
                 button.Content = "测试所有模型";
+                button.IsEnabled = true;
+                if (ReferenceEquals(button, ProviderTestAllModelsButton)) RefreshBasaltTestButton();
             }
         }
     }, nameof(ProviderTestAllModels_Click), ShowAsyncEventFailure);
@@ -9132,8 +9141,10 @@ private void UpdateGatewayStatus()
             await ReloadAsync();
         }
 
+        var runningAliases = provider.Kind == ProviderKind.Basalt ? BasaltRunningAliases(provider) : null;
         var models = _snapshot?.ProviderModels
-            .Where(model => model.ProviderId == provider.Id && model.Enabled)
+            .Where(model => model.ProviderId == provider.Id && model.Enabled &&
+                (runningAliases is null || runningAliases.Contains(model.UpstreamModelId)))
             .ToArray() ?? [];
         if (models.Length == 0)
         {

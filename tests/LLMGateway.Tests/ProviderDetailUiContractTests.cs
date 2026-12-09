@@ -65,6 +65,23 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Basalt_workflow_gates_empty_launch_and_retries_catalog_without_applying()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
+        var retryStart = source.IndexOf("var retrySync = ButtonFor(", StringComparison.Ordinal);
+        var retryEnd = source.IndexOf("apply.Style =", retryStart, StringComparison.Ordinal);
+        Assert.True(retryStart >= 0 && retryEnd > retryStart);
+        var retry = source[retryStart..retryEnd];
+        Assert.Contains("GetRunningModels(", retry, StringComparison.Ordinal);
+        Assert.Contains("await SyncCatalogAsync(modelsToSync)", retry, StringComparison.Ordinal);
+        Assert.DoesNotContain("ApplyAsync(", retry, StringComparison.Ordinal);
+        Assert.Contains("HasLaunchModels() &&", source, StringComparison.Ordinal);
+        var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("runningAliases.Contains(model.UpstreamModelId)", main, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Credential_row_actions_include_the_alias_in_accessible_names()
     {
         var doc = XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));
@@ -234,7 +251,7 @@ public sealed class ProviderDetailUiContractTests
         var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
 
         Assert.DoesNotContain("AddAcpProvider_Click", xaml, StringComparison.Ordinal);
-        var order = new[] { "OpenAiCompatible", "Bailian", "Basalt", "AntigravityAcp" };
+        var order = new[] { "OpenAiCompatible", "GoogleGemini", "Bailian", "Basalt", "AntigravityAcp" };
         var previous = -1;
         foreach (var type in order)
         {
@@ -245,8 +262,10 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("Content = \"Antigravity ACP\"", add, StringComparison.Ordinal);
         Assert.Contains("?.Tag is ProviderAddType type", add, StringComparison.Ordinal);
         Assert.Contains("nameBox.Visibility = acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
-        Assert.Contains("urlBox.Visibility = bailian || acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
+        Assert.Contains("urlBox.Visibility = bailian || acp || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed", add, StringComparison.Ordinal);
         Assert.Contains("keyBox.Visibility = basalt || acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
+        Assert.Contains("type == ProviderAddType.GoogleGemini ? UpstreamProtocol.GoogleGemini : null", add, StringComparison.Ordinal);
+        Assert.Contains("type == ProviderAddType.GoogleGemini ? \"https://generativelanguage.googleapis.com/v1beta\"", add, StringComparison.Ordinal);
 
         var skipGenericSave = add.IndexOf("if (type == ProviderAddType.AntigravityAcp)", StringComparison.Ordinal);
         var recordAcpChoice = add.IndexOf("openAcpSetup = true;", StringComparison.Ordinal);
@@ -273,7 +292,7 @@ public sealed class ProviderDetailUiContractTests
 
         var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
         Assert.Contains("BailianSystemOneProtocol.IsEndpoint(baseUrl)", add, StringComparison.Ordinal);
-        Assert.Contains("Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null", add, StringComparison.Ordinal);
+        Assert.Contains("Protocol: isSystemOne ? UpstreamProtocol.SystemOne :", add, StringComparison.Ordinal);
 
         var reload = ExtractMethod(source, "private async Task ReloadAsync()", "private async Task LoadSidebarQuotaVisibilityAsync(");
         Assert.Contains("foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))", reload, StringComparison.Ordinal);
