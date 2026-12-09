@@ -889,7 +889,7 @@ private void UpdateGatewayStatus()
             _navigationResolutionInProgress = true;
             try
             {
-                if (!await ResolveProviderCredentialDraftAsync("离开供应商详情") || !await ResolveBasaltDraftAsync())
+                if (!await ResolveProviderCredentialDraftAsync("离开供应商详情"))
                 {
                     _restoringProviderNavigationSelection = true;
                     try { RootNavView.SelectedItem = _lastNavigationItem; }
@@ -898,6 +898,13 @@ private void UpdateGatewayStatus()
                 }
                 var quotaSaveResult = await SaveQuotaReferenceAsync();
                 if (quotaSaveResult == QuotaReferenceSaveResult.Failed)
+                {
+                    _restoringProviderNavigationSelection = true;
+                    try { RootNavView.SelectedItem = _lastNavigationItem; }
+                    finally { _restoringProviderNavigationSelection = false; }
+                    return;
+                }
+                if (!await ResolveBasaltDraftAsync())
                 {
                     _restoringProviderNavigationSelection = true;
                     try { RootNavView.SelectedItem = _lastNavigationItem; }
@@ -4495,7 +4502,8 @@ private void UpdateGatewayStatus()
         if (_providerAddDialogOpen) return;
         if (!await ResolveProviderCredentialDraftAsync("返回供应商列表")) return;
         // 离开详情前冲刷尚未落库的自动保存（有待保存才写，无则直接返回）。
-        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed || !await ResolveBasaltDraftAsync()) return;
+        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed) return;
+        if (!await ResolveBasaltDraftAsync()) return;
         ResetBasaltEditor();
         _quotaAutoSaveTimer.Stop();
         _quotaRefreshTimer.Stop();
