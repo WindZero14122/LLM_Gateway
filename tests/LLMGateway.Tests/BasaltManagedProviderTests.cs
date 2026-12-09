@@ -36,7 +36,7 @@ public sealed class BasaltManagedProviderTests
         var launch = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
         var entry = launch["models"]![0]!.AsObject();
         Assert.Equal(path, entry["model"]!.GetValue<string>());
-        Assert.Equal(8192, entry["max-context"]!.GetValue<int>());
+        Assert.Equal(128_000, entry["max-context"]!.GetValue<int>());
         Assert.Equal(1, entry["max-running"]!.GetValue<int>());
         Assert.Equal("int8", entry["kv"]!.GetValue<string>());
         Assert.Equal(0, entry["spec"]!.GetValue<int>());
@@ -62,7 +62,7 @@ public sealed class BasaltManagedProviderTests
     [Theory]
     [InlineData("unknown")]
     [InlineData("qwen4-35b-a3bvariant")]
-    public void UnrecognizedModelsKeepUpstreamDefaultsAndUniqueAliases(string stem)
+    public void UnrecognizedModelsDefaultTo128KKeepOtherDefaultsAndUseUniqueAliases(string stem)
     {
         var root = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialJson);
         var path = Path.Combine(Root, stem + ".basalt");
@@ -70,7 +70,27 @@ public sealed class BasaltManagedProviderTests
         Assert.False(BasaltManagedConfiguration.AddDraftModel(root, path));
         var rows = root["models"]!.AsArray();
         Assert.Equal(stem + "-2", rows[1]!["alias"]!.GetValue<string>());
-        Assert.All(rows, row => Assert.Equal(2, row!.AsObject().Count));
+        Assert.All(rows, row =>
+        {
+            Assert.Equal(3, row!.AsObject().Count);
+            Assert.Equal(128_000, row["max-context"]!.GetValue<int>());
+        });
+        Assert.Contains(ModelContextWindowTiers.Options, tier => tier.TokenCount == BasaltManagedConfiguration.NewModelContextTokens);
+    }
+
+    [Theory]
+    [InlineData("engine")]
+    [InlineData("server")]
+    public void NewModelsInheritExplicitGlobalContextWithoutTouchingExistingModelValues(string scope)
+    {
+        var root = Setup();
+        root[scope]!["max-context"] = 32768;
+        Assert.True(BasaltManagedConfiguration.AddDraftModel(root, Path.Combine(Root, "Qwen4-35B-A3B.basalt")));
+        Assert.False(BasaltManagedConfiguration.AddDraftModel(root, Path.Combine(Root, "other.basalt")));
+        var rows = root["models"]!.AsArray();
+        Assert.Equal(262144, rows[0]!["max-context"]!.GetValue<int>());
+        Assert.All(rows.Skip(1), row => Assert.False(row!.AsObject().ContainsKey("max-context")));
+        Assert.Equal(32768, root[scope]!["max-context"]!.GetValue<int>());
     }
 
     [Theory]
@@ -97,7 +117,7 @@ public sealed class BasaltManagedProviderTests
         var pending = Assert.Single(BasaltManagedConfiguration.ListPendingModels(json, empty, []));
         Assert.Equal("qwen4-35b-a3b", pending.Alias);
         Assert.Equal("Qwen4-35B-A3B.basalt", pending.FileName);
-        Assert.Equal(8192, pending.Context);
+        Assert.Equal(128_000, pending.Context);
         Assert.Single(BasaltManagedConfiguration.ListPendingModels(json, json, []));
         Assert.Empty(BasaltManagedConfiguration.ListPendingModels(json, json, ["QWEN4-35B-A3B"]));
 

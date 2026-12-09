@@ -57,7 +57,9 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("var kv = Choice(", code, StringComparison.Ordinal);
         Assert.Contains("var vision = Choice(", code, StringComparison.Ordinal);
         Assert.Contains("var visionGpu = new NumberBox", code, StringComparison.Ordinal);
-        Assert.Contains("var gpu = new TextBox", code, StringComparison.Ordinal);
+        Assert.Contains("var context = Choice(", code, StringComparison.Ordinal);
+        Assert.Contains("ModelContextWindowTiers.Options.Select(", code, StringComparison.Ordinal);
+        Assert.Contains("var gpu = Choice(", code, StringComparison.Ordinal);
         Assert.Contains("Tag = value", code, StringComparison.Ordinal);
         Assert.Contains("if (edited.Vision != loadedFields.Vision)", code, StringComparison.Ordinal);
     }

@@ -126,11 +126,15 @@ public sealed partial class MainPage
         advanced.Text = lastSavedJson;
         var models = new ComboBox { Header = "配置中的模型", HorizontalAlignment = HorizontalAlignment.Stretch };
         var alias = new TextBox { Header = "模型别名", MaxLength = 128 };
-        var context = new NumberBox { Header = "上下文上限（token，可留空使用 Basalt 默认值）", Minimum = 1, Maximum = 1048576 };
+        var context = Choice("上下文上限", [("", "继承默认"), .. ModelContextWindowTiers.Options.Select(
+            tier => (tier.TokenCount.ToString(CultureInfo.InvariantCulture), tier.Label.ToUpperInvariant()))]);
+        ToolTipService.SetToolTip(context, "长上下文会增加内存占用；如果启动慢或内存不足，可选更低档位。");
         var kv = Choice("KV 格式", ("", "继承默认"), ("fp16", "FP16"), ("int8", "INT8"), ("fp8", "FP8"),
             ("nvfp4", "NVFP4"), ("q4_0", "Q4_0"), ("k8v4", "K8V4"), ("k8v5", "K8V5（实验）"));
         ToolTipService.SetToolTip(kv, "可用格式取决于模型和显卡。");
-        var gpu = new TextBox { Header = "GPU（留空用默认值）", PlaceholderText = "0、0,1 或 all" };
+        var gpu = Choice("GPU", ("", "继承默认"), ("0", "GPU 0"), ("1", "GPU 1"),
+            ("0,1", "GPU 0 和 1"), ("all", "所有 GPU"));
+        ToolTipService.SetToolTip(gpu, "编号以 Basalt 为准。其他组合可在高级 JSON 中设置。");
         const string visionGpuChoice = "\u0000gpu";
         var vision = Choice("视觉模式", ("", "继承默认"), ("off", "关闭（off）"),
             ("dynamic", "动态（dynamic）"), ("cpu", "CPU"), (visionGpuChoice, "指定 GPU"));
@@ -151,6 +155,8 @@ public sealed partial class MainPage
         AutomationProperties.SetAutomationId(executable, "BasaltExecutable");
         AutomationProperties.SetAutomationId(advanced, "BasaltAdvancedConfiguration");
         AutomationProperties.SetAutomationId(models, "BasaltConfiguredModels");
+        AutomationProperties.SetAutomationId(context, "BasaltContextWindow");
+        AutomationProperties.SetAutomationId(gpu, "BasaltGpu");
         AutomationProperties.SetAutomationId(kv, "BasaltKvFormat");
         AutomationProperties.SetAutomationId(vision, "BasaltVisionMode");
         AutomationProperties.SetAutomationId(visionGpu, "BasaltVisionGpuIndex");
@@ -205,6 +211,8 @@ public sealed partial class MainPage
         var loading = false;
         var revertingSelection = false;
         var modelFields = new Control[] { alias, context, kv, gpu, vision, visionGpu, running, spec };
+        var contextChoices = context.Items.Count;
+        var gpuChoices = gpu.Items.Count;
         var kvChoices = kv.Items.Count;
         var visionChoices = vision.Items.Count;
         var loadedFields = ReadFields();
@@ -218,8 +226,8 @@ public sealed partial class MainPage
                 ? ((int)index).ToString(CultureInfo.InvariantCulture) : visionGpuChoice;
         }
 
-        (string Alias, double Context, string Kv, string Gpu, string Vision, double Slots, double Spec) ReadFields()
-            => (alias.Text, context.Value, ChoiceValue(kv), gpu.Text, ReadVisionValue(), running.Value, spec.Value);
+        (string Alias, string Context, string Kv, string Gpu, string Vision, double Slots, double Spec) ReadFields()
+            => (alias.Text, ChoiceValue(context), ChoiceValue(kv), ChoiceValue(gpu), ReadVisionValue(), running.Value, spec.Value);
 
         bool HasFieldEdits() => loadedIndex >= 0 && !ReadFields().Equals(loadedFields);
         bool HasDraft() => HasFieldEdits() || executable.Text != baselinePath || advanced.Text != baselineJson;
@@ -252,9 +260,11 @@ public sealed partial class MainPage
             {
                 var row = index >= 0 ? Entries(Parse())[index] as JsonObject : null;
                 alias.Text = ReadString(row?["alias"]);
-                context.Value = ReadNumber(row?["max-context"]);
+                var contextValue = row?["max-context"];
+                SelectChoice(context, double.IsNaN(ReadNumber(contextValue)) ? ""
+                    : ReadNumber(contextValue).ToString(CultureInfo.InvariantCulture), contextChoices);
                 SelectChoice(kv, row?["kv"]?.ToString() ?? "", kvChoices);
-                gpu.Text = row?["gpu"]?.ToString() ?? "";
+                SelectChoice(gpu, row?["gpu"]?.ToString() ?? "", gpuChoices);
                 var visionValue = row?["vision"]?.ToString() ?? "";
                 var hasIndex = int.TryParse(visionValue, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue);
                 visionGpu.Value = hasIndex ? indexValue : double.NaN;
@@ -320,14 +330,14 @@ public sealed partial class MainPage
         }
         alias.TextChanged += (_, _) => OnFieldsChanged();
         kv.SelectionChanged += (_, _) => OnFieldsChanged();
-        gpu.TextChanged += (_, _) => OnFieldsChanged();
+        gpu.SelectionChanged += (_, _) => OnFieldsChanged();
         vision.SelectionChanged += (_, _) =>
         {
             visionGpu.Visibility = ChoiceValue(vision) == visionGpuChoice ? Visibility.Visible : Visibility.Collapsed;
             OnFieldsChanged();
         };
         visionGpu.ValueChanged += (_, _) => OnFieldsChanged();
-        context.ValueChanged += (_, _) => OnFieldsChanged();
+        context.SelectionChanged += (_, _) => OnFieldsChanged();
         running.ValueChanged += (_, _) => OnFieldsChanged();
         spec.ValueChanged += (_, _) => OnFieldsChanged();
         advanced.LostFocus += (_, _) =>
@@ -412,7 +422,11 @@ public sealed partial class MainPage
                 var root = Parse();
                 var row = Entries(root)[loadedIndex]!.AsObject();
                 if (edited.Alias != loadedFields.Alias) row["alias"] = edited.Alias.Trim();
-                if (!edited.Context.Equals(loadedFields.Context)) PutNumber("max-context", edited.Context);
+                if (edited.Context != loadedFields.Context)
+                {
+                    if (edited.Context.Length == 0) row.Remove("max-context");
+                    else row["max-context"] = int.Parse(edited.Context, CultureInfo.InvariantCulture);
+                }
                 if (!edited.Slots.Equals(loadedFields.Slots)) PutNumber("max-running", edited.Slots);
                 if (!edited.Spec.Equals(loadedFields.Spec)) PutNumber("spec", edited.Spec);
                 if (edited.Kv != loadedFields.Kv) PutText("kv", edited.Kv);

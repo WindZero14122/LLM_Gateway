@@ -8,6 +8,8 @@ public sealed record BasaltPendingModel(string Alias, string FileName, int? Cont
 
 public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson)
 {
+    public const int NewModelContextTokens = 128_000;
+
     public const string InitialJson = """
         {
           "version": 2,
@@ -136,6 +138,8 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         var alias = stem;
         for (var suffix = 2; aliases.Contains(alias); suffix++) alias = stem + "-" + suffix;
         var entry = new JsonObject { ["alias"] = alias, ["model"] = path };
+        if (!HasGlobalSetting(draft, "max-context"))
+            entry["max-context"] = NewModelContextTokens;
         var filled = FillStarterDefaults(draft, entry);
         models.Add(entry);
         return filled;
@@ -159,13 +163,15 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
 
         void Put(string name, JsonNode value)
         {
-            if (entry.ContainsKey(name) || draft["engine"]!.AsObject().ContainsKey(name) ||
-                draft["server"]!.AsObject().ContainsKey(name))
+            if (entry.ContainsKey(name) || HasGlobalSetting(draft, name))
                 return;
             entry[name] = value;
             changed = true;
         }
     }
+
+    private static bool HasGlobalSetting(JsonObject draft, string name)
+        => draft["engine"]!.AsObject().ContainsKey(name) || draft["server"]!.AsObject().ContainsKey(name);
 
     private static JsonObject GetBlock(JsonObject root, string name)
     {
