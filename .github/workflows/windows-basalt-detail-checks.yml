@@ -27,7 +27,7 @@ jobs:
       - name: Check out exact app revision
         uses: actions/checkout@v4
         with:
-          ref: 4fd56472893531d40c1950532e0505806dc15ac8
+          ref: 6e2249c585f4f683d8a3746d7868703877b52fff
           path: source
           persist-credentials: false
       - name: Set up .NET
@@ -38,7 +38,7 @@ jobs:
         shell: pwsh
         working-directory: source
         env:
-          EXPECTED_REVISION: 4fd56472893531d40c1950532e0505806dc15ac8
+          EXPECTED_REVISION: 6e2249c585f4f683d8a3746d7868703877b52fff
         run: |
           $actualRevision = (git rev-parse HEAD).Trim()
           if ($actualRevision -ne $env:EXPECTED_REVISION) { throw "App revision mismatch: $actualRevision" }
@@ -85,7 +85,7 @@ jobs:
       - name: Open the real launcher and capture app windows
         shell: powershell
         env:
-          CAPTURE_REVISION: 4fd56472893531d40c1950532e0505806dc15ac8
+          CAPTURE_REVISION: 6e2249c585f4f683d8a3746d7868703877b52fff
         run: |
           $arguments = @{
             AppExecutable = Join-Path $env:RUNNER_TEMP 'sidebar-pilot-app/LLMGateway.exe'

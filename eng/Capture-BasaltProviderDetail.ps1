@@ -317,7 +317,19 @@ try {
     if (-not $enabled) { throw 'Cancel did not return to the Basalt form.' }
     $manifest.checks += 'native picker can be canceled and its action re-enables'
 
-    # Exercise normal quick start using a synthetic filename, never a runtime model.
+    # Use filename-only fixtures; the program is never started.
+    $exePath = Join-Path $captureRoot 'basalt.exe'
+    Set-Content -LiteralPath $exePath -Value 'non-executable UI fixture' -Encoding ASCII
+    Activate-Element 'BasaltPickExecutable'
+    Start-Sleep -Milliseconds 900
+    $shell.SendKeys('%n')
+    $shell.SendKeys('"' + $exePath + '"{ENTER}')
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        Start-Sleep -Milliseconds 250
+        $name = (Get-AppElement 'BasaltManagedStatus').Current.Name
+    } until ($name -match '程序路径已保存' -or [DateTime]::UtcNow -ge $deadline)
+    if ($name -notmatch '程序路径已保存') { throw "Expected saved program status, saw '$name'." }
     $modelPath = Join-Path $captureRoot 'Qwen4-35B-A3B-fixture.basalt'
     Set-Content -LiteralPath $modelPath -Value 'non-model UI fixture' -Encoding ASCII
     Activate-Element 'BasaltPickModel'
@@ -333,6 +345,30 @@ try {
     Wait-Element 'BasaltFillStarterDefaults'
     $manifest.checks += 'the real file picker adds a Qwen4 fixture and displays the automatic starter preset status'
     $manifest.images += Save-AppWindow -Handle $main -Name '02-basalt-starter-preset' -MinWidth 900 -MinHeight 580
+    $draftFile = @(Get-ChildItem -LiteralPath (Join-Path $data 'basalt-managed') -Filter 'setup-draft.json' -File -Recurse)
+    if ($draftFile.Count -ne 1) { throw 'Expected exactly one persisted Basalt setup draft.' }
+    $draftDocument = Get-Content -LiteralPath $draftFile[0].FullName -Raw | ConvertFrom-Json
+    $config = $draftDocument.ConfigurationJson | ConvertFrom-Json
+    if ($draftDocument.ExecutablePath -ine $exePath -or $config.models.Count -ne 1 -or
+        $config.models[0].model -ine $modelPath -or $config.models[0].'max-context' -ne 8192) {
+        throw 'Persisted settings do not match the selected program, model, and preset.'
+    }
+    if (Test-Path -LiteralPath (Join-Path $draftFile[0].DirectoryName 'settings.json')) {
+        throw 'Selecting files must not create an applied runtime configuration.'
+    }
+    Activate-Element 'ProviderDetailBackButton'
+    Wait-Element 'BasaltPickModel' -Gone
+    Invoke-WinApp -Command @('ui', 'click', 'Basalt UI Fixture', '-w', $mainWindow) | Out-Host
+    Wait-Element 'BasaltExecutable'
+    Wait-Element 'BasaltConfiguredModels'
+    $value = (Get-AppElement 'BasaltExecutable').GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $modelSelection = (Get-AppElement 'BasaltConfiguredModels').GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern)
+    if ($value.Current.Value -ine $exePath -or @($modelSelection.Current.GetSelection()).Count -ne 1 -or
+        $modelSelection.Current.GetSelection()[0].Current.Name -ine 'qwen4-35b-a3b-fixture') {
+        throw 'Reopening supplier details did not restore both selected files.'
+    }
+    $manifest.checks += 'selected program and preset model are persisted and restored on reopen without launching'
+    $manifest.images += Save-AppWindow -Handle $main -Name '03-basalt-after-reopen' -MinWidth 900 -MinHeight 580
     $manifest.status = 'passed'
     Write-Host "Verified native Basalt editor, picker cancel, and starter preset on $Revision."
 } catch {
