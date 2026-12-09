@@ -2236,6 +2236,7 @@ private void UpdateGatewayStatus()
                     snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind
                         ?? ProviderKind.OpenAiCompatibleApiKey)));
         }
+        _basaltRefreshPendingCards?.Invoke();
     }
 
     private ModelTestService GetTestService()
