@@ -6,6 +6,7 @@ using LLMGateway.Core.Inspirations;
 using Microsoft.EntityFrameworkCore;
 
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ProjectContext;
 namespace LLMGateway.Infrastructure.Sync;
 
 public static class SyncImportWriter
@@ -428,12 +429,16 @@ public static class SyncImportWriter
                 var row = existingProjects.FirstOrDefault(p => string.Equals(p.Id, proj.Id, StringComparison.OrdinalIgnoreCase));
                 if (proj.IsDeleted)
                 {
+                    var localId = row?.Id ?? proj.Id;
                     if (row is not null)
                     {
+                        var bindings = await SqliteInspirationProjectRepository.LoadBindingsAsync(db, localId, cancellationToken)
+                            .ConfigureAwait(false);
+                        db.InspirationProjectBindings.RemoveRange(bindings);
                         db.InspirationProjects.Remove(row);
-                        var binding = await db.InspirationProjectBindings.FindAsync([proj.Id], cancellationToken).ConfigureAwait(false);
-                        if (binding is not null) db.InspirationProjectBindings.Remove(binding);
                     }
+                    await ProjectCatalogSynchronizer.ArchiveDeletedSourceAsync(db, localId, DateTime.UtcNow, cancellationToken)
+                        .ConfigureAwait(false);
                 }
                 else if (row is null)
                 {
@@ -448,10 +453,11 @@ public static class SyncImportWriter
                     };
                     db.InspirationProjects.Add(row);
                 }
-                else
+                else if (row.Name != proj.Name || row.SortOrder != proj.SortOrder)
                 {
                     row.Name = proj.Name;
                     row.SortOrder = proj.SortOrder;
+                    row.CatalogRevision = checked(row.CatalogRevision + 1);
                 }
             }
 

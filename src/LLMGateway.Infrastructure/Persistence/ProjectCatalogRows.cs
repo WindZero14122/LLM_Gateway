@@ -9,8 +9,10 @@ public sealed class InspirationProjectContextLinkRow
 {
     public string InspirationProjectId { get; set; } = string.Empty;
     public string ContextProjectId { get; set; } = string.Empty;
-    /// <summary>The workspace currently represented by the sidebar folder binding.</summary>
+    /// <summary>The primary workspace last associated with the sidebar; retained across an unbound interval.</summary>
     public string? ContextWorkspaceId { get; set; }
+    public string? CatalogDefaultWorkstreamId { get; set; }
+    public int? CatalogDetachedWorkstreamRevision { get; set; }
     public bool IsSourceDeleted { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }

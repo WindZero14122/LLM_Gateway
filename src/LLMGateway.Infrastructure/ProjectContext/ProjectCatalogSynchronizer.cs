@@ -3,6 +3,7 @@ using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using static LLMGateway.Infrastructure.Persistence.SqliteInspirationProjectRepository;
 
 namespace LLMGateway.Infrastructure.ProjectContext;
 
@@ -35,108 +36,109 @@ public sealed class ProjectCatalogSynchronizer
         _databaseInitializer = databaseInitializer ?? throw new ArgumentNullException(nameof(databaseInitializer));
     }
 
-    /// <summary>
-    /// Creates the sidebar project and its project-context aggregate in one
-    /// SQLite transaction so a failure cannot leave a one-sided project.
-    /// </summary>
-    public async Task<ProjectCatalogCreateResult> CreateProjectAsync(
+    /// <summary>Creates a sidebar project and all its workspace bindings atomically.</summary>
+    public Task<ProjectCatalogCreateResult> CreateProjectAsync(
         string name,
         string rootPath,
         string machineId,
         CancellationToken cancellationToken = default)
+        => CreateProjectAsync(name, [rootPath], machineId, cancellationToken);
+
+    public async Task<ProjectCatalogCreateResult> CreateProjectAsync(
+        string name,
+        IReadOnlyList<string> folderPaths,
+        string machineId,
+        CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineId);
-        var normalizedName = name.Trim();
-        if (normalizedName.Length > 256)
-            throw new ArgumentException("Project name cannot exceed 256 characters.", nameof(name));
-        var normalizedRoot = NormalizePath(rootPath);
-        if (!Directory.Exists(normalizedRoot))
-            throw new DirectoryNotFoundException($"Project folder does not exist: {normalizedRoot}");
-        var normalizedPath = NormalizePathKey(normalizedRoot);
+        var normalizedName = NormalizeName(name);
+        machineId = NormalizeMachineId(machineId);
+        ArgumentNullException.ThrowIfNull(folderPaths);
+        if (folderPaths.Count == 0)
+            throw new ArgumentException("At least one folder is required to create a project.", nameof(folderPaths));
+        var paths = NormalizeEdits(folderPaths.Select(path => new ProjectFolderEdit(null, path)).ToArray());
 
         await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        if (await db.InspirationProjects.AnyAsync(row => row.NormalizedFolderPath == normalizedPath, cancellationToken).ConfigureAwait(false) ||
-            await db.InspirationProjectBindings.AnyAsync(row => row.NormalizedFolderPath == normalizedPath, cancellationToken).ConfigureAwait(false))
+        var now = DateTime.UtcNow;
+        var row = new InspirationProjectRow
         {
-            throw new InvalidOperationException($"This folder is already registered as an inspiration project: {normalizedRoot}");
+            Id = Guid.NewGuid().ToString("N"),
+            Name = normalizedName,
+            CreatedAtUtc = now,
+            SortOrder = checked((await db.InspirationProjects.Select(item => (int?)item.SortOrder)
+                .MaxAsync(cancellationToken).ConfigureAwait(false) ?? -1) + 1)
+        };
+        var bindings = await ValidateEditsAsync(db, row.Id, [], paths, now, cancellationToken).ConfigureAwait(false);
+        SetPrimaryFolder(row, bindings[0]);
+        db.InspirationProjects.Add(row);
+        db.InspirationProjectBindings.AddRange(bindings);
+
+        var state = new Reconciliation();
+        var link = await ReconcileAsync(db, row, bindings, machineId, now, state, cancellationToken).ConfigureAwait(false);
+        var project = await FindContextProjectAsync(db, link, cancellationToken).ConfigureAwait(false);
+        if (state.ActiveWorkspaceIds.Count != bindings.Count || link.ContextWorkspaceId is null || project.DefaultWorkstreamId is null)
+            throw new InvalidOperationException("One or more project folders became inaccessible; no project was created.");
+
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return new ProjectCatalogCreateResult(row.Id, link.ContextProjectId, link.ContextWorkspaceId, project.DefaultWorkstreamId);
+    }
+
+    /// <summary>Atomically saves the complete local binding order and project name.</summary>
+    public async Task<InspirationProject> UpdateProjectAsync(
+        string projectId,
+        long expectedRevision,
+        string name,
+        IReadOnlyList<ProjectFolderEdit> folders,
+        string machineId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
+        ArgumentOutOfRangeException.ThrowIfLessThan(expectedRevision, 1);
+        var normalizedName = NormalizeName(name);
+        machineId = NormalizeMachineId(machineId);
+        var paths = NormalizeEdits(folders);
+
+        await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var row = await LoadProjectAsync(db, projectId, cancellationToken).ConfigureAwait(false);
+        if (row.CatalogRevision != expectedRevision)
+            throw new ProjectCatalogConflictException("The project changed; reload it and try again.");
+
+        var now = DateTime.UtcNow;
+        var state = new Reconciliation();
+        var previous = await LoadBindingsAsync(db, projectId, cancellationToken).ConfigureAwait(false);
+        var desired = await ValidateEditsAsync(db, projectId, previous, paths, now, cancellationToken).ConfigureAwait(false);
+        var folderChanged = !previous.Select(item => (item.Id, item.FolderPath))
+            .SequenceEqual(desired.Select(item => (item.Id, item.FolderPath)));
+
+        if (!folderChanged) desired = previous;
+        else
+        {
+            // Remove and reinsert under the same SQLite transaction to allow path swaps
+            // without violating the unique index during an intermediate UPDATE.
+            db.InspirationProjectBindings.RemoveRange(previous);
+            await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
+            db.InspirationProjectBindings.AddRange(desired);
         }
 
-        var maxSortOrder = await db.InspirationProjects.Select(row => (int?)row.SortOrder)
-            .MaxAsync(cancellationToken).ConfigureAwait(false) ?? -1;
-        var now = DateTime.UtcNow;
-        var projectId = Guid.NewGuid().ToString("N");
-        var workspace = new ProjectContextWorkspaceRow
-        {
-            Id = Guid.NewGuid().ToString("N"),
-            ProjectId = projectId,
-            MachineId = machineId.Trim(),
-            RootPath = normalizedRoot,
-            NormalizedRootPath = normalizedPath,
-            IsActive = true,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
-        var workstream = new ProjectContextWorkstreamRow
-        {
-            Id = Guid.NewGuid().ToString("N"),
-            ProjectId = projectId,
-            Title = DefaultWorkstreamTitle,
-            Objective = $"Active focus for {normalizedName}",
-            Phase = "Development",
-            ScopeJson = JsonSerializer.Serialize(new[] { "general" }),
-            AcceptanceCriteriaJson = JsonSerializer.Serialize(new[] { "Focused verification complete", "Changes documented" }),
-            WorkspaceId = workspace.Id,
-            Revision = 1,
-            Status = (int)ProjectContextWorkstreamStatus.Active,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        };
+        if (row.Name != normalizedName || folderChanged)
+            row.CatalogRevision = checked(row.CatalogRevision + 1);
+        row.Name = normalizedName;
+        SetPrimaryFolder(row, desired.FirstOrDefault());
+        var link = await ReconcileAsync(db, row, desired, machineId, now, state, cancellationToken).ConfigureAwait(false);
+        if (link.IsSourceDeleted) throw new ProjectCatalogConflictException("The project was removed and cannot be edited.");
 
-        db.InspirationProjects.Add(new InspirationProjectRow
-        {
-            Id = projectId,
-            Name = normalizedName,
-            FolderPath = normalizedRoot,
-            NormalizedFolderPath = normalizedPath,
-            CreatedAtUtc = now,
-            SortOrder = checked(maxSortOrder + 1)
-        });
-        db.InspirationProjectBindings.Add(new InspirationProjectBindingRow
-        {
-            ProjectId = projectId,
-            FolderPath = normalizedRoot,
-            NormalizedFolderPath = normalizedPath,
-            BoundAtUtc = now
-        });
-        db.ProjectContextProjects.Add(new ProjectContextProjectRow
-        {
-            Id = projectId,
-            Name = normalizedName,
-            Revision = 1,
-            DefaultWorkstreamId = workstream.Id,
-            IsArchived = false,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        });
-        db.ProjectContextWorkspaces.Add(workspace);
-        db.ProjectContextWorkstreams.Add(workstream);
-        db.InspirationProjectContextLinks.Add(new InspirationProjectContextLinkRow
-        {
-            InspirationProjectId = projectId,
-            ContextProjectId = projectId,
-            ContextWorkspaceId = workspace.Id,
-            IsSourceDeleted = false,
-            CreatedAtUtc = now,
-            UpdatedAtUtc = now
-        });
+        var previousPaths = previous.Select(item => item.NormalizedFolderPath).ToHashSet(StringComparer.Ordinal);
+        if (desired.Any(item => !previousPaths.Contains(item.NormalizedFolderPath) &&
+                !state.ActiveWorkspacePathKeys.Contains(item.NormalizedFolderPath)))
+            throw new InvalidOperationException("A new folder became inaccessible; no edit was saved.");
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new ProjectCatalogCreateResult(projectId, projectId, workspace.Id, workstream.Id);
+        return ToContract(row, desired);
     }
 
     /// <summary>Imports all current sidebar projects and reconciles their folder bindings.</summary>
@@ -144,88 +146,65 @@ public sealed class ProjectCatalogSynchronizer
         string machineId,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineId);
+        machineId = NormalizeMachineId(machineId);
         await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
-
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var sidebarProjects = await LoadSidebarProjectsAsync(db, cancellationToken).ConfigureAwait(false);
-        var links = await db.InspirationProjectContextLinks.ToDictionaryAsync(
-            link => link.InspirationProjectId,
-            StringComparer.Ordinal,
-            cancellationToken).ConfigureAwait(false);
-        var changes = new List<ProjectCatalogSyncChange>();
-        var warnings = new List<string>();
-        var activeWorkspaceIds = new List<string>();
-        var syncedProjectIds = new List<string>();
+        var projects = await db.InspirationProjects.OrderBy(project => project.SortOrder).ThenBy(project => project.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var bindings = await db.InspirationProjectBindings.OrderBy(binding => binding.SortOrder).ThenBy(binding => binding.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        var bindingsByProject = bindings.ToLookup(binding => binding.ProjectId, StringComparer.Ordinal);
+        var state = new Reconciliation();
         var now = DateTime.UtcNow;
-
-        foreach (var project in sidebarProjects)
+        foreach (var project in projects)
         {
-            await ReconcileSidebarProjectAsync(
-                db, project, links, machineId.Trim(), now, changes, warnings, activeWorkspaceIds,
-                syncedProjectIds,
-                cancellationToken).ConfigureAwait(false);
+            var projectBindings = bindingsByProject[project.Id].ToArray();
+            SetPrimaryFolder(project, projectBindings.FirstOrDefault());
+            await ReconcileAsync(db, project, projectBindings, machineId, now, state, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var link in links.Values.Where(link => !link.IsSourceDeleted &&
-                     sidebarProjects.All(project => project.Id != link.InspirationProjectId)))
-        {
-            await ArchiveContextProjectAsync(db, link, now, changes, cancellationToken).ConfigureAwait(false);
-        }
+        var projectIds = projects.Select(project => project.Id).ToHashSet(StringComparer.Ordinal);
+        var links = await db.InspirationProjectContextLinks.Where(link => !link.IsSourceDeleted)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var link in links.Where(link => !projectIds.Contains(link.InspirationProjectId)))
+            await ArchiveContextProjectAsync(db, link, now, state.Changes, cancellationToken).ConfigureAwait(false);
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new ProjectCatalogSyncResult(
-            changes,
-            warnings.Count == 0 ? null : warnings,
-            activeWorkspaceIds,
-            syncedProjectIds);
+        return state.ToResult();
     }
 
-    /// <summary>Reconciles one sidebar project after its folder binding changes.</summary>
+    /// <summary>Reconciles one sidebar project after its folder bindings change.</summary>
     public async Task<ProjectCatalogSyncResult> SynchronizeProjectAsync(
         string inspirationProjectId,
         string machineId,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inspirationProjectId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineId);
+        machineId = NormalizeMachineId(machineId);
         await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
-
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var projects = await LoadSidebarProjectsAsync(db, cancellationToken).ConfigureAwait(false);
-        var project = projects.FirstOrDefault(item => item.Id == inspirationProjectId);
-        var link = await db.InspirationProjectContextLinks.FindAsync([inspirationProjectId], cancellationToken).ConfigureAwait(false);
-        var changes = new List<ProjectCatalogSyncChange>();
-        var warnings = new List<string>();
-        var activeWorkspaceIds = new List<string>();
-        var syncedProjectIds = new List<string>();
+        var row = await db.InspirationProjects.FindAsync([inspirationProjectId], cancellationToken).ConfigureAwait(false);
+        var state = new Reconciliation();
         var now = DateTime.UtcNow;
-
-        if (project is null)
+        if (row is null)
         {
+            var link = await db.InspirationProjectContextLinks.FindAsync([inspirationProjectId], cancellationToken).ConfigureAwait(false);
             if (link is not null && !link.IsSourceDeleted)
-                await ArchiveContextProjectAsync(db, link, now, changes, cancellationToken).ConfigureAwait(false);
+                await ArchiveContextProjectAsync(db, link, now, state.Changes, cancellationToken).ConfigureAwait(false);
         }
         else
         {
-            var links = new Dictionary<string, InspirationProjectContextLinkRow>(StringComparer.Ordinal);
-            if (link is not null) links[inspirationProjectId] = link;
-            await ReconcileSidebarProjectAsync(
-                db, project, links, machineId.Trim(), now, changes, warnings, activeWorkspaceIds,
-                syncedProjectIds,
-                cancellationToken).ConfigureAwait(false);
+            var bindings = await LoadBindingsAsync(db, row.Id, cancellationToken).ConfigureAwait(false);
+            SetPrimaryFolder(row, bindings.FirstOrDefault());
+            await ReconcileAsync(db, row, bindings, machineId, now, state, cancellationToken).ConfigureAwait(false);
         }
 
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new ProjectCatalogSyncResult(
-            changes,
-            warnings.Count == 0 ? null : warnings,
-            activeWorkspaceIds,
-            syncedProjectIds);
+        return state.ToResult();
     }
 
     /// <summary>Creates the project-context side of a new sidebar project.</summary>
@@ -279,10 +258,7 @@ public sealed class ProjectCatalogSynchronizer
         return new ProjectCatalogSyncResult(changes, ActiveWorkspaceIds: Array.Empty<string>());
     }
 
-    /// <summary>
-    /// Reconciles one folder binding. A missing mapping is created from the
-    /// new path in the same transaction, never from the stale sidebar row.
-    /// </summary>
+    /// <summary>Legacy API replaces only the primary path and reconciles all existing bindings.</summary>
     public async Task<ProjectCatalogSyncResult> SynchronizeWorkspaceAsync(
         string inspirationProjectId,
         string machineId,
@@ -290,208 +266,104 @@ public sealed class ProjectCatalogSynchronizer
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(inspirationProjectId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
-        await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
+        machineId = NormalizeMachineId(machineId);
+        var fullPath = NormalizeFolderPath(rootPath);
+        ValidateNewFolder(fullPath);
 
+        await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var projects = await LoadSidebarProjectsAsync(db, cancellationToken).ConfigureAwait(false);
-        var source = projects.FirstOrDefault(project => project.Id == inspirationProjectId)
-            ?? throw new KeyNotFoundException($"Sidebar project {inspirationProjectId} was not found.");
-        var sidebarProjectRow = await db.InspirationProjects
-            .FirstOrDefaultAsync(project => project.Id == inspirationProjectId, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException($"Sidebar project {inspirationProjectId} was not found.");
-        var normalizedRootPath = NormalizePath(rootPath);
-        var normalizedPath = NormalizePathKey(rootPath);
-        var pathProbe = ProjectPathPolicy.ResolveForEnumeration(normalizedRootPath, string.Empty);
-        if (!pathProbe.Allowed)
-            throw new InvalidOperationException(pathProbe.Message ?? "Workspace root is not accessible.");
-        var existingWorkspace = await db.ProjectContextWorkspaces
-            .FirstOrDefaultAsync(workspace => workspace.MachineId == machineId.Trim() &&
-                                              workspace.NormalizedRootPath == normalizedPath,
-                cancellationToken).ConfigureAwait(false);
-        if (existingWorkspace is not null && existingWorkspace.ProjectId != source.Id)
-            throw new InvalidOperationException($"Workspace at {rootPath} is already bound to project {existingWorkspace.ProjectId}.");
-
-        var link = await db.InspirationProjectContextLinks.FindAsync([inspirationProjectId], cancellationToken).ConfigureAwait(false);
-        var changes = new List<ProjectCatalogSyncChange>();
-        var warnings = new List<string>();
-        var activeWorkspaceIds = new List<string>();
-        var syncedProjectIds = new List<string>();
+        var row = await LoadProjectAsync(db, inspirationProjectId, cancellationToken).ConfigureAwait(false);
+        var bindings = await LoadBindingsAsync(db, row.Id, cancellationToken).ConfigureAwait(false);
+        var pathKey = NormalizeFolderPathKey(fullPath);
         var now = DateTime.UtcNow;
-        if (link is null)
+        await EnsureFolderAvailableAsync(db, row.Id, fullPath, pathKey, cancellationToken).ConfigureAwait(false);
+        if (bindings.Skip(1).Any(binding => binding.NormalizedFolderPath == pathKey))
+            throw DuplicateFolderPath(fullPath);
+
+        if (bindings.Count == 0)
         {
-            var links = new Dictionary<string, InspirationProjectContextLinkRow>(StringComparer.Ordinal);
-            var reboundSource = source with { FolderPath = normalizedRootPath };
-            await ReconcileSidebarProjectAsync(
-                db, reboundSource, links, machineId.Trim(), now, changes, warnings, activeWorkspaceIds,
-                syncedProjectIds,
-                cancellationToken).ConfigureAwait(false);
+            var added = NewBinding(row.Id, fullPath, 0, now);
+            bindings.Add(added);
+            db.InspirationProjectBindings.Add(added);
+            row.CatalogRevision = checked(row.CatalogRevision + 1);
         }
-        else
+        else if (!string.Equals(bindings[0].FolderPath, fullPath, StringComparison.Ordinal))
         {
-            if (link.IsSourceDeleted)
-                throw new InvalidOperationException(
-                    $"Sidebar project {inspirationProjectId} was deleted and cannot be rebound.");
-            await ReconcileWorkspaceAsync(
-                db, link, rootPath, machineId.Trim(), now, changes, warnings, activeWorkspaceIds,
-                cancellationToken).ConfigureAwait(false);
-            syncedProjectIds.Add(link.ContextProjectId);
+            if (bindings[0].NormalizedFolderPath != pathKey) bindings[0].ContextWorkspaceId = null;
+            bindings[0].FolderPath = fullPath;
+            bindings[0].NormalizedFolderPath = pathKey;
+            bindings[0].BoundAtUtc = now;
+            row.CatalogRevision = checked(row.CatalogRevision + 1);
         }
 
-        if (warnings.Count > 0 ||
-            activeWorkspaceIds.Count == 0 ||
-            syncedProjectIds.Count == 0)
-        {
-            await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-            return new ProjectCatalogSyncResult(
-                Array.Empty<ProjectCatalogSyncChange>(),
-                warnings.Count == 0 ? ["Workspace root was not synchronized."] : warnings,
-                Array.Empty<string>(),
-                Array.Empty<string>());
-        }
-
-        sidebarProjectRow.FolderPath = normalizedRootPath;
-        sidebarProjectRow.NormalizedFolderPath = normalizedPath;
-        var binding = await db.InspirationProjectBindings.FindAsync([inspirationProjectId], cancellationToken).ConfigureAwait(false);
-        if (binding is null)
-        {
-            db.InspirationProjectBindings.Add(new InspirationProjectBindingRow
-            {
-                ProjectId = inspirationProjectId,
-                FolderPath = normalizedRootPath,
-                NormalizedFolderPath = normalizedPath,
-                BoundAtUtc = now
-            });
-        }
-        else
-        {
-            binding.FolderPath = normalizedRootPath;
-            binding.NormalizedFolderPath = normalizedPath;
-            binding.BoundAtUtc = now;
-        }
-
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        var state = new Reconciliation();
+        SetPrimaryFolder(row, bindings[0]);
+        await ReconcileAsync(db, row, bindings, machineId, now, state, cancellationToken).ConfigureAwait(false);
+        if (!state.ActiveWorkspacePathKeys.Contains(pathKey))
+            throw new InvalidOperationException("The replacement project folder could not be synchronized.");
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new ProjectCatalogSyncResult(
-            changes,
-            warnings.Count == 0 ? null : warnings,
-            activeWorkspaceIds,
-            syncedProjectIds);
+        return state.ToResult();
     }
 
-    /// <summary>
-    /// Imports or refreshes only the sidebar project whose normalized folder
-    /// matches the requested root on this machine. Unrelated broken projects
-    /// must not prevent a fresh Harness from opening its own workspace.
-    /// </summary>
+    /// <summary>Reconciles only the exact local folder requested within the authorized project.</summary>
     public async Task<ProjectCatalogSyncResult> SynchronizeWorkspacePathAsync(
         string machineId,
         string rootPath,
         string? authorizedProjectId = null,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(rootPath);
-        var normalizedRoot = NormalizePath(rootPath);
-        var normalizedPath = NormalizePathKey(normalizedRoot);
+        machineId = NormalizeMachineId(machineId);
+        var pathKey = NormalizeFolderPathKey(NormalizeFolderPath(rootPath));
         await _databaseInitializer.InitializeAsync(cancellationToken).ConfigureAwait(false);
 
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var projects = await LoadSidebarProjectsAsync(db, cancellationToken).ConfigureAwait(false);
-        var candidates = string.IsNullOrWhiteSpace(authorizedProjectId)
-            ? projects
-            : projects.Where(project => string.Equals(project.Id, authorizedProjectId, StringComparison.Ordinal)).ToArray();
-        var matches = candidates.Where(project => NormalizePathKey(project.FolderPath) == normalizedPath).Take(2).ToArray();
-        if (matches.Length > 1)
-            throw new InvalidOperationException($"More than one sidebar project is bound to {normalizedRoot}.");
-
-        var changes = new List<ProjectCatalogSyncChange>();
-        var warnings = new List<string>();
-        var activeWorkspaceIds = new List<string>();
-        var syncedProjectIds = new List<string>();
-        var now = DateTime.UtcNow;
-        if (matches.Length == 1)
+        var candidate = await db.InspirationProjectBindings.SingleOrDefaultAsync(binding =>
+            binding.NormalizedFolderPath == pathKey &&
+            (authorizedProjectId == null || binding.ProjectId == authorizedProjectId),
+            cancellationToken).ConfigureAwait(false);
+        var state = new Reconciliation();
+        if (candidate is not null)
         {
-            var project = matches[0];
-            var link = await db.InspirationProjectContextLinks.FindAsync([project.Id], cancellationToken).ConfigureAwait(false);
-            var links = new Dictionary<string, InspirationProjectContextLinkRow>(StringComparer.Ordinal);
-            if (link is not null) links[project.Id] = link;
-            await ReconcileSidebarProjectAsync(
-                db, project, links, machineId.Trim(), now, changes, warnings, activeWorkspaceIds,
-                syncedProjectIds,
-                cancellationToken).ConfigureAwait(false);
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            var project = await LoadProjectAsync(db, candidate.ProjectId, cancellationToken).ConfigureAwait(false);
+            await ReconcileAsync(db, project, [candidate], machineId, DateTime.UtcNow, state, cancellationToken,
+                exactPathOnly: true).ConfigureAwait(false);
+            await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
         }
 
-        return new ProjectCatalogSyncResult(
-            changes,
-            warnings.Count == 0 ? null : warnings,
-            activeWorkspaceIds,
-            syncedProjectIds);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return state.ToResult();
     }
 
-    private static async Task<IReadOnlyList<SidebarProjectSnapshot>> LoadSidebarProjectsAsync(
+    private static async Task<InspirationProjectContextLinkRow> ReconcileAsync(
         GatewayDbContext db,
-        CancellationToken cancellationToken)
-    {
-        var projects = await db.InspirationProjects.AsNoTracking()
-            .OrderBy(project => project.SortOrder).ThenBy(project => project.Id)
-            .ToListAsync(cancellationToken).ConfigureAwait(false);
-        var bindings = await db.InspirationProjectBindings.AsNoTracking()
-            .ToDictionaryAsync(binding => binding.ProjectId, StringComparer.Ordinal, cancellationToken).ConfigureAwait(false);
-        return projects.Select(project => new SidebarProjectSnapshot(
-            project.Id,
-            project.Name,
-            bindings.TryGetValue(project.Id, out var binding) ? binding.FolderPath : project.FolderPath)).ToArray();
-    }
-
-    private static async Task ReconcileSidebarProjectAsync(
-        GatewayDbContext db,
-        SidebarProjectSnapshot source,
-        IDictionary<string, InspirationProjectContextLinkRow> links,
+        InspirationProjectRow source,
+        IReadOnlyList<InspirationProjectBindingRow> bindings,
         string machineId,
         DateTime now,
-        ICollection<ProjectCatalogSyncChange> changes,
-        ICollection<string> warnings,
-        ICollection<string> activeWorkspaceIds,
-        ICollection<string> syncedProjectIds,
-        CancellationToken cancellationToken)
+        Reconciliation state,
+        CancellationToken cancellationToken,
+        bool exactPathOnly = false)
     {
-        if (!links.TryGetValue(source.Id, out var link))
+        var link = await db.InspirationProjectContextLinks.FindAsync([source.Id], cancellationToken).ConfigureAwait(false);
+        ProjectContextProjectRow contextProject;
+        if (link is null)
         {
-            var contextProject = await db.ProjectContextProjects
-                .FirstOrDefaultAsync(project => project.Id == source.Id, cancellationToken).ConfigureAwait(false);
-            if (contextProject is null)
+            var existingProject = await db.ProjectContextProjects.FindAsync([source.Id], cancellationToken).ConfigureAwait(false);
+            contextProject = existingProject ?? new ProjectContextProjectRow
             {
-                contextProject = new ProjectContextProjectRow
-                {
-                    Id = source.Id,
-                    Name = source.Name,
-                    Revision = 1,
-                    IsArchived = false,
-                    CreatedAtUtc = now,
-                    UpdatedAtUtc = now
-                };
+                Id = source.Id,
+                Name = source.Name,
+                CreatedAtUtc = now,
+                UpdatedAtUtc = now
+            };
+            if (existingProject is null)
+            {
                 db.ProjectContextProjects.Add(contextProject);
-                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-                changes.Add(ProjectCatalogSyncChange.Imported);
+                state.Changes.Add(ProjectCatalogSyncChange.Imported);
             }
-            else if (contextProject.IsArchived)
-            {
-                contextProject.IsArchived = false;
-                contextProject.Revision++;
-                contextProject.UpdatedAtUtc = now;
-                changes.Add(ProjectCatalogSyncChange.WorkspaceReactivated);
-            }
-
             link = new InspirationProjectContextLinkRow
             {
                 InspirationProjectId = source.Id,
@@ -500,141 +372,133 @@ public sealed class ProjectCatalogSynchronizer
                 UpdatedAtUtc = now
             };
             db.InspirationProjectContextLinks.Add(link);
-            links[source.Id] = link;
         }
-
-        var contextProjectForLink = await db.ProjectContextProjects
-            .FirstOrDefaultAsync(project => project.Id == link.ContextProjectId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Mapped project-context project {link.ContextProjectId} was not found.");
+        else
+        {
+            contextProject = await FindContextProjectAsync(db, link, cancellationToken).ConfigureAwait(false);
+        }
 
         if (link.IsSourceDeleted)
         {
-            await ArchiveContextProjectAsync(db, link, now, changes, cancellationToken).ConfigureAwait(false);
-            warnings.Add($"Sidebar project {source.Id} has a deletion tombstone and was not reactivated.");
-            return;
+            await ArchiveContextProjectAsync(db, link, now, state.Changes, cancellationToken).ConfigureAwait(false);
+            state.Warnings.Add($"Sidebar project {source.Id} has a deletion tombstone and was not reactivated.");
+            return link;
         }
 
-        syncedProjectIds.Add(source.Id);
-
-        if (contextProjectForLink.IsArchived)
+        state.SyncedProjectIds.Add(source.Id);
+        if (contextProject.IsArchived || contextProject.Name != source.Name)
         {
-            contextProjectForLink.IsArchived = false;
-            contextProjectForLink.Revision++;
-            contextProjectForLink.UpdatedAtUtc = now;
-            changes.Add(ProjectCatalogSyncChange.WorkspaceReactivated);
-        }
-        if (contextProjectForLink.Name != source.Name)
-        {
-            contextProjectForLink.Name = source.Name;
-            contextProjectForLink.Revision++;
-            contextProjectForLink.UpdatedAtUtc = now;
+            if (contextProject.IsArchived) state.Changes.Add(ProjectCatalogSyncChange.WorkspaceReactivated);
+            contextProject.IsArchived = false;
+            contextProject.Name = source.Name;
+            contextProject.Revision++;
+            contextProject.UpdatedAtUtc = now;
         }
 
-        link.IsSourceDeleted = false;
-        link.UpdatedAtUtc = now;
-        await ReconcileWorkspaceAsync(
-            db, link, source.FolderPath, machineId, now, changes, warnings, activeWorkspaceIds,
-            cancellationToken).ConfigureAwait(false);
+        var activeBindingKeys = new HashSet<string>(StringComparer.Ordinal);
+        ProjectContextWorkspaceRow? primaryWorkspace = null;
+        var previousPrimaryId = link.ContextWorkspaceId;
+        foreach (var binding in bindings)
+        {
+            var workspace = await db.ProjectContextWorkspaces
+                .FirstOrDefaultAsync(row => row.MachineId == machineId && row.NormalizedRootPath == binding.NormalizedFolderPath,
+                    cancellationToken).ConfigureAwait(false);
+            binding.ContextWorkspaceId = workspace is { IsCatalogManaged: true } &&
+                workspace.ProjectId == link.ContextProjectId ? workspace.Id : null;
+            var probe = ProjectPathPolicy.ResolveForEnumeration(binding.FolderPath, string.Empty);
+            if (!probe.Allowed)
+            {
+                state.Warnings.Add($"{source.Name}: {probe.Message ?? "Workspace root is unavailable."}");
+                if (workspace is { IsCatalogManaged: true } && workspace.ProjectId == link.ContextProjectId)
+                    SetInactive(workspace, now, state.Changes);
+                continue;
+            }
+            if (workspace is not null && workspace.ProjectId != link.ContextProjectId)
+                throw new ProjectCatalogConflictException("This folder is registered to another project's workspace.");
+
+            if (workspace is null)
+            {
+                workspace = new ProjectContextWorkspaceRow
+                {
+                    Id = Guid.NewGuid().ToString("N"),
+                    ProjectId = link.ContextProjectId,
+                    MachineId = machineId,
+                    RootPath = binding.FolderPath,
+                    NormalizedRootPath = binding.NormalizedFolderPath,
+                    IsCatalogManaged = true,
+                    IsActive = true,
+                    CreatedAtUtc = now,
+                    UpdatedAtUtc = now
+                };
+                db.ProjectContextWorkspaces.Add(workspace);
+                state.Changes.Add(ProjectCatalogSyncChange.WorkspaceRegistered);
+            }
+            else if (!workspace.IsActive)
+            {
+                if (!workspace.IsCatalogManaged)
+                {
+                    state.Warnings.Add($"{source.Name}: A matching independent workspace is inactive.");
+                    continue;
+                }
+                workspace.IsActive = true;
+                workspace.UpdatedAtUtc = now;
+                state.Changes.Add(ProjectCatalogSyncChange.WorkspaceReactivated);
+            }
+
+            binding.ContextWorkspaceId = workspace.IsCatalogManaged ? workspace.Id : null;
+            activeBindingKeys.Add(binding.NormalizedFolderPath);
+            state.ActiveWorkspacePathKeys.Add(binding.NormalizedFolderPath);
+            state.ActiveWorkspaceIds.Add(workspace.Id);
+            if (binding.SortOrder == 0) primaryWorkspace = workspace;
+        }
+
+        if (!exactPathOnly)
+        {
+            var managedWorkspaces = await db.ProjectContextWorkspaces
+                .Where(row => row.ProjectId == link.ContextProjectId && row.MachineId == machineId &&
+                              row.IsActive && row.IsCatalogManaged)
+                .ToListAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var workspace in managedWorkspaces.Where(row => !activeBindingKeys.Contains(row.NormalizedRootPath)))
+                SetInactive(workspace, now, state.Changes);
+        }
+
+        string? primaryId = primaryWorkspace?.Id;
+        if (primaryId is not null)
+        {
+            link.ContextWorkspaceId = primaryId;
+            if (!string.Equals(previousPrimaryId, primaryId, StringComparison.Ordinal)) link.UpdatedAtUtc = now;
+        }
+
+        // A secondary-only request can initialize a project-wide focus but cannot move
+        // its existing primary association. Full reconciliation owns detach/rebind.
+        var reconcilesPrimary = !exactPathOnly || bindings.Any(binding => binding.SortOrder == 0);
+        await ReconcileDefaultWorkstreamAsync(db, contextProject, link, previousPrimaryId, primaryId,
+            activeBindingKeys.Count > 0, reconcilesPrimary, now, cancellationToken).ConfigureAwait(false);
+        return link;
     }
 
-    private static async Task ReconcileWorkspaceAsync(
+    private static async Task ReconcileDefaultWorkstreamAsync(
         GatewayDbContext db,
+        ProjectContextProjectRow contextProject,
         InspirationProjectContextLinkRow link,
-        string rootPath,
-        string machineId,
+        string? previousPrimaryId,
+        string? primaryId,
+        bool hasActiveBinding,
+        bool reconcilePrimary,
         DateTime now,
-        ICollection<ProjectCatalogSyncChange> changes,
-        ICollection<string> warnings,
-        ICollection<string> activeWorkspaceIds,
         CancellationToken cancellationToken)
     {
-        var normalizedRoot = NormalizePath(rootPath);
-        var normalizedPath = NormalizePathKey(normalizedRoot);
-        var contextProject = await db.ProjectContextProjects
-            .FirstOrDefaultAsync(project => project.Id == link.ContextProjectId, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException($"Mapped project-context project {link.ContextProjectId} was not found.");
-
-        var pathProbe = ProjectPathPolicy.ResolveForEnumeration(normalizedRoot, string.Empty);
-        if (!pathProbe.Allowed)
-        {
-            warnings.Add($"{contextProject.Name}: {pathProbe.Message ?? "workspace root is not accessible"}");
-            foreach (var staleWorkspace in await db.ProjectContextWorkspaces
-                         .Where(row => row.ProjectId == contextProject.Id && row.IsActive)
-                         .ToListAsync(cancellationToken).ConfigureAwait(false))
-            {
-                staleWorkspace.IsActive = false;
-                staleWorkspace.UpdatedAtUtc = now;
-                changes.Add(ProjectCatalogSyncChange.WorkspaceDeactivated);
-            }
-            return;
-        }
-
-        var workspace = await db.ProjectContextWorkspaces
-            .FirstOrDefaultAsync(row => row.MachineId == machineId && row.NormalizedRootPath == normalizedPath,
-                cancellationToken).ConfigureAwait(false);
-        if (workspace is not null && workspace.ProjectId != contextProject.Id)
-            throw new InvalidOperationException($"Workspace at {rootPath} is already bound to project {workspace.ProjectId}.");
-
-        if (workspace is null)
-        {
-            workspace = new ProjectContextWorkspaceRow
-            {
-                Id = Guid.NewGuid().ToString("N"),
-                ProjectId = contextProject.Id,
-                MachineId = machineId,
-                RootPath = NormalizePath(rootPath),
-                NormalizedRootPath = normalizedPath,
-                IsActive = true,
-                CreatedAtUtc = now,
-                UpdatedAtUtc = now
-            };
-            db.ProjectContextWorkspaces.Add(workspace);
-            changes.Add(ProjectCatalogSyncChange.WorkspaceRegistered);
-        }
-        else if (!workspace.IsActive)
-        {
-            workspace.IsActive = true;
-            workspace.UpdatedAtUtc = now;
-            changes.Add(ProjectCatalogSyncChange.WorkspaceReactivated);
-        }
-
-        var previousWorkspaceId = link.ContextWorkspaceId;
-        if (!string.IsNullOrWhiteSpace(previousWorkspaceId) &&
-            !string.Equals(previousWorkspaceId, workspace.Id, StringComparison.Ordinal))
-        {
-            var previousWorkspace = await db.ProjectContextWorkspaces
-                .FirstOrDefaultAsync(row => row.Id == previousWorkspaceId &&
-                                            row.ProjectId == contextProject.Id &&
-                                            row.IsActive,
-                    cancellationToken).ConfigureAwait(false);
-            if (previousWorkspace is not null)
-            {
-                previousWorkspace.IsActive = false;
-                previousWorkspace.UpdatedAtUtc = now;
-                changes.Add(ProjectCatalogSyncChange.WorkspaceDeactivated);
-            }
-        }
-
-        if (link.ContextWorkspaceId != workspace.Id)
-        {
-            link.ContextWorkspaceId = workspace.Id;
-            link.UpdatedAtUtc = now;
-        }
-        activeWorkspaceIds.Add(workspace.Id);
-
-        var defaultWorkstream = contextProject.DefaultWorkstreamId is null
-            ? null
-            : await db.ProjectContextWorkstreams.FirstOrDefaultAsync(
+        var defaultWorkstream = contextProject.DefaultWorkstreamId is null ? null :
+            await db.ProjectContextWorkstreams.FirstOrDefaultAsync(
                 row => row.Id == contextProject.DefaultWorkstreamId && row.ProjectId == contextProject.Id,
                 cancellationToken).ConfigureAwait(false);
+        defaultWorkstream ??= await db.ProjectContextWorkstreams
+            .FirstOrDefaultAsync(row => row.ProjectId == contextProject.Id && row.Title == DefaultWorkstreamTitle,
+                cancellationToken).ConfigureAwait(false);
+
         if (defaultWorkstream is null)
         {
-            defaultWorkstream = await db.ProjectContextWorkstreams
-                .FirstOrDefaultAsync(row => row.ProjectId == contextProject.Id && row.Title == DefaultWorkstreamTitle,
-                    cancellationToken).ConfigureAwait(false);
-        }
-        if (defaultWorkstream is null)
-        {
+            if (!hasActiveBinding) return;
             defaultWorkstream = new ProjectContextWorkstreamRow
             {
                 Id = Guid.NewGuid().ToString("N"),
@@ -644,30 +508,63 @@ public sealed class ProjectCatalogSynchronizer
                 Phase = "Development",
                 ScopeJson = JsonSerializer.Serialize(new[] { "general" }),
                 AcceptanceCriteriaJson = JsonSerializer.Serialize(new[] { "Focused verification complete", "Changes documented" }),
-                WorkspaceId = workspace.Id,
+                WorkspaceId = primaryId,
                 Revision = 1,
                 Status = (int)ProjectContextWorkstreamStatus.Active,
                 CreatedAtUtc = now,
                 UpdatedAtUtc = now
             };
             db.ProjectContextWorkstreams.Add(defaultWorkstream);
+            link.CatalogDefaultWorkstreamId = defaultWorkstream.Id;
+            link.CatalogDetachedWorkstreamRevision = primaryId is null ? defaultWorkstream.Revision : null;
+            link.UpdatedAtUtc = now;
         }
-        else if (!string.IsNullOrWhiteSpace(previousWorkspaceId) &&
-                 string.Equals(defaultWorkstream.WorkspaceId, previousWorkspaceId, StringComparison.Ordinal))
+        else if (reconcilePrimary && defaultWorkstream.Id == link.CatalogDefaultWorkstreamId &&
+            defaultWorkstream.Status == (int)ProjectContextWorkstreamStatus.Active)
         {
-            // Move only the focus owned by the rebound worktree. A focus that
-            // belongs to another worktree stays attached to that worktree.
-            defaultWorkstream.WorkspaceId = workspace.Id;
-            defaultWorkstream.Revision++;
-            defaultWorkstream.UpdatedAtUtc = now;
+            var matchesLastPrimary = previousPrimaryId is not null &&
+                string.Equals(defaultWorkstream.WorkspaceId, previousPrimaryId, StringComparison.Ordinal);
+            var canReattach = defaultWorkstream.WorkspaceId is null &&
+                link.CatalogDetachedWorkstreamRevision == defaultWorkstream.Revision;
+            if (!string.Equals(defaultWorkstream.WorkspaceId, primaryId, StringComparison.Ordinal) &&
+                (matchesLastPrimary || canReattach))
+            {
+                defaultWorkstream.WorkspaceId = primaryId;
+                defaultWorkstream.Revision++;
+                defaultWorkstream.UpdatedAtUtc = now;
+                link.CatalogDetachedWorkstreamRevision = primaryId is null ? defaultWorkstream.Revision : null;
+                link.UpdatedAtUtc = now;
+            }
+            else if (!canReattach && link.CatalogDetachedWorkstreamRevision is not null)
+            {
+                link.CatalogDetachedWorkstreamRevision = null;
+                link.UpdatedAtUtc = now;
+            }
         }
 
         if (contextProject.DefaultWorkstreamId != defaultWorkstream.Id)
         {
             contextProject.DefaultWorkstreamId = defaultWorkstream.Id;
-            contextProject.Revision++;
+            if (db.Entry(contextProject).State != EntityState.Added) contextProject.Revision++;
             contextProject.UpdatedAtUtc = now;
         }
+    }
+
+    private static void SetInactive(ProjectContextWorkspaceRow workspace, DateTime now,
+        ICollection<ProjectCatalogSyncChange> changes)
+    {
+        if (!workspace.IsActive) return;
+        workspace.IsActive = false;
+        workspace.UpdatedAtUtc = now;
+        changes.Add(ProjectCatalogSyncChange.WorkspaceDeactivated);
+    }
+
+    internal static async Task ArchiveDeletedSourceAsync(
+        GatewayDbContext db, string projectId, DateTime now, CancellationToken cancellationToken)
+    {
+        var link = await db.InspirationProjectContextLinks.FindAsync([projectId], cancellationToken).ConfigureAwait(false);
+        if (link is not null && !link.IsSourceDeleted)
+            await ArchiveContextProjectAsync(db, link, now, [], cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ArchiveContextProjectAsync(
@@ -697,8 +594,89 @@ public sealed class ProjectCatalogSynchronizer
         link.UpdatedAtUtc = now;
     }
 
-    private static string NormalizePath(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-    private static string NormalizePathKey(string path) => NormalizePath(path).ToUpperInvariant();
+    private static string NormalizeMachineId(string machineId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(machineId);
+        var value = machineId.Trim();
+        if (value.Length > 128)
+            throw new ArgumentException("Machine ID cannot exceed 128 characters.", nameof(machineId));
+        return value;
+    }
 
-    private sealed record SidebarProjectSnapshot(string Id, string Name, string FolderPath);
+    private static IReadOnlyList<ProjectFolderEdit> NormalizeEdits(IReadOnlyList<ProjectFolderEdit> folders)
+    {
+        ArgumentNullException.ThrowIfNull(folders);
+        if (folders.Count > 64)
+            throw new ArgumentException("A project supports at most 64 folder bindings.", nameof(folders));
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<ProjectFolderEdit>(folders.Count);
+        foreach (var edit in folders)
+        {
+            ArgumentNullException.ThrowIfNull(edit);
+            var fullPath = NormalizeFolderPath(edit.FolderPath);
+            if (!keys.Add(NormalizeFolderPathKey(fullPath)))
+                throw DuplicateFolderPath(fullPath);
+            if (edit.Id is not null && !ids.Add(edit.Id))
+                throw new ArgumentException("Each folder binding can appear only once.", nameof(folders));
+            result.Add(new ProjectFolderEdit(edit.Id, fullPath));
+        }
+        return result;
+    }
+
+    private static async Task<List<InspirationProjectBindingRow>> ValidateEditsAsync(
+        GatewayDbContext db,
+        string projectId,
+        IReadOnlyList<InspirationProjectBindingRow> old,
+        IReadOnlyList<ProjectFolderEdit> edits,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var byId = old.ToDictionary(binding => binding.Id, StringComparer.Ordinal);
+        var oldPaths = old.Select(binding => binding.NormalizedFolderPath).ToHashSet(StringComparer.Ordinal);
+        var result = new List<InspirationProjectBindingRow>(edits.Count);
+        foreach (var edit in edits)
+        {
+            var key = NormalizeFolderPathKey(edit.FolderPath);
+            InspirationProjectBindingRow? previous = null;
+            if (edit.Id is not null && !byId.TryGetValue(edit.Id, out previous))
+                throw new ProjectCatalogConflictException("A folder binding changed or does not belong to this project. Reload and try again.");
+            await EnsureFolderAvailableAsync(db, projectId, edit.FolderPath, key, cancellationToken).ConfigureAwait(false);
+            if (!oldPaths.Contains(key)) ValidateNewFolder(edit.FolderPath);
+            var next = NewBinding(projectId, edit.FolderPath, result.Count, now);
+            if (previous is not null)
+            {
+                next.Id = previous.Id;
+                if (previous.NormalizedFolderPath == key)
+                {
+                    next.BoundAtUtc = previous.BoundAtUtc;
+                    next.ContextWorkspaceId = previous.ContextWorkspaceId;
+                }
+            }
+            result.Add(next);
+        }
+        return result;
+    }
+
+    private static async Task<InspirationProjectRow> LoadProjectAsync(
+        GatewayDbContext db, string projectId, CancellationToken cancellationToken)
+        => await db.InspirationProjects.FindAsync([projectId], cancellationToken).ConfigureAwait(false)
+            ?? throw new KeyNotFoundException("The sidebar project does not exist.");
+
+    private static async Task<ProjectContextProjectRow> FindContextProjectAsync(
+        GatewayDbContext db, InspirationProjectContextLinkRow link, CancellationToken cancellationToken)
+        => await db.ProjectContextProjects.FindAsync([link.ContextProjectId], cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The mapped project-context project was not found.");
+
+    private sealed class Reconciliation
+    {
+        public List<ProjectCatalogSyncChange> Changes { get; } = [];
+        public List<string> Warnings { get; } = [];
+        public List<string> ActiveWorkspaceIds { get; } = [];
+        public HashSet<string> ActiveWorkspacePathKeys { get; } = new(StringComparer.Ordinal);
+        public List<string> SyncedProjectIds { get; } = [];
+
+        public ProjectCatalogSyncResult ToResult()
+            => new(Changes, Warnings.Count == 0 ? null : Warnings, ActiveWorkspaceIds, SyncedProjectIds);
+    }
 }

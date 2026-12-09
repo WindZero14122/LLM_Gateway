@@ -13,12 +13,19 @@ public static class InspirationWorkspace
     }
 }
 
+public sealed record InspirationProjectFolder(string Id, string FolderPath);
+
 public sealed record InspirationProject(
     string Id,
     string Name,
     string FolderPath,
     DateTime CreatedAtUtc,
-    int SortOrder);
+    int SortOrder)
+{
+    /// <summary>Machine-local bindings, ordered with the primary folder first.</summary>
+    public IReadOnlyList<InspirationProjectFolder> Folders { get; init; } = [];
+    public long CatalogRevision { get; init; } = 1;
+}
 
 public sealed record InspirationProjectDeletionResult(
     bool ProjectDeleted,
