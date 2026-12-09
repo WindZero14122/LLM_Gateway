@@ -21,6 +21,7 @@ using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.Usage;
 using LLMGateway.Infrastructure.ToDo;
 using LLMGateway.Providers;
+using LLMGateway.Providers.Protocols;
 using LLMGateway.Providers.Codex;
 using LLMGateway.App.Controls;
 using LLMGateway.Server.Testing;
@@ -3091,7 +3092,7 @@ private void UpdateGatewayStatus()
         await ShowAddProviderDialogAsync();
     }, nameof(AddProviderButton_Click), ShowAsyncEventFailure);
 
-    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, AntigravityAcp }
+    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, AntigravityAcp, GoogleGemini }
 
     private async Task ShowAddProviderDialogAsync()
     {
@@ -3105,6 +3106,7 @@ private void UpdateGatewayStatus()
         var keyBox = new PasswordBox { Header = "API Key", PlaceholderText = "仅加密保存到本机" };
         var kindBox = new ComboBox { Header = "供应商类型", HorizontalAlignment = HorizontalAlignment.Stretch };
         kindBox.Items.Add(new ComboBoxItem { Content = "OpenAI 兼容 API", Tag = ProviderAddType.OpenAiCompatible });
+        kindBox.Items.Add(new ComboBoxItem { Content = "Google Gemini（原生 API）", Tag = ProviderAddType.GoogleGemini });
         kindBox.Items.Add(new ComboBoxItem { Content = "阿里云百炼", Tag = ProviderAddType.Bailian });
         kindBox.Items.Add(new ComboBoxItem { Content = "Basalt（网关托管）", Tag = ProviderAddType.Basalt });
         kindBox.Items.Add(new ComboBoxItem { Content = "Antigravity ACP", Tag = ProviderAddType.AntigravityAcp });
@@ -3155,7 +3157,7 @@ private void UpdateGatewayStatus()
             var acp = type == ProviderAddType.AntigravityAcp;
             modeBox.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
             nameBox.Visibility = acp ? Visibility.Collapsed : Visibility.Visible;
-            urlBox.Visibility = bailian || acp ? Visibility.Collapsed : Visibility.Visible;
+            urlBox.Visibility = bailian || acp || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed : Visibility.Visible;
             keyBox.Visibility = basalt || acp ? Visibility.Collapsed : Visibility.Visible;
             hint.Visibility = type == ProviderAddType.OpenAiCompatible ? Visibility.Collapsed : Visibility.Visible;
             dialog.PrimaryButtonText = acp ? "继续" : "保存";
@@ -3166,6 +3168,7 @@ private void UpdateGatewayStatus()
             {
                 ProviderAddType.AntigravityAcp => "下一步配置本机 ACP 可执行文件与登录方式，无需输入 API URL 或密钥。",
                 ProviderAddType.Basalt => "添加后在供应商详情选择 basalt.exe 和模型文件；不连接其他 Basalt 实例。",
+                ProviderAddType.GoogleGemini => "使用 Google AI Studio 的 Gemini API Key。接入原生文本生成，不使用 Vertex AI。",
                 ProviderAddType.Bailian => (BailianKind() == ProviderKind.BailianTokenPlan
                     ? "使用套餐 Credits，不回退到按量。填入 sk-sp- 密钥或留空保存停用配置。"
                     : "当前仅保存普通百炼配置，不发送按量请求。") + "\n端点：" + BailianMediaProvider.BaseUrl(BailianKind()),
@@ -3208,7 +3211,8 @@ private void UpdateGatewayStatus()
                 ReportProviderAddStatus(status, "请输入 1024 到 65535 之间的托管端口。");
                 return;
             }
-            var baseUrl = basalt ? BasaltProvider.BaseUrl(port) : bailian ? BailianMediaProvider.BaseUrl(BailianKind()) : urlBox.Text.Trim();
+            var baseUrl = basalt ? BasaltProvider.BaseUrl(port) : bailian ? BailianMediaProvider.BaseUrl(BailianKind()) :
+                type == ProviderAddType.GoogleGemini ? "https://generativelanguage.googleapis.com/v1beta" : urlBox.Text.Trim();
             var key = keyBox.Password.Trim();
             var isSystemOne = !bailian && !basalt && BailianSystemOneProtocol.IsEndpoint(baseUrl);
             if (bailian && key.Length > 0 && !BailianMediaProvider.AcceptsApiKey(BailianKind(), key))
@@ -3251,7 +3255,8 @@ private void UpdateGatewayStatus()
                 var provider = new StoredProvider(
                     "provider-" + Guid.NewGuid().ToString("N"), name, baseUrl, protectedKey, key.Length != 0,
                     snapshot.Providers.Count * 10, basalt ? 1 : 20, basalt ? 600 : bailian ? 120 : 30, effectiveKind,
-                    Protocol: isSystemOne ? UpstreamProtocol.SystemOne : null);
+                    Protocol: isSystemOne ? UpstreamProtocol.SystemOne :
+                        type == ProviderAddType.GoogleGemini ? UpstreamProtocol.GoogleGemini : null);
                 await _repository.UpsertProviderAsync(provider);
                 saved = provider;
             }
@@ -4570,6 +4575,7 @@ private void UpdateGatewayStatus()
             UpstreamProtocol.Responses => 1,
             UpstreamProtocol.AnthropicMessages => 2,
             UpstreamProtocol.SystemOne => 3,
+            UpstreamProtocol.GoogleGemini => 4,
             _ => 0
         };
         DetailProtocolBox.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
@@ -5140,6 +5146,7 @@ private void UpdateGatewayStatus()
             1 => UpstreamProtocol.Responses,
             2 => UpstreamProtocol.AnthropicMessages,
             3 => UpstreamProtocol.SystemOne,
+            4 => UpstreamProtocol.GoogleGemini,
             _ => UpstreamProtocol.ChatCompletions
         };
 
@@ -6291,6 +6298,13 @@ private void UpdateGatewayStatus()
             return false;
         }
 
+        if (!isOAuth && GetProviderCredentialEditorProtocol() == UpstreamProtocol.GoogleGemini &&
+            (!GeminiTextProtocolAdapter.IsOfficialEndpoint(baseUrl) || existing.Kind != ProviderKind.OpenAiCompatibleApiKey))
+        {
+            _providerAutoSaveError = "未保存：Gemini 原生协议仅能使用 Google 官方 Developer API 地址与 AI Studio API Key。";
+            return false;
+        }
+
         var systemOneEndpoint = BailianSystemOneProtocol.IsEndpoint(baseUrl);
         var systemOneProtocol = GetProviderCredentialEditorProtocol() == UpstreamProtocol.SystemOne;
         if (systemOneEndpoint != systemOneProtocol || systemOneProtocol && existing.Kind != ProviderKind.OpenAiCompatibleApiKey)
@@ -6501,6 +6515,7 @@ private void UpdateGatewayStatus()
                     UpstreamProtocol.Responses => 1,
                     UpstreamProtocol.AnthropicMessages => 2,
                     UpstreamProtocol.SystemOne => 3,
+                    UpstreamProtocol.GoogleGemini => 4,
                     _ => 0
                 };
                 return false;
@@ -12367,6 +12382,12 @@ private void UpdateGatewayStatus()
         if (provider.Kind == ProviderKind.CodexOAuth)
         {
             throw new InvalidOperationException("OAuth 供应商不支持自动获取模型，请手动添加模型 ID。");
+        }
+
+        if (provider.Protocol == UpstreamProtocol.GoogleGemini)
+        {
+            var geminiKey = GetProviderApiKeyForManagement(provider, providerCredentialId);
+            return await FetchGeminiModelIdsAsync(provider.BaseUrl, geminiKey).ConfigureAwait(false);
         }
 
         var apiKey = GetProviderApiKeyForManagement(provider, providerCredentialId);

@@ -739,7 +739,7 @@ public sealed class ChatCompletionProxy(
                     requestRoot: upstreamJson is null ? requestRoot : null,
                     upstreamModelId: upstreamModelId),
                 UpstreamAuthentication.Bearer,
-                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, UpstreamProtocol.ChatCompletions,
+                new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, upstreamModelId, upstreamProtocol,
                     AllowRetry: true, NetworkOptions: provider.NetworkOptions,
                     ProviderCredentialId: providerCredentialId,
                     AuthenticationFailoverResolver: authenticationFailoverResolver,
@@ -753,7 +753,9 @@ public sealed class ChatCompletionProxy(
             requestDocument?.Dispose();
             requestDocument = null;
 
-            upstreamRequestStarted = true;
+            // Gemini validates the translated request before it sends anything. Use the actual
+            // attempt collector for local validation failures rather than reporting a 502.
+            upstreamRequestStarted = upstreamProtocol != UpstreamProtocol.GoogleGemini;
             await using var upstreamResponse = await _upstreamClient.SendAsync(upstreamRequest, upstreamCancellationToken).ConfigureAwait(false);
             var (capture, responseBody, streamFailure) = await CopyUpstreamResponseAsync(
                 context,
