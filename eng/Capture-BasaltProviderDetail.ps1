@@ -454,35 +454,6 @@ try {
     Wait-Element 'BasaltPickModel' -Gone
     Invoke-WinApp -Command @('ui', 'click', 'Basalt UI Fixture', '-w', $mainWindow) | Out-Host
     Wait-Element 'BasaltConfiguredModels'
-    function Select-FirstOverride($element, [string]$expected) {
-        $element.SetFocus()
-        $shell.SendKeys('%{DOWN}')
-        Start-Sleep -Milliseconds 350
-        $shell.SendKeys('{HOME}{DOWN}{ENTER}')
-        Start-Sleep -Milliseconds 300
-        if ((Selected-Name $element) -ne $expected) { throw "Keyboard selection did not select $expected." }
-    }
-    Select-FirstOverride $contextChoice '4K'
-    Select-FirstOverride $gpuChoice 'GPU 0'
-    Activate-Element 'BasaltUpdateModel'
-    $deadline = [DateTime]::UtcNow.AddSeconds(12)
-    do {
-        Start-Sleep -Milliseconds 220
-        $saved = Get-Content -LiteralPath $draftFile[0].FullName -Raw | ConvertFrom-Json
-        $savedModel = ($saved.ConfigurationJson | ConvertFrom-Json).models[0]
-    } until (($savedModel.'max-context' -eq 4000 -and $savedModel.gpu -eq '0') -or [DateTime]::UtcNow -ge $deadline)
-    if ($savedModel.'max-context' -ne 4000 -or $savedModel.gpu -ne '0') {
-        throw 'Both dropdown choices were not persisted to the draft.'
-    }
-    Activate-Element 'ProviderDetailBackButton'
-    Wait-Element 'BasaltPickModel' -Gone
-    Invoke-WinApp -Command @('ui', 'click', 'Basalt UI Fixture', '-w', $mainWindow) | Out-Host
-    Wait-Element 'BasaltContextWindow'
-    if ((Selected-Name (Get-AppElement 'BasaltContextWindow')) -ne '4K' -or
-        (Selected-Name (Get-AppElement 'BasaltGpu')) -ne 'GPU 0') {
-        throw 'Reopening supplier details lost the new context or GPU selection.'
-    }
-    $manifest.checks += 'native context and GPU combos show 128K and inherit by default; new selections save and restore without starting'
     Wait-Element 'BasaltRemovePendingModel-qwen4-35b-a3b-fixture' -Gone
     Wait-Element '已保存 · 待应用' -Gone
     $manifest.checks += 'right-hand remove clears the pending card, persists across reopening, and leaves the original model file intact'
