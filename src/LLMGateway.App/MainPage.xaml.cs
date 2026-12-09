@@ -26,6 +26,7 @@ using LLMGateway.Providers.Codex;
 using LLMGateway.App.Controls;
 using LLMGateway.Server.Testing;
 using LLMGateway.Server;
+using LLMGateway.Server.Basalt;
 using LLMGateway.Server.Mcp;
 using LLMGateway.Server.Acp;
 using LLMGateway.Server.OAuth;
@@ -2227,15 +2228,16 @@ private void UpdateGatewayStatus()
                 continue;
             }
 
+            var providerKind = snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind
+                ?? ProviderKind.OpenAiCompatibleApiKey;
             ProviderModels.Add(new ProviderModelCard(
                 providerModel,
                 namesByProviderId.GetValueOrDefault(providerModel.ProviderId, "已删除的供应商"),
-                snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind
-                    is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth,
+                providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth,
                 ModelContextWindowTiers.ResolveStored(
                     providerModel.ContextWindowTokens,
-                    snapshot.Providers.FirstOrDefault(provider => provider.Id == providerModel.ProviderId)?.Kind
-                        ?? ProviderKind.OpenAiCompatibleApiKey)));
+                    providerKind),
+                isBasalt: providerKind == ProviderKind.Basalt));
         }
         _basaltRefreshPendingCards?.Invoke();
     }
@@ -9776,6 +9778,11 @@ private void UpdateGatewayStatus()
         }
 
         e.Handled = true;
+        if (card.IsBasalt)
+        {
+            _basaltSelectModelForEdit?.Invoke(card.Source.UpstreamModelId);
+            return;
+        }
         await EditProviderModelAsync(card.Source);
     }, nameof(ProviderModelCard_Tapped), ShowAsyncEventFailure);
 
@@ -9966,6 +9973,25 @@ private void UpdateGatewayStatus()
         }
     }, nameof(ProviderModelEdit_Click), ShowAsyncEventFailure);
 
+    private void ProviderModelToggleContainer_Tapped(object sender, TappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (sender is not FrameworkElement { Tag: StoredProviderModel taggedModel })
+        {
+            return;
+        }
+
+        var card = ProviderModels.FirstOrDefault(candidate => candidate.Source.Id == taggedModel.Id);
+        if (card is { IsBasalt: true, CanToggleEnabled: false })
+        {
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
+                _basaltNotifyLockedToggle?.Invoke();
+                await ShowMessageAsync("请先关闭当前实例", "Basalt 实例正在运行。请先点击左侧「停止托管」关闭当前实例，再切换要使用的模型。", null);
+            }, nameof(ProviderModelToggleContainer_Tapped), ShowAsyncEventFailure);
+        }
+    }
+
     private void ProviderModelToggleSwitch_Toggled(object sender, RoutedEventArgs e)
     {
         if (sender is not ToggleSwitch toggle || toggle.Tag is not StoredProviderModel modelAtEvent)
@@ -9990,10 +10016,41 @@ private void UpdateGatewayStatus()
                 return;
             }
 
+            var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+            var isBasalt = provider?.Kind == ProviderKind.Basalt;
+            if (isBasalt && provider is not null && GetBasaltManager()?.CanDispatch(provider.Id, provider.BaseUrl) == true)
+            {
+                toggle.Tag = null;
+                toggle.IsOn = model.Enabled;
+                toggle.Tag = model;
+                _basaltNotifyLockedToggle?.Invoke();
+                await ShowMessageAsync("请先关闭当前实例", "Basalt 实例正在运行。请先点击左侧「停止托管」关闭当前实例，再切换要使用的模型。", null);
+                return;
+            }
+
             try
             {
                 // 同供应商开关：只写库 + 同步快照 + 更新卡片视觉 + 热重载信号，
                 // 不在 Toggled 处理期间全量重建集合。
+                if (isBasalt && enabled && _snapshot is not null)
+                {
+                    var othersToDisable = _snapshot.ProviderModels
+                        .Where(item => item.ProviderId == model.ProviderId && item.Id != model.Id && item.Enabled)
+                        .ToArray();
+                    foreach (var other in othersToDisable)
+                    {
+                        var disabledOther = other with { Enabled = false };
+                        await _repository.UpsertProviderModelAsync(disabledOther);
+                        _snapshot = _snapshot with
+                        {
+                            ProviderModels = _snapshot.ProviderModels
+                                .Select(item => item.Id == other.Id ? disabledOther : item)
+                                .ToArray()
+                        };
+                        ProviderModels.FirstOrDefault(card => card.Source.Id == other.Id)?.ApplyEnabled(false);
+                    }
+                }
+
                 var updatedModel = model with { Enabled = enabled };
                 await _repository.UpsertProviderModelAsync(updatedModel);
                 if (_snapshot is not null)
@@ -10008,6 +10065,10 @@ private void UpdateGatewayStatus()
 
                 ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
                 toggle.Tag = updatedModel;
+                if (isBasalt && _basaltOnActiveModelChanged is not null)
+                {
+                    await _basaltOnActiveModelChanged(enabled ? updatedModel.UpstreamModelId : null);
+                }
             }
             catch (Exception exception)
             {
@@ -10081,6 +10142,13 @@ private void UpdateGatewayStatus()
         }
 
         var model = GetLatestProviderModel(taggedModel);
+        var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        if (provider?.Kind == ProviderKind.Basalt && _basaltRemoveModel is not null &&
+            _currentProviderId == provider.Id && _basaltEditorProviderId == provider.Id)
+        {
+            await _basaltRemoveModel(model.UpstreamModelId);
+            return;
+        }
 
         try
         {
@@ -10124,6 +10192,11 @@ private void UpdateGatewayStatus()
         if (provider is null)
         {
             await ShowMessageAsync("供应商不可用", "该模型所属的供应商已删除或停用。", null);
+            return;
+        }
+        if (provider.Kind == ProviderKind.Basalt && !BasaltRunningAliases(provider).Contains(model.UpstreamModelId))
+        {
+            await ShowMessageAsync("模型未运行", "启动并验证该 Basalt 模型后，才能运行测试。", null);
             return;
         }
 
@@ -13150,24 +13223,36 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 
 public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyChanged
 {
+    private static readonly SolidColorBrush TransparentBorderBrush = new(Microsoft.UI.Colors.Transparent);
     private readonly string _providerName;
     private readonly bool _isOAuth;
+    private readonly bool _isBasalt;
     private readonly int _contextWindowTokens;
     private StoredProviderModel _source;
+    private bool _basaltRunningInstance;
+    private bool _basaltModelRunning;
+    private BasaltPendingModelChange? _basaltPendingChange;
+    private string? _basaltFileName;
+    private int? _basaltDraftContextTokens;
+    private bool _isSelectedForEdit;
 
     public ProviderModelCard(
         StoredProviderModel source,
         string providerName,
         bool isOAuth,
-        int contextWindowTokens)
+        int contextWindowTokens,
+        bool isBasalt = false)
     {
         _source = source;
         _providerName = providerName;
         _isOAuth = isOAuth;
         _contextWindowTokens = contextWindowTokens;
+        _isBasalt = isBasalt;
     }
 
     public StoredProviderModel Source => _source;
+    public bool IsBasalt => _isBasalt;
+    public bool IsEnabledOn => _source.Enabled;
     public Microsoft.UI.Xaml.Visibility FastModeVisibility => _isOAuth
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
@@ -13185,7 +13270,9 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         GatewayConfigurationJson.DeserializeModelTypes(_source.ModelTypesJson), _source.PrimaryModelType)
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string ContextText => $"上下文：{_contextWindowTokens / 1000}k";
+    public string ContextText => _isBasalt && _basaltDraftContextTokens is int draftTokens && draftTokens > 0 && draftTokens != _contextWindowTokens
+        ? $"上下文：{draftTokens / 1000}k（待应用）"
+        : $"上下文：{(_isBasalt && _basaltDraftContextTokens is int initialTokens && initialTokens > 0 ? initialTokens : _contextWindowTokens) / 1000}k";
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";
@@ -13200,7 +13287,44 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
                 : "综合成本：未知";
         }
     }
-    public string StateText => _source.Enabled ? "已启用" : "已停用";
+    public Microsoft.UI.Xaml.Visibility PriceVisibility =>
+        _isBasalt && GatewayConfigurationJson.DeserializePricing(_source.PricingJson) is null
+            ? Microsoft.UI.Xaml.Visibility.Collapsed
+            : Microsoft.UI.Xaml.Visibility.Visible;
+    public string BasaltDetailText => _isBasalt && !string.IsNullOrWhiteSpace(_basaltFileName) ? _basaltFileName : string.Empty;
+    public Microsoft.UI.Xaml.Visibility BasaltDetailVisibility =>
+        _isBasalt && !string.IsNullOrWhiteSpace(_basaltFileName)
+            ? Microsoft.UI.Xaml.Visibility.Visible
+            : Microsoft.UI.Xaml.Visibility.Collapsed;
+    public string DeleteButtonText => _isBasalt ? "移除" : "删除";
+    public string? DeleteToolTip => _isBasalt ? "仅从配置和模型列表移除，不删除磁盘文件" : null;
+    public bool CanTest => !_isBasalt || _basaltModelRunning;
+    public string? TestToolTip => _isBasalt && !_basaltModelRunning ? "启动并验证模型后，才能测试。" : null;
+    public bool CanToggleEnabled => !_isBasalt || !_basaltRunningInstance;
+    public string? ToggleToolTip => _isBasalt && _basaltRunningInstance
+        ? "请先点击左侧「停止托管」关闭当前实例，再切换模型。"
+        : null;
+    public Brush CardBorderBrush => _isBasalt && _isSelectedForEdit &&
+        Application.Current?.Resources.TryGetValue("AccentFillColorDefaultBrush", out var resource) == true &&
+        resource is Brush accent
+        ? accent
+        : TransparentBorderBrush;
+    public Thickness CardBorderThickness => _isBasalt && _isSelectedForEdit ? new Thickness(1.5) : new Thickness(0);
+    public string StateText
+    {
+        get
+        {
+            if (!_isBasalt) return _source.Enabled ? "已启用" : "已停用";
+            var enabledText = _source.Enabled ? "已启用" : "未启用";
+            if (_basaltPendingChange == BasaltPendingModelChange.Added)
+                return "待启动 · " + enabledText;
+            if (_basaltPendingChange == BasaltPendingModelChange.Modified)
+                return (_basaltModelRunning ? "运行中" : "未运行") + " · 已修改待生效";
+            if (_basaltPendingChange == BasaltPendingModelChange.Removed)
+                return "待移除 · 应用后下线";
+            return (_basaltModelRunning ? "运行中 · " : "未运行 · ") + enabledText;
+        }
+    }
     public string ToggleText => _source.Enabled ? "停用" : "启用";
     public string StateControlName => $"{DisplayName} 启用状态";
     public string FastModeControlName => $"{DisplayName} Fast 模式";
@@ -13217,8 +13341,37 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public void ApplyEnabled(bool enabled)
     {
         _source = _source with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Source)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabledOn)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
+    }
+
+    public void ApplyBasaltState(
+        bool isRunningInstance,
+        bool isModelRunning,
+        BasaltPendingModelChange? pendingChange,
+        string? fileName,
+        int? draftContextTokens,
+        bool isSelectedForEdit)
+    {
+        _basaltRunningInstance = isRunningInstance;
+        _basaltModelRunning = isModelRunning;
+        _basaltPendingChange = pendingChange;
+        _basaltFileName = fileName;
+        _basaltDraftContextTokens = draftContextTokens;
+        _isSelectedForEdit = isSelectedForEdit;
+
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ContextText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(BasaltDetailText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(BasaltDetailVisibility)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CanTest)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(TestToolTip)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CanToggleEnabled)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleToolTip)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBorderBrush)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBorderThickness)));
     }
 
     public void ApplyUseFastMode(bool enabled)

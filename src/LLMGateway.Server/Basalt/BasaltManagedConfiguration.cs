@@ -8,7 +8,7 @@ public enum BasaltPendingModelChange { Added, Modified, Removed }
 
 public sealed record BasaltPendingModel(string Alias, string FileName, int? Context, BasaltPendingModelChange Change);
 
-public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson)
+public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson, string? ActiveModelAlias = null)
 {
     public const int NewModelContextTokens = 128_000;
 
@@ -36,7 +36,24 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         if (!Path.IsPathFullyQualified(ExecutablePath) || !string.Equals(Path.GetFileName(ExecutablePath), "basalt.exe", StringComparison.OrdinalIgnoreCase) ||
             (checkFiles && !File.Exists(ExecutablePath)))
             throw new ArgumentException("Select the installed basalt.exe.");
-        var root = ReadDraft(ConfigurationJson, requireModel: true, checkFiles: checkFiles);
+        var root = ReadDraft(ConfigurationJson, requireModel: true, checkFiles: false);
+        if (!string.IsNullOrWhiteSpace(ActiveModelAlias))
+        {
+            var activeEntry = root["models"]!.AsArray()
+                .OfType<JsonObject>()
+                .FirstOrDefault(entry => string.Equals(entry["alias"]?.GetValue<string>(), ActiveModelAlias, StringComparison.OrdinalIgnoreCase))
+                ?? throw new ArgumentException("Select an active model to launch.");
+            root["models"] = new JsonArray(activeEntry.DeepClone());
+        }
+        if (checkFiles)
+        {
+            foreach (var node in root["models"]!.AsArray())
+            {
+                var model = node?["model"]?.GetValue<string>();
+                if (string.IsNullOrWhiteSpace(model) || !File.Exists(model))
+                    throw new ArgumentException("Select an existing absolute .basalt model file for each alias.");
+            }
+        }
         var server = root["server"]!.AsObject();
         server["host"] = "127.0.0.1";
         server["port"] = port;

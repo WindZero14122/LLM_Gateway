@@ -1530,57 +1530,34 @@
                                               CanReorderItems="False"
                                               SelectionMode="None"
                                               MinHeight="120">
-                                        <ListView.Header>
-                                            <ItemsControl x:Name="BasaltPendingModelCards" AutomationProperties.AutomationId="BasaltPendingModelCards"
-                                                          HorizontalContentAlignment="Stretch" Visibility="Collapsed">
-                                                <ItemsControl.ItemTemplate>
-                                                    <DataTemplate x:DataType="local:BasaltPendingModelCard">
-                                                        <Border AutomationProperties.AutomationId="{x:Bind AutomationId}"
-                                                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                                                Padding="12" Margin="0,0,0,8" CornerRadius="10">
-                                                            <StackPanel Spacing="4">
-                                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                                                    <TextBlock Text="{x:Bind Alias}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                                                    <Button Grid.Column="1" Content="移除" Tag="{x:Bind Target}" Click="BasaltRemovePendingModel_Click"
-                                                                            Visibility="{x:Bind RemoveVisibility}" ToolTipService.ToolTip="仅从配置移除，不删除磁盘文件"
-                                                                            AutomationProperties.AutomationId="{x:Bind RemoveAutomationId}"
-                                                                            AutomationProperties.Name="{x:Bind RemoveName}" />
-                                                                </Grid>
-                                                                <TextBlock Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" />
-                                                                <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            </StackPanel>
-                                                        </Border>
-                                                    </DataTemplate>
-                                                </ItemsControl.ItemTemplate>
-                                            </ItemsControl>
-                                        </ListView.Header>
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
-                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
+                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
                                                     <StackPanel Spacing="4" MinWidth="0">
                                                             <Grid ColumnSpacing="8">
                                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                                <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                                <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                                             </Grid>
                                                             <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" />
-                                                            <TextBlock Text="{x:Bind PriceText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind PriceText}" Visibility="{x:Bind PriceVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind ContextText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind ContextText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            <TextBlock Text="{x:Bind BasaltDetailText, Mode=OneWay}" Visibility="{x:Bind BasaltDetailVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                             <StackPanel Spacing="4" Margin="0,4,0,0">
-                                                                <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="4">
-                                                                    <Button Content="测试" Tag="{x:Bind Source}" Click="ProviderModelTest_Click" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Button Grid.Column="1" Content="删除" Tag="{x:Bind Source}" Click="ProviderModelDelete_Click" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Button Grid.Column="2" Content="复制ID" Tag="{x:Bind Source}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Button Grid.Column="3" Content="编辑" Tag="{x:Bind Source}" Click="ProviderModelEdit_Click" AutomationProperties.Name="编辑模型" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                <Grid ColumnDefinitions="*,*,*,*,Auto" ColumnSpacing="4">
+                                                                    <Button Content="测试" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelTest_Click" IsEnabled="{x:Bind CanTest, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestToolTip, Mode=OneWay}" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Button Grid.Column="1" Content="{x:Bind DeleteButtonText, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteToolTip, Mode=OneWay}" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelDelete_Click" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Button Grid.Column="2" Content="复制ID" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Button Grid.Column="3" Content="编辑" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelEdit_Click" AutomationProperties.Name="编辑模型" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
+                                                                    <Border Grid.Column="4" Background="Transparent" VerticalAlignment="Center" Margin="4,0,0,0" Tag="{x:Bind Source, Mode=OneWay}" Tapped="ProviderModelToggleContainer_Tapped" ToolTipService.ToolTip="{x:Bind ToggleToolTip, Mode=OneWay}">
+                                                                        <ToggleSwitch HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind IsEnabledOn, Mode=OneWay}" IsEnabled="{x:Bind CanToggleEnabled, Mode=OneWay}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" Padding="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
+                                                                    </Border>
                                                                 </Grid>
-                                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4">
-                                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                        <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
-                                                                        <ToggleSwitch Tag="{x:Bind Source}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
-                                                                    </StackPanel>
-                                                                    <ToggleSwitch Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source}" IsOn="{x:Bind Source.Enabled}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
-                                                                </Grid>
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
+                                                                    <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
+                                                                    <ToggleSwitch Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
+                                                                </StackPanel>
                                                             </StackPanel>
                                                     </StackPanel>
                                                 </Border>
