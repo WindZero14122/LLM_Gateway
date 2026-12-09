@@ -126,6 +126,23 @@ public sealed class SkillPagePresentationTests
     }
 
     [Fact]
+    public void Codex_unsupported_directory_rule_reports_the_skill_as_enabled_and_explains_scope()
+    {
+        var state = HarnessSkillEnablementConverter.FromCodex(new(
+            CodexSkillEnablementStatus.Enabled,
+            true,
+            1,
+            UsesUnsupportedDirectorySelector: true));
+
+        Assert.Equal(HarnessSkillEnablementStatus.Enabled, state.Status);
+        Assert.True(state.Enabled);
+        Assert.True(state.CanToggle);
+        Assert.Contains("忽略了旧目录路径", state.Message, StringComparison.Ordinal);
+        Assert.Contains("SKILL.md 路径", state.Message, StringComparison.Ordinal);
+        Assert.Contains("同名技能仍可能加载", state.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ClassifyStatus_prioritizes_errors_then_warnings_then_multi_harness_enablement()
     {
         var errorItem = new SkillListItem(

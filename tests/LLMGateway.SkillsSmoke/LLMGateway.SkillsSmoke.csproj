@@ -16,6 +16,7 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
     <PackageReference Include="Markdig" Version="1.4.0" />
     <ProjectReference Include="../../src/LLMGateway.Core/LLMGateway.Core.csproj" />
+    <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
     <Page Include="../../src/LLMGateway.App/SkillsPage.xaml" Link="SkillsPage.xaml" />
     <Compile Include="../../src/LLMGateway.App/SkillsPage.xaml.cs" Link="SkillsPage.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/SkillMarkdownPresentation.cs" Link="SkillMarkdownPresentation.cs" />
@@ -26,6 +27,9 @@
     <Compile Include="../../src/LLMGateway.App/SkillHarnessMappingAdapters.cs" Link="SkillHarnessMappingAdapters.cs" />
     <Compile Include="../../src/LLMGateway.App/SkillLibraryMigration.cs" Link="SkillLibraryMigration.cs" />
     <Compile Include="../../src/LLMGateway.App/SkillsPage.Library.xaml.cs" Link="SkillsPage.Library.xaml.cs" />
+    <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="UiAsyncEventGuard.cs" />
+    <Compile Include="../../src/LLMGateway.App/DialogSerialGateCoordinator.cs" Link="DialogSerialGateCoordinator.cs" />
+    <Compile Include="../../src/LLMGateway.App/GatewayDialog.cs" Link="GatewayDialog.cs" />
     <ProjectReference Include="../../src/LLMGateway.Infrastructure/LLMGateway.Infrastructure.csproj" />
     <Compile Include="../../src/LLMGateway.App/CodexSkillConfigFileStore.cs" Link="CodexSkillConfigFileStore.cs" />
     <Compile Include="../../src/LLMGateway.App/AntigravitySkillConfigFileStore.cs" Link="AntigravitySkillConfigFileStore.cs" />

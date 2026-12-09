@@ -92,6 +92,10 @@ public sealed class SkillLibraryIntegrationTests : IDisposable
         Directory.CreateDirectory(_antigravity.GeminiConfigDirectory);
         File.WriteAllText(_antigravity.ManifestPath, "{\"inherits\":[],\"extension-rule\":42}");
         await _coordinator.ApplyAsync(await _coordinator.PreviewAsync(_root));
+        var mappedItem = (await _coordinator.ReadCatalogAsync(_coordinator.Read(), _custom))
+            .Single(item => item.Name == "first");
+        Assert.Contains("Codex 自定义库开关只控制当前技能入口", mappedItem.Codex.Message, StringComparison.Ordinal);
+        Assert.Contains("DSH 用户级自定义技能入口", mappedItem.Dsh.Message, StringComparison.Ordinal);
         async Task Toggle(string name, bool enabled)
         {
             var item = (await _coordinator.ReadCatalogAsync(_coordinator.Read(), _custom)).Single(item => item.Name == name);

@@ -116,7 +116,7 @@ public static class AntigravitySkillConfigEditor
                 directoryName,
                 isGlobalSkillsLinked,
                 skillExistsInGlobalFolder,
-                out var evaluation,
+                out _,
                 out var conflictMessage))
         {
             throw new InvalidOperationException(conflictMessage ?? "Antigravity 的 skills.json 配置存在冲突，请先手动检查。");
@@ -147,22 +147,8 @@ public static class AntigravitySkillConfigEditor
         }
         else
         {
-            var mustUseExclude = isGlobalSkillsLinked ||
-                skillExistsInGlobalFolder ||
-                HasUncappedRootEntry(root, fullConfigDir, fullSkillsRoot, directoryName) ||
-                HasRootIncludeOnlyContaining(root, fullConfigDir, fullSkillsRoot, directoryName) ||
-                HasDirectEntryWithExtraProperties(root, fullConfigDir, fullSkillDirectory);
-
             RemovePlainDirectEntries(root, fullConfigDir, fullSkillDirectory);
-
-            if (mustUseExclude)
-            {
-                AddToStringArrayProperty(root, "exclude", directoryName);
-            }
-            else
-            {
-                RemoveFromStringArrayProperty(root, "exclude", directoryName);
-            }
+            AddToStringArrayProperty(root, "exclude", directoryName);
         }
 
         CleanupEmptyArrayProperty(root, "exclude");
@@ -489,22 +475,6 @@ public static class AntigravitySkillConfigEditor
         return false;
     }
 
-    private static bool HasRootIncludeOnlyContaining(JsonObject root, string fullConfigDir, string fullSkillsRoot, string directoryName)
-    {
-        if (root["entries"] is not JsonArray entries) return false;
-        foreach (var node in entries)
-        {
-            if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
-                continue;
-            if (!TryResolveEntryPath(fullConfigDir, rawPath, out var resolved) ||
-                !string.Equals(resolved, fullSkillsRoot, StringComparison.OrdinalIgnoreCase))
-                continue;
-            if (entry["include_only"] is JsonArray includeOnly && ContainsString(includeOnly, directoryName))
-                return true;
-        }
-        return false;
-    }
-
     private static bool HasDirectEntryForSkill(JsonObject root, string fullConfigDir, string fullSkillDir, string directoryName)
     {
         if (root["entries"] is not JsonArray entries) return false;
@@ -517,23 +487,6 @@ public static class AntigravitySkillConfigEditor
                 continue;
             if (entry["include_only"] is not JsonArray includeOnly || ContainsString(includeOnly, directoryName))
                 return true;
-        }
-        return false;
-    }
-
-    private static bool HasDirectEntryWithExtraProperties(JsonObject root, string fullConfigDir, string fullSkillDir)
-    {
-        if (root["entries"] is not JsonArray entries) return false;
-        foreach (var node in entries)
-        {
-            if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
-                continue;
-            if (TryResolveEntryPath(fullConfigDir, rawPath, out var resolved) &&
-                string.Equals(resolved, fullSkillDir, StringComparison.OrdinalIgnoreCase) &&
-                entry.Count > 1)
-            {
-                return true;
-            }
         }
         return false;
     }
