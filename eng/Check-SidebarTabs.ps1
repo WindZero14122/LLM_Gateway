@@ -154,11 +154,22 @@ function Resize($Window, [int]$Width) {
     [void](Until { [Math]::Abs($Window.Current.BoundingRectangle.Width*96/$dpi - $Width) -le 4 } 'Sidebar did not resize.')
     return $dpi
 }
-function OpenFixture {
+function OpenFixture([string]$Phase) {
     $script:proc = [System.Diagnostics.Process]::Start($start)
-    $main = Until { WindowWith 'OpenExternalSidebarButton' } 'Fixture main window unavailable.'
-    Click $main (Find $main 'OpenExternalSidebarButton')
-    Until { WindowWith 'SidebarInspirationTabButton' } 'Fixture external sidebar unavailable.'
+    $main = Until {
+        if ($proc.HasExited) { throw "$Phase fixture exited early with code $($proc.ExitCode)." }
+        WindowWith 'OpenExternalSidebarButton'
+    } "$Phase fixture main window unavailable."
+    $launch = Until {
+        $button = Find $main 'OpenExternalSidebarButton'
+        if ($button -and $button.Current.IsEnabled) { $button }
+    } "$Phase fixture sidebar launcher not enabled."
+    $invoke = $launch.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+    $invoke.Invoke()
+    Until {
+        if ($proc.HasExited) { throw "$Phase fixture exited opening sidebar, code $($proc.ExitCode)." }
+        WindowWith 'SidebarInspirationTabButton'
+    } "$Phase fixture external sidebar unavailable after UIA Invoke."
 }
 function CloseFixture {
     if ($proc -and -not $proc.HasExited) {
@@ -173,7 +184,7 @@ function DbOrder {
     if ($LASTEXITCODE -ne 0) { throw 'Could not read fixture SQLite database.' }
 }
 try {
-    $win = OpenFixture
+    $win = OpenFixture 'Initial'
     $dpi = Resize $win 500
     $expected = 'Cost|Inspiration|Files|Browser|Terminal'
     [void](Until { (CurrentOrder $win) -eq 'Inspiration|Files|Cost|Browser|Terminal' } 'Default layout-order check failed.')
@@ -216,7 +227,7 @@ try {
     $report.Checks += 'Tabs remained 62 DIP; native wheel exposed Terminal; hamburger stayed pinned.'
     SaveScreenshot $win '02-narrow-scrolled'
     CloseFixture
-    $win = OpenFixture
+    $win = OpenFixture 'Restart'
     [void](Resize $win 500)
     [void](Until { (CurrentOrder $win) -eq $expected } 'Reordered tabs were not restored after launching a new app process.')
     $report.Checks += 'SQLite contained the committed order and a new app process rendered it.'
