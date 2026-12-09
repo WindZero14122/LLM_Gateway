@@ -1,0 +1,48 @@
+name: Windows Project Folders Backend Verification
+
+on:
+  push:
+    branches: [ci/project-folders-backend-verification]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  release-checks:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          ref: 12183738015aca0c853b0c5ef874c8df6864848b
+          persist-credentials: false
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Restore
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne '12183738015aca0c853b0c5ef874c8df6864848b') { throw 'Unexpected backend snapshot SHA.' }
+          dotnet restore LLMGateway.slnx -r win-x64 -p:Configuration=Release -p:EnableMsixTooling=false
+
+      - name: Release build
+        run: dotnet build LLMGateway.slnx -c Release -p:EnableMsixTooling=false --no-restore --no-incremental -m:1 -nodeReuse:false
+
+      - name: Release tests
+        run: dotnet test tests/LLMGateway.Tests -c Release --no-build --no-restore -m:1
+
+      - name: Check WinUI dialog layout and resize
+        run: pwsh -NoProfile -File eng/Validate-VideoSettingsUi.ps1
+
+      - name: Validate project version and packaging metadata
+        run: pwsh -NoProfile -File eng/Validate-Project.ps1
+
+      - name: Validate installer delivery policy
+        run: pwsh -NoProfile -File eng/Test-InstallerPolicy.ps1
