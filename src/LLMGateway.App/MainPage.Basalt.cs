@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
@@ -109,9 +110,18 @@ public sealed partial class MainPage
         var models = new ComboBox { Header = "配置中的模型", HorizontalAlignment = HorizontalAlignment.Stretch };
         var alias = new TextBox { Header = "模型别名", MaxLength = 128 };
         var context = new NumberBox { Header = "上下文上限（token，可留空使用 Basalt 默认值）", Minimum = 1, Maximum = 1048576 };
-        var kv = new TextBox { Header = "KV 格式（留空用默认值）", PlaceholderText = "int8、fp16 等" };
+        var kv = Choice("KV 格式", ("", "继承默认"), ("fp16", "FP16"), ("int8", "INT8"), ("fp8", "FP8"),
+            ("nvfp4", "NVFP4"), ("q4_0", "Q4_0"), ("k8v4", "K8V4"), ("k8v5", "K8V5（实验）"));
+        ToolTipService.SetToolTip(kv, "可用格式取决于模型和显卡。");
         var gpu = new TextBox { Header = "GPU（留空用默认值）", PlaceholderText = "0、0,1 或 all" };
-        var vision = new TextBox { Header = "视觉模式（留空用默认值）", PlaceholderText = "off、dynamic、cpu 或 GPU 编号" };
+        const string visionGpuChoice = "\u0000gpu";
+        var vision = Choice("视觉模式", ("", "继承默认"), ("off", "关闭（off）"),
+            ("dynamic", "动态（dynamic）"), ("cpu", "CPU"), (visionGpuChoice, "指定 GPU"));
+        var visionGpu = new NumberBox
+        {
+            Header = "视觉 GPU 编号", Minimum = 0, Maximum = int.MaxValue,
+            PlaceholderText = "从 0 开始", Visibility = Visibility.Collapsed
+        };
         var running = new NumberBox { Header = "并发槽（留空用默认值）", Minimum = 1, Maximum = 64 };
         var spec = new NumberBox { Header = "推测解码步数（0 关闭，留空用默认值）", Minimum = 0, Maximum = 128 };
         var status = new TextBlock
@@ -124,6 +134,32 @@ public sealed partial class MainPage
         AutomationProperties.SetAutomationId(executable, "BasaltExecutable");
         AutomationProperties.SetAutomationId(advanced, "BasaltAdvancedConfiguration");
         AutomationProperties.SetAutomationId(models, "BasaltConfiguredModels");
+        AutomationProperties.SetAutomationId(kv, "BasaltKvFormat");
+        AutomationProperties.SetAutomationId(vision, "BasaltVisionMode");
+        AutomationProperties.SetAutomationId(visionGpu, "BasaltVisionGpuIndex");
+
+        static ComboBox Choice(string header, params (string Value, string Label)[] choices)
+        {
+            var combo = new ComboBox { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch };
+            foreach (var item in choices)
+                combo.Items.Add(new ComboBoxItem { Content = item.Label, Tag = item.Value });
+            combo.SelectedIndex = 0;
+            return combo;
+        }
+
+        static string ChoiceValue(ComboBox box) => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+
+        static void SelectChoice(ComboBox box, string value, int knownChoices)
+        {
+            while (box.Items.Count > knownChoices) box.Items.RemoveAt(box.Items.Count - 1);
+            var index = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == value);
+            if (index is null)
+            {
+                index = new ComboBoxItem { Content = "当前自定义值：" + value, Tag = value };
+                box.Items.Add(index);
+            }
+            box.SelectedItem = index;
+        }
 
         Button ButtonFor(string title, string id, Func<Task> action)
         {
@@ -151,11 +187,22 @@ public sealed partial class MainPage
         var loadedIndex = -1;
         var loading = false;
         var revertingSelection = false;
-        var modelFields = new Control[] { alias, context, kv, gpu, vision, running, spec };
+        var modelFields = new Control[] { alias, context, kv, gpu, vision, visionGpu, running, spec };
+        var kvChoices = kv.Items.Count;
+        var visionChoices = vision.Items.Count;
         var loadedFields = ReadFields();
 
+        string ReadVisionValue()
+        {
+            var value = ChoiceValue(vision);
+            if (value != visionGpuChoice) return value;
+            var index = visionGpu.Value;
+            return double.IsInteger(index) && index is >= 0 and <= int.MaxValue
+                ? ((int)index).ToString(CultureInfo.InvariantCulture) : visionGpuChoice;
+        }
+
         (string Alias, double Context, string Kv, string Gpu, string Vision, double Slots, double Spec) ReadFields()
-            => (alias.Text, context.Value, kv.Text, gpu.Text, vision.Text, running.Value, spec.Value);
+            => (alias.Text, context.Value, ChoiceValue(kv), gpu.Text, ReadVisionValue(), running.Value, spec.Value);
 
         bool HasFieldEdits() => loadedIndex >= 0 && !ReadFields().Equals(loadedFields);
         bool HasDraft() => HasFieldEdits() || executable.Text != baselinePath || advanced.Text != baselineJson;
@@ -187,9 +234,13 @@ public sealed partial class MainPage
                 var row = index >= 0 ? Entries(Parse())[index] as JsonObject : null;
                 alias.Text = ReadString(row?["alias"]);
                 context.Value = ReadNumber(row?["max-context"]);
-                kv.Text = row?["kv"]?.ToString() ?? "";
+                SelectChoice(kv, row?["kv"]?.ToString() ?? "", kvChoices);
                 gpu.Text = row?["gpu"]?.ToString() ?? "";
-                vision.Text = row?["vision"]?.ToString() ?? "";
+                var visionValue = row?["vision"]?.ToString() ?? "";
+                var hasIndex = int.TryParse(visionValue, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue);
+                visionGpu.Value = hasIndex ? indexValue : double.NaN;
+                SelectChoice(vision, hasIndex ? visionGpuChoice : visionValue, visionChoices);
+                visionGpu.Visibility = hasIndex ? Visibility.Visible : Visibility.Collapsed;
                 running.Value = ReadNumber(row?["max-running"]);
                 spec.Value = ReadNumber(row?["spec"]);
                 loadedIndex = row is null ? -1 : index;
@@ -249,9 +300,14 @@ public sealed partial class MainPage
             if (!loading) advanced.IsReadOnly = HasFieldEdits();
         }
         alias.TextChanged += (_, _) => OnFieldsChanged();
-        kv.TextChanged += (_, _) => OnFieldsChanged();
+        kv.SelectionChanged += (_, _) => OnFieldsChanged();
         gpu.TextChanged += (_, _) => OnFieldsChanged();
-        vision.TextChanged += (_, _) => OnFieldsChanged();
+        vision.SelectionChanged += (_, _) =>
+        {
+            visionGpu.Visibility = ChoiceValue(vision) == visionGpuChoice ? Visibility.Visible : Visibility.Collapsed;
+            OnFieldsChanged();
+        };
+        visionGpu.ValueChanged += (_, _) => OnFieldsChanged();
         context.ValueChanged += (_, _) => OnFieldsChanged();
         running.ValueChanged += (_, _) => OnFieldsChanged();
         spec.ValueChanged += (_, _) => OnFieldsChanged();
@@ -342,7 +398,17 @@ public sealed partial class MainPage
                 if (!edited.Spec.Equals(loadedFields.Spec)) PutNumber("spec", edited.Spec);
                 if (edited.Kv != loadedFields.Kv) PutText("kv", edited.Kv);
                 if (edited.Gpu != loadedFields.Gpu) PutText("gpu", edited.Gpu);
-                if (edited.Vision != loadedFields.Vision) PutText("vision", edited.Vision);
+                if (edited.Vision != loadedFields.Vision)
+                {
+                    if (edited.Vision == visionGpuChoice)
+                    {
+                        Report("请输入从 0 开始的视觉 GPU 整数编号。");
+                        return false;
+                    }
+                    if (int.TryParse(edited.Vision, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue))
+                        row["vision"] = indexValue;
+                    else PutText("vision", edited.Vision);
+                }
                 advanced.Text = root.ToJsonString(json);
                 RefreshModelChoices(loadedIndex);
                 return true;
@@ -492,7 +558,7 @@ public sealed partial class MainPage
             try { await manager.StopAsync(provider.Id); Report("已停止托管实例。"); }
             catch (InvalidOperationException) { Report("实例仍在处理请求，未停止。"); }
         }));
-        var controls = new Control[] { browse, models, alias, context, gpu, kv, vision, running, spec, update, fill, remove, advanced };
+        var controls = new Control[] { browse, models, alias, context, gpu, kv, vision, visionGpu, running, spec, update, fill, remove, advanced };
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { apply, stop } };
         var body = new StackPanel
         {
@@ -502,7 +568,7 @@ public sealed partial class MainPage
                 Section("运行状态", status, actions, progress, hint),
                 Section("Basalt 程序", executable, browse),
                 Section("模型草稿", models, alias, remove),
-                Section("常用推理参数", context, gpu, kv, vision, running, spec, fill, update),
+                Section("常用推理参数", context, gpu, kv, vision, visionGpu, running, spec, fill, update),
                 advancedSection
             }
         };

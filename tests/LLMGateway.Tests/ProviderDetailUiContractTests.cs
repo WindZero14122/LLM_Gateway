@@ -48,6 +48,19 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Basalt_enum_parameters_use_choices_and_keep_custom_values()
+    {
+        var path = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.Basalt.cs");
+        var code = File.ReadAllText(path);
+        Assert.Contains("var kv = Choice(", code, StringComparison.Ordinal);
+        Assert.Contains("var vision = Choice(", code, StringComparison.Ordinal);
+        Assert.Contains("var visionGpu = new NumberBox", code, StringComparison.Ordinal);
+        Assert.Contains("var gpu = new TextBox", code, StringComparison.Ordinal);
+        Assert.Contains("Tag = value", code, StringComparison.Ordinal);
+        Assert.Contains("if (edited.Vision != loadedFields.Vision)", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Credential_row_actions_include_the_alias_in_accessible_names()
     {
         var doc = XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));
