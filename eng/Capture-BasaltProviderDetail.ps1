@@ -372,6 +372,22 @@ try {
     $manifest.checks += 'the right-hand pending card appears immediately and persists after reopening, without turning the draft into a runtime model'
     $manifest.checks += 'selected program and preset model are persisted and restored on reopen without launching'
     $manifest.images += Save-AppWindow -Handle $main -Name '03-basalt-after-reopen' -MinWidth 900 -MinHeight 580
+    $kvChoice = Get-AppElement 'BasaltKvFormat'
+    $visionChoice = Get-AppElement 'BasaltVisionMode'
+    foreach ($option in @($kvChoice, $visionChoice)) {
+        if ($option.Current.ControlType -ne [System.Windows.Automation.ControlType]::ComboBox) {
+            throw 'An enumerated Basalt field is not a native ComboBox.'
+        }
+    }
+    $kvSelected = $kvChoice.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    $visionSelected = $visionChoice.GetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern).Current.GetSelection()
+    if ($kvSelected[0].Current.Name -ine 'INT8' -or $visionSelected[0].Current.Name -ne '继承默认') {
+        throw 'Basalt choices did not restore the prefilled KV and inherited vision values.'
+    }
+    $manifest.checks += 'native KV and vision ComboBox controls restore persisted selection'
+    $visionChoice.SetFocus()
+    Start-Sleep -Milliseconds 350
+    $manifest.images += Save-AppWindow -Handle $main -Name '04-basalt-parameter-dropdowns' -MinWidth 900 -MinHeight 580
     $manifest.status = 'passed'
     Write-Host "Verified native Basalt editor, picker cancel, and starter preset on $Revision."
 } catch {
