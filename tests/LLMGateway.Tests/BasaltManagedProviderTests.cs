@@ -87,6 +87,28 @@ public sealed class BasaltManagedProviderTests
     }
 
     [Fact]
+    public void SavedCandidatesAppearBeforeRegistrationAndDisappearAfterSync()
+    {
+        var empty = BasaltManagedConfiguration.InitialJson;
+        var saved = BasaltManagedConfiguration.ReadDraft(empty);
+        BasaltManagedConfiguration.AddDraftModel(saved, Path.Combine(Root, "Qwen4-35B-A3B.basalt"));
+        var json = saved.ToJsonString();
+
+        var pending = Assert.Single(BasaltManagedConfiguration.ListPendingModels(json, empty, []));
+        Assert.Equal("qwen4-35b-a3b", pending.Alias);
+        Assert.Equal("Qwen4-35B-A3B.basalt", pending.FileName);
+        Assert.Equal(8192, pending.Context);
+        Assert.Single(BasaltManagedConfiguration.ListPendingModels(json, json, []));
+        Assert.Empty(BasaltManagedConfiguration.ListPendingModels(json, json, ["QWEN4-35B-A3B"]));
+
+        saved["models"]![0]!["max-context"] = 16384;
+        var changed = Assert.Single(BasaltManagedConfiguration.ListPendingModels(
+            saved.ToJsonString(), json, ["qwen4-35b-a3b"]));
+        Assert.Equal(16384, changed.Context);
+        Assert.Empty(BasaltManagedConfiguration.ListPendingModels("{", json, []));
+    }
+
+    [Fact]
     public async Task SavedDraftCanBeReadWithoutStartingTheGateway()
     {
         var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));

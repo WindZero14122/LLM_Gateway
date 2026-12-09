@@ -23,6 +23,9 @@ public sealed class ProviderDetailUiContractTests
         Assert.Same(ordinary.Parent, basalt.Parent);
         Assert.Same(ordinary, basalt.ElementsBeforeSelf().Last());
         Assert.Equal("Collapsed", (string?)basalt.Attribute("Visibility"));
+        var pending = Named("BasaltPendingModelCards");
+        Assert.Equal("Collapsed", (string?)pending.Attribute("Visibility"));
+        Assert.Same(Named("ProviderModelList"), pending.Parent?.Parent);
 
         var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var basaltSource = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));

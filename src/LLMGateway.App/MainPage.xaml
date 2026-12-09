@@ -1526,6 +1526,24 @@
                                               CanReorderItems="False"
                                               SelectionMode="None"
                                               MinHeight="120">
+                                        <ListView.Header>
+                                            <ItemsControl x:Name="BasaltPendingModelCards" AutomationProperties.AutomationId="BasaltPendingModelCards"
+                                                          HorizontalContentAlignment="Stretch" Visibility="Collapsed">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate x:DataType="local:BasaltPendingModelCard">
+                                                        <Border AutomationProperties.AutomationId="{x:Bind AutomationId}"
+                                                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                                                Padding="12" Margin="0,0,0,8" CornerRadius="10">
+                                                            <StackPanel Spacing="4">
+                                                                <TextBlock Text="{x:Bind Alias}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                                                <TextBlock Text="已保存 · 待应用" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                <TextBlock Text="{x:Bind Detail}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ListView.Header>
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
                                                 <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">

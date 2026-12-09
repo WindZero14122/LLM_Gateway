@@ -11,6 +11,8 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
 
+public sealed record BasaltPendingModelCard(string Alias, string Detail, string AutomationId);
+
 public sealed partial class MainPage
 {
     private BasaltProcessManager? GetBasaltManager()
@@ -21,6 +23,7 @@ public sealed partial class MainPage
     private Func<bool>? _basaltHasDraft;
     private Action? _basaltDiscardDraft;
     private Action? _basaltRefreshRuntimeState;
+    private Action? _basaltRefreshPendingCards;
     private Func<Task>? _basaltAddModel;
 
     private void ResetBasaltEditor()
@@ -29,6 +32,9 @@ public sealed partial class MainPage
         _basaltHasDraft = null;
         _basaltDiscardDraft = null;
         _basaltRefreshRuntimeState = null;
+        _basaltRefreshPendingCards = null;
+        BasaltPendingModelCards.ItemsSource = null;
+        BasaltPendingModelCards.Visibility = Visibility.Collapsed;
         _basaltAddModel = null;
         BasaltAddModelButton.IsEnabled = false;
         BasaltManagedEditorHost.Content = null;
@@ -163,6 +169,7 @@ public sealed partial class MainPage
                 baselinePath = candidate.ExecutablePath;
                 lastSavedJson = candidate.ConfigurationJson;
                 if (!executableOnly) baselineJson = advanced.Text;
+                RefreshPendingCards();
                 return true;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException or InvalidOperationException)
@@ -527,6 +534,18 @@ public sealed partial class MainPage
             stop.IsEnabled = !_basaltEditorBusy && manager?.CanDispatch(provider.Id, provider.BaseUrl) == true;
         };
 
+        void RefreshPendingCards()
+        {
+            if (_basaltEditorProviderId != provider.Id || _currentProviderId != provider.Id) return;
+            var candidates = BasaltManagedConfiguration.ListPendingModels(lastSavedJson, lastAppliedJson,
+                ProviderModels.Where(item => item.Source.ProviderId == provider.Id).Select(item => item.Source.UpstreamModelId));
+            BasaltPendingModelCards.ItemsSource = candidates.Select(candidate => new BasaltPendingModelCard(
+                candidate.Alias,
+                candidate.Context is int limit ? $"{candidate.FileName} · 上下文 {limit:N0}" : candidate.FileName,
+                "BasaltPendingModel-" + candidate.Alias)).ToArray();
+            BasaltPendingModelCards.Visibility = candidates.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         void RefreshRuntimeState()
         {
             updateButtons();
@@ -544,7 +563,9 @@ public sealed partial class MainPage
             RefreshRuntimeState();
         };
         _basaltRefreshRuntimeState = RefreshRuntimeState;
+        _basaltRefreshPendingCards = RefreshPendingCards;
         BasaltManagedEditorHost.Content = body;
+        RefreshPendingCards();
         progress.Visibility = Visibility.Collapsed;
         RefreshRuntimeState();
     }

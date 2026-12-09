@@ -4,6 +4,8 @@ using LLMGateway.Core;
 
 namespace LLMGateway.Server.Basalt;
 
+public sealed record BasaltPendingModel(string Alias, string FileName, int? Context);
+
 public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson)
 {
     public const string InitialJson = """
@@ -80,6 +82,31 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
             draft = null!;
             return false;
         }
+    }
+
+    public static IReadOnlyList<BasaltPendingModel> ListPendingModels(
+        string savedJson, string appliedJson, IEnumerable<string> registeredAliases)
+    {
+        if (!TryReadDraft(savedJson, out var saved)) return [];
+
+        var registered = registeredAliases.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var applied = TryReadDraft(appliedJson, out var appliedRoot)
+            ? appliedRoot["models"]!.AsArray().ToDictionary(
+                entry => entry!["alias"]!.GetValue<string>(), StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, JsonNode?>(StringComparer.OrdinalIgnoreCase);
+        var pending = new List<BasaltPendingModel>();
+        foreach (var node in saved["models"]!.AsArray())
+        {
+            var entry = node!.AsObject();
+            var alias = entry["alias"]!.GetValue<string>();
+            if (registered.Contains(alias) && applied.TryGetValue(alias, out var old) && JsonNode.DeepEquals(entry, old))
+                continue;
+            var path = entry["model"]!.GetValue<string>();
+            var context = entry["max-context"] is JsonValue value && value.TryGetValue<int>(out var limit) && limit > 0
+                ? limit : (int?)null;
+            pending.Add(new(alias, Path.GetFileName(path), context));
+        }
+        return pending;
     }
 
     public static bool AddDraftModel(JsonObject draft, string path)
