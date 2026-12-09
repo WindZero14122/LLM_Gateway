@@ -55,6 +55,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowLayout.cs" Link="Sidebar\SidebarWindowLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowGeometryGuard.cs" Link="Sidebar\SidebarWindowGeometryGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPageContracts.cs" Link="Sidebar\SidebarPageContracts.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarTabStripLogic.cs" Link="Sidebar\SidebarTabStripLogic.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
     <Compile Include="..\..\src\LLMGateway.App\DialogSerialGateCoordinator.cs" Link="App\DialogSerialGateCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\InspirationCardPresentation.cs" Link="Inspiration\InspirationCardPresentation.cs" />
@@ -89,6 +90,7 @@
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerCoordinates.cs" Link="Marker/ElementMarkerCoordinates.cs" />
+    <Compile Include="../../src/LLMGateway.App/ElementMarkerInteraction.cs" Link="Marker/ElementMarkerInteraction.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerSettings.cs" Link="Marker/ElementMarkerSettings.cs" />
   </ItemGroup>
 

@@ -15,17 +15,21 @@ namespace LLMGateway.App;
 internal sealed class ElementMarker
 {
     private static readonly ConditionalWeakTable<XamlRoot, ElementMarker> Markers = new();
-    private const string Instructions = "标记模式：悬停到控件，再按 Ctrl+Shift+M 复制坐标 · Esc 退出";
+    internal const VirtualKey TriggerKey = VirtualKey.Z;
+    internal const VirtualKeyModifiers TriggerModifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift;
 
     private readonly Window _window;
     private readonly FrameworkElement _root;
     private readonly ElementMarkerSettings _settings;
+    private readonly ElementMarkerSessionState _session = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
     private XamlRoot? _xamlRoot;
     private Popup? _overlay;
+    private Canvas? _overlayCanvas;
     private Border? _outline;
     private TextBlock? _hint;
     private UIElement? _targetScope;
+    private uint? _pressedPointerId;
 
     private ElementMarker(Window window, FrameworkElement root, ElementMarkerSettings settings)
     {
@@ -93,7 +97,7 @@ internal sealed class ElementMarker
 
     private IDisposable AddKeys(UIElement scope)
     {
-        var mark = new KeyboardAccelerator { Key = VirtualKey.M, Modifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift };
+        var mark = new KeyboardAccelerator { Key = TriggerKey, Modifiers = TriggerModifiers };
         mark.Invoked += (_, args) =>
         {
             if (!args.Handled) args.Handled = InvokeMarkShortcut(scope);
@@ -101,9 +105,9 @@ internal sealed class ElementMarker
         var cancel = new KeyboardAccelerator { Key = VirtualKey.Escape };
         cancel.Invoked += (_, args) =>
         {
-            if (_overlay is null) return;
+            if (!IsMarking) return;
             args.Handled = true;
-            Stop();
+            Cancel();
         };
         scope.KeyboardAccelerators.Add(mark);
         scope.KeyboardAccelerators.Add(cancel);
@@ -115,49 +119,66 @@ internal sealed class ElementMarker
         });
     }
 
-    internal bool IsMarking => _overlay?.IsOpen == true;
+    internal bool IsMarking => _overlay?.IsOpen == true && _session.IsActive;
 
     internal bool InvokeMarkShortcut(UIElement scope)
     {
-        if (!_settings.IsEnabled) return false;
-        UiAsyncEventGuard.RunSafe(() => Toggle(scope), "ElementMarker.Toggle", _ => Stop());
+        var decision = _session.OnLaunchShortcut(_settings.IsEnabled);
+        if (!decision.Handled) return false;
+        if (decision.Started)
+            UiAsyncEventGuard.RunSafe(() => Start(scope), "ElementMarker.Start", _ => Stop());
+        else if (_targetScope is not null)
+            _targetScope = scope;
         return true;
     }
 
-    private void Toggle(UIElement scope)
+    internal bool Cancel()
     {
-        if (_overlay is not null)
-        {
-            if (!TryFindTarget(out var hit, out var origin))
-            {
-                if (_hint is not null) _hint.Text = "把鼠标移到要标记的控件上，再按 Ctrl+Shift+M";
-                return;
-            }
+        var cancelled = _session.OnEscape();
+        Stop();
+        return cancelled;
+    }
 
-            var package = new DataPackage();
-            var b = hit.Bounds;
-            package.SetText(ElementMarkerCoordinates.ToClipboardJson(hit.Element.GetType().Name,
-                b.X, b.Y, b.Width, b.Height, _xamlRoot!.RasterizationScale, origin.X, origin.Y));
-            Clipboard.SetContent(package);
-            Stop();
+    internal bool TryPickPoint(Point pointer, Action<string>? clipboardWriter = null)
+        => HandleClickAt(pointer, clipboardWriter);
+
+    private void Start(UIElement scope)
+    {
+        if (_xamlRoot is null)
+        {
+            _session.Cancel();
             return;
         }
 
-        if (_xamlRoot is null) return;
         _targetScope = scope;
-        var canvas = new Canvas { IsHitTestVisible = false, Width = _xamlRoot.Size.Width, Height = _xamlRoot.Size.Height };
+        _pressedPointerId = null;
+        var canvas = new Canvas
+        {
+            IsHitTestVisible = true,
+            Width = _xamlRoot.Size.Width,
+            Height = _xamlRoot.Size.Height,
+            // Transparent brush keeps the overlay hit-testable so clicks never pass through to underlying controls.
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent)
+        };
         var accent = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 76, 200, 255));
         _outline = new Border
         {
+            IsHitTestVisible = false,
             BorderThickness = new Thickness(2),
             BorderBrush = accent,
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(28, 76, 200, 255)),
             Visibility = Visibility.Collapsed
         };
-        var hint = new TextBlock { Text = Instructions, Foreground = new SolidColorBrush(Microsoft.UI.Colors.White), TextWrapping = TextWrapping.Wrap };
+        var hint = new TextBlock
+        {
+            Text = ElementMarkerInteraction.Instructions,
+            Foreground = new SolidColorBrush(Microsoft.UI.Colors.White),
+            TextWrapping = TextWrapping.Wrap
+        };
         _hint = hint;
         var badge = new Border
         {
+            IsHitTestVisible = false,
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(235, 22, 22, 22)),
             Padding = new Thickness(10, 5, 10, 5),
             CornerRadius = new CornerRadius(4),
@@ -168,13 +189,136 @@ internal sealed class ElementMarker
         Canvas.SetTop(badge, 48);
         canvas.Children.Add(_outline);
         canvas.Children.Add(badge);
-        _overlay = new Popup { XamlRoot = _xamlRoot, IsHitTestVisible = false, Child = canvas };
+
+        canvas.PointerMoved += OverlayCanvas_PointerMoved;
+        canvas.PointerPressed += OverlayCanvas_PointerPressed;
+        canvas.PointerReleased += OverlayCanvas_PointerReleased;
+        canvas.PointerCanceled += OverlayCanvas_PointerCanceled;
+        canvas.PointerCaptureLost += OverlayCanvas_PointerCaptureLost;
+        canvas.RightTapped += OverlayCanvas_RightTapped;
+
+        _overlayCanvas = canvas;
+        _overlay = new Popup { XamlRoot = _xamlRoot, IsHitTestVisible = true, Child = canvas };
         _overlay.IsOpen = true;
         _timer.Start();
         UpdatePreview();
     }
 
+    private void OverlayCanvas_PointerMoved(object sender, PointerRoutedEventArgs e)
+        => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (!IsMarking) return;
+            UpdatePreview(e.GetCurrentPoint(null).Position);
+        }, "ElementMarker.PointerMoved", _ => Stop());
+
+    private void OverlayCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
+        => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (!IsMarking || sender is not Canvas canvas) return;
+            e.Handled = true;
+            var point = e.GetCurrentPoint(canvas);
+            var properties = point.Properties;
+            if (properties.IsRightButtonPressed || properties.IsMiddleButtonPressed)
+                return;
+
+            _pressedPointerId = e.Pointer.PointerId;
+            if (!canvas.CapturePointer(e.Pointer))
+            {
+                _pressedPointerId = null;
+                HandleClickAt(e.GetCurrentPoint(null).Position);
+            }
+        }, "ElementMarker.PointerPressed", _ => Stop());
+
+    private void OverlayCanvas_PointerReleased(object sender, PointerRoutedEventArgs e)
+        => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (!IsMarking || sender is not Canvas canvas) return;
+            e.Handled = true;
+            var wasPressed = _pressedPointerId == e.Pointer.PointerId;
+            _pressedPointerId = null;
+            canvas.ReleasePointerCapture(e.Pointer);
+            if (wasPressed)
+                HandleClickAt(e.GetCurrentPoint(null).Position);
+        }, "ElementMarker.PointerReleased", _ => Stop());
+
+    private void OverlayCanvas_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pressedPointerId == e.Pointer.PointerId)
+            _pressedPointerId = null;
+        e.Handled = true;
+    }
+
+    private void OverlayCanvas_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        if (_pressedPointerId == e.Pointer.PointerId)
+            _pressedPointerId = null;
+    }
+
+    private static void OverlayCanvas_RightTapped(object sender, RightTappedRoutedEventArgs e)
+        => e.Handled = true;
+
+    private bool HandleClickAt(Point pointer, Action<string>? clipboardWriter = null)
+    {
+        if (!IsMarking || _xamlRoot is null) return false;
+        var hasTarget = TryFindTarget(pointer, out var hit, out var origin);
+        var outcome = _session.OnPrimaryClick(hasTarget, () =>
+        {
+            var b = hit.Bounds;
+            var json = ElementMarkerCoordinates.ToClipboardJson(
+                hit.Element.GetType().Name,
+                b.X, b.Y, b.Width, b.Height,
+                _xamlRoot.RasterizationScale, origin.X, origin.Y);
+            return TryWriteClipboard(json, clipboardWriter);
+        });
+
+        switch (outcome)
+        {
+            case ElementMarkerClickOutcome.CopiedAndExited:
+                Stop();
+                return true;
+            case ElementMarkerClickOutcome.NoTarget:
+                if (_hint is not null) _hint.Text = ElementMarkerInteraction.NoTargetHint;
+                return false;
+            case ElementMarkerClickOutcome.CopyFailed:
+                if (_hint is not null) _hint.Text = ElementMarkerInteraction.CopyFailedHint;
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    private static bool TryWriteClipboard(string json, Action<string>? clipboardWriter)
+    {
+        var succeeded = false;
+        UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (clipboardWriter is not null)
+            {
+                clipboardWriter(json);
+                succeeded = true;
+                return;
+            }
+
+            var package = new DataPackage();
+            package.SetText(json);
+            Clipboard.SetContent(package);
+            succeeded = true;
+        }, "ElementMarker.Clipboard");
+        return succeeded;
+    }
+
     private void UpdatePreview()
+    {
+        if (!TryGetCursorPointer(out var pointer, out _))
+        {
+            if (_outline is not null) _outline.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        UpdatePreview(pointer);
+    }
+
+    private void UpdatePreview(Point pointer)
     {
         if (_outline is null || _xamlRoot is null) return;
         if (_overlay?.Child is Canvas canvas)
@@ -182,7 +326,7 @@ internal sealed class ElementMarker
             canvas.Width = _xamlRoot.Size.Width;
             canvas.Height = _xamlRoot.Size.Height;
         }
-        if (!TryFindTarget(out var hit, out _))
+        if (!TryFindTarget(pointer, out var hit, out _))
         {
             _outline.Visibility = Visibility.Collapsed;
             return;
@@ -194,17 +338,28 @@ internal sealed class ElementMarker
         _outline.Visibility = Visibility.Visible;
     }
 
-    private bool TryFindTarget(out (FrameworkElement Element, Rect Bounds) hit, out NativePoint origin)
+    private bool TryGetCursorPointer(out Point pointer, out NativePoint origin)
     {
-        hit = default;
+        pointer = default;
         origin = default;
-        if (_xamlRoot is not { RasterizationScale: > 0 } root || _targetScope is null ||
-            !GetCursorPos(out var screen))
+        if (_xamlRoot is not { RasterizationScale: > 0 } root || !GetCursorPos(out var screen))
             return false;
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
         if (!ClientToScreen(hwnd, ref origin)) return false;
-        var pointer = new Point((screen.X - (double)origin.X) / root.RasterizationScale,
+        pointer = new Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
             (screen.Y - (double)origin.Y) / root.RasterizationScale);
+        return true;
+    }
+
+    private bool TryFindTarget(Point pointer, out (FrameworkElement Element, Rect Bounds) hit, out NativePoint origin)
+    {
+        hit = default;
+        origin = default;
+        if (_xamlRoot is not { RasterizationScale: > 0 } root || _targetScope is null)
+            return false;
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
+        if (!ClientToScreen(hwnd, ref origin)) return false;
         if (pointer.X < 0 || pointer.Y < 0 || pointer.X >= root.Size.Width || pointer.Y >= root.Size.Height)
             return false;
 
@@ -250,7 +405,19 @@ internal sealed class ElementMarker
 
     private void Stop()
     {
+        _session.Cancel();
+        _pressedPointerId = null;
         _timer.Stop();
+        if (_overlayCanvas is not null)
+        {
+            _overlayCanvas.PointerMoved -= OverlayCanvas_PointerMoved;
+            _overlayCanvas.PointerPressed -= OverlayCanvas_PointerPressed;
+            _overlayCanvas.PointerReleased -= OverlayCanvas_PointerReleased;
+            _overlayCanvas.PointerCanceled -= OverlayCanvas_PointerCanceled;
+            _overlayCanvas.PointerCaptureLost -= OverlayCanvas_PointerCaptureLost;
+            _overlayCanvas.RightTapped -= OverlayCanvas_RightTapped;
+            _overlayCanvas = null;
+        }
         if (_overlay is not null) _overlay.IsOpen = false;
         _overlay = null;
         _outline = null;

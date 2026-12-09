@@ -27,7 +27,7 @@ public sealed class ElementMarkerSettingsControl : UserControl
         content.Children.Add(_toggle);
         content.Children.Add(new TextBlock
         {
-            Text = "Ctrl+Shift+M 开始标记，再按一次复制坐标；Esc 退出。",
+            Text = ElementMarkerInteraction.SettingsDescription,
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.72
         });
@@ -35,6 +35,7 @@ public sealed class ElementMarkerSettingsControl : UserControl
         content.Children.Add(_retry);
         Content = content;
         AutomationProperties.SetAutomationId(_toggle, "ElementMarkerEnabledSwitch");
+        ToolTipService.SetToolTip(_toggle, ElementMarkerInteraction.SettingsToolTip);
         AutomationProperties.SetLiveSetting(_status, AutomationLiveSetting.Polite);
         _toggle.Toggled += Toggle_Toggled;
         _retry.Click += (_, _) =>
