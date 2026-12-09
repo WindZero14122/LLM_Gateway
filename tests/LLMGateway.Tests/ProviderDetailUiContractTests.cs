@@ -303,6 +303,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.True(detailStart >= 0);
         var detail = ExtractMethod(source, "private async Task ShowProviderDetailAsync(", "private async Task RefreshVisibleProviderQuotaAsync(", detailStart);
         Assert.Contains("\"System One URL\"", detail, StringComparison.Ordinal);
+        Assert.Contains("UpstreamProtocol.GoogleGemini ? \"Gemini API 地址\"", detail, StringComparison.Ordinal);
         Assert.Contains("ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys && provider.Protocol != UpstreamProtocol.SystemOne", detail, StringComparison.Ordinal);
     }
 
