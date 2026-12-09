@@ -1,0 +1,268 @@
+name: Windows Basalt detail EXE candidate
+
+on:
+  push:
+    branches: [ux/basalt-detail-checks]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: basalt-installer-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-installer:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    name: ${{ matrix.architecture }} (${{ matrix.smoke }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { architecture: x64, runner: windows-2025, smoke: clean }
+          - { architecture: arm64, runner: windows-11-arm, smoke: clean }
+          - { architecture: x64, runner: windows-2025, smoke: upgrade }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: bc39a5be06eafd44d3aa7a4e3b65dd648ab033e5
+          persist-credentials: false
+      - name: Verify exact candidate SHA
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD).Trim() -ne 'bc39a5be06eafd44d3aa7a4e3b65dd648ab033e5') { throw 'Candidate SHA mismatch.' }
+      - uses: actions/checkout@v4
+        if: matrix.smoke == 'upgrade'
+        with:
+          ref: 16eaea32b045455065d2e6424f0a933461d4f2da
+          path: .installer-baseline
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build self-contained Inno Setup EXE
+        shell: pwsh
+        env:
+          CANDIDATE_ARCH: ${{ matrix.architecture }}
+          CANDIDATE_SMOKE: ${{ matrix.smoke }}
+        run: |
+          if ($env:CANDIDATE_ARCH -eq 'arm64' -and
+              [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') {
+            throw 'An ARM64 Windows host is required for this candidate matrix row.'
+          }
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $compiler) {
+            $innoDirectory = @(${env:ProgramFiles(x86)}, $env:ProgramFiles) |
+              Where-Object { $_ } |
+              ForEach-Object { Join-Path $_ 'Inno Setup 6' } |
+              Where-Object { Test-Path -LiteralPath (Join-Path $_ 'ISCC.exe') -PathType Leaf } |
+              Select-Object -First 1
+            if (-not $innoDirectory) {
+              throw 'The GitHub-hosted image is missing its Inno Setup compiler.'
+            }
+            $env:Path = "$innoDirectory;$env:Path"
+          }
+          & ./eng/Build-Installer.ps1 -Architecture $env:CANDIDATE_ARCH -KeepStaging:($env:CANDIDATE_SMOKE -eq 'upgrade')
+          $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
+          $installer = Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe" -ErrorAction Stop
+          Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256
+          if ($env:CANDIDATE_SMOKE -eq 'clean') {
+            $testDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
+            $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install.log'
+            if (Test-Path -LiteralPath $testDirectory) { throw 'Clean-install destination already exists.' }
+            $args = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$testDirectory`" /LOG=`"$log`""
+            $process = Start-Process -FilePath $installer.FullName -ArgumentList $args -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              if (Test-Path -LiteralPath $log -PathType Leaf) { Get-Content -LiteralPath $log -Tail 60 }
+              throw "Installer clean-run exit code: $($process.ExitCode)"
+            }
+            if (-not (Test-Path -LiteralPath (Join-Path $testDirectory 'LLMGateway.exe') -PathType Leaf)) {
+              throw 'Clean install did not create the expected program.'
+            }
+            Write-Host "Clean install completed on $env:CANDIDATE_ARCH."
+          }
+      - name: Launch installed app and verify graceful installer exit
+        if: matrix.smoke == 'clean'
+        shell: pwsh
+        env:
+          CANDIDATE_ARCH: ${{ matrix.architecture }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
+          # Use the default install-local data path, as a fresh installation would.
+          # An explicit override would suffix the named event and not exercise Inno's default path.
+          $dataDirectory = Join-Path $installDirectory 'data'
+          $legacyDirectory = Join-Path $env:LOCALAPPDATA 'LLMGateway'
+          if ((Test-Path -LiteralPath $dataDirectory) -or (Test-Path -LiteralPath $legacyDirectory) -or
+              $env:LLMGATEWAY_DATA_DIRECTORY) {
+            throw 'The disposable runner is not clean for its default data-directory test.'
+          }
+          $exe = Join-Path $installDirectory 'LLMGateway.exe'
+          $app = Start-Process -FilePath $exe -WorkingDirectory $installDirectory -PassThru
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(75)
+            $ready = $false
+            do {
+              $app.Refresh()
+              if ($app.HasExited) { throw "Installed app exited before readiness, code $($app.ExitCode)." }
+              $listener = Get-NetTCPConnection -LocalPort 8317 -State Listen -OwningProcess $app.Id -ErrorAction SilentlyContinue
+              if ($listener) {
+                try {
+                  $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8317/healthz' -TimeoutSec 2
+                  $ready = $health.status -eq 'ok'
+                } catch {}
+              }
+              if (-not $ready) { Start-Sleep -Milliseconds 500 }
+            } until ($ready -or [DateTime]::UtcNow -gt $deadline)
+            if (-not $ready) { throw 'Installed process did not serve its health endpoint.' }
+            if (-not (Test-Path -LiteralPath (Join-Path $dataDirectory 'gateway.db') -PathType Leaf)) {
+              throw 'Installed app did not initialize its isolated database.'
+            }
+
+            # Run the real installer while the app is idle. It must signal and wait for the
+            # existing process rather than replacing its files while the gateway is running.
+            $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
+            $installer = (Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe").FullName
+            $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-reinstall-while-running.log'
+            $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`""
+            $setup = Start-Process -FilePath $installer -ArgumentList $arguments -PassThru
+            try {
+              if (-not $setup.WaitForExit(90000)) { throw 'Installer did not finish cleanly while the app was running.' }
+              if ($setup.ExitCode -ne 0) { throw "Installer returned exit code $($setup.ExitCode) while the app was running." }
+              if (-not $app.WaitForExit(10000)) { throw 'Installed app did not exit after the installer signaled it.' }
+              if ($app.ExitCode -ne 0) { throw "App returned exit code $($app.ExitCode) in the installer exit path." }
+            } catch {
+              if (Test-Path -LiteralPath $log -PathType Leaf) { Get-Content -LiteralPath $log -Tail 45 }
+              throw
+            } finally {
+              if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force }
+            }
+            Write-Host "Installed $env:CANDIDATE_ARCH app served its gateway, and a real Inno run closed it normally."
+          } finally {
+            $app.Refresh()
+            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+          }
+      - name: Start and upgrade pinned 0.97.6 with its real SQLite schema
+        if: matrix.smoke == 'upgrade'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $compiler = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          if (-not $compiler) {
+            $env:Path = "$(Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6');$env:Path"
+          }
+
+          function Invoke-SilentInstaller($installer, $step, $directory) {
+            $log = Join-Path $env:RUNNER_TEMP "LLMGateway-$step.log"
+            $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG=`"$log`""
+            if ($directory) { $arguments += " /DIR=`"$directory`"" }
+            $process = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) {
+              if (Test-Path -LiteralPath $log -PathType Leaf) { Get-Content -LiteralPath $log -Tail 60 }
+              throw "$step installer exit code: $($process.ExitCode)"
+            }
+          }
+
+          function Invoke-InstalledAppReadiness($directory, $phase) {
+            $exe = Join-Path $directory 'LLMGateway.exe'
+            $app = Start-Process -FilePath $exe -WorkingDirectory $directory -PassThru
+            try {
+              $deadline = [DateTime]::UtcNow.AddSeconds(75)
+              $ready = $false
+              do {
+                $app.Refresh()
+                if ($app.HasExited) { throw "$phase exited before readiness, code $($app.ExitCode)." }
+                if (Get-NetTCPConnection -LocalPort 8317 -State Listen -OwningProcess $app.Id -ErrorAction SilentlyContinue) {
+                  try {
+                    $health = Invoke-RestMethod -Uri 'http://127.0.0.1:8317/healthz' -TimeoutSec 2
+                    $ready = $health.status -eq 'ok'
+                  } catch {}
+                }
+                if (-not $ready) { Start-Sleep -Milliseconds 500 }
+              } until ($ready -or [DateTime]::UtcNow -gt $deadline)
+              if (-not $ready) { throw "$phase did not serve its loopback health endpoint." }
+
+              $event = [System.Threading.EventWaitHandle]::OpenExisting('Local\LLMGateway.SingleInstance.InstallerExit')
+              try {
+                if (-not $event.Set() -or -not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
+                  throw "$phase did not exit normally."
+                }
+              } finally {
+                $event.Dispose()
+              }
+            } finally {
+              $app.Refresh()
+              if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            }
+          }
+
+          $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
+          $candidate = (Get-Item "./Release/LLMGateway-Setup-$version-x64.exe").FullName
+          $payload = @(Get-ChildItem -LiteralPath ./artifacts/installer-staging -Filter LLMGateway.dll -File -Recurse)
+          if ($payload.Count -ne 1) { throw 'Expected exactly one retained candidate payload.' }
+          $expectedHash = (Get-FileHash -LiteralPath $payload[0].FullName).Hash
+          Push-Location .installer-baseline
+          try {
+            # Match the legacy publish configuration without editing its source or installer definition.
+            dotnet restore ./src/LLMGateway.App/LLMGateway.App.csproj --configfile ./NuGet.Config -r win-x64  `
+              -p:Configuration=Release -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None  `
+              -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true  `
+              -p:PublishTrimmed=false -p:EnableMsixTooling=false
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned 0.97.6 restore failed.' }
+            & ./eng/Build-Installer.ps1 -Architecture x64 -SkipRestore
+            $baseline = (Get-Item ./Release/LLMGateway-Setup-0.97.6-x64.exe).FullName
+          } finally {
+            Pop-Location
+          }
+
+          $target = Join-Path $env:RUNNER_TEMP 'LLMGateway-previous-custom-dir'
+          if (Test-Path -LiteralPath $target) { throw 'Upgrade fixture destination already exists.' }
+          Invoke-SilentInstaller $baseline 'install-0.97.6' $target
+          $program = Join-Path $target 'LLMGateway.dll'
+          if ((Get-FileHash -LiteralPath $program).Hash -eq $expectedHash) {
+            throw 'Baseline and candidate app payloads must differ for this smoke test.'
+          }
+          $dataRoot = Join-Path $target 'data'
+          if ((Test-Path -LiteralPath $dataRoot) -or (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'LLMGateway')) -or
+              $env:LLMGATEWAY_DATA_DIRECTORY) { throw 'The upgrade runner has unexpected existing data.' }
+          Invoke-InstalledAppReadiness $target '0.97.6 before upgrade'
+          $db = Join-Path $dataRoot 'gateway.db'
+          $attachment = Join-Path $dataRoot 'fixture.txt'
+          if (-not (Test-Path -LiteralPath $db -PathType Leaf)) { throw '0.97.6 did not initialize its real database.' }
+          python -c "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); assert con.execute('SELECT COUNT(*) FROM __EFMigrationsHistory').fetchone()[0] > 0; con.execute('INSERT INTO app_settings (Key, Value, UpdatedAtUtc) VALUES (?, ?, datetime(0, ?))', ('Dot.ReleaseSmoke.Sentinel', 'synthetic', 'unixepoch')); con.commit(); con.close()" $db
+          if ($LASTEXITCODE -ne 0) { throw 'Could not seed the real 0.97.6 SQLite schema.' }
+          Set-Content -LiteralPath $attachment -Value 'synthetic companion file'
+          $databaseHash = (Get-FileHash -LiteralPath $db).Hash
+          $attachmentHash = (Get-FileHash -LiteralPath $attachment).Hash
+
+          # No /DIR: the shared AppId must find and replace the original installation.
+          Invoke-SilentInstaller $candidate 'upgrade' $null
+          if ((Get-FileHash -LiteralPath $program).Hash -ne $expectedHash) {
+            throw 'Upgrade did not replace the program in the previous custom directory.'
+          }
+          if ((Get-FileHash -LiteralPath $db).Hash -ne $databaseHash -or
+              (Get-FileHash -LiteralPath $attachment).Hash -ne $attachmentHash) {
+            throw 'Upgrade changed fixture data.'
+          }
+          if (@(Get-ChildItem -LiteralPath $target -Filter 'unins*.exe' -File).Count -ne 1) {
+            throw 'Expected one in-place uninstaller.'
+          }
+          Invoke-InstalledAppReadiness $target 'candidate after upgrade'
+          python -c "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); assert con.execute('PRAGMA quick_check').fetchone() == ('ok',); assert con.execute('SELECT Value FROM app_settings WHERE Key = ?', ('Dot.ReleaseSmoke.Sentinel',)).fetchone() == ('synthetic',); con.close()" $db
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate could not preserve or read the setting in the baseline database.' }
+          Write-Host 'In-place x64 upgrade preserved the install path and opened the real 0.97.6 database with its fixture setting intact.'
+      - name: Check that an invalid provider draft blocks EXE replacement
+        if: matrix.smoke == 'upgrade'
+        shell: powershell
+        run: |
+          & ./eng/Smoke-InstallerDraft.ps1
+
+      - name: Preserve the installer that passed native acceptance
+        if: matrix.smoke == 'clean'
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-1.2.0-exe-${{ matrix.architecture }}
+          path: Release/LLMGateway-Setup-1.2.0-${{ matrix.architecture }}.exe
+          if-no-files-found: error
+          retention-days: 3
