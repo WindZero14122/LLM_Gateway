@@ -353,6 +353,46 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("initialCapabilities.With(Capability.Audio, CapabilityState.Unsupported)", import[insert..], StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Provider_card_drag_wheel_targets_the_list_viewport_only_while_dragging()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.CardReorder.cs"));
+        var initialize = ExtractMethod(source, "private void InitializeProviderReordering()", "private void ProviderSortHandle_Loaded(");
+        var press = ExtractMethod(source, "private void ProviderSort_Press(", "private void ProviderSort_PointerMoved(");
+        var wheel = ExtractMethod(source, "private void ProviderSort_PointerWheelChanged(", "private void UpdateProviderSort(");
+
+        Assert.Contains("AddHandler(PointerWheelChangedEvent, new PointerEventHandler(ProviderSort_PointerWheelChanged)", initialize, StringComparison.Ordinal);
+        Assert.Contains("item is (ProviderCard or ProviderCredentialRow) ? source : list", press, StringComparison.Ordinal);
+        Assert.Contains("VisualTreeHelper.GetParent(scrollOrigin)", press, StringComparison.Ordinal);
+        Assert.Contains("Dragging: true, Item: ProviderCard, Scroller:", wheel, StringComparison.Ordinal);
+        Assert.Contains("session.Pointer.PointerId != e.Pointer.PointerId", wheel, StringComparison.Ordinal);
+        Assert.Contains("!properties.IsLeftButtonPressed || properties.IsHorizontalMouseWheel", wheel, StringComparison.Ordinal);
+        Assert.Contains("!IsInsideSortViewport(viewer, point.Position)", wheel, StringComparison.Ordinal);
+        Assert.Contains("viewer.VerticalOffset - properties.MouseWheelDelta", wheel, StringComparison.Ordinal);
+        Assert.Contains("0, viewer.ScrollableHeight", wheel, StringComparison.Ordinal);
+        Assert.Contains("viewer.ChangeView(null, offset, null, disableAnimation: true)", wheel, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Provider_card_drag_survives_recycling_and_uses_the_current_target_when_released()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.CardReorder.cs"));
+        var unload = ExtractMethod(source, "private void ProviderSortHandle_Unloaded(", "private void ProviderSort_ContainerContentChanging(");
+        var recycle = ExtractMethod(source, "private void ProviderSort_ContainerContentChanging(", "private void ProviderSort_Press(");
+        var update = ExtractMethod(source, "private void UpdateProviderSort(", "private bool IsProviderCardSortVisible(");
+        var release = ExtractMethod(source, "private void ProviderSort_PointerReleased(", "private void ProviderSort_PointerCanceled(");
+
+        Assert.Contains("if (session.Item is ProviderCard && session.Dragging) return;", unload, StringComparison.Ordinal);
+        Assert.Contains("!args.InRecycleQueue", recycle, StringComparison.Ordinal);
+        Assert.Contains("session.Preview.Release(recycled)", recycle, StringComparison.Ordinal);
+        Assert.Contains("session.Item is (ProviderCard or ProviderCredentialRow) && ReferenceEquals(session.Source, recycled)", recycle, StringComparison.Ordinal);
+        Assert.Contains("ReleaseProviderSortSource(session)", recycle, StringComparison.Ordinal);
+        Assert.Contains("!session.SourceAttached", update, StringComparison.Ordinal);
+        Assert.Contains("ContainerFromIndex(sourceIndex) is FrameworkElement source", update, StringComparison.Ordinal);
+        Assert.Contains("!IsProviderCardSortVisible(session)", update, StringComparison.Ordinal);
+        Assert.Matches(@"(?s)UpdateProviderSort\(session, .*var target = session.TargetIndex;.*CancelProviderReorder\(\);", release);
+    }
+
     private static string ExtractMethod(string source, string startMarker, string endMarker, int searchStart = 0)
     {
         var start = source.IndexOf(startMarker, searchStart, StringComparison.Ordinal);
