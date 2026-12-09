@@ -112,6 +112,47 @@ public sealed class BasaltManagedProviderTests
     }
 
     [Fact]
+    public async Task FileSelectionsPersistWithoutLaunchAndDoNotReplaceAppliedSettings()
+    {
+        var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway.Tests", folder);
+        var providerId = "provider-" + Guid.NewGuid().ToString("N");
+        var otherId = "provider-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var exe = Path.Combine(Root, "basalt.exe");
+            var first = new BasaltManagedConfiguration(exe, BasaltManagedConfiguration.InitialJson);
+            await BasaltProcessManager.SaveSetupDraftAsync(directories, providerId, first);
+            Assert.Equal(first, await BasaltProcessManager.ReadSetupDraftAsync(directories, providerId));
+            Assert.Null(await BasaltProcessManager.ReadConfigurationAsync(directories, providerId));
+
+            var applied = Config(Setup());
+            var appliedPath = directories.GetFilePath(Path.Combine("basalt-managed", providerId, "settings.json"));
+            await File.WriteAllTextAsync(appliedPath, System.Text.Json.JsonSerializer.Serialize(applied));
+            var picked = BasaltManagedConfiguration.ReadDraft(first.ConfigurationJson);
+            BasaltManagedConfiguration.AddDraftModel(picked, Path.Combine(Root, "Qwen4-35B-A3B.basalt"));
+            var second = new BasaltManagedConfiguration(exe, picked.ToJsonString());
+            await BasaltProcessManager.SaveSetupDraftAsync(directories, providerId, second);
+
+            var reopened = new LocalAppDataDirectoryProvider("LLMGateway.Tests", folder);
+            Assert.Equal(second, await BasaltProcessManager.ReadSetupDraftAsync(reopened, providerId));
+            Assert.Equal(applied, await BasaltProcessManager.ReadConfigurationAsync(reopened, providerId));
+            Assert.Null(await BasaltProcessManager.ReadSetupDraftAsync(reopened, otherId));
+
+            await Assert.ThrowsAsync<System.Text.Json.JsonException>(() =>
+                BasaltProcessManager.SaveSetupDraftAsync(reopened, providerId, second with { ConfigurationJson = "{" }));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                BasaltProcessManager.SaveSetupDraftAsync(reopened, "../outside", second));
+            Assert.Equal(second, await BasaltProcessManager.ReadSetupDraftAsync(reopened, providerId));
+            Assert.Equal(applied, await BasaltProcessManager.ReadConfigurationAsync(reopened, providerId));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void LaunchConfigPreservesEngineAndModelKnobsAndForcesSafeLoopback()
     {
         var result = Config(Setup()).CreateLaunchConfiguration(18082, checkFiles: false);

@@ -39,7 +39,7 @@ public sealed class ProviderDetailUiContractTests
         var code = File.ReadAllText(path);
         var initializer = code.IndexOf("var advanced = new TextBox", StringComparison.Ordinal);
         var multiline = code.IndexOf("AcceptsReturn = true", initializer, StringComparison.Ordinal);
-        var firstAssignment = code.IndexOf("advanced.Text = lastAppliedJson;", initializer, StringComparison.Ordinal);
+        var firstAssignment = code.IndexOf("advanced.Text = lastSavedJson;", initializer, StringComparison.Ordinal);
         Assert.True(initializer >= 0 && multiline > initializer && firstAssignment > multiline);
         Assert.DoesNotContain("Text = current?.ConfigurationJson", code, StringComparison.Ordinal);
     }

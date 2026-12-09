@@ -40,12 +40,41 @@ public sealed class BasaltProcessManager(
     public Task<BasaltManagedConfiguration?> ReadConfigurationAsync(string id, CancellationToken token = default)
         => ReadConfigurationAsync(directories, id, token);
 
-    public static async Task<BasaltManagedConfiguration?> ReadConfigurationAsync(
+    public static Task<BasaltManagedConfiguration?> ReadConfigurationAsync(
         IDataDirectoryProvider directories, string id, CancellationToken token = default)
+        => ReadSavedConfigurationAsync(ConfigurationPath(directories, id), token);
+
+    public static Task<BasaltManagedConfiguration?> ReadSetupDraftAsync(
+        IDataDirectoryProvider directories, string id, CancellationToken token = default)
+        => ReadSavedConfigurationAsync(ConfigurationPath(directories, id, "setup-draft.json"), token);
+
+    public static async Task SaveSetupDraftAsync(IDataDirectoryProvider directories, string id,
+        BasaltManagedConfiguration draft, CancellationToken token = default)
     {
-        var file = ConfigurationPath(directories, id);
+        var file = ConfigurationPath(directories, id, "setup-draft.json");
+        if (draft.ExecutablePath.Length > 0 && (!Path.IsPathFullyQualified(draft.ExecutablePath) ||
+            !string.Equals(Path.GetFileName(draft.ExecutablePath), "basalt.exe", StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException("Select the installed basalt.exe.");
+        BasaltManagedConfiguration.ReadDraft(draft.ConfigurationJson);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(draft, Json);
+        if (bytes.Length > 600_000) throw new ArgumentException("Basalt configuration exceeds the size limit.");
+
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            await File.WriteAllBytesAsync(temp, bytes, token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            File.Move(temp, file, overwrite: true);
+        }
+        finally { File.Delete(temp); }
+    }
+
+    private static async Task<BasaltManagedConfiguration?> ReadSavedConfigurationAsync(string file, CancellationToken token)
+    {
         if (!File.Exists(file)) return null;
-        await using var stream = File.OpenRead(file);
+        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete,
+            bufferSize: 4096, useAsync: true);
         if (stream.Length > 600_000) throw new InvalidDataException("Basalt configuration exceeds the size limit.");
         return await JsonSerializer.DeserializeAsync<BasaltManagedConfiguration>(stream, cancellationToken: token).ConfigureAwait(false);
     }
@@ -268,11 +297,11 @@ public sealed class BasaltProcessManager(
         return await response.Content.ReadFromJsonAsync<JsonElement>(token).ConfigureAwait(false);
     }
 
-    private static string ConfigurationPath(IDataDirectoryProvider directories, string id)
+    private static string ConfigurationPath(IDataDirectoryProvider directories, string id, string filename = "settings.json")
     {
         if (!id.StartsWith("provider-", StringComparison.Ordinal) || !Guid.TryParseExact(id.AsSpan("provider-".Length), "N", out _))
             throw new ArgumentException("Invalid managed Basalt provider ID.");
-        return directories.GetFilePath(Path.Combine("basalt-managed", id, "settings.json"));
+        return directories.GetFilePath(Path.Combine("basalt-managed", id, filename));
     }
 
     private static void Destroy(Instance instance)
