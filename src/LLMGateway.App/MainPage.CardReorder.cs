@@ -52,8 +52,8 @@ public sealed partial class MainPage
         public object Item { get; } = item;
         public UIElement Handle { get; } = handle;
         public Pointer Pointer { get; } = pointer;
-        public FrameworkElement Source { get; } = source;
-        public double SourceOpacity { get; } = source.Opacity;
+        public FrameworkElement Source { get; set; } = source;
+        public double SourceOpacity { get; set; } = source.Opacity;
         public double SourceHeight { get; } = source.ActualHeight;
         public bool SourceAttached { get; set; } = true;
         public Windows.Foundation.Point Press { get; } = press;
@@ -68,6 +68,7 @@ public sealed partial class MainPage
     private void InitializeProviderReordering()
     {
         AddHandler(PointerMovedEvent, new PointerEventHandler(ProviderSort_PointerMoved), true);
+        AddHandler(PointerWheelChangedEvent, new PointerEventHandler(ProviderSort_PointerWheelChanged), true);
         AddHandler(PointerReleasedEvent, new PointerEventHandler(ProviderSort_PointerReleased), true);
         AddHandler(PointerCanceledEvent, new PointerEventHandler(ProviderSort_PointerCanceled), true);
         AddHandler(PointerCaptureLostEvent, new PointerEventHandler(ProviderSort_PointerCaptureLost), true);
@@ -89,6 +90,8 @@ public sealed partial class MainPage
         handle.RemoveHandler(PointerPressedEvent, pressed);
         if (_providerSort is { } session && ReferenceEquals(session.Handle, handle))
         {
+            // The pointer is captured by the page, not the virtualized card.
+            if (session.Item is ProviderCard && session.Dragging) return;
             if (session.Item is ProviderCredentialRow && session.Dragging)
                 ReleaseProviderSortSource(session);
             else
@@ -101,7 +104,7 @@ public sealed partial class MainPage
         if (_providerSort is not { } session || !ReferenceEquals(session.List, sender) ||
             !args.InRecycleQueue || args.ItemContainer is not FrameworkElement recycled) return;
         session.Preview.Release(recycled);
-        if (session.Item is ProviderCredentialRow && ReferenceEquals(session.Source, recycled))
+        if (session.Item is (ProviderCard or ProviderCredentialRow) && ReferenceEquals(session.Source, recycled))
             ReleaseProviderSortSource(session);
     }
 
@@ -120,7 +123,9 @@ public sealed partial class MainPage
         };
         if (list is null || item is null || list.ContainerFromItem(item) is not FrameworkElement source) { TraceProviderSort("press-invalid-source"); return; }
         ScrollViewer? scroller = null;
-        for (DependencyObject? node = VisualTreeHelper.GetParent(item is ProviderCredentialRow ? source : list);
+        // Start inside the ListView template to find its own ScrollViewer.
+        var scrollOrigin = item is (ProviderCard or ProviderCredentialRow) ? source : list;
+        for (DependencyObject? node = VisualTreeHelper.GetParent(scrollOrigin);
              node is not null; node = VisualTreeHelper.GetParent(node))
             if (node is ScrollViewer viewer && viewer.ScrollableHeight > 0) { scroller = viewer; break; }
         var session = new ProviderSortSession(list, item, handle, e.Pointer, source, e.GetCurrentPoint(this).Position, scroller);
@@ -162,15 +167,51 @@ public sealed partial class MainPage
         e.Handled = true;
     }
 
+    private void ProviderSort_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Handled ||
+            _providerSort is not { Dragging: true, Item: ProviderCard, Scroller: { } viewer } session ||
+            session.Pointer.PointerId != e.Pointer.PointerId || !IsProviderCardSortVisible(session)) return;
+        var point = e.GetCurrentPoint(viewer);
+        var properties = point.Properties;
+        if (!properties.IsLeftButtonPressed || properties.IsHorizontalMouseWheel || properties.MouseWheelDelta == 0 ||
+            !IsInsideSortViewport(viewer, point.Position)) return;
+
+        // The captured wheel event no longer flows through the ListView's ScrollViewer.
+        // Keep high-resolution deltas proportional and leave the timer to refresh the drop target after layout.
+        const double dipsPerNotch = 48;
+        const double wheelDeltaPerNotch = 120;
+        session.ScrollPoint = point.Position;
+        e.Handled = true;
+        var offset = Math.Clamp(viewer.VerticalOffset - properties.MouseWheelDelta * dipsPerNotch / wheelDeltaPerNotch,
+            0, viewer.ScrollableHeight);
+        if (offset != viewer.VerticalOffset) viewer.ChangeView(null, offset, null, disableAnimation: true);
+    }
+
     private void UpdateProviderSort(ProviderSortSession session, Windows.Foundation.Point pagePoint, Windows.Foundation.Point rootPoint)
     {
+        if (session.Item is ProviderCard && !IsProviderCardSortVisible(session))
+        {
+            session.TargetIndex = null;
+            return;
+        }
+
         if (session.Popup is { } popup) { popup.HorizontalOffset = rootPoint.X + 12; popup.VerticalOffset = rootPoint.Y + 12; }
         var listPoint = TransformToVisual(session.List).TransformPoint(pagePoint);
         var sourceIndex = session.List.Items.IndexOf(session.Item);
+        if (session.Item is ProviderCard && !session.SourceAttached && sourceIndex >= 0 &&
+            session.List.ContainerFromIndex(sourceIndex) is FrameworkElement source)
+        {
+            session.Source = source;
+            session.SourceOpacity = source.Opacity;
+            session.SourceAttached = true;
+            source.Opacity = 0;
+        }
+
         var target = -1;
         if (sourceIndex >= 0 && listPoint.X >= 0 && listPoint.X <= session.List.ActualWidth &&
             listPoint.Y >= 0 && listPoint.Y <= session.List.ActualHeight &&
-            (session.Item is not ProviderCredentialRow || IsInsideCredentialDragViewport(session, pagePoint)))
+            (session.Item is not (ProviderCard or ProviderCredentialRow) || IsInsideSortViewport(session, pagePoint)))
         {
             var insertion = 0;
             for (var i = 0; i < session.List.Items.Count; i++)
@@ -191,16 +232,23 @@ public sealed partial class MainPage
         }
     }
 
-    private bool IsInsideCredentialDragViewport(ProviderSortSession session, Windows.Foundation.Point pagePoint)
-    {
-        if (session.Scroller is not { } viewer) return true;
-        var point = TransformToVisual(viewer).TransformPoint(pagePoint);
-        return point.X >= 0 && point.X <= viewer.ActualWidth && point.Y >= 0 && point.Y <= viewer.ActualHeight;
-    }
+    private bool IsProviderCardSortVisible(ProviderSortSession session)
+        => _currentSectionTag == "providers" && session.List.IsLoaded && ProviderListPanel.Visibility == Visibility.Visible;
+
+    private bool IsInsideSortViewport(ProviderSortSession session, Windows.Foundation.Point pagePoint)
+        => session.Scroller is not { } viewer || IsInsideSortViewport(viewer, TransformToVisual(viewer).TransformPoint(pagePoint));
+
+    private static bool IsInsideSortViewport(ScrollViewer viewer, Windows.Foundation.Point point)
+        => point.X >= 0 && point.X <= viewer.ActualWidth && point.Y >= 0 && point.Y <= viewer.ActualHeight;
 
     private void ProviderSort_ScrollTick(object? sender, object e) => UiAsyncEventGuard.RunSafe(() =>
     {
         if (_providerSort is not { Dragging: true } session || session.Scroller is not { } viewer) { _providerSortScroll.Stop(); return; }
+        if (session.Item is ProviderCard && !IsProviderCardSortVisible(session))
+        {
+            CancelProviderReorder();
+            return;
+        }
         var point = session.ScrollPoint;
         if (point.X < 0 || point.X > viewer.ActualWidth) return;
         var page = viewer.TransformToVisual(this).TransformPoint(point);
