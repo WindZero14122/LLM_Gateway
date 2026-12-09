@@ -28,6 +28,65 @@ public sealed class BasaltManagedProviderTests
         new(Path.Combine(Root, "basalt.exe"), root.ToJsonString());
 
     [Fact]
+    public void KnownModelGetsConservativeStarterParameters()
+    {
+        var root = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialJson);
+        var path = Path.Combine(Root, "Qwen4-35B-A3B-NVFP4.basalt");
+        Assert.True(BasaltManagedConfiguration.AddDraftModel(root, path));
+        var launch = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+        var entry = launch["models"]![0]!.AsObject();
+        Assert.Equal(path, entry["model"]!.GetValue<string>());
+        Assert.Equal(8192, entry["max-context"]!.GetValue<int>());
+        Assert.Equal(1, entry["max-running"]!.GetValue<int>());
+        Assert.Equal("int8", entry["kv"]!.GetValue<string>());
+        Assert.Equal(0, entry["spec"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void StarterParametersFillOnlyMissingValuesIncludingInheritedSettings()
+    {
+        var root = Setup();
+        var entry = root["models"]![0]!.AsObject();
+        entry["model"] = Path.Combine(Root, "Qwen4-35B-A3B.basalt");
+        entry["spec"] = 8;
+        root["engine"]!["kv"] = "fp16";
+        Assert.True(BasaltManagedConfiguration.FillStarterDefaults(root, entry));
+        Assert.Equal(262144, entry["max-context"]!.GetValue<int>());
+        Assert.Equal(8, entry["spec"]!.GetValue<int>());
+        Assert.Equal(1, entry["max-running"]!.GetValue<int>());
+        Assert.False(entry.ContainsKey("kv"));
+        Assert.Equal("fp16", root["engine"]!["kv"]!.GetValue<string>());
+        Assert.False(BasaltManagedConfiguration.FillStarterDefaults(root, entry));
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData("qwen4-35b-a3bvariant")]
+    public void UnrecognizedModelsKeepUpstreamDefaultsAndUniqueAliases(string stem)
+    {
+        var root = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialJson);
+        var path = Path.Combine(Root, stem + ".basalt");
+        Assert.False(BasaltManagedConfiguration.AddDraftModel(root, path));
+        Assert.False(BasaltManagedConfiguration.AddDraftModel(root, path));
+        var rows = root["models"]!.AsArray();
+        Assert.Equal(stem + "-2", rows[1]!["alias"]!.GetValue<string>());
+        Assert.All(rows, row => Assert.Equal(2, row!.AsObject().Count));
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("{\"version\":2,\"models\":{}}")]
+    [InlineData("{\"version\":2,\"models\":[false]}")]
+    [InlineData("{\"version\":2,\"server\":{\"port\":18082},\"models\":[]}")]
+    public void InvalidDraftIsRejectedButTheCanonicalBlankDraftCanAcceptAModel(string broken)
+    {
+        Assert.False(BasaltManagedConfiguration.TryReadDraft(broken, out _));
+        Assert.True(BasaltManagedConfiguration.TryReadDraft(BasaltManagedConfiguration.InitialJson, out var recovered));
+        BasaltManagedConfiguration.AddDraftModel(recovered, Path.Combine(Root, "weights.basalt"));
+        Assert.Single(recovered["models"]!.AsArray());
+    }
+
+    [Fact]
     public async Task SavedDraftCanBeReadWithoutStartingTheGateway()
     {
         var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));

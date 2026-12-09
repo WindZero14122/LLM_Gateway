@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
 
@@ -29,12 +30,23 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         if (!Path.IsPathFullyQualified(ExecutablePath) || !string.Equals(Path.GetFileName(ExecutablePath), "basalt.exe", StringComparison.OrdinalIgnoreCase) ||
             (checkFiles && !File.Exists(ExecutablePath)))
             throw new ArgumentException("Select the installed basalt.exe.");
-        if (ConfigurationJson.Length > 262_144)
+        var root = ReadDraft(ConfigurationJson, requireModel: true, checkFiles: checkFiles);
+        var server = root["server"]!.AsObject();
+        server["host"] = "127.0.0.1";
+        server["port"] = port;
+        server["image-remote-only"] = true;
+        server["totals-file"] = "none";
+        return root;
+    }
+
+    public static JsonObject ReadDraft(string json, bool requireModel = false, bool checkFiles = false)
+    {
+        if (json.Length > 262_144)
             throw new ArgumentException("Basalt configuration is too large.");
 
-        if (JsonNode.Parse(ConfigurationJson) is not JsonObject root || root.Any(p => p.Key is not ("version" or "server" or "engine" or "models")) ||
+        if (JsonNode.Parse(json) is not JsonObject root || root.Any(p => p.Key is not ("version" or "server" or "engine" or "models")) ||
             root["version"] is not JsonValue v || !v.TryGetValue<int>(out var version) || version != 2 ||
-            root["models"] is not JsonArray models || models.Count is < 1 or > 24)
+            root["models"] is not JsonArray models || models.Count > 24 || (requireModel && models.Count == 0))
             throw new ArgumentException("Use Basalt configuration version 2 and select 1–24 models.");
 
         var server = GetBlock(root, "server");
@@ -57,11 +69,63 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
                 throw new ArgumentException("Select an existing absolute .basalt model file for each alias.");
         }
 
-        server["host"] = "127.0.0.1";
-        server["port"] = port;
-        server["image-remote-only"] = true;
-        server["totals-file"] = "none";
         return root;
+    }
+
+    public static bool TryReadDraft(string json, out JsonObject draft)
+    {
+        try { draft = ReadDraft(json); return true; }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            draft = null!;
+            return false;
+        }
+    }
+
+    public static bool AddDraftModel(JsonObject draft, string path)
+    {
+        if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".basalt", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Select an absolute .basalt model file.");
+
+        var models = draft["models"]!.AsArray();
+        if (models.Count >= 24)
+            throw new ArgumentException("At most 24 Basalt models can be configured.");
+        var stem = new string(Path.GetFileNameWithoutExtension(path).ToLowerInvariant()
+            .Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '-').Take(96).ToArray());
+        if (stem.Length == 0) stem = "model";
+        var aliases = models.Select(row => row!["alias"]!.GetValue<string>()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var alias = stem;
+        for (var suffix = 2; aliases.Contains(alias); suffix++) alias = stem + "-" + suffix;
+        var entry = new JsonObject { ["alias"] = alias, ["model"] = path };
+        var filled = FillStarterDefaults(draft, entry);
+        models.Add(entry);
+        return filled;
+    }
+
+    public static bool FillStarterDefaults(JsonObject draft, JsonObject entry)
+    {
+        var path = entry["model"]!.GetValue<string>();
+        var stem = Path.GetFileNameWithoutExtension(path);
+        const string family = "qwen4-35b-a3b";
+        if (!stem.StartsWith(family, StringComparison.OrdinalIgnoreCase) ||
+            (stem.Length > family.Length && stem[family.Length] is not ('-' or '_' or '.')))
+            return false;
+
+        var changed = false;
+        Put("max-context", 8192);
+        Put("max-running", 1);
+        Put("kv", "int8");
+        Put("spec", 0);
+        return changed;
+
+        void Put(string name, JsonNode value)
+        {
+            if (entry.ContainsKey(name) || draft["engine"]!.AsObject().ContainsKey(name) ||
+                draft["server"]!.AsObject().ContainsKey(name))
+                return;
+            entry[name] = value;
+            changed = true;
+        }
     }
 
     private static JsonObject GetBlock(JsonObject root, string name)
