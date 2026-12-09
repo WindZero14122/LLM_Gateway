@@ -7,6 +7,32 @@ public sealed class ProviderDetailUiContractTests
     private static readonly XNamespace XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     [Fact]
+    public void Basalt_has_an_inline_editor_and_uses_the_shared_model_toolbar_slot()
+    {
+        var root = FindRepositoryRoot();
+        var app = Path.Combine(root, "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        XElement Named(string name) => Assert.Single(doc.Descendants(), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == name);
+
+        var editor = Named("BasaltManagedEditorHost");
+        Assert.Contains(Named("ProviderEditScrollViewer"), editor.Ancestors());
+        var ordinary = Named("AddProviderModelButton");
+        var basalt = Named("BasaltAddModelButton");
+        Assert.Same(Named("ProviderModelsActions"), basalt.Parent);
+        Assert.Same(ordinary.Parent, basalt.Parent);
+        Assert.Same(ordinary, basalt.ElementsBeforeSelf().Last());
+        Assert.Equal("Collapsed", (string?)basalt.Attribute("Visibility"));
+
+        var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        var basaltSource = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
+        Assert.Contains("BasaltAddModelButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;", main, StringComparison.Ordinal);
+        Assert.Contains("AddProviderModelButton.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;", main, StringComparison.Ordinal);
+        Assert.Contains("BasaltManagedEditorHost.Content = body;", basaltSource, StringComparison.Ordinal);
+        Assert.DoesNotContain("ConfigureBasalt_Click", main + basaltSource, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Credential_row_actions_include_the_alias_in_accessible_names()
     {
         var doc = XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml"));

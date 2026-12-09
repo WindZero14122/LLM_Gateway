@@ -825,6 +825,7 @@ private void UpdateGatewayStatus()
 
     private void GatewayStartStopButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        if (_basaltEditorBusy) return;
         GatewayStartStopButton.IsEnabled = false;
         try
         {
@@ -854,6 +855,7 @@ private void UpdateGatewayStatus()
         DispatcherQueue.TryEnqueue(() =>
         {
             UpdateGatewayStatus();
+            _basaltRefreshRuntimeState?.Invoke();
             if (_snapshot is not null && ModelSelectorSectionState.IsLoaded)
                 _ = RefreshInspirationReviewModelComboAsync();
             if (((App)Application.Current).GatewayRunning && _mcpManagementLoaded)
@@ -887,7 +889,7 @@ private void UpdateGatewayStatus()
             _navigationResolutionInProgress = true;
             try
             {
-                if (!await ResolveProviderCredentialDraftAsync("离开供应商详情"))
+                if (!await ResolveProviderCredentialDraftAsync("离开供应商详情") || !await ResolveBasaltDraftAsync())
                 {
                     _restoringProviderNavigationSelection = true;
                     try { RootNavView.SelectedItem = _lastNavigationItem; }
@@ -4493,7 +4495,8 @@ private void UpdateGatewayStatus()
         if (_providerAddDialogOpen) return;
         if (!await ResolveProviderCredentialDraftAsync("返回供应商列表")) return;
         // 离开详情前冲刷尚未落库的自动保存（有待保存才写，无则直接返回）。
-        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed) return;
+        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed || !await ResolveBasaltDraftAsync()) return;
+        ResetBasaltEditor();
         _quotaAutoSaveTimer.Stop();
         _quotaRefreshTimer.Stop();
         _quotaLoadVersion++; // 使在途的限额用量加载结果失效。
@@ -4536,7 +4539,8 @@ private void UpdateGatewayStatus()
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         var isBasalt = provider.Kind == ProviderKind.Basalt;
-        ConfigureBasaltButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
+        BasaltManagedSettingsPanel.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
+        BasaltAddModelButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
         var isBailianMedia = BailianMediaProvider.IsNativeMedia(provider.Kind);
         BailianProviderModeHint.Visibility = isBailianMedia ? Visibility.Visible : Visibility.Collapsed;
@@ -4601,6 +4605,7 @@ private void UpdateGatewayStatus()
         ProviderListPanel.Visibility = Visibility.Collapsed;
         ProviderDetailPanel.Visibility = Visibility.Visible;
         UpdateProviderAutoSaveFeedback();
+        _ = UiAsyncEventGuard.RunSafeAsync(() => LoadBasaltEditorAsync(provider), nameof(LoadBasaltEditorAsync), ShowAsyncEventFailure);
         // 详情页原先处于 Collapsed，首次布局时 ActualWidth 可能为 0；
         // 可见后一帧重新测量，确保宽窗口恢复双栏。
         DispatcherQueue.TryEnqueue(() =>
@@ -6159,7 +6164,8 @@ private void UpdateGatewayStatus()
     internal bool HasProviderChangesBeforeExit()
         => IsProviderDetailVisible() &&
            (_providerDetailsSavePending || HasPendingProviderDetails() ||
-            _quotaReferenceAutoSave.HasPendingChanges || _quotaReferenceAutoSave.IsSaving);
+            _quotaReferenceAutoSave.HasPendingChanges || _quotaReferenceAutoSave.IsSaving ||
+            _basaltEditorBusy || _basaltHasDraft?.Invoke() == true);
 
     internal async Task<bool> ResolveProviderChangesBeforeExitAsync()
     {
@@ -6169,7 +6175,7 @@ private void UpdateGatewayStatus()
         }
 
         return !IsProviderDetailVisible() ||
-               await SaveQuotaReferenceAsync() != QuotaReferenceSaveResult.Failed;
+               (await SaveQuotaReferenceAsync() != QuotaReferenceSaveResult.Failed && await ResolveBasaltDraftAsync());
     }
 
     private static string HashCredential(string value)
@@ -6592,7 +6598,7 @@ private void UpdateGatewayStatus()
 
     private void ProviderDetailDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_currentProvider is null)
+        if (_currentProvider is null || _basaltEditorBusy)
         {
             return;
         }
@@ -6641,6 +6647,7 @@ private void UpdateGatewayStatus()
             _quotaLoadVersion++;
             _oauthQuotaLoadVersion++;
             InvalidateProviderNetworkSettingsLoad();
+            ResetBasaltEditor();
             _currentProvider = null;
             _currentProviderId = string.Empty;
             AddProviderButton.Visibility = Visibility.Visible;
@@ -8789,7 +8796,7 @@ private void UpdateGatewayStatus()
     {
         if (provider.Kind == ProviderKind.Basalt && GetBasaltManager()?.CanDispatch(provider.Id, provider.BaseUrl) != true)
         {
-            if (showDialog) await ShowMessageAsync("Basalt 尚未启动", "请在供应商详情打开 Basalt 托管配置并启动。", null);
+            if (showDialog) await ShowMessageAsync("Basalt 尚未启动", "请在供应商详情的 Basalt 托管配置中启动。", null);
             return;
         }
         if (BailianMediaProvider.IsNativeMedia(provider.Kind))

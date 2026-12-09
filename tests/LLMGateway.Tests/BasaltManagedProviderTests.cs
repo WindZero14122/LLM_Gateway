@@ -28,6 +28,31 @@ public sealed class BasaltManagedProviderTests
         new(Path.Combine(Root, "basalt.exe"), root.ToJsonString());
 
     [Fact]
+    public async Task SavedDraftCanBeReadWithoutStartingTheGateway()
+    {
+        var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway.Tests", folder);
+        var providerId = "provider-" + Guid.NewGuid().ToString("N");
+        var otherId = "provider-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var path = directories.GetFilePath(Path.Combine("basalt-managed", providerId, "settings.json"));
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var original = Config(Setup());
+            await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(original));
+
+            Assert.Equal(original, await BasaltProcessManager.ReadConfigurationAsync(directories, providerId));
+            Assert.Null(await BasaltProcessManager.ReadConfigurationAsync(directories, otherId));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                BasaltProcessManager.ReadConfigurationAsync(directories, "../outside"));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void LaunchConfigPreservesEngineAndModelKnobsAndForcesSafeLoopback()
     {
         var result = Config(Setup()).CreateLaunchConfiguration(18082, checkFiles: false);
