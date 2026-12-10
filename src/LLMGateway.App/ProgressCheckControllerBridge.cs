@@ -33,5 +33,6 @@ internal sealed class ProgressCheckControllerBridge : ISidebarProgressCheckContr
     private sealed class LeaseAdapter(ProgressCheckLease inner) : ISidebarProgressCheckLease
     {
         public Task<bool> TryBeginAsync(Func<string, Task> begin) => inner.TryBeginAsync(begin);
+        public Task<bool> TryContinueAsync(Func<Task> action) => inner.TryContinueAsync(action);
     }
 }

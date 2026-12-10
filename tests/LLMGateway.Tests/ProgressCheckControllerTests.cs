@@ -81,6 +81,7 @@ public sealed class ProgressCheckControllerTests
         Assert.Equal(ProgressCheckState.Stopping, controller.State);
         Assert.False(controller.TryArm(Interval, (_, _) => Task.CompletedTask));
         Assert.False(await lease.TryBeginAsync(_ => throw new InvalidOperationException("A revoked action was executed.")));
+        Assert.False(await lease.TryContinueAsync(() => throw new InvalidOperationException("A deferred click ran after stop.")));
         actualAction.SetResult();
         Assert.Equal(ProgressCheckState.Stopped, await stopping.WaitAsync(Deadline));
         Assert.Equal(ProgressCheckState.Stopped, controller.State);

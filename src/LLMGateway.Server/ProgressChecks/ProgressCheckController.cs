@@ -11,7 +11,20 @@ public sealed class ProgressCheckLease
 {
     private readonly Func<Func<string, Task>, Task<bool>> _begin;
 
-    internal ProgressCheckLease(Func<Func<string, Task>, Task<bool>> begin) => _begin = begin;
+    private readonly Func<Func<Task>, Task<bool>> _continue;
+
+    internal ProgressCheckLease(Func<Func<string, Task>, Task<bool>> begin, Func<Func<Task>, Task<bool>> continueAction)
+    {
+        _begin = begin;
+        _continue = continueAction;
+    }
+
+    /// <summary>Launch the deferred click only while this tick still owns the running timer.</summary>
+    public Task<bool> TryContinueAsync(Func<Task> action)
+    {
+        ArgumentNullException.ThrowIfNull(action);
+        return _continue(action);
+    }
 
     /// <summary>
     /// After checking the destination on its owning UI thread, start the actual operation
@@ -107,7 +120,9 @@ public sealed class ProgressCheckController(TimeProvider? timeProvider = null)
             {
                 await Task.Delay(interval, _timeProvider, run.Cancellation.Token).ConfigureAwait(false);
                 var tick = new Tick();
-                var lease = new ProgressCheckLease(begin => TryBeginAsync(run, tick, begin));
+                var lease = new ProgressCheckLease(
+                    begin => TryBeginAsync(run, tick, begin),
+                    action => TryContinueAsync(run, tick, action));
                 try
                 {
                     lock (_gate)
@@ -193,6 +208,23 @@ public sealed class ProgressCheckController(TimeProvider? timeProvider = null)
         return SettleAsync(run, settlement, action);
     }
 
+    private async Task<bool> TryContinueAsync(Run run, Tick tick, Func<Task> launch)
+    {
+        Task action;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(_run, run) || !ReferenceEquals(run.Tick, tick) ||
+                tick.Completion is null || !ReferenceEquals(_inFlight, tick.Completion) || tick.Continued)
+                return false;
+
+            tick.Continued = true;
+            action = launch();
+        }
+
+        await action.ConfigureAwait(false);
+        return true;
+    }
+
     private async Task<bool> SettleAsync(Run run, TaskCompletionSource settlement, Task action)
     {
         try
@@ -236,5 +268,6 @@ public sealed class ProgressCheckController(TimeProvider? timeProvider = null)
     private sealed class Tick
     {
         public TaskCompletionSource? Completion { get; set; }
+        public bool Continued { get; set; }
     }
 }
