@@ -25,9 +25,43 @@ public sealed class CodexSkillConfigEditorTests
     [InlineData("false", CodexSkillEnablementStatus.Disabled)]
     public void Inspect_reads_existing_directory_or_manifest_paths(string enabled, CodexSkillEnablementStatus expected)
     {
-        var config = $"[[skills.config]]\npath = {System.Text.Json.JsonSerializer.Serialize(Root)}\nenabled = {enabled}\n";
+        var config = $"[[skills.config]]\npath = {System.Text.Json.JsonSerializer.Serialize(Manifest)}\nenabled = {enabled}\n";
 
         Assert.Equal(expected, CodexSkillConfigEditor.Inspect(config, Root).Status);
+    }
+
+    [Fact]
+    public void Inspect_treats_unsupported_directory_selector_as_effectively_enabled()
+    {
+        var config = $"[[skills.config]]\npath = {System.Text.Json.JsonSerializer.Serialize(Root)}\nenabled = false\n";
+
+        var state = CodexSkillConfigEditor.Inspect(config, Root);
+
+        Assert.Equal(CodexSkillEnablementStatus.Enabled, state.Status);
+        Assert.True(state.Enabled);
+        Assert.Equal(1, state.MatchingEntries);
+        Assert.True(state.UsesUnsupportedDirectorySelector);
+    }
+
+    [Fact]
+    public void SetEnabled_normalizes_directory_selector_to_manifest_and_preserves_suffix()
+    {
+        var config = $"model = 'keep'\n\n[[skills.config]]\npath = '{Root}' # legacy location\nenabled = true # user setting\n";
+
+        var disabled = CodexSkillConfigEditor.SetEnabled(config, Root, Manifest, false);
+
+        Assert.Contains("path = " + System.Text.Json.JsonSerializer.Serialize(Manifest) + " # legacy location", disabled);
+        Assert.DoesNotContain("path = '" + Root + "'", disabled);
+        Assert.Contains("enabled = false # user setting", disabled);
+        Assert.Contains("model = 'keep'", disabled);
+        var disabledState = CodexSkillConfigEditor.Inspect(disabled, Root);
+        Assert.Equal(CodexSkillEnablementStatus.Disabled, disabledState.Status);
+        Assert.False(disabledState.Enabled);
+        Assert.False(disabledState.UsesUnsupportedDirectorySelector);
+
+        var enabled = CodexSkillConfigEditor.SetEnabled(disabled, Root, Manifest, true);
+        Assert.Contains("enabled = true # user setting", enabled);
+        Assert.Equal(CodexSkillEnablementStatus.Enabled, CodexSkillConfigEditor.Inspect(enabled, Root).Status);
     }
 
     [Fact]
@@ -49,6 +83,21 @@ public sealed class CodexSkillConfigEditorTests
         var config = table + "\n" + table;
 
         Assert.Equal(CodexSkillEnablementStatus.Conflict, CodexSkillConfigEditor.Inspect(config, Root).Status);
+        Assert.Throws<InvalidOperationException>(() => CodexSkillConfigEditor.SetEnabled(config, Root, Manifest, false));
+    }
+
+    [Fact]
+    public void Directory_and_manifest_selectors_are_a_conflict_and_are_not_rewritten()
+    {
+        var directoryRule = $"[[skills.config]]\npath = {System.Text.Json.JsonSerializer.Serialize(Root)}\nenabled = false\n";
+        var manifestRule = $"[[skills.config]]\npath = {System.Text.Json.JsonSerializer.Serialize(Manifest)}\nenabled = true\n";
+        var config = directoryRule + "\n" + manifestRule;
+
+        var state = CodexSkillConfigEditor.Inspect(config, Root);
+
+        Assert.Equal(CodexSkillEnablementStatus.Conflict, state.Status);
+        Assert.Null(state.Enabled);
+        Assert.False(state.UsesUnsupportedDirectorySelector);
         Assert.Throws<InvalidOperationException>(() => CodexSkillConfigEditor.SetEnabled(config, Root, Manifest, false));
     }
 

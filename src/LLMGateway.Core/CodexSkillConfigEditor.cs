@@ -11,7 +11,11 @@ public enum CodexSkillEnablementStatus
     InvalidConfiguration,
 }
 
-public sealed record CodexSkillEnablement(CodexSkillEnablementStatus Status, bool? Enabled, int MatchingEntries);
+public sealed record CodexSkillEnablement(
+    CodexSkillEnablementStatus Status,
+    bool? Enabled,
+    int MatchingEntries,
+    bool UsesUnsupportedDirectorySelector = false);
 
 /// <summary>Edits only the matching [[skills.config]] entry while preserving other TOML text.</summary>
 public static class CodexSkillConfigEditor
@@ -28,6 +32,10 @@ public static class CodexSkillConfigEditor
         if (invalid) return new(CodexSkillEnablementStatus.InvalidConfiguration, null, matches.Count);
         if (matches.Count == 0) return new(CodexSkillEnablementStatus.Unconfigured, true, 0);
         if (matches.Count > 1) return new(CodexSkillEnablementStatus.Conflict, null, matches.Count);
+        if (UsesDirectorySelector(matches[0].Lines, skillDirectory))
+        {
+            return new(CodexSkillEnablementStatus.Enabled, true, 1, UsesUnsupportedDirectorySelector: true);
+        }
         var enabledLines = matches[0].Lines.Where(static line => EnabledKey.IsMatch(line)).ToArray();
         if (enabledLines.Length != 1 || !EnabledSetting.IsMatch(enabledLines[0]) ||
             !bool.TryParse(EnabledSetting.Match(enabledLines[0]).Groups["value"].Value, out var enabled))
@@ -46,6 +54,15 @@ public static class CodexSkillConfigEditor
         if (matches.Count == 1)
         {
             var block = matches[0];
+            var pathLineIndex = Enumerable.Range(block.Start + 1, block.End - block.Start - 1)
+                .Single(index => PathSetting.IsMatch(lines[index]));
+            var configuredPath = CodexTomlUtility.ReadTomlStringValue(lines[pathLineIndex], PathSetting, "path")
+                ?? throw new InvalidOperationException("Codex 中此技能的 path 字段无法安全解析；未写入更改。");
+            if (IsSkillDirectoryPath(configuredPath, skillDirectory))
+            {
+                lines[pathLineIndex] = ReplaceTomlStringValue(lines[pathLineIndex], Path.GetFullPath(manifestPath));
+            }
+
             var enabledLines = Enumerable.Range(block.Start, block.End - block.Start)
                 .Where(index => EnabledKey.IsMatch(lines[index])).ToArray();
             if (enabledLines.Length > 1)
@@ -134,8 +151,8 @@ public static class CodexSkillConfigEditor
     {
         try
         {
-            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skillDirectory));
             var configured = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredPath));
+            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skillDirectory));
             var manifest = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(directory, "SKILL.md")));
             return string.Equals(configured, directory, StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(configured, manifest, StringComparison.OrdinalIgnoreCase);
@@ -144,5 +161,64 @@ public static class CodexSkillConfigEditor
         {
             return false;
         }
+    }
+
+    private static bool IsSkillDirectoryPath(string configuredPath, string skillDirectory)
+    {
+        try
+        {
+            var configured = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredPath));
+            var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skillDirectory));
+            return string.Equals(configured, directory, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception) when (exception is ArgumentException or IOException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool UsesDirectorySelector(IReadOnlyList<string> lines, string skillDirectory)
+    {
+        var pathLine = lines.SingleOrDefault(static line => PathSetting.IsMatch(line));
+        var configuredPath = pathLine is null
+            ? null
+            : CodexTomlUtility.ReadTomlStringValue(pathLine, PathSetting, "path");
+        return configuredPath is not null && IsSkillDirectoryPath(configuredPath, skillDirectory);
+    }
+
+    private static string ReplaceTomlStringValue(string line, string replacement)
+    {
+        var setting = PathSetting.Match(line);
+        var valueStart = setting.Length;
+        while (valueStart < line.Length && char.IsWhiteSpace(line[valueStart])) valueStart++;
+
+        var value = line[valueStart..];
+        var valueLength = FindTomlStringValueLength(value);
+        if (valueLength == 0)
+            throw new InvalidOperationException("Codex 中此技能的 path 字段无法安全改写；未写入更改。");
+
+        return line[..valueStart] + CodexTomlUtility.QuoteTomlString(replacement) + line[(valueStart + valueLength)..];
+    }
+
+    private static int FindTomlStringValueLength(string value)
+    {
+        if (value.Length < 2) return 0;
+        if (value[0] == '\'')
+        {
+            var closingQuote = value.IndexOf('\'', 1);
+            return closingQuote < 0 ? 0 : closingQuote + 1;
+        }
+        if (value[0] != '"') return 0;
+
+        for (var index = 1; index < value.Length; index++)
+        {
+            if (value[index] == '\\')
+            {
+                index++;
+                continue;
+            }
+            if (value[index] == '"') return index + 1;
+        }
+        return 0;
     }
 }

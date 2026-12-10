@@ -313,6 +313,14 @@ internal sealed class SkillMappingCoordinator
             try
             {
                 var status = ResolveAdapter(harness).Inspect(item.DirectoryPath, Find(snapshot.State, item.DirectoryPath, harness));
+                var scopeNote = harness switch
+                {
+                    SkillHarnessKind.Codex => "Codex 自定义库开关只控制当前技能入口；其他路径、项目或用户根中的同名技能仍可能加载。",
+                    SkillHarnessKind.Dsh => "作用范围：DSH 用户级自定义技能入口。工作区 .dsh/skills、.agents/skills 或其他自定义目录中的同名技能仍可能被发现。",
+                    _ => null,
+                };
+                if (scopeNote is not null)
+                    status = status with { Message = string.IsNullOrWhiteSpace(status.Message) ? scopeNote : $"{status.Message} {scopeNote}" };
                 if (status.Status is HarnessSkillEnablementStatus.Conflict or HarnessSkillEnablementStatus.InvalidConfiguration) return status;
                 var sharedSource = Path.Combine(_legacy.SkillRootPath, item.DirectoryName, "SKILL.md");
                 string? external = harness switch

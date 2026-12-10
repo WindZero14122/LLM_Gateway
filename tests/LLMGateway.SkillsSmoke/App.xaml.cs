@@ -19,6 +19,9 @@ public partial class App : Application
     private string _report = string.Empty;
     internal IntPtr MainWindowHandle => WinRT.Interop.WindowNative.GetWindowHandle(_window!);
 
+    internal static void WriteDiagnosticLog(object eventKind, Exception? exception, string? component = null) =>
+        Trace.WriteLine($"{eventKind} {component}: {exception}");
+
     public App()
     {
         InitializeComponent();
@@ -232,14 +235,24 @@ public partial class App : Application
                 await UntilAsync(() => Control<TextBlock>(page, "SkillTitleText").Text == "beta", "钻取待启用技能");
 
                 var codexToggle = Control<ToggleSwitch>(page, "CodexEnablementSwitch");
-                codexToggle.IsOn = true;
-                await UntilAsync(() => Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中启用", StringComparison.Ordinal) && codexToggle.IsEnabled, "Codex 启用回显");
+                var codexConfigPath = Path.Combine(_root, "codex-home", "config.toml");
+                File.WriteAllText(codexConfigPath,
+                    $"model = 'keep'\n[[skills.config]]\npath = {JsonSerializer.Serialize(betaCard.Item.DirectoryPath)}\nenabled = false\n");
+                await page.RefreshAsync();
+                await UntilAsync(() => codexToggle.IsOn &&
+                    Control<TextBlock>(page, "CodexStatusText").Text.Contains("忽略了旧目录路径", StringComparison.Ordinal) && codexToggle.IsEnabled,
+                    "Codex 旧目录路径按实际可加载状态回显");
                 codexToggle.IsOn = false;
                 await UntilAsync(() => Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中禁用", StringComparison.Ordinal) && codexToggle.IsEnabled, "Codex 禁用回显");
-                var codexConfig = File.ReadAllText(Path.Combine(_root, "codex-home", "config.toml"));
+                var codexConfig = File.ReadAllText(codexConfigPath);
+                var expectedManifestPath = JsonSerializer.Serialize(Path.Combine(betaCard.Item.DirectoryPath, "SKILL.md"));
                 Check(codexConfig.Contains("model = 'keep'", StringComparison.Ordinal) &&
+                    codexConfig.Contains("path = " + expectedManifestPath, StringComparison.Ordinal) &&
                     CodexSkillConfigEditor.Inspect(codexConfig, betaCard.Item.DirectoryPath).Status == CodexSkillEnablementStatus.Disabled,
-                    "Codex 启停保留无关配置");
+                    "Codex 旧目录规则规范为 SKILL.md 路径并保留无关配置");
+                codexToggle.IsOn = true;
+                await UntilAsync(() => codexToggle.IsOn && codexToggle.IsEnabled &&
+                    Control<TextBlock>(page, "CodexStatusText").Text.StartsWith("已在 Codex 配置中启用", StringComparison.Ordinal), "Codex 重新启用回显");
 
                 var agyToggle = Control<ToggleSwitch>(page, "AntigravityEnablementSwitch");
                 agyToggle.IsOn = false;
@@ -248,12 +261,16 @@ public partial class App : Application
                 Check(skillsJson.Contains("\"inherits\": []", StringComparison.Ordinal) &&
                     skillsJson.Contains("beta", StringComparison.Ordinal),
                     "Antigravity skills.json 保留原有字段并排除技能");
+                var skillsManifest = JsonSerializer.Deserialize<JsonElement>(skillsJson);
+                Check(skillsManifest.GetProperty("exclude").EnumerateArray().Any(value => value.GetString() == "beta") &&
+                      !skillsManifest.GetProperty("exclude").EnumerateArray().Any(value => value.GetString() == "alpha"),
+                    "Antigravity 只排除目标技能并保留其他技能发现");
                 agyToggle.IsOn = true;
                 await UntilAsync(() => agyToggle.IsOn && agyToggle.IsEnabled && !Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal), "Antigravity 详情启用回显");
 
                 var dshToggle = Control<ToggleSwitch>(page, "DshEnablementSwitch");
                 await UntilAsync(() => dshToggle.IsEnabled && dshToggle.IsOn &&
-                    Control<TextBlock>(page, "DshStatusText").Text.StartsWith("已在 DSH 中启用", StringComparison.Ordinal),
+                    Control<TextBlock>(page, "DshStatusText").Text.Contains("DSH 用户级共享技能", StringComparison.Ordinal),
                     "DSH 详情开关加载完成");
                 Check(dshToggle.IsOn, "DSH 无禁用占位时默认启用");
                 dshToggle.IsOn = false;
@@ -307,6 +324,9 @@ public partial class App : Application
         await page.OpenSkillDetailAsync(card.Item);
         var codex = Control<ToggleSwitch>(page, "CodexEnablementSwitch");
         var antigravity = Control<ToggleSwitch>(page, "AntigravityEnablementSwitch");
+        Check(Control<TextBlock>(page, "DshStatusText").Text.Contains("DSH 用户级自定义技能入口", StringComparison.Ordinal) &&
+              Control<TextBlock>(page, "DshStatusText").Text.Contains("工作区 .dsh/skills", StringComparison.Ordinal),
+            "自定义库 DSH 开关说明用户级作用范围");
         codex.IsOn = false;
         await UntilAsync(() => !Directory.Exists(Path.Combine(codexHome, "skills", "portable")) && codex.IsEnabled, "详情关闭 Codex 只移除 Codex 入口");
         Check(Directory.Exists(Path.Combine(dshHome, "skills", "portable")), "Codex 开关与 DSH 隔离");

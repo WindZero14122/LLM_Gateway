@@ -1,4 +1,6 @@
 using LLMGateway.Core;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace LLMGateway.Tests;
 
@@ -115,6 +117,94 @@ public sealed class AntigravitySkillConfigEditorTests
             "code-review",
             isGlobalSkillsLinked: false);
         Assert.False(inspectedDisabled.Enabled);
+    }
+
+    [Fact]
+    public void Disabling_a_direct_entry_also_excludes_inherited_skills_and_preserves_other_entries()
+    {
+        var otherSkillDirectory = Path.Combine(SkillsRoot, "another-skill");
+        var original = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { path = SkillDir },
+                new { path = otherSkillDirectory },
+            },
+            inherits = new[] { new { path = Path.Combine("C:\\team", ".agents", "skills.json") } },
+            extensionRule = "keep",
+        });
+
+        var disabled = AntigravitySkillConfigEditor.SetEnabled(
+            original,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: false);
+        var disabledRoot = JsonNode.Parse(disabled)!.AsObject();
+        var disabledEntries = disabledRoot["entries"]!.AsArray();
+
+        Assert.Contains("code-review", disabledRoot["exclude"]!.AsArray().Select(node => node!.GetValue<string>()));
+        Assert.DoesNotContain(disabledEntries, node =>
+            string.Equals(node!["path"]!.GetValue<string>(), SkillDir, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(disabledEntries, node =>
+            string.Equals(node!["path"]!.GetValue<string>(), otherSkillDirectory, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(Path.Combine("C:\\team", ".agents", "skills.json"),
+            disabledRoot["inherits"]![0]!["path"]!.GetValue<string>());
+        Assert.Equal("keep", disabledRoot["extensionRule"]!.GetValue<string>());
+        Assert.False(AntigravitySkillConfigEditor.Inspect(
+            disabled,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false).Enabled);
+        Assert.True(AntigravitySkillConfigEditor.Inspect(
+            disabled,
+            GeminiConfigDir,
+            SkillsRoot,
+            otherSkillDirectory,
+            "another-skill",
+            isGlobalSkillsLinked: false).Enabled);
+
+        var repeatedDisable = AntigravitySkillConfigEditor.SetEnabled(
+            disabled,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: false);
+        Assert.Equal(disabled, repeatedDisable);
+
+        var enabled = AntigravitySkillConfigEditor.SetEnabled(
+            disabled,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: true);
+        var enabledRoot = JsonNode.Parse(enabled)!.AsObject();
+        var enabledEntries = enabledRoot["entries"]!.AsArray();
+
+        Assert.Null(enabledRoot["exclude"]);
+        Assert.Contains(enabledEntries, node =>
+            string.Equals(node!["path"]!.GetValue<string>(), SkillDir, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(enabledEntries, node =>
+            string.Equals(node!["path"]!.GetValue<string>(), otherSkillDirectory, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("keep", enabledRoot["extensionRule"]!.GetValue<string>());
+        Assert.True(AntigravitySkillConfigEditor.Inspect(
+            enabled,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false).Enabled);
     }
 
     [Fact]
