@@ -510,7 +510,7 @@ internal sealed class SidebarProgressCheckCoordinator
                     return;
                 }
 
-                var script = SidebarProgressCheckScript.BuildSendScript(spec, pinned);
+                var attemptId = Guid.NewGuid().ToString("N");
                 Task<string>? scriptTask = null;
                 string? preLaunchCode = null;
                 string? preLaunchReason = null;
@@ -543,8 +543,9 @@ internal sealed class SidebarProgressCheckCoordinator
                         return Task.CompletedTask;
                     }
 
-                    // Launch actual ExecuteScriptAsync immediately inside begin and return it without canceling the wait.
-                    scriptTask = _host.LaunchExecuteScriptAsync(pinned.WebViewToken, pinned.CoreWebViewToken, script);
+                    // Keep the lease in flight until the browser insertion and any deferred
+                    // click or cleanup have actually settled.
+                    scriptTask = ExecuteBrowserAttemptAsync();
                     return scriptTask;
                 });
 
@@ -566,6 +567,48 @@ internal sealed class SidebarProgressCheckCoordinator
                     return;
                 }
 
+                async Task<string> ExecuteBrowserAttemptAsync()
+                {
+                    Task<string> Launch(string mode)
+                        => _host.LaunchExecuteScriptAsync(pinned.WebViewToken, pinned.CoreWebViewToken,
+                            SidebarProgressCheckScript.BuildSendScript(spec, pinned, attemptId, mode));
+
+                    var first = await Launch("send");
+                    var parsedFirst = SidebarProgressCheckScript.ParseScriptResult(first);
+                    if (!parsedFirst.Ok || parsedFirst.Code != "send_pending")
+                        return first;
+
+                    try
+                    {
+                        // Yield the renderer event turn and give the composer time to enable Send.
+                        await Task.Delay(TimeSpan.FromMilliseconds(350), cancellationToken);
+                        Task<string>? finish = null;
+                        var current = _host.CaptureSnapshot();
+                        if (EvaluateAttemptSnapshot(current, pinned, out _, out _, out _) &&
+                            await lease.TryContinueAsync(() =>
+                            {
+                                lock (_sync)
+                                {
+                                    if (_armGeneration != generation || !ReferenceEquals(_pinnedTarget, pinned))
+                                        return Task.CompletedTask;
+                                }
+
+                                if (!EvaluateAttemptSnapshot(_host.CaptureSnapshot(), pinned, out _, out _, out _))
+                                    return Task.CompletedTask;
+
+                                finish = Launch("finish");
+                                return finish;
+                            }) && finish is not null)
+                            return await finish;
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        // Stop has revoked the deferred click; only cleanup is allowed below.
+                    }
+
+                    return await Launch("abort");
+                }
+
                 string rawResult;
                 try
                 {
@@ -578,7 +621,7 @@ internal sealed class SidebarProgressCheckCoordinator
                 }
 
                 var parsed = SidebarProgressCheckScript.ParseScriptResult(rawResult);
-                if (parsed.Ok)
+                if (parsed.Ok && parsed.Code == "send_triggered")
                 {
                     bool stillArmed;
                     lock (_sync)
@@ -637,7 +680,7 @@ internal sealed class SidebarProgressCheckCoordinator
             "sidebar_closing" or "sidebar_hidden" or "app_exiting" or "browser_shutdown" => "\u4fa7\u8fb9\u680f\u5df2\u9690\u85cf\u6216\u5173\u95ed\u3002",
             "webview_process_failed" or "webview_released" => "\u76ee\u6807\u7f51\u9875\u5df2\u4e0d\u53ef\u7528\u3002",
             "gateway_not_running" or "mcp_disabled" or "local_api_key_unavailable" => "\u672c\u673a\u7f51\u5173\u6216 MCP \u505c\u6b62\u901a\u9053\u4e0d\u53ef\u7528\u3002",
-            "post_insert_undo_failed_manual_check" or "post_insert_unknown_residue" or "room_id_mismatch" or "document_changed" =>
+            "post_insert_undo_failed_manual_check" or "post_insert_unknown_residue" or "post_insert_user_edit" or "room_id_mismatch" or "document_changed" =>
                 FormatScriptFailureMessage(reason),
             _ => string.Empty
         };
@@ -866,6 +909,8 @@ internal sealed class SidebarProgressCheckCoordinator
         "submit_already_enabled" => "\u7a7a\u767d\u72b6\u6001\u4e0b\u53d1\u9001\u6309\u94ae\u5df2\u5904\u4e8e\u53ef\u7528\u72b6\u6001\uff0c\u53ef\u80fd\u5b58\u5728\u672a\u8bc6\u522b\u5f85\u53d1\u9001\u5185\u5bb9\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002",
         "selection_not_in_editor" => "\u8f93\u5165\u6846\u9009\u533a\u672a\u5904\u4e8e\u5f53\u524d\u7a7a\u767d\u7f16\u8f91\u5668\u5185\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002",
         "native_edit_unavailable" or "native_insert_rejected" => "\u6d4f\u89c8\u5668\u539f\u751f\u8f93\u5165\u4e0d\u53ef\u7528\u6216\u88ab\u9875\u9762\u62d2\u7edd\uff0c\u672a\u4fee\u6539\u9875\u9762\u5185\u5bb9\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002",
+        "post_insert_submit_disabled" => "\u586b\u5165\u540e\u53d1\u9001\u6309\u94ae\u4ecd\u4e0d\u53ef\u7528\uff0c\u5df2\u64a4\u56de\u672c\u8f6e\u8f93\u5165\u3002",
+        "post_insert_user_edit" => "\u7b49\u5f85\u53d1\u9001\u65f6\u8f93\u5165\u6846\u6709\u65b0\u7f16\u8f91\uff0c\u672a\u8986\u76d6\uff0c\u5df2\u505c\u6b62\u3002",
         "post_insert_unknown_residue" => "\u8f93\u5165\u6846\u51fa\u73b0\u975e\u9884\u671f\u6b8b\u7559\u5185\u5bb9\uff0c\u672a\u8986\u76d6\u5e76\u5df2\u81ea\u52a8\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5\u8f93\u5165\u6846\u3002",
         "post_insert_undo_failed_manual_check" => "\u53d1\u9001\u672a\u89e6\u53d1\u4e14\u65e0\u6cd5\u81ea\u52a8\u64a4\u56de\u8f93\u5165\uff0c\u5df2\u81ea\u52a8\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5\u8f93\u5165\u6846\u3002",
         "post_insert_editor_changed" or "post_insert_composer_changed" or "post_insert_composer_body_changed" =>

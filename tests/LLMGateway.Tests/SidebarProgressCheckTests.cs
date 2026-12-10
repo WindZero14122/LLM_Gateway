@@ -507,6 +507,64 @@ public sealed class SidebarProgressCheckTests
         Assert.Equal(SidebarProgressCheckState.Armed, controller.State);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Deferred_button_revalidates_and_never_overwrites_a_new_draft(bool editWhilePending)
+    {
+        var dom = SyntheticDomState.CreateReady() with
+        {
+            KeepSubmitDisabledAfterInput = true,
+            EnableSubmitAfterBrowserTurn = true,
+            UserEditsWhilePending = editWhilePending
+        };
+        var controller = new FakeProgressCheckController();
+        var host = new FakeSidebarProgressHost(CreateReadySnapshot(ValidDotUrl), dom);
+        var coordinator = new SidebarProgressCheckCoordinator(controller, host, VerifiedLiveDotRoomAdapter.Instance);
+        Assert.True((await coordinator.TryArmAsync(10, CreatePinnedTarget(host, dom))).Armed);
+
+        await controller.TriggerSingleAttemptAsync();
+
+        Assert.Equal(2, host.LaunchedScripts.Count);
+        Assert.Equal(1, dom.ExecCommandCount);
+        Assert.Equal(0, dom.UndoCommandCount);
+        if (editWhilePending)
+        {
+            await controller.WaitUntilStoppedAsync();
+            Assert.Equal(0, dom.SubmitClickCount);
+            Assert.Equal("new user draft", dom.EditorText);
+        }
+        else
+        {
+            Assert.Equal(1, dom.SubmitClickCount);
+            Assert.Equal("send_triggered", coordinator.Status.LastCode);
+        }
+    }
+
+    [Fact]
+    public async Task Stop_during_deferred_button_update_only_allows_cleanup()
+    {
+        var dom = SyntheticDomState.CreateReady() with
+        {
+            KeepSubmitDisabledAfterInput = true,
+            EnableSubmitAfterBrowserTurn = true
+        };
+        var controller = new FakeProgressCheckController();
+        var host = new FakeSidebarProgressHost(CreateReadySnapshot(ValidDotUrl), dom);
+        var coordinator = new SidebarProgressCheckCoordinator(controller, host, VerifiedLiveDotRoomAdapter.Instance);
+        Assert.True((await coordinator.TryArmAsync(10, CreatePinnedTarget(host, dom))).Armed);
+
+        var attempt = Task.Run(controller.TriggerSingleAttemptAsync);
+        await host.WaitForScriptLaunchedAsync();
+        await coordinator.StopAsync();
+        await attempt;
+
+        Assert.Equal(0, dom.SubmitClickCount);
+        Assert.Equal(1, dom.UndoCommandCount);
+        Assert.Equal(string.Empty, dom.EditorText);
+        Assert.Equal(SidebarProgressCheckState.Stopped, controller.State);
+    }
+
     [Fact]
     public async Task Post_insert_recheck_safely_undoes_exact_text_when_send_remains_disabled_and_never_overwrites_mutated_draft()
     {
@@ -1027,6 +1085,11 @@ public sealed class SidebarProgressCheckTests
 
         private sealed class AssertingLease(LockOrderAssertingController owner) : ISidebarProgressCheckLease
         {
+            public async Task<bool> TryContinueAsync(Func<Task> action)
+            {
+                await action();
+                return true;
+            }
             public Task<bool> TryBeginAsync(Func<string, Task> begin)
             {
                 lock (owner._gate)
@@ -1145,6 +1208,18 @@ public sealed class SidebarProgressCheckTests
 
         private sealed class FakeLease(FakeProgressCheckController owner) : ISidebarProgressCheckLease
         {
+            public async Task<bool> TryContinueAsync(Func<Task> action)
+            {
+                Task launched;
+                lock (owner._sync)
+                {
+                    if (owner._state != SidebarProgressCheckState.Armed)
+                        return false;
+                    launched = action();
+                }
+                await launched;
+                return true;
+            }
             public async Task<bool> TryBeginAsync(Func<string, Task> begin)
             {
                 Task launched;
@@ -1182,6 +1257,7 @@ public sealed class SidebarProgressCheckTests
     private sealed class FakeSidebarProgressHost : ISidebarBrowserProgressHost
     {
         private readonly SyntheticDomState? _dom;
+        private (SyntheticDomState Seed, string Script)? _pendingDom;
         private TaskCompletionSource _scriptLaunched = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public FakeSidebarProgressHost(SidebarBrowserTargetSnapshot snapshot, SyntheticDomState? dom = null)
@@ -1239,7 +1315,16 @@ public sealed class SidebarProgressCheckTests
                 throw new InvalidOperationException("No synthetic DOM configured.");
             }
 
+            if (_pendingDom is { } pending)
+            {
+                _pendingDom = null;
+                return Task.FromResult(NodeSyntheticDomRunner.Execute(_dom, script, pending.Seed, pending.Script));
+            }
+
+            var seed = _dom with { };
             var output = NodeSyntheticDomRunner.Execute(_dom, script);
+            if (SidebarProgressCheckScript.ParseScriptResult(output).Code == "send_pending")
+                _pendingDom = (seed, script);
             return Task.FromResult(output);
         }
 
@@ -1265,6 +1350,8 @@ public sealed class SidebarProgressCheckTests
         public string SubmitLabel { get; set; } = "Send";
         public bool SubmitInitiallyDisabled { get; set; } = true;
         public bool KeepSubmitDisabledAfterInput { get; set; }
+        public bool EnableSubmitAfterBrowserTurn { get; set; }
+        public bool UserEditsWhilePending { get; set; }
         public bool HasAttachmentsContainer { get; set; } = true;
         public bool HasAttachmentElement { get; set; }
         public string AttachmentText { get; set; } = string.Empty;
@@ -1301,10 +1388,10 @@ public sealed class SidebarProgressCheckTests
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase
         };
 
-        public static string Execute(SyntheticDomState state, string script)
+        public static string Execute(SyntheticDomState state, string script, SyntheticDomState? seed = null, string? firstScript = null)
         {
             var nodePath = ResolveNodeExecutable();
-            var stateJson = JsonSerializer.Serialize(state, JsonOptions);
+            var stateJson = JsonSerializer.Serialize(seed ?? state, JsonOptions);
             var harness = $$"""
 const state = {{stateJson}};
 const parsedUrl = new URL(state.url);
@@ -1656,6 +1743,9 @@ globalThis.document = {
     for (const fn of list) fn(ev);
     return true;
   },
+  removeEventListener(type, fn) {
+    this.listeners.set(type, (this.listeners.get(type) || []).filter(x => x !== fn));
+  },
   querySelectorAll: (sel) => root.querySelectorAll(sel)
 };
 
@@ -1664,6 +1754,19 @@ if (state.setupScript) {
 }
 if (state.isComposing) {
   globalThis.document.dispatchEvent({ type: 'compositionstart' });
+}
+const firstScript = {{JsonSerializer.Serialize(firstScript)}};
+if (firstScript !== null) {
+  const pending = eval(firstScript);
+  if (pending.code !== 'send_pending') throw new Error('Expected deferred composer edit');
+  if (state.enableSubmitAfterBrowserTurn) {
+    submitEl.disabled = false;
+    submitEl.setAttribute('aria-disabled', 'false');
+  }
+  if (state.userEditsWhilePending) {
+    editorEl.textContent = 'new user draft';
+    document.dispatchEvent({ type: 'input' });
+  }
 }
 const scriptResult = eval({{JsonSerializer.Serialize(script)}});
 const isBlankP = editorEl.childNodes.length === 1 &&

@@ -23,6 +23,7 @@ internal static class SidebarProgressCheckScript
             Search: route.Search,
             ExpectedTimeOrigin: null,
             ExpectedRoomMarker: null,
+            AttemptId: null,
             ComposerRootSelector: spec.ComposerRootSelector,
             ComposerBodySelector: spec.ComposerBodySelector,
             EditorSelector: spec.EditorSelector,
@@ -36,19 +37,20 @@ internal static class SidebarProgressCheckScript
         return BuildScriptFromConfig(configJson);
     }
 
-    public static string BuildSendScript(SidebarDotRoomAdapterSpec spec, PinnedSidebarProgressTarget target)
+    public static string BuildSendScript(SidebarDotRoomAdapterSpec spec, PinnedSidebarProgressTarget target, string attemptId, string mode = "send")
     {
         ArgumentNullException.ThrowIfNull(spec);
         ArgumentNullException.ThrowIfNull(target);
 
         var configJson = JsonSerializer.Serialize(new ScriptConfig(
-            Mode: "send",
+            Mode: mode,
             ExactText: SidebarProgressCheckRoutePolicy.ExactMessage,
             Origin: target.Route.Origin,
             Pathname: target.Route.Pathname,
             Search: target.Route.Search,
             ExpectedTimeOrigin: target.DocumentTimeOrigin,
             ExpectedRoomMarker: target.VerifiedRoomMarker,
+            AttemptId: attemptId,
             ComposerRootSelector: spec.ComposerRootSelector,
             ComposerBodySelector: spec.ComposerBodySelector,
             EditorSelector: spec.EditorSelector,
@@ -138,6 +140,15 @@ internal static class SidebarProgressCheckScript
   const cfg = {{configJson}};
   const fail = (code, hardInvalidation = false, roomMarker = null, timeOrigin = null, articleCount = 0) =>
     ({ ok: false, code, roomMarker, timeOrigin, hardInvalidation, articleCount });
+
+  const pendingSym = Symbol.for('llmgw.progressCheck.pending');
+  if (cfg.mode === 'finish' || cfg.mode === 'abort') {
+    const pending = document[pendingSym];
+    if (!pending || pending.id !== cfg.attemptId || typeof pending.finish !== 'function')
+      return fail('pending_edit_missing', true);
+    delete document[pendingSym];
+    return pending.finish(cfg.mode === 'finish');
+  }
 
   const compSym = Symbol.for('llmgw.progressCheck.composing');
   const compHookSym = Symbol.for('llmgw.progressCheck.compositionHooked');
@@ -553,85 +564,107 @@ internal static class SidebarProgressCheckScript
     return fail('native_insert_rejected', false, null, pre.timeOrigin, pre.articleCount);
   }
 
-  const post = verifyState(
-    true,
-    'must_be_enabled',
-    cfg.exactText,
-    pre.main,
-    pre.composerRoot,
-    pre.composerBody,
-    pre.attachmentsEl,
-    pre.editor,
-    pre.trailingControls,
-    pre.submitButton);
+  const verifyPost = () => verifyState(
+    true, 'must_be_enabled', cfg.exactText,
+    pre.main, pre.composerRoot, pre.composerBody, pre.attachmentsEl, pre.editor,
+    pre.trailingControls, pre.submitButton);
 
-  if (inserted && post.ok) {
+  const click = (post) => {
     post.submitButton.click();
     return {
-      ok: true,
-      code: 'send_triggered',
-      roomMarker: post.roomMarker,
-      timeOrigin: post.timeOrigin,
-      articleCount: post.articleCount,
-      hardInvalidation: false
+      ok: true, code: 'send_triggered', roomMarker: post.roomMarker,
+      timeOrigin: post.timeOrigin, articleCount: post.articleCount, hardInvalidation: false
     };
+  };
+
+  const post = verifyPost();
+  if (inserted && post.ok) return click(post);
+
+  // React may enable Send in a later event turn. Only the owning host can
+  // finish this attempt; this closure never schedules a click itself.
+  if (inserted && post.code === 'submit_disabled' && cfg.attemptId &&
+      normalizeEditorText(pre.editor) === cfg.exactText && !document[pendingSym]) {
+    let userEdited = false;
+    const onEdit = () => { userEdited = true; };
+    document.addEventListener('beforeinput', onEdit, true);
+    document.addEventListener('input', onEdit, true);
+    document.addEventListener('compositionstart', onEdit, true);
+    const expiresAt = Date.now() + 1500;
+    const finish = (allowSend) => {
+      document.removeEventListener('beforeinput', onEdit, true);
+      document.removeEventListener('input', onEdit, true);
+      document.removeEventListener('compositionstart', onEdit, true);
+      if (userEdited) return fail('post_insert_user_edit', true);
+      const current = verifyPost();
+      if (allowSend && Date.now() <= expiresAt && current.ok) return click(current);
+      return undo(current.ok ? fail('send_cancelled') : current);
+    };
+    Object.defineProperty(document, pendingSym, {
+      value: { id: cfg.attemptId, finish }, configurable: true, enumerable: false
+    });
+    return { ok: true, code: 'send_pending', roomMarker: pre.roomMarker,
+      timeOrigin: pre.timeOrigin, articleCount: pre.articleCount, hardInvalidation: false };
   }
 
-  // Post-failure / non-empty editor: re-verify same room, document, composerRoot and unique current editor before any undo.
-  const sameScope = verifyScopedRoomAndRoute(pre.main);
-  const currentBodies = sameScope.ok && sameScope.composerRoot === pre.composerRoot
-    ? pre.composerRoot.querySelectorAll(cfg.composerBodySelector)
-    : null;
-  const currentEditors = currentBodies && currentBodies.length === 1 && currentBodies[0] === pre.composerBody
-    ? pre.composerBody.querySelectorAll(cfg.editorSelector)
-    : null;
-  const currentAllEditable = sameScope.ok && sameScope.composerRoot === pre.composerRoot
-    ? pre.composerRoot.querySelectorAll('[contenteditable="true"], textarea')
-    : null;
-  const sameCurrentEditor = !!(sameScope.ok &&
-      sameScope.composerRoot === pre.composerRoot &&
-      pre.composerRoot.isConnected !== false &&
-      pre.editor.isConnected !== false &&
-      currentBodies && currentBodies.length === 1 && currentBodies[0] === pre.composerBody &&
-      currentEditors && currentEditors.length === 1 && currentEditors[0] === pre.editor &&
-      currentAllEditable && currentAllEditable.length === 1 && currentAllEditable[0] === pre.editor);
+  return undo(post);
 
-  if (!sameCurrentEditor) {
-    return fail(
-      'post_insert_' + (!sameScope.ok ? sameScope.code : (post.ok ? 'editor_changed' : post.code)),
-      true,
-      null,
-      pre.timeOrigin,
-      pre.articleCount);
-  }
+  function undo(post) {
+    // Post-failure / non-empty editor: re-verify same room, document, composerRoot and unique current editor before any undo.
+    const sameScope = verifyScopedRoomAndRoute(pre.main);
+    const currentBodies = sameScope.ok && sameScope.composerRoot === pre.composerRoot
+      ? pre.composerRoot.querySelectorAll(cfg.composerBodySelector)
+      : null;
+    const currentEditors = currentBodies && currentBodies.length === 1 && currentBodies[0] === pre.composerBody
+      ? pre.composerBody.querySelectorAll(cfg.editorSelector)
+      : null;
+    const currentAllEditable = sameScope.ok && sameScope.composerRoot === pre.composerRoot
+      ? pre.composerRoot.querySelectorAll('[contenteditable="true"], textarea')
+      : null;
+    const sameCurrentEditor = !!(sameScope.ok &&
+        sameScope.composerRoot === pre.composerRoot &&
+        pre.composerRoot.isConnected !== false &&
+        pre.editor.isConnected !== false &&
+        currentBodies && currentBodies.length === 1 && currentBodies[0] === pre.composerBody &&
+        currentEditors && currentEditors.length === 1 && currentEditors[0] === pre.editor &&
+        currentAllEditable && currentAllEditable.length === 1 && currentAllEditable[0] === pre.editor);
 
-  if (isEditorStructurallyEmpty(pre.editor)) {
-    const code = inserted ? ('post_insert_' + post.code) : 'native_insert_rejected';
-    return fail(code, post.hardInvalidation, null, sameScope.timeOrigin, sameScope.articleCount);
-  }
-
-  if (normalizeEditorText(pre.editor) === cfg.exactText) {
-    const canNativeUndo = typeof document.execCommand === 'function' &&
-      document.activeElement === pre.editor &&
-      hasCollapsedSelectionInsideEditor(pre.editor);
-    if (canNativeUndo) {
-      try {
-        document.execCommand('undo', false);
-      } catch (_) {
-        // Check structural emptiness below.
-      }
-
-      if (isEditorStructurallyEmpty(pre.editor)) {
-        const code = inserted ? ('post_insert_' + post.code) : 'native_insert_rejected';
-        return fail(code, post.hardInvalidation, null, sameScope.timeOrigin, sameScope.articleCount);
-      }
+    if (!sameCurrentEditor) {
+      return fail(
+        'post_insert_' + (!sameScope.ok ? sameScope.code : (post.ok ? 'editor_changed' : post.code)),
+        true,
+        null,
+        pre.timeOrigin,
+        pre.articleCount);
     }
 
-    return fail('post_insert_undo_failed_manual_check', true, null, sameScope.timeOrigin, sameScope.articleCount);
-  }
+    if (isEditorStructurallyEmpty(pre.editor)) {
+      const code = inserted ? ('post_insert_' + post.code) : 'native_insert_rejected';
+      return fail(code, post.hardInvalidation, null, sameScope.timeOrigin, sameScope.articleCount);
+    }
 
-  // Arbitrary new content or partial residue: never overwrite; disarm and require manual check.
-  return fail('post_insert_unknown_residue', true, null, sameScope.timeOrigin, sameScope.articleCount);
+    if (normalizeEditorText(pre.editor) === cfg.exactText) {
+      const canNativeUndo = typeof document.execCommand === 'function' &&
+        document.activeElement === pre.editor &&
+        hasCollapsedSelectionInsideEditor(pre.editor);
+      if (canNativeUndo) {
+        try {
+          document.execCommand('undo', false);
+        } catch (_) {
+          // Check structural emptiness below.
+        }
+
+        if (isEditorStructurallyEmpty(pre.editor)) {
+          const code = inserted ? ('post_insert_' + post.code) : 'native_insert_rejected';
+          return fail(code, post.hardInvalidation, null, sameScope.timeOrigin, sameScope.articleCount);
+        }
+      }
+
+      return fail('post_insert_undo_failed_manual_check', true, null, sameScope.timeOrigin, sameScope.articleCount);
+    }
+
+    // Arbitrary new content or partial residue: never overwrite; disarm and require manual check.
+    return fail('post_insert_unknown_residue', true, null, sameScope.timeOrigin, sameScope.articleCount);
+  }
 })();
 """;
     }
@@ -644,6 +677,7 @@ internal static class SidebarProgressCheckScript
         string Search,
         double? ExpectedTimeOrigin,
         string? ExpectedRoomMarker,
+        string? AttemptId,
         string ComposerRootSelector,
         string ComposerBodySelector,
         string EditorSelector,

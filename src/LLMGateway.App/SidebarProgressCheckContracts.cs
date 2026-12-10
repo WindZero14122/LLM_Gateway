@@ -10,6 +10,7 @@ internal enum SidebarProgressCheckState
 internal interface ISidebarProgressCheckLease
 {
     Task<bool> TryBeginAsync(Func<string, Task> begin);
+    Task<bool> TryContinueAsync(Func<Task> action);
 }
 
 internal interface ISidebarProgressCheckController
