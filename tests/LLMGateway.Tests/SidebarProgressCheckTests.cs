@@ -131,11 +131,14 @@ public sealed class SidebarProgressCheckTests
         Assert.Equal(1, CountOccurrences(windowSource, "private static extern bool IsWindowVisible("));
     }
 
-    [Fact]
-    public async Task Verified_adapter_happy_path_allows_disabled_send_when_blank_ignores_aside_articles_enables_on_insert_and_triggers_send()
+    [Theory]
+    [InlineData("Send")]
+    [InlineData("\u53d1\u9001")]
+    public async Task Verified_adapter_happy_path_allows_disabled_send_when_blank_ignores_aside_articles_enables_on_insert_and_triggers_send(string submitLabel)
     {
         var dom = SyntheticDomState.CreateReady() with
         {
+            SubmitLabel = submitLabel,
             ArticleIds =
             [
                 "room-verified-99~room-verified-99~CalpicoMessage~msg-1",
@@ -1247,6 +1250,7 @@ public sealed class SidebarProgressCheckTests
         public string EditorText { get; set; } = string.Empty;
         public bool EditorFocused { get; set; } = true;
         public bool EditorHasBlankParagraph { get; set; } = true;
+        public string SubmitLabel { get; set; } = "Send";
         public bool SubmitInitiallyDisabled { get; set; } = true;
         public bool KeepSubmitDisabledAfterInput { get; set; }
         public bool HasAttachmentsContainer { get; set; } = true;
@@ -1377,7 +1381,9 @@ class BaseElement {
     if (sel === '[data-composer-body]') return this.getAttribute('data-composer-body') !== null;
     if (sel === '[data-composer-attachments]') return this.getAttribute('data-composer-attachments') !== null;
     if (sel === '[data-composer-trailing-controls]') return this.getAttribute('data-composer-trailing-controls') !== null;
-    if (sel === "button[aria-label='Send']") return this.tagName === 'BUTTON' && this.getAttribute('aria-label') === 'Send';
+    if (sel === "button[aria-label='Send']" || sel === "button[aria-label='\u53d1\u9001']") {
+      return this.tagName === 'BUTTON' && this.getAttribute('aria-label') === (sel.includes("Send") ? "Send" : "\u53d1\u9001");
+    }
     if (sel === "div[contenteditable='true'][role='textbox'][data-composer-markdown]") {
       return this.tagName === 'DIV' && this.getAttribute('contenteditable') === 'true' &&
         this.getAttribute('role') === 'textbox' && this.getAttribute('data-composer-markdown') !== null;
@@ -1505,7 +1511,7 @@ trailingControls.setAttribute('data-composer-trailing-controls', '');
 composerRoot.appendChild(trailingControls);
 
 const submitEl = new BaseElement('button');
-submitEl.setAttribute('aria-label', 'Send');
+submitEl.setAttribute('aria-label', state.submitLabel);
 submitEl.disabled = !!state.submitInitiallyDisabled;
 if (submitEl.disabled) {
   submitEl.setAttribute('aria-disabled', 'true');
@@ -1526,7 +1532,7 @@ if (state.hasStopButton) {
 
 if (state.duplicateSubmit) {
   const extraSubmit = new BaseElement('button');
-  extraSubmit.setAttribute('aria-label', 'Send');
+  extraSubmit.setAttribute('aria-label', '\u53d1\u9001');
   trailingControls.appendChild(extraSubmit);
 }
 
