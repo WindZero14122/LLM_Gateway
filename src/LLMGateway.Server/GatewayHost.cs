@@ -13,6 +13,7 @@ using LLMGateway.Server.Mcp;
 using LLMGateway.Server.Media;
 using LLMGateway.Server.Logging;
 using LLMGateway.Server.OAuth;
+using LLMGateway.Server.ProgressChecks;
 using LLMGateway.Server.Search;
 
 namespace LLMGateway.Server;
@@ -48,7 +49,10 @@ public static class GatewayHost
             : DefaultPort;
 
 
-    public static WebApplication CreateHost(string? listenUrl = null, IDataDirectoryProvider? dataDirectories = null)
+    public static WebApplication CreateHost(
+        string? listenUrl = null,
+        IDataDirectoryProvider? dataDirectories = null,
+        ProgressCheckController? progressChecks = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -315,16 +319,25 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Server.Testing.ModelTestService>();
         // MCP Server（Streamable HTTP，挂 /mcp）：识图工具 describe_image，搜索工具 web_search。
         // WithTools<T> 反射注册 [McpServerTool] 方法；工具类依赖已在上方注册。
-        builder.Services.AddMcpServer().WithHttpTransport()
+        var mcp = builder.Services.AddMcpServer().WithHttpTransport()
             .WithTools<LLMGateway.Server.Mcp.ImageRecognitionTools>()
             .WithTools<LLMGateway.Server.Mcp.SearchTools>()
             .WithTools<LLMGateway.Server.Mcp.InspirationTools>()
             .WithTools<LLMGateway.Server.Mcp.ProjectContextTools>()
             .WithProjectContextAccessFilters();
 
+        if (progressChecks is not null)
+        {
+            builder.Services.AddSingleton(progressChecks);
+            mcp.WithTools<ProgressCheckTools>();
+        }
+
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
         var app = builder.Build();
+        if (progressChecks is not null)
+            app.Lifetime.ApplicationStopping.Register(() => _ = progressChecks.StopAsync());
+
         var safeLog = app.Services.GetRequiredService<GatewaySafeLogStore>();
         app.Use((HttpContext context, RequestDelegate next) => GatewayRequestLog.InvokeAsync(context, next, safeLog));
         app.UseMiddleware<GatewayRuntimeSnapshotMiddleware>();

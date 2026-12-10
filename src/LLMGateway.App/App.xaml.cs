@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Windowing;
 using LLMGateway.Server;
 using LLMGateway.Server.Logging;
+using LLMGateway.Server.ProgressChecks;
 
 // To learn more about WinUI, the WinUI project structure,
 // and more about our project templates, see: http://aka.ms/winui-project-info.
@@ -33,6 +34,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private volatile bool _mainWindowVisible = true;
     private bool _isExiting;
     private readonly SemaphoreSlim _gatewayLock = new(1, 1);
+    private readonly ProgressCheckController _progressChecks = new();
     // Initialized only by the primary interactive application before constructing its windows.
     private IDataDirectoryProvider _dataDirectories = null!;
     private SqliteGatewayConfigurationRepository _configurationRepository = null!;
@@ -45,6 +47,24 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     /// <summary>True once the in-process Kestrel gateway is listening.</summary>
     public bool GatewayRunning { get; private set; }
+
+    internal (bool IsGatewayRunning, bool IsMcpEnabled, bool HasEnabledLocalApiKey) GetLiveGatewayMcpState()
+    {
+        var gateway = _gateway;
+        if (!GatewayRunning || gateway is null)
+        {
+            return (false, false, false);
+        }
+
+        var runtime = gateway.Services.GetService<GatewayRuntimeConfiguration>();
+        return (
+            true,
+            runtime?.McpEnabled == true,
+            runtime?.HasEnabledLocalApiKey() == true);
+    }
+
+    internal Task StopProgressChecksForMcpUnavailableAsync()
+        => StopProgressChecksAsync();
 
     internal GatewayReloadWatcher? GetRunningGatewayReloadWatcher()
         => GatewayRunning ? _gateway?.Services.GetService<GatewayReloadWatcher>() : null;
@@ -60,6 +80,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     internal bool IsMainWindowVisible => _mainWindowVisible;
 
     internal ElementMarkerSettings ElementMarkerPreferences { get; private set; } = null!;
+
+    internal ProgressCheckController ProgressChecks => _progressChecks;
 
     /// <summary>Executes a catalog-approved model through the embedded gateway without loopback HTTP.</summary>
     public Task<InternalModelExecutionResult> ExecuteInternalModelAsync(
@@ -790,6 +812,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
         _isExiting = true;
         DisposeTrayIcon();
+        await StopProgressChecksAsync();
         try
         {
             await StopGatewayAsync();
@@ -841,7 +864,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 _gatewayPortLoaded = true;
             }
 
-            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories);
+            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories, progressChecks: _progressChecks);
             // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
             // DispatcherQueueSynchronizationContext 卡住请求处理；挪到线程池执行。
             await Task.Run(async () => await host.StartAsync());
@@ -923,6 +946,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     /// <summary>Stops the in-process gateway, if running.</summary>
     public async Task StopGatewayAsync()
     {
+        await StopProgressChecksAsync();
         await _gatewayLock.WaitAsync();
         try
         {
@@ -989,6 +1013,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     {
         try
         {
+            await StopProgressChecksAsync();
             if (_inspirationWindow is { } inspirationWindow)
                 await inspirationWindow.CloseForApplicationExitAsync();
         }
@@ -1003,6 +1028,30 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _singleInstance?.Dispose();
             _singleInstance = null;
             _ = StopGatewayAsync();
+        }
+    }
+
+    private async Task StopProgressChecksAsync()
+    {
+        try
+        {
+            await _progressChecks.StopAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog(GatewayLogEvent.BackendShutdownFailure, exception, nameof(ProgressCheckController));
+        }
+        finally
+        {
+            var window = _inspirationWindow;
+            if (window is not null)
+            {
+                window.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (ReferenceEquals(_inspirationWindow, window))
+                        window.NotifyProgressChecksStopped();
+                });
+            }
         }
     }
 

@@ -16,18 +16,23 @@ internal sealed class ProjectMemorySmokeAccess
 public sealed partial class ProjectMemoryPage : Page
 {
     private const double WideLayoutBreakpoint = 760;
-    private const double ShortViewportThreshold = 420;
+    private const double ShortViewportThreshold = 260;
+    private const int MaxPreviewFolders = 2;
     private const int PageSize = 50;
     private readonly IProjectMemoryPageHost _host;
     private readonly ProjectMemorySearchDebouncer _searchDebouncer = new();
     private string? _projectRootHint;
     private readonly List<ProjectMemoryListItem> _allItems = new();
     private bool _loaded;
-    private bool _isBusy = true;
-    private bool _hasLoadedMemories;
-    private bool _listLoadFailed;
+    private bool _isProjectBusy = true;
+    private bool _hasLoadedProjects;
+    private bool _projectLoadFailed;
+    private bool _isMemoryLoading;
+    private bool _memoryLoadFailed;
+    private string? _loadedMemoriesProjectId;
     private bool _subscribed;
     private bool _updatingSelectors;
+    private int _projectLoadVersion;
     private int _loadVersion;
     private int _workspaceVersion;
     private int _visibleLimit = PageSize;
@@ -38,10 +43,15 @@ public sealed partial class ProjectMemoryPage : Page
     private bool _responsiveLayoutScheduled;
     private bool? _compactApplied;
     private bool? _stackedApplied;
+    private bool? _hasProjectsApplied;
+    private bool? _hasSelectedProjectApplied;
+    private bool? _hasLoadedProjectsApplied;
+    private bool? _projectLoadFailedApplied;
+    private bool? _isProjectBusyApplied;
+    private bool? _isMemoryLoadingApplied;
+    private bool? _memoryLoadFailedApplied;
+    private bool? _memoriesMatchProjectApplied;
     private bool? _hasItemsApplied;
-    private bool? _hasLoadedMemoriesApplied;
-    private bool? _busyApplied;
-    private bool? _loadFailedApplied;
     private bool? _shortViewportApplied;
     private double _availableHeightApplied = -1;
     private IReadOnlyList<ContextProject> _projects = Array.Empty<ContextProject>();
@@ -68,8 +78,6 @@ public sealed partial class ProjectMemoryPage : Page
         _subscribed = true;
         if (Application.Current is IProjectMemoryGatewayStatus status)
             status.GatewayStatusChanged += OnGatewayStatusChanged;
-        if (string.IsNullOrEmpty(ProjectCombo.Header as string))
-            ProjectCombo.Header = "项目";
         _loaded = true;
         RequestResponsiveLayout();
         await InitializeAsync();
@@ -114,30 +122,54 @@ public sealed partial class ProjectMemoryPage : Page
     private void CommitResponsiveLayout()
     {
         _responsiveLayoutScheduled = false;
-        if (!_loaded || ContentShell.ActualWidth <= 0 || ContentScrollViewer.ActualHeight <= 0)
+        if (!_loaded || PageRoot.ActualWidth <= 0)
             return;
         try
         {
             var availableHeight = ContentScrollViewer.ActualHeight;
-            var compact = ContentShell.ActualWidth < WideLayoutBreakpoint;
-            var stacked = compact || availableHeight < ShortViewportThreshold;
-            var hasItems = _hasLoadedMemories && _allItems.Count > 0;
-            var shortViewport = availableHeight < ShortViewportThreshold;
-            if (_compactApplied == compact && _stackedApplied == stacked && _hasItemsApplied == hasItems && _shortViewportApplied == shortViewport &&
-                _hasLoadedMemoriesApplied == _hasLoadedMemories && _busyApplied == _isBusy && _loadFailedApplied == _listLoadFailed &&
-                Math.Abs(_availableHeightApplied - availableHeight) < 1)
+            var compact = PageRoot.ActualWidth < WideLayoutBreakpoint;
+            var shortViewport = availableHeight > 0 && availableHeight < ShortViewportThreshold;
+            var stacked = compact || shortViewport;
+            var hasProjects = _projects.Count > 0;
+            var selectedProjectId = (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
+            var showPageLoading = !_hasLoadedProjects && _isProjectBusy;
+            var showPageFailure = !_hasLoadedProjects && !_isProjectBusy && _projectLoadFailed;
+            var hasSelectedProject = _hasLoadedProjects && !_projectLoadFailed && hasProjects && !string.IsNullOrWhiteSpace(selectedProjectId);
+            var showNoProjects = _hasLoadedProjects && !_projectLoadFailed && !hasProjects;
+            var memoriesMatchProject = hasSelectedProject && string.Equals(_loadedMemoriesProjectId, selectedProjectId, StringComparison.Ordinal);
+            var hasItems = memoriesMatchProject && !_memoryLoadFailed && _allItems.Count > 0;
+            var showMemoryLoading = hasSelectedProject && _isMemoryLoading && !hasItems;
+            var showMemoryFailure = hasSelectedProject && !_isMemoryLoading && _memoryLoadFailed;
+            var showMemoryEmpty = hasSelectedProject && !_isMemoryLoading && !_memoryLoadFailed && memoriesMatchProject && !hasItems;
+            if (_compactApplied == compact &&
+                _stackedApplied == stacked &&
+                _hasProjectsApplied == hasProjects &&
+                _hasSelectedProjectApplied == hasSelectedProject &&
+                _hasLoadedProjectsApplied == _hasLoadedProjects &&
+                _projectLoadFailedApplied == _projectLoadFailed &&
+                _isProjectBusyApplied == _isProjectBusy &&
+                _isMemoryLoadingApplied == _isMemoryLoading &&
+                _memoryLoadFailedApplied == _memoryLoadFailed &&
+                _memoriesMatchProjectApplied == memoriesMatchProject &&
+                _hasItemsApplied == hasItems &&
+                _shortViewportApplied == shortViewport &&
+                (!hasSelectedProject || availableHeight <= 0 || Math.Abs(_availableHeightApplied - availableHeight) < 1))
                 return;
 
-            FilterGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
-            FilterGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-            FilterGrid.ColumnDefinitions[2].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-            FilterGrid.RowDefinitions[0].Height = GridLength.Auto;
-            FilterGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
-            FilterGrid.RowDefinitions[2].Height = compact ? GridLength.Auto : new GridLength(0);
-            Grid.SetRow(WorkspaceCombo, compact ? 1 : 0);
-            Grid.SetColumn(WorkspaceCombo, compact ? 0 : 1);
-            Grid.SetRow(SearchBox, compact ? 2 : 0);
-            Grid.SetColumn(SearchBox, compact ? 0 : 2);
+            HeaderGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
+            HeaderGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
+            Grid.SetRow(HeaderActionsGrid, compact ? 1 : 0);
+            Grid.SetColumn(HeaderActionsGrid, compact ? 0 : 1);
+            HeaderActionsGrid.HorizontalAlignment = compact ? HorizontalAlignment.Stretch : HorizontalAlignment.Right;
+            ProjectCombo.MinWidth = compact ? 0 : 180;
+            ProjectCombo.MaxWidth = compact ? double.PositiveInfinity : 260;
+
+            LoadingStatePanel.Visibility = showPageLoading ? Visibility.Visible : Visibility.Collapsed;
+            FailureStatePanel.Visibility = showPageFailure ? Visibility.Visible : Visibility.Collapsed;
+            NoProjectsCard.Visibility = showNoProjects ? Visibility.Visible : Visibility.Collapsed;
+            ProjectSummaryCard.Visibility = hasSelectedProject ? Visibility.Visible : Visibility.Collapsed;
+            MemorySectionCard.Visibility = hasSelectedProject ? Visibility.Visible : Visibility.Collapsed;
+            NewMemoryButton.Visibility = hasSelectedProject ? Visibility.Visible : Visibility.Collapsed;
 
             ProjectSummaryGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
             ProjectSummaryGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
@@ -145,12 +177,21 @@ public sealed partial class ProjectMemoryPage : Page
             Grid.SetColumn(ProjectSummaryActions, compact ? 0 : 1);
             ProjectSummaryActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
 
+            FilterGrid.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
+            FilterGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            FilterGrid.RowDefinitions[0].Height = GridLength.Auto;
+            FilterGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
+            Grid.SetRow(WorkspaceCombo, 0);
+            Grid.SetColumn(WorkspaceCombo, 0);
+            Grid.SetRow(SearchBox, compact ? 1 : 0);
+            Grid.SetColumn(SearchBox, compact ? 0 : 1);
+
             ContentGrid.ColumnDefinitions[0].Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
             ContentGrid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
             Grid.SetColumnSpan(ListCard, 1);
             Grid.SetColumnSpan(EmptyStatePanel, stacked ? 1 : 2);
-            Grid.SetColumnSpan(LoadingStatePanel, stacked ? 1 : 2);
-            Grid.SetColumnSpan(FailureStatePanel, stacked ? 1 : 2);
+            Grid.SetColumnSpan(MemoryLoadingPanel, stacked ? 1 : 2);
+            Grid.SetColumnSpan(MemoryFailurePanel, stacked ? 1 : 2);
             Grid.SetColumnSpan(DetailsCard, 1);
             Grid.SetRow(DetailsCard, stacked ? 1 : 0);
             Grid.SetColumn(DetailsCard, stacked ? 0 : 1);
@@ -160,31 +201,32 @@ public sealed partial class ProjectMemoryPage : Page
             ContentGrid.RowDefinitions[1].Height = hasItems && stacked
                 ? GridLength.Auto
                 : new GridLength(0);
-            ContentGrid.Height = hasItems && !stacked ? availableHeight : double.NaN;
+            ContentGrid.Height = hasItems && !stacked && availableHeight > 0 ? availableHeight : double.NaN;
             DetailsCard.MaxHeight = stacked && hasItems
                 ? shortViewport ? 260 : 520
                 : double.PositiveInfinity;
-            EmptyStatePanel.Visibility = !_hasLoadedMemories || hasItems || _listLoadFailed
-                ? Visibility.Collapsed
-                : Visibility.Visible;
-            LoadingStatePanel.Visibility = !_hasLoadedMemories && _isBusy
-                ? Visibility.Visible
-                : Visibility.Collapsed;
-            FailureStatePanel.Visibility = !_hasLoadedMemories && !_isBusy && _listLoadFailed
-                ? Visibility.Visible
-                : Visibility.Collapsed;
+            MemoryLoadingPanel.Visibility = showMemoryLoading ? Visibility.Visible : Visibility.Collapsed;
+            MemorySectionLoadingRing.IsActive = showMemoryLoading;
+            MemoryFailurePanel.Visibility = showMemoryFailure ? Visibility.Visible : Visibility.Collapsed;
+            EmptyStatePanel.Visibility = showMemoryEmpty ? Visibility.Visible : Visibility.Collapsed;
             ListCard.Visibility = hasItems ? Visibility.Visible : Visibility.Collapsed;
             DetailsCard.Visibility = hasItems && MemoriesList.SelectedItem is ProjectMemoryListItem
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            UpdateControlEnabledStates();
             _compactApplied = compact;
             _stackedApplied = stacked;
+            _hasProjectsApplied = hasProjects;
+            _hasSelectedProjectApplied = hasSelectedProject;
+            _hasLoadedProjectsApplied = _hasLoadedProjects;
+            _projectLoadFailedApplied = _projectLoadFailed;
+            _isProjectBusyApplied = _isProjectBusy;
+            _isMemoryLoadingApplied = _isMemoryLoading;
+            _memoryLoadFailedApplied = _memoryLoadFailed;
+            _memoriesMatchProjectApplied = memoriesMatchProject;
             _hasItemsApplied = hasItems;
-            _hasLoadedMemoriesApplied = _hasLoadedMemories;
-            _busyApplied = _isBusy;
-            _loadFailedApplied = _listLoadFailed;
             _shortViewportApplied = shortViewport;
-            _availableHeightApplied = availableHeight;
+            _availableHeightApplied = hasSelectedProject && availableHeight > 0 ? availableHeight : -1;
         }
         catch (Exception exception)
         {
@@ -200,7 +242,7 @@ public sealed partial class ProjectMemoryPage : Page
                 await InitializeAsync();
             else
             {
-                MarkInitialLoadFailed();
+                MarkProjectLoadFailed();
                 ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
             }
 
@@ -209,35 +251,39 @@ public sealed partial class ProjectMemoryPage : Page
 
     private async Task InitializeAsync(string? preferredProjectId = null)
     {
-        var version = ++_loadVersion;
+        var projectVersion = ++_projectLoadVersion;
+        ++_loadVersion;
         ++_workspaceVersion;
         if (!_loaded) return;
         if (!_host.IsAvailable)
         {
-            MarkInitialLoadFailed();
+            MarkProjectLoadFailed();
             ShowStatus("网关未运行，启动网关后才能查看或编辑项目记忆。", InfoBarSeverity.Warning);
-            SetBusy(false);
+            SetProjectBusy(false);
             return;
         }
 
-        SetBusy(true);
+        var projectsLoaded = false;
+        SetProjectBusy(true);
         try
         {
             var result = await _host.ListProjectsAsync(CancellationToken.None);
-            if (version != _loadVersion || !_loaded) return;
+            if (projectVersion != _projectLoadVersion || !_loaded) return;
             if (!result.Success)
             {
-                MarkInitialLoadFailed();
+                MarkProjectLoadFailed();
                 ShowStatus(result.Error ?? "读取项目失败。", InfoBarSeverity.Error);
                 return;
             }
 
             var catalogResult = await _host.ListCatalogProjectsAsync(CancellationToken.None);
-            if (version != _loadVersion || !_loaded) return;
+            if (projectVersion != _projectLoadVersion || !_loaded) return;
             _catalogProjects = catalogResult.Success ? catalogResult.Projects : Array.Empty<InspirationProject>();
 
             var selectedProjectId = preferredProjectId ?? (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
             _projects = result.Projects;
+            _hasLoadedProjects = true;
+            _projectLoadFailed = false;
             _updatingSelectors = true;
             try
             {
@@ -251,67 +297,99 @@ public sealed partial class ProjectMemoryPage : Page
             {
                 _updatingSelectors = false;
             }
+            var activeProjectId = (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
+            if (!string.Equals(_loadedMemoriesProjectId, activeProjectId, StringComparison.Ordinal))
+                ClearMemoriesForProjectSwitch(clearWorkspaces: true);
             UpdateProjectSummaryCard();
-            await LoadWorkspacesAndMemoriesAsync();
+            projectsLoaded = true;
         }
         catch (Exception exception)
         {
-            if (version == _loadVersion && _loaded)
+            if (projectVersion == _projectLoadVersion && _loaded)
             {
-                MarkInitialLoadFailed();
-                ShowStatus("读取项目记忆失败：" + exception.Message, InfoBarSeverity.Error);
+                MarkProjectLoadFailed();
+                ShowStatus("读取项目列表失败：" + exception.Message, InfoBarSeverity.Error);
             }
         }
         finally
         {
-            if (version == _loadVersion && _loaded) SetBusy(false);
+            if (projectVersion == _projectLoadVersion && _loaded) SetProjectBusy(false);
         }
+
+        if (projectsLoaded && projectVersion == _projectLoadVersion && _loaded)
+            await LoadWorkspacesAndMemoriesAsync();
     }
 
     private async Task LoadWorkspacesAndMemoriesAsync()
     {
         var version = ++_workspaceVersion;
+        _loadVersion++;
         _loadedLimit = PageSize;
         _visibleLimit = PageSize;
         _allLoaded = false;
         if (ProjectCombo.SelectedItem is not ProjectOption projectOption)
         {
             _workspaces = Array.Empty<ContextWorkspace>();
-            WorkspaceCombo.ItemsSource = Array.Empty<WorkspaceOption>();
-            SetMemories(Array.Empty<ContextMemoryItem>());
+            _updatingSelectors = true;
+            try
+            {
+                WorkspaceCombo.ItemsSource = Array.Empty<WorkspaceOption>();
+            }
+            finally
+            {
+                _updatingSelectors = false;
+            }
+            ClearMemoriesForProjectSwitch(clearWorkspaces: false);
+            SetMemoryBusy(false);
             return;
         }
 
-        var workspaceResult = await _host.ListWorkspacesAsync(projectOption.Project.Id, CancellationToken.None);
-        if (version != _workspaceVersion || !_loaded) return;
-        if (!workspaceResult.Success)
-        {
-            MarkInitialLoadFailed();
-            ShowStatus(workspaceResult.Error ?? "读取工作区失败。", InfoBarSeverity.Error);
-            return;
-        }
-
-        var selectedWorkspaceOption = WorkspaceCombo.SelectedItem as WorkspaceOption;
-        var selectedWorkspaceId = selectedWorkspaceOption?.Workspace?.Id;
-        _workspaces = workspaceResult.Workspaces;
-        var options = new List<WorkspaceOption> { WorkspaceOption.All, WorkspaceOption.Shared };
-        options.AddRange(_workspaces.Select(workspace => new WorkspaceOption(workspace)));
-        _updatingSelectors = true;
+        var activeProjectId = projectOption.Project.Id;
+        SetMemoryBusy(true);
         try
         {
-            WorkspaceCombo.ItemsSource = options;
-            WorkspaceCombo.SelectedItem = selectedWorkspaceOption switch
+            var workspaceResult = await _host.ListWorkspacesAsync(activeProjectId, CancellationToken.None);
+            if (version != _workspaceVersion || !_loaded || !IsSelectedProject(activeProjectId)) return;
+            if (!workspaceResult.Success)
             {
-                { Workspace: not null } => options.FirstOrDefault(option => option.Workspace?.Id == selectedWorkspaceId) ?? WorkspaceOption.All,
-                { IncludeWorkspaceMemories: false } => WorkspaceOption.Shared,
-                _ => WorkspaceOption.All
-            };
+                MarkMemoryLoadFailed(activeProjectId, workspaceResult.Error ?? "读取工作区失败。");
+                return;
+            }
+
+            var selectedWorkspaceOption = WorkspaceCombo.SelectedItem as WorkspaceOption;
+            var selectedWorkspaceId = selectedWorkspaceOption?.Workspace?.Id;
+            _workspaces = workspaceResult.Workspaces;
+            var options = new List<WorkspaceOption> { WorkspaceOption.All, WorkspaceOption.Shared };
+            options.AddRange(_workspaces.Select(workspace => new WorkspaceOption(workspace)));
+            _updatingSelectors = true;
+            try
+            {
+                WorkspaceCombo.ItemsSource = options;
+                WorkspaceCombo.SelectedItem = selectedWorkspaceOption switch
+                {
+                    { Workspace: not null } => options.FirstOrDefault(option => option.Workspace?.Id == selectedWorkspaceId) ?? WorkspaceOption.All,
+                    { IncludeWorkspaceMemories: false } => WorkspaceOption.Shared,
+                    _ => WorkspaceOption.All
+                };
+            }
+            finally
+            {
+                _updatingSelectors = false;
+            }
+            UpdateProjectSummaryCard();
+            await LoadMemoriesAsync();
+        }
+        catch (Exception exception)
+        {
+            if (version == _workspaceVersion && _loaded && IsSelectedProject(activeProjectId))
+            {
+                MarkMemoryLoadFailed(activeProjectId, "读取工作区失败：" + exception.Message);
+            }
         }
         finally
         {
-            _updatingSelectors = false;
+            if (version == _workspaceVersion && _loaded) SetMemoryBusy(false);
         }
-        await LoadMemoriesAsync();
     }
 
     private async Task LoadMemoriesAsync(
@@ -322,52 +400,84 @@ public sealed partial class ProjectMemoryPage : Page
         if (ProjectCombo.SelectedItem is not ProjectOption projectOption)
             return;
 
+        var activeProjectId = projectOption.Project.Id;
         var version = ++_loadVersion;
         var searchVersion = expectedSearchVersion ?? _searchDebouncer.CurrentVersion;
         var workspaceOption = WorkspaceCombo.SelectedItem as WorkspaceOption ?? WorkspaceOption.All;
         var selectedWorkspace = workspaceOption.Workspace;
         var workspaceId = selectedWorkspace?.Id;
         var query = searchText ?? SearchBox.Text?.Trim();
-        SetBusy(true);
+        _memoryLoadFailed = false;
+        SetMemoryBusy(true);
         try
         {
             var result = await _host.ListMemoriesAsync(
-                projectOption.Project.Id,
+                activeProjectId,
                 workspaceId,
                 string.IsNullOrWhiteSpace(query) ? null : query,
                 workspaceOption.IncludeWorkspaceMemories,
                 Math.Max(_loadedLimit, PageSize),
                 cancellationToken);
-            if (version != _loadVersion || !_loaded || !_searchDebouncer.IsCurrent(searchVersion)) return;
+            if (version != _loadVersion || !_loaded || !_searchDebouncer.IsCurrent(searchVersion) || !IsSelectedProject(activeProjectId)) return;
             if (!result.Success)
             {
-                MarkInitialLoadFailed();
-                ShowStatus(result.Error ?? "读取记忆失败。", InfoBarSeverity.Error);
+                MarkMemoryLoadFailed(activeProjectId, result.Error ?? "读取记忆失败。");
                 return;
             }
             _loadedLimit = Math.Max(_loadedLimit, result.Memories.Count);
             _allLoaded = result.Memories.Count < _loadedLimit;
-            SetMemories(result.Memories);
+            SetMemories(activeProjectId, result.Memories);
             UpdateCountLabel();
         }
         catch (Exception exception)
         {
-            if (version == _loadVersion && _searchDebouncer.IsCurrent(searchVersion))
+            if (version == _loadVersion && _loaded && _searchDebouncer.IsCurrent(searchVersion) && IsSelectedProject(activeProjectId))
             {
-                MarkInitialLoadFailed();
-                ShowStatus("读取记忆失败：" + exception.Message, InfoBarSeverity.Error);
+                MarkMemoryLoadFailed(activeProjectId, "读取记忆失败：" + exception.Message);
             }
         }
         finally
         {
-            if (version == _loadVersion && _loaded) SetBusy(false);
+            if (version == _loadVersion && _loaded) SetMemoryBusy(false);
         }
     }
 
-    private void SetMemories(IReadOnlyList<ContextMemoryItem> items)
+    private bool IsSelectedProject(string projectId) =>
+        string.Equals((ProjectCombo.SelectedItem as ProjectOption)?.Project.Id, projectId, StringComparison.Ordinal);
+
+    private void ClearMemoriesForProjectSwitch(bool clearWorkspaces)
     {
-        _hasLoadedMemories = true;
-        _listLoadFailed = false;
+        _allItems.Clear();
+        _loadedMemoriesProjectId = null;
+        _memoryLoadFailed = false;
+        _allLoaded = false;
+        _loadedLimit = PageSize;
+        _visibleLimit = PageSize;
+        MemoriesList.ItemsSource = Array.Empty<ProjectMemoryListItem>();
+        ClearDetails();
+        if (clearWorkspaces)
+        {
+            _workspaces = Array.Empty<ContextWorkspace>();
+            _updatingSelectors = true;
+            try
+            {
+                WorkspaceCombo.ItemsSource = Array.Empty<WorkspaceOption>();
+            }
+            finally
+            {
+                _updatingSelectors = false;
+            }
+        }
+        UpdateCountLabel();
+        RequestResponsiveLayout();
+    }
+
+    private void SetMemories(string projectId, IReadOnlyList<ContextMemoryItem> items)
+    {
+        if (!IsSelectedProject(projectId))
+            return;
+        _loadedMemoriesProjectId = projectId;
+        _memoryLoadFailed = false;
         _allItems.Clear();
         _allItems.AddRange(items.Select(item => new ProjectMemoryListItem(item, _workspaces)));
         _visibleLimit = Math.Max(PageSize, _visibleLimit);
@@ -381,36 +491,50 @@ public sealed partial class ProjectMemoryPage : Page
         UpdateCountLabel();
         var noProjects = _projects.Count == 0;
         var hasProjectsWithoutWorkspace = !noProjects && _workspaces.Count == 0;
+        var hasSearchQuery = !string.IsNullOrWhiteSpace(SearchBox.Text);
         CreateProjectButton.Visibility = Visibility.Visible;
         NewMemoryButton.Visibility = noProjects ? Visibility.Collapsed : Visibility.Visible;
-        EmptyStatePanel.Visibility = _allItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyStateText.Visibility = _allItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        EmptyStateHintText.Visibility = Visibility.Visible;
+
         if (noProjects)
         {
-            EmptyStateText.Text = "还没有项目";
-            EmptyStateHintText.Text = "创建项目并关联工作区目录后，就可以记录项目规范和工作记忆。";
-            EmptyCreateProjectButton.Visibility = Visibility.Visible;
+            EmptyStateActionButton.Tag = null;
         }
-        else
+        else if (hasSearchQuery && _allItems.Count == 0)
         {
-            if (hasProjectsWithoutWorkspace)
+            EmptyStateIcon.Glyph = "\uE721";
+            EmptyStateText.Text = "没有找到匹配的记忆";
+            EmptyStateHintText.Text = "未找到与当前关键词匹配的记忆，可清空搜索或切换工作区范围。";
+            EmptyStateActionButton.Content = "清空搜索";
+            EmptyStateActionButton.Tag = "clear-search";
+            EmptyStateActionButton.Visibility = Visibility.Visible;
+        }
+        else if (hasProjectsWithoutWorkspace && _allItems.Count == 0)
+        {
+            EmptyStateIcon.Glyph = "\uE8F4";
+            EmptyStateText.Text = "项目还没有绑定工作区";
+            EmptyStateHintText.Text = "绑定工作区后，新会话才能直接读取当前项目的上下文；也可先记录项目共享记忆。";
+            if (SelectedCatalogProject is not null)
             {
-                EmptyStateText.Text = "项目还没有绑定工作区";
-                EmptyStateHintText.Text = "绑定工作区后，新会话才能直接读取当前项目的上下文。";
-                EmptyCreateProjectButton.Content = "绑定工作区";
-                EmptyCreateProjectButton.Visibility = Visibility.Visible;
+                EmptyStateActionButton.Content = "绑定工作区";
+                EmptyStateActionButton.Tag = "bind-workspace";
             }
             else
             {
-                EmptyStateText.Text = _allItems.Count == 0 ? "当前范围还没有记忆。" : "没有匹配的记忆。";
-                EmptyStateHintText.Text = _allItems.Count == 0
-                    ? "点击“新增”即可记录项目规范或工作记忆。"
-                    : "调整搜索内容或工作区范围后再试。";
-                EmptyCreateProjectButton.Content = "创建项目并绑定工作区";
-                EmptyCreateProjectButton.Visibility = Visibility.Collapsed;
+                EmptyStateActionButton.Content = "新增记忆";
+                EmptyStateActionButton.Tag = "new-memory";
             }
+            EmptyStateActionButton.Visibility = Visibility.Visible;
         }
+        else
+        {
+            EmptyStateIcon.Glyph = "\uE82D";
+            EmptyStateText.Text = "当前范围还没有记忆";
+            EmptyStateHintText.Text = "点击“新增记忆”即可记录项目规范、架构约束或工作区上下文。";
+            EmptyStateActionButton.Content = "新增记忆";
+            EmptyStateActionButton.Tag = "new-memory";
+            EmptyStateActionButton.Visibility = Visibility.Visible;
+        }
+
         LoadMoreButton.Visibility = !_allLoaded || _allItems.Count > visible.Length
             ? Visibility.Visible
             : Visibility.Collapsed;
@@ -429,10 +553,20 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void UpdateCountLabel()
     {
+        var selectedProjectId = (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
+        var hasMatchingMemories = !string.IsNullOrWhiteSpace(selectedProjectId) &&
+                                  string.Equals(_loadedMemoriesProjectId, selectedProjectId, StringComparison.Ordinal);
+        if (!hasMatchingMemories || _memoryLoadFailed)
+        {
+            MemoryCountBadge.Visibility = Visibility.Collapsed;
+            MemoryCountText.Text = string.Empty;
+            return;
+        }
         var visibleCount = Math.Min(_visibleLimit, _allItems.Count);
         MemoryCountText.Text = _allLoaded && visibleCount == _allItems.Count
             ? _allItems.Count.ToString()
             : $"{visibleCount}+";
+        MemoryCountBadge.Visibility = Visibility.Visible;
     }
 
     private void ShowDetails(ProjectMemoryListItem item)
@@ -460,6 +594,8 @@ public sealed partial class ProjectMemoryPage : Page
     private void ProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSelectors) return;
+        _searchDebouncer.Cancel();
+        ClearMemoriesForProjectSwitch(clearWorkspaces: true);
         UpdateProjectSummaryCard();
         await LoadWorkspacesAndMemoriesAsync();
     }, nameof(ProjectCombo_SelectionChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
@@ -510,6 +646,11 @@ public sealed partial class ProjectMemoryPage : Page
         await InitializeAsync();
     }, nameof(RefreshButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
+    private void MemoryRetryButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await LoadWorkspacesAndMemoriesAsync();
+    }, nameof(MemoryRetryButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
     private InspirationProject? SelectedCatalogProject
     {
         get
@@ -523,35 +664,66 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void UpdateProjectSummaryCard()
     {
+        var selectedProject = (ProjectCombo.SelectedItem as ProjectOption)?.Project;
         var catalogProject = SelectedCatalogProject;
-        if (catalogProject is null)
+        if (selectedProject is null && catalogProject is null)
         {
-            ProjectSummaryCard.Visibility = Visibility.Collapsed;
             ProjectSummaryNameText.Text = string.Empty;
             ProjectSummaryCountText.Text = string.Empty;
+            ProjectSummaryFoldersList.ItemsSource = null;
+            ProjectSummaryFoldersList.Visibility = Visibility.Collapsed;
             ProjectSummaryFoldersText.Text = string.Empty;
+            ProjectSummaryFoldersText.Visibility = Visibility.Collapsed;
+            EditProjectButton.Visibility = Visibility.Collapsed;
+            ArchiveProjectButton.Visibility = Visibility.Collapsed;
+            RequestResponsiveLayout();
             return;
         }
 
-        var folders = ProjectCatalogEditorState.GetBoundFolders(catalogProject);
-        ProjectSummaryNameText.Text = catalogProject.Name;
-        ProjectSummaryCountText.Text = folders.Count == 0 ? "未绑定文件夹" : $"{folders.Count} 个文件夹";
-        if (folders.Count == 0)
+        var hasCatalogRecord = catalogProject is not null;
+        EditProjectButton.Visibility = hasCatalogRecord ? Visibility.Visible : Visibility.Collapsed;
+        ArchiveProjectButton.Visibility = hasCatalogRecord ? Visibility.Visible : Visibility.Collapsed;
+
+        ProjectSummaryNameText.Text = catalogProject?.Name ?? selectedProject!.Name;
+
+        var folderPaths = hasCatalogRecord
+            ? ProjectCatalogEditorState.GetBoundFolders(catalogProject).Select(folder => folder.FolderPath).ToArray()
+            : _workspaces.Select(workspace => workspace.RootPath).ToArray();
+
+        ProjectSummaryCountText.Text = folderPaths.Length == 0 ? "未绑定文件夹" : $"{folderPaths.Length} 个文件夹";
+        if (folderPaths.Length == 0)
         {
+            ProjectSummaryFoldersList.ItemsSource = null;
+            ProjectSummaryFoldersList.Visibility = Visibility.Collapsed;
+            ProjectSummaryFoldersOverflowText.Text = string.Empty;
+            ProjectSummaryFoldersOverflowPanel.Visibility = Visibility.Collapsed;
             ProjectSummaryFoldersText.Text = "当前未绑定本地文件夹（仅保留项目记录与记忆）。";
+            ProjectSummaryFoldersText.Visibility = Visibility.Visible;
         }
         else
         {
-            var lines = folders.Select((folder, index) =>
+            ProjectSummaryFoldersList.ItemsSource = folderPaths
+                .Take(MaxPreviewFolders)
+                .Select((path, index) => new ProjectSummaryFolderItem(index, path, Directory.Exists(path)))
+                .ToArray();
+            ProjectSummaryFoldersList.Visibility = Visibility.Visible;
+            var extraCount = Math.Max(0, folderPaths.Length - MaxPreviewFolders);
+            if (extraCount > 0)
             {
-                var prefix = index == 0 ? "主目录" : $"#{index + 1}";
-                var suffix = Directory.Exists(folder.FolderPath) ? string.Empty : "（目录不存在）";
-                return $"{prefix}: {folder.FolderPath}{suffix}";
-            });
-            ProjectSummaryFoldersText.Text = string.Join("  |  ", lines);
+                ProjectSummaryFoldersOverflowText.Text = $"还有 {extraCount} 个绑定文件夹";
+                ProjectSummaryViewAllFoldersButton.Visibility = hasCatalogRecord ? Visibility.Visible : Visibility.Collapsed;
+                ProjectSummaryFoldersOverflowPanel.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                ProjectSummaryFoldersOverflowText.Text = string.Empty;
+                ProjectSummaryFoldersOverflowPanel.Visibility = Visibility.Collapsed;
+            }
+            ProjectSummaryFoldersText.Text = string.Empty;
+            ProjectSummaryFoldersText.Visibility = Visibility.Collapsed;
         }
 
-        ProjectSummaryCard.Visibility = Visibility.Visible;
+        RequestResponsiveLayout();
     }
 
     private async Task<string?> PickFolderPathAsync()
@@ -950,7 +1122,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (dialogResult != ContentDialogResult.Primary)
             return;
 
-        SetBusy(true);
+        SetProjectBusy(true);
         try
         {
             if (isCreate)
@@ -996,7 +1168,7 @@ public sealed partial class ProjectMemoryPage : Page
         }
         finally
         {
-            SetBusy(false);
+            SetProjectBusy(false);
         }
     }
 
@@ -1013,6 +1185,23 @@ public sealed partial class ProjectMemoryPage : Page
         else
             await ShowProjectEditorDialogAsync(null);
     }, nameof(EmptyCreateProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
+    private void EmptyStateActionButton_Click(object sender, RoutedEventArgs e)
+    {
+        switch (EmptyStateActionButton.Tag as string)
+        {
+            case "clear-search":
+                SearchBox.Text = string.Empty;
+                SearchBox.Focus(FocusState.Programmatic);
+                break;
+            case "bind-workspace":
+                EmptyCreateProjectButton_Click(sender, e);
+                break;
+            default:
+                NewMemoryButton_Click(sender, e);
+                break;
+        }
+    }
 
     private void EditProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
@@ -1060,7 +1249,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (dialogResult != ContentDialogResult.Primary)
             return;
 
-        SetBusy(true);
+        SetProjectBusy(true);
         try
         {
             var result = await _host.ArchiveCatalogProjectAsync(current.Id, CancellationToken.None);
@@ -1080,7 +1269,7 @@ public sealed partial class ProjectMemoryPage : Page
         }
         finally
         {
-            SetBusy(false);
+            SetProjectBusy(false);
         }
     }, nameof(ArchiveProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
@@ -1177,7 +1366,7 @@ public sealed partial class ProjectMemoryPage : Page
             return;
         }
 
-        SetBusy(true);
+        SetMemoryBusy(true);
         try
         {
             var result = await _host.StoreMemoryAsync(
@@ -1201,7 +1390,7 @@ public sealed partial class ProjectMemoryPage : Page
         }
         finally
         {
-            SetBusy(false);
+            SetMemoryBusy(false);
         }
     }, nameof(NewMemoryButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
@@ -1235,7 +1424,7 @@ public sealed partial class ProjectMemoryPage : Page
         }
         if (dialogResult != ContentDialogResult.Primary)
             return;
-        SetBusy(true);
+        SetMemoryBusy(true);
         try
         {
             var result = await _host.ForgetMemoryAsync(projectOption.Project.Id, item.Memory.Id, CancellationToken.None);
@@ -1253,35 +1442,73 @@ public sealed partial class ProjectMemoryPage : Page
         }
         finally
         {
-            SetBusy(false);
+            SetMemoryBusy(false);
         }
     }, nameof(ForgetMemoryButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private void SetBusy(bool busy)
+    private void SetProjectBusy(bool busy)
     {
-        _isBusy = busy;
-        LoadingRing.IsActive = busy;
-        LoadingRing.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        LoadingText.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
-        NewMemoryButton.IsEnabled = !busy;
-        CreateProjectButton.IsEnabled = !busy;
-        EmptyCreateProjectButton.IsEnabled = !busy;
-        EditProjectButton.IsEnabled = !busy;
-        ArchiveProjectButton.IsEnabled = !busy;
-        RefreshButton.IsEnabled = !busy;
-        ProjectCombo.IsEnabled = !busy;
-        WorkspaceCombo.IsEnabled = !busy;
-        SearchBox.IsEnabled = !busy;
-        MemoriesList.IsEnabled = !busy;
-        ForgetMemoryButton.IsEnabled = !busy;
+        _isProjectBusy = busy;
+        UpdateControlEnabledStates();
         RequestResponsiveLayout();
     }
 
-    private void MarkInitialLoadFailed()
+    private void SetMemoryBusy(bool busy)
     {
-        if (_hasLoadedMemories)
+        _isMemoryLoading = busy;
+        UpdateControlEnabledStates();
+        RequestResponsiveLayout();
+    }
+
+    private void UpdateControlEnabledStates()
+    {
+        var projectBusy = _isProjectBusy;
+        var memoryBusy = _isProjectBusy || _isMemoryLoading;
+        var hasMatchingItems = _allItems.Count > 0 &&
+                               string.Equals(_loadedMemoriesProjectId, (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id, StringComparison.Ordinal);
+
+        LoadingRing.IsActive = _isMemoryLoading && hasMatchingItems;
+        LoadingRing.Visibility = _isMemoryLoading && hasMatchingItems ? Visibility.Visible : Visibility.Collapsed;
+        LoadingText.Visibility = _isMemoryLoading && hasMatchingItems ? Visibility.Visible : Visibility.Collapsed;
+
+        CreateProjectButton.IsEnabled = !projectBusy;
+        EmptyCreateProjectButton.IsEnabled = !projectBusy;
+        EditProjectButton.IsEnabled = !projectBusy;
+        ArchiveProjectButton.IsEnabled = !projectBusy;
+        ProjectSummaryViewAllFoldersButton.IsEnabled = !projectBusy;
+        ProjectCombo.IsEnabled = !projectBusy && _projects.Count > 0;
+        RefreshButton.IsEnabled = !memoryBusy;
+
+        NewMemoryButton.IsEnabled = !memoryBusy;
+        EmptyStateActionButton.IsEnabled = !memoryBusy;
+        MemoryRetryButton.IsEnabled = !memoryBusy;
+        WorkspaceCombo.IsEnabled = !memoryBusy;
+        SearchBox.IsEnabled = !memoryBusy;
+        MemoriesList.IsEnabled = !memoryBusy;
+        ForgetMemoryButton.IsEnabled = !memoryBusy;
+    }
+
+    private void MarkProjectLoadFailed()
+    {
+        if (_hasLoadedProjects)
             return;
-        _listLoadFailed = true;
+        _projectLoadFailed = true;
+        RequestResponsiveLayout();
+    }
+
+    private void MarkMemoryLoadFailed(string projectId, string message)
+    {
+        if (!IsSelectedProject(projectId))
+            return;
+        _allItems.Clear();
+        _loadedMemoriesProjectId = null;
+        _memoryLoadFailed = true;
+        MemoriesList.ItemsSource = Array.Empty<ProjectMemoryListItem>();
+        ClearDetails();
+        MemoryFailureDetailText.Text = string.IsNullOrWhiteSpace(message)
+            ? "请检查网关状态后重试。"
+            : message;
+        UpdateCountLabel();
         RequestResponsiveLayout();
     }
 
@@ -1365,4 +1592,20 @@ public sealed class ProjectMemoryListItem
     public string CreatedLabel { get; }
     public string TagsLabel { get; }
     public DateTime UpdatedAt { get; }
+}
+
+public sealed class ProjectSummaryFolderItem
+{
+    public ProjectSummaryFolderItem(int index, string folderPath, bool exists)
+    {
+        BadgeLabel = index == 0 ? "主目录" : $"#{index + 1}";
+        FolderPath = folderPath;
+        StatusText = exists ? string.Empty : "目录不存在";
+        StatusVisibility = exists ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    public string BadgeLabel { get; }
+    public string FolderPath { get; }
+    public string StatusText { get; }
+    public Visibility StatusVisibility { get; }
 }

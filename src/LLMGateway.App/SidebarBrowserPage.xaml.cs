@@ -160,6 +160,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (_closed) return;
         _closed = true;
+        ShutdownProgressChecks();
         _toolbarCollapseTimer.Stop();
         _toolbarCollapseTimer.Tick -= ToolbarCollapseTimer_Tick;
         _statusDismissTimer.Stop();
@@ -198,6 +199,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         TryCleanup(() => webView.KeyDown -= WebView_KeyDown);
         TryCleanup(() => webView.PreviewKeyDown -= WebView_KeyDown);
         TryCleanup(webView.KeyboardAccelerators.Clear);
+        TryCleanup(() => NotifyProgressCheckWebViewReleased(webView));
         TryCleanup(() => BrowserHost.Children.Remove(webView));
         TryCleanup(webView.Close);
 
@@ -235,6 +237,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         AddMoreItem("查找网页内容…     Ctrl+F", (_, _) => OpenFindBar());
         AddMoreItem("清除当前站点 Cookie 与缓存…", (_, _) => _ = ClearCurrentSiteDataAsync());
         AddMoreItem("打开开发者工具", (_, _) => OpenDevTools());
+        AddProgressCheckOverflowItems();
     }
 
     private void AddKeyboardAccelerator(VirtualKey key, Action action)
@@ -420,7 +423,10 @@ public sealed partial class SidebarBrowserPage : UserControl
     }
 
     private void MoreButton_Click(object sender, RoutedEventArgs e)
-        => _moreFlyout.ShowAt(MoreButton);
+    {
+        UpdateProgressCheckMenuState();
+        _moreFlyout.ShowAt(MoreButton);
+    }
 
     private void TabsButton_Click(object sender, RoutedEventArgs e)
     {
@@ -477,6 +483,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void SwitchToTab(string tabId)
     {
+        _progressCheckCoordinator?.OnTabActivated(tabId);
         foreach (var (id, webView) in _webViews)
             webView.Visibility = string.Equals(id, tabId, StringComparison.Ordinal)
                 ? Visibility.Visible
@@ -499,6 +506,8 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void CloseTab(string tabId)
     {
         if (!_tabs.TryClose(tabId, out _)) return;
+        _progressCheckCoordinator?.OnTabClosed(tabId);
+        _tabDocumentGenerations.Remove(tabId);
         if (_webViews.Remove(tabId, out var webView))
             ReleaseWebView(webView);
         _webViewInitializations.Remove(tabId);
@@ -511,6 +520,8 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void RestoreTabs(IEnumerable<SidebarBrowserTab> tabs, string? activeTabId)
     {
+        _progressCheckCoordinator?.OnTabsReset();
+        _tabDocumentGenerations.Clear();
         foreach (var webView in _webViews.Values.ToArray())
             ReleaseWebView(webView);
         _webViews.Clear();
@@ -819,6 +830,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         }
 
         _loadingTabs.Add(tabId);
+        IncrementDocumentGeneration(tabId);
+        _progressCheckCoordinator?.OnNavigationStarting(tabId);
         _tabs.TryUpdateTab(tabId, url: args.Uri);
         UpdateLoadProgress();
         if (tabId == _tabs.ActiveTabId)
@@ -837,6 +850,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         _loadingTabs.Remove(tabId);
         UpdateLoadProgress();
+        _progressCheckCoordinator?.OnNavigationCompleted(tabId, args.IsSuccess, core.Source);
         if (!SidebarBrowserAddress.IsWebAddress(core.Source))
         {
             UpdateToolbarState();
@@ -868,6 +882,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void OnSourceChanged(string tabId, CoreWebView2 core)
     {
+        _progressCheckCoordinator?.OnSourceChanged(tabId, core.Source);
         if (!SidebarBrowserAddress.IsWebAddress(core.Source)) return;
         _tabs.TryUpdateTab(tabId, url: core.Source);
         if (tabId == _tabs.ActiveTabId)
@@ -897,6 +912,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void OnProcessFailed(string tabId, WebView2 webView, CoreWebView2ProcessFailedEventArgs args)
     {
+        DispatcherQueue.TryEnqueue(() => _progressCheckCoordinator?.OnWebViewProcessFailed(tabId, webView));
         if (args.ProcessFailedKind != CoreWebView2ProcessFailedKind.BrowserProcessExited) return;
         DispatcherQueue.TryEnqueue(() =>
         {
@@ -1426,7 +1442,11 @@ public sealed partial class SidebarBrowserPage : UserControl
             return;
         }
 
-        if (_tabs.ActiveTab is { } active) _tabs.TryUpdateTab(active.Id, title: "快捷起始页", url: string.Empty);
+        if (_tabs.ActiveTab is { } active)
+        {
+            _progressCheckCoordinator?.OnSourceChanged(active.Id, string.Empty);
+            _tabs.TryUpdateTab(active.Id, title: "快捷起始页", url: string.Empty);
+        }
         if (_tabs.ActiveTab is { } current) SwitchToTab(current.Id);
         EnsureQuickStartVisible();
         PersistSession();
@@ -1491,6 +1511,7 @@ public sealed partial class SidebarBrowserPage : UserControl
                 origin,
                 storageTypes = "cache_storage"
             }));
+            _progressCheckCoordinator?.RequestStop("site_data_cleared");
             ShowStatus("已清除当前源的 Cookie 和站点缓存；为保留其他网站状态，没有清除整个浏览器的共享 HTTP 缓存。", isError: false);
         }
         catch (Exception)
@@ -1563,6 +1584,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void SetUserAgent(bool mobile)
     {
+        _progressCheckCoordinator?.RequestStop("user_agent_changed");
         _settings.UseMobileUserAgent = mobile;
         foreach (var (tabId, webView) in _webViews)
         {
