@@ -1,0 +1,150 @@
+using System.Xml.Linq;
+using LLMGateway.App;
+
+namespace LLMGateway.Tests;
+
+public sealed class SidebarTerminalUiTests
+{
+    [Fact]
+    public void Ctrl_shift_z_never_conflicts_with_element_picker()
+    {
+        var action = SidebarTerminalLogic.ResolveShortcut(
+            virtualKeyCode: 90, // VirtualKey.Z
+            ctrl: true,
+            shift: true,
+            alt: false,
+            hasSelection: false,
+            hasInput: true,
+            isInInputLine: true);
+
+        Assert.Equal(SidebarTerminalShortcutAction.None, action);
+    }
+
+    [Theory]
+    [InlineData(67, true, true, false, false, false, false, SidebarTerminalShortcutAction.CopySelection)]   // Ctrl+Shift+C
+    [InlineData(67, true, false, false, true, false, false, SidebarTerminalShortcutAction.CopySelection)]   // Ctrl+C with selection
+    [InlineData(67, true, false, false, false, true, true, SidebarTerminalShortcutAction.CancelInput)]      // Ctrl+C without selection
+    [InlineData(86, true, true, false, false, false, true, SidebarTerminalShortcutAction.Paste)]            // Ctrl+Shift+V
+    [InlineData(86, true, false, false, false, false, true, SidebarTerminalShortcutAction.Paste)]           // Ctrl+V
+    [InlineData(65, true, true, false, false, false, false, SidebarTerminalShortcutAction.SelectAll)]       // Ctrl+Shift+A
+    [InlineData(187, true, false, false, false, false, false, SidebarTerminalShortcutAction.ZoomIn)]        // Ctrl+=
+    [InlineData(107, true, false, false, false, false, false, SidebarTerminalShortcutAction.ZoomIn)]        // Ctrl+Numpad+
+    [InlineData(189, true, false, false, false, false, false, SidebarTerminalShortcutAction.ZoomOut)]       // Ctrl+-
+    [InlineData(109, true, false, false, false, false, false, SidebarTerminalShortcutAction.ZoomOut)]       // Ctrl+Numpad-
+    [InlineData(48, true, false, false, false, false, false, SidebarTerminalShortcutAction.ResetZoom)]      // Ctrl+0
+    [InlineData(38, true, true, false, false, false, false, SidebarTerminalShortcutAction.ScrollUpLine)]    // Ctrl+Shift+Up
+    [InlineData(40, true, true, false, false, false, false, SidebarTerminalShortcutAction.ScrollDownLine)]  // Ctrl+Shift+Down
+    [InlineData(33, true, true, false, false, false, false, SidebarTerminalShortcutAction.ScrollUpPage)]    // Ctrl+Shift+PgUp
+    [InlineData(34, true, true, false, false, false, false, SidebarTerminalShortcutAction.ScrollDownPage)]  // Ctrl+Shift+PgDn
+    [InlineData(36, true, true, false, false, false, false, SidebarTerminalShortcutAction.ScrollToTop)]     // Ctrl+Shift+Home
+    [InlineData(35, true, true, false, false, false, false, SidebarTerminalShortcutAction.ScrollToBottom)]  // Ctrl+Shift+End
+    [InlineData(76, true, false, false, false, false, true, SidebarTerminalShortcutAction.ClearScreen)]     // Ctrl+L
+    [InlineData(38, false, false, false, false, false, true, SidebarTerminalShortcutAction.HistoryPrevious)]
+    [InlineData(40, false, false, false, false, false, true, SidebarTerminalShortcutAction.HistoryNext)]
+    [InlineData(36, false, false, false, false, false, true, SidebarTerminalShortcutAction.MoveToInputStart)]
+    [InlineData(27, false, false, false, false, true, true, SidebarTerminalShortcutAction.ClearInput)]
+    public void Windows_terminal_default_shortcuts_map_as_expected(
+        int keyCode,
+        bool ctrl,
+        bool shift,
+        bool alt,
+        bool hasSelection,
+        bool hasInput,
+        bool isInInputLine,
+        SidebarTerminalShortcutAction expected)
+    {
+        Assert.Equal(expected, SidebarTerminalLogic.ResolveShortcut(
+            keyCode, ctrl, shift, alt, hasSelection, hasInput, isInInputLine));
+    }
+
+    [Fact]
+    public void Font_zoom_paste_sanitization_and_command_history_are_bounded()
+    {
+        Assert.Equal(SidebarTerminalLogic.MaxFontSizeDip, SidebarTerminalLogic.AdjustFontSize(28, +1));
+        Assert.Equal(SidebarTerminalLogic.MinFontSizeDip, SidebarTerminalLogic.AdjustFontSize(10, -1));
+        Assert.Equal(15.0, SidebarTerminalLogic.AdjustFontSize(14.0, +1));
+
+        Assert.Equal("echo hi echo two", SidebarTerminalLogic.SanitizePasteText("echo hi\r\necho two\r\n", 100));
+        Assert.Equal("abc", SidebarTerminalLogic.SanitizePasteText("abcdef", 3));
+
+        var history = new SidebarTerminalCommandHistory();
+        history.Record("git status");
+        history.Record("git status");
+        history.Record("dotnet test");
+        Assert.Equal(2, history.Entries.Count);
+        Assert.Equal("dotnet test", history.NavigatePrevious("draft"));
+        Assert.Equal("git status", history.NavigatePrevious("draft"));
+        Assert.Equal("dotnet test", history.NavigateNext());
+        Assert.Equal("draft", history.NavigateNext());
+    }
+
+    [Fact]
+    public void Startup_directory_resolver_uses_primary_folder_or_user_profile_and_rejects_missing_primary()
+    {
+        var userProfile = Path.Combine(Path.GetTempPath(), "user-profile");
+        var primary = Path.Combine(Path.GetTempPath(), "project-primary");
+
+        var bound = SidebarTerminalStartupResolver.ResolveStartingDirectory(
+            primary, userProfile, path => string.Equals(path, primary, StringComparison.OrdinalIgnoreCase));
+        Assert.True(bound.Succeeded);
+        Assert.Equal(Path.GetFullPath(primary), bound.DirectoryPath);
+
+        var unbound = SidebarTerminalStartupResolver.ResolveStartingDirectory(
+            null, userProfile, path => string.Equals(path, userProfile, StringComparison.OrdinalIgnoreCase));
+        Assert.True(unbound.Succeeded);
+        Assert.Equal(Path.GetFullPath(userProfile), unbound.DirectoryPath);
+
+        var missing = SidebarTerminalStartupResolver.ResolveStartingDirectory(
+            primary, userProfile, _ => false);
+        Assert.False(missing.Succeeded);
+        Assert.NotNull(missing.ErrorMessage);
+    }
+
+    [Fact]
+    public void Terminal_xaml_and_code_behind_remove_chrome_keep_lazy_start_and_never_restart_on_project_change()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarTerminalPage.xaml");
+        var csPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarTerminalPage.xaml.cs");
+
+        var doc = XDocument.Load(xamlPath);
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var names = doc.Descendants()
+            .Select(el => (string?)el.Attribute(x + "Name"))
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.DoesNotContain("StartButton", names);
+        Assert.DoesNotContain("StopButton", names);
+        Assert.DoesNotContain("DirectoryText", names);
+        Assert.DoesNotContain("StatusText", names);
+        Assert.Contains("TerminalBox", names);
+        Assert.Contains("ErrorBar", names);
+
+        var rawXaml = File.ReadAllText(xamlPath);
+        Assert.Contains("Cascadia Mono", rawXaml, StringComparison.Ordinal);
+        Assert.Contains("HighContrast", rawXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("启动后，在提示符后输入命令", rawXaml, StringComparison.Ordinal);
+
+        var cs = File.ReadAllText(csPath);
+        var setProjectStart = cs.IndexOf("internal void SetProject(", StringComparison.Ordinal);
+        var onActivatedStart = cs.IndexOf("internal void OnActivated(", StringComparison.Ordinal);
+        Assert.True(setProjectStart >= 0 && onActivatedStart > setProjectStart);
+        var setProjectBody = cs[setProjectStart..onActivatedStart];
+        Assert.DoesNotContain("EndSession", setProjectBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("Dispose", setProjectBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("SidebarPowerShellSession.Start", setProjectBody, StringComparison.Ordinal);
+        Assert.Contains("GetPrimaryFolderPath", setProjectBody, StringComparison.Ordinal);
+        Assert.Contains("TryStartSession();", cs[onActivatedStart..], StringComparison.Ordinal);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var current = AppContext.BaseDirectory; !string.IsNullOrEmpty(current); current = Directory.GetParent(current)?.FullName)
+        {
+            if (File.Exists(Path.Combine(current, "LLMGateway.slnx")))
+                return current;
+        }
+        throw new DirectoryNotFoundException("Could not locate the LLM Gateway repository root.");
+    }
+}

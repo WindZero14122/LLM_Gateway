@@ -5,6 +5,7 @@ using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.Sync;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Infrastructure.ProjectContext;
 using LLMGateway.Infrastructure.Sync;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -960,4 +961,78 @@ public sealed class WebDavSyncTests
             try { Directory.Delete(root, recursive: true); } catch { }
         }
     }
+    [Fact]
+    public async Task Portable_project_updates_keep_all_local_folders_and_tombstones_archive_without_removing_files()
+    {
+        using var temp = new TemporarySyncFolder();
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", temp.Path);
+        var first = Directory.CreateDirectory(Path.Combine(temp.Path, "local-only-primary")).FullName;
+        var second = Directory.CreateDirectory(Path.Combine(temp.Path, "local-only-secondary")).FullName;
+        var marker = Path.Combine(second, "preserve.txt");
+        await File.WriteAllTextAsync(marker, "User's local file");
+        var configuration = new SqliteGatewayConfigurationRepository(directories);
+        var synchronizer = new ProjectCatalogSynchronizer(directories, configuration);
+        var created = await synchronizer.CreateProjectAsync("Portable name", [first, second], "sync-fixture");
+        var sidebar = new SqliteInspirationProjectRepository(directories);
+        var before = Assert.Single(await sidebar.ListAsync());
+        var scope = new SyncScopeOptions(false, false, true, false, false);
+        var protector = new FakeSecretProtector();
+
+        await using (var db = new GatewayDbContext(configuration.DatabaseOptions))
+        {
+            var snapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, protector, dataDirectories: directories);
+            var project = Assert.Single(snapshot.Projects);
+            var portableJson = JsonSerializer.Serialize(snapshot.Projects);
+            Assert.DoesNotContain("local-only-primary", portableJson);
+            Assert.DoesNotContain("local-only-secondary", portableJson);
+            Assert.All(before.Folders, folder => Assert.DoesNotContain(folder.Id, portableJson));
+            var renamed = snapshot with { Projects = [project with { Name = "Remote rename" }] };
+            Assert.True(await SyncImportWriter.TryApplySnapshotAsync(
+                db, renamed, protector, snapshot.DataRevision, dataDirectories: directories));
+        }
+
+        var after = Assert.Single(await sidebar.ListAsync());
+        Assert.Equal("Remote rename", after.Name);
+        Assert.Equal(before.CatalogRevision + 1, after.CatalogRevision);
+        Assert.Equal(before.Folders, after.Folders);
+        await using (var db = new GatewayDbContext(configuration.DatabaseOptions))
+        {
+            var snapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, protector, dataDirectories: directories);
+            Assert.True(await SyncImportWriter.TryApplySnapshotAsync(
+                db, snapshot, protector, snapshot.DataRevision, dataDirectories: directories));
+        }
+        Assert.Equal(after.CatalogRevision, Assert.Single(await sidebar.ListAsync()).CatalogRevision);
+
+        await using (var db = new GatewayDbContext(configuration.DatabaseOptions))
+        {
+            var current = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, protector, dataDirectories: directories);
+            var deleted = current with { Projects = [Assert.Single(current.Projects) with { IsDeleted = true }] };
+            Assert.True(await SyncImportWriter.TryApplySnapshotAsync(
+                db, deleted, protector, current.DataRevision, dataDirectories: directories));
+        }
+
+        Assert.Empty(await sidebar.ListAsync());
+        await using (var db = new GatewayDbContext(configuration.DatabaseOptions))
+        {
+            Assert.Empty(await db.InspirationProjectBindings.ToListAsync());
+            Assert.True((await db.InspirationProjectContextLinks.FindAsync(created.InspirationProjectId))!.IsSourceDeleted);
+            Assert.True((await db.ProjectContextProjects.FindAsync(created.ContextProjectId))!.IsArchived);
+            Assert.All(await db.ProjectContextWorkspaces.ToListAsync(), workspace => Assert.False(workspace.IsActive));
+        }
+        Assert.Equal("User's local file", await File.ReadAllTextAsync(marker));
+    }
+
+    private sealed class TemporarySyncFolder : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("llmgw-multiroot-sync-").FullName;
+
+        public void Dispose()
+        {
+            var data = new LocalAppDataDirectoryProvider("GatewayData", Path);
+            using var connection = new SqliteConnection($"Data Source={System.IO.Path.GetFullPath(data.GetFilePath("gateway.db"))}");
+            SqliteConnection.ClearPool(connection);
+            Directory.Delete(Path, recursive: true);
+        }
+    }
+
 }

@@ -29,6 +29,7 @@
     <Compile Include="../../src/LLMGateway.App/ProjectMemoryPage.xaml.cs" Link="Linked/ProjectMemoryPage.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemoryPageHost.cs" Link="Linked/ProjectMemoryPageHost.cs" />
     <Compile Include="../../src/LLMGateway.App/ProjectMemorySearchDebouncer.cs" Link="Linked/ProjectMemorySearchDebouncer.cs" />
+    <Compile Include="../../src/LLMGateway.App/ProjectCatalogEditorState.cs" Link="Linked/ProjectCatalogEditorState.cs" />
     <Page Include="../../src/LLMGateway.App/ProjectMemoryPage.xaml" Link="Linked/ProjectMemoryPage.xaml" />
     <Page Remove="ProjectMemoryPage.xaml" />
     <Compile Remove="ProjectMemoryPage.xaml.cs" />

@@ -110,42 +110,35 @@
                                           AutomationProperties.AutomationId="SidebarLayoutLockButton"
                                           AutomationProperties.Name="锁定布局" />
                         </Grid>
-                        <Grid Grid.Row="1" ColumnDefinitions="*,8,*">
-                            <Button Content="添加项目" Click="AddProjectButton_Click"
-                                    HorizontalAlignment="Stretch"
-                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    AutomationProperties.AutomationId="SidebarAddProjectButton" />
-                            <Button Grid.Column="2" Content="未绑定事项"
-                                    Click="SelectUnboundProjectButton_Click"
-                                    HorizontalAlignment="Stretch"
-                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
-                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                    AutomationProperties.AutomationId="SidebarUnboundButton" />
-                        </Grid>
-                        <ListView x:Name="ProjectListView" Grid.Row="2"
-                                  ItemsSource="{x:Bind ProjectCards}"
-                                  SelectionMode="None" MaxHeight="390"
-                                  Padding="0" BorderThickness="0"
-                                  HorizontalContentAlignment="Stretch"
-                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
-                                  ScrollViewer.HorizontalScrollMode="Disabled">
-                            <ListView.ItemContainerStyle>
-                                <Style TargetType="ListViewItem">
-                                    <Setter Property="Padding" Value="0" />
-                                    <Setter Property="Margin" Value="0,0,0,6" />
-                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                                    <Setter Property="Background" Value="Transparent" />
-                                    <Setter Property="BorderThickness" Value="0" />
-                                </Style>
-                            </ListView.ItemContainerStyle>
-                            <ListView.ItemTemplate>
-                                <DataTemplate x:DataType="local:ProjectPickerCard">
-                                    <Border CornerRadius="8" BorderThickness="1"
-                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
-                                        <Grid ColumnDefinitions="*,72,48">
-                                            <Button Grid.Column="0" Tag="{x:Bind Project}"
+                        <Button Grid.Row="1" Content="未绑定事项"
+                                Click="SelectUnboundProjectButton_Click"
+                                HorizontalAlignment="Stretch"
+                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                AutomationProperties.AutomationId="SidebarUnboundButton" />
+                        <Grid Grid.Row="2">
+                            <ListView x:Name="ProjectListView"
+                                      ItemsSource="{x:Bind ProjectCards}"
+                                      SelectionMode="None" MaxHeight="390"
+                                      Padding="0" BorderThickness="0"
+                                      HorizontalContentAlignment="Stretch"
+                                      ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                      ScrollViewer.HorizontalScrollMode="Disabled">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="Padding" Value="0" />
+                                        <Setter Property="Margin" Value="0,0,0,6" />
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        <Setter Property="Background" Value="Transparent" />
+                                        <Setter Property="BorderThickness" Value="0" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:ProjectPickerCard">
+                                        <Border CornerRadius="8" BorderThickness="1"
+                                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                            <Button Tag="{x:Bind Project}"
                                                     Click="SelectProjectButton_Click"
                                                     HorizontalContentAlignment="Stretch"
                                                     HorizontalAlignment="Stretch"
@@ -157,31 +150,15 @@
                                                                Opacity="0.65" TextTrimming="CharacterEllipsis" />
                                                 </StackPanel>
                                             </Button>
-                                            <Button Grid.Column="1" Tag="{x:Bind Project}"
-                                                    Content="{x:Bind FolderActionLabel}"
-                                                    AutomationProperties.Name="{x:Bind FolderActionAccessibleName}"
-                                                    Click="BindProjectFolderButton_Click"
-                                                    HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                                    Padding="0" MinWidth="0" MinHeight="0"
-                                                    Background="Transparent" BorderThickness="0" />
-                                            <Grid Grid.Column="2" ColumnDefinitions="1,*">
-                                                <Border Grid.Column="0" Width="1" Margin="0,8"
-                                                        HorizontalAlignment="Left"
-                                                        Background="{ThemeResource CardStrokeColorDefaultBrush}" />
-                                                <Button Grid.Column="1" Tag="{x:Bind Project}"
-                                                        Content="删除" Click="DeleteProjectButton_Click"
-                                                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
-                                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
-                                                        Padding="0" MinWidth="0" MinHeight="0"
-                                                        Background="Transparent" BorderThickness="0"
-                                                        AutomationProperties.Name="双击删除项目" />
-                                            </Grid>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock x:Name="EmptyProjectListHint"
+                                       Text="请在主窗口“项目”页创建和管理项目。"
+                                       Opacity="0.68" TextWrapping="Wrap" TextAlignment="Center"
+                                       Margin="8,12" Visibility="Collapsed" />
+                        </Grid>
                     </Grid>
                 </Border>
             </Grid>

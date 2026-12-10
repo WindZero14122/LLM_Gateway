@@ -56,6 +56,8 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowGeometryGuard.cs" Link="Sidebar\SidebarWindowGeometryGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPageContracts.cs" Link="Sidebar\SidebarPageContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTabStripLogic.cs" Link="Sidebar\SidebarTabStripLogic.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProjectCatalogEditorState.cs" Link="Sidebar\ProjectCatalogEditorState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarTerminalLogic.cs" Link="Sidebar\SidebarTerminalLogic.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
     <Compile Include="..\..\src\LLMGateway.App\DialogSerialGateCoordinator.cs" Link="App\DialogSerialGateCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\InspirationCardPresentation.cs" Link="Inspiration\InspirationCardPresentation.cs" />
@@ -86,6 +88,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesContracts.cs" Link="SidebarFiles\SidebarFilesContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileAccessPolicy.cs" Link="SidebarFiles\ProjectFileAccessPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesSession.cs" Link="SidebarFiles\SidebarFilesSession.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarFilesRootState.cs" Link="SidebarFiles\SidebarFilesRootState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalProjectFileSource.cs" Link="SidebarFiles\LocalProjectFileSource.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />

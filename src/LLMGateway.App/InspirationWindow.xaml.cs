@@ -9,10 +9,8 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using System.Collections.ObjectModel;
-using System.IO;
 using System.Runtime.InteropServices;
 using Windows.Graphics;
-using Windows.Storage.Pickers;
 
 namespace LLMGateway.App;
 
@@ -32,7 +30,6 @@ public sealed partial class InspirationWindow : Window
     private ISidebarPageNavigation? _navigationPage;
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
-    private readonly Dictionary<string, (DateTime StartedAtUtc, Button Button, DispatcherQueueTimer Timer)> _deleteConfirmations = new(StringComparer.Ordinal);
     private DispatcherQueueTimer? _projectPickerCloseTimer;
     private bool _pointerOverProjectMenuButton;
     private bool _pointerOverProjectMenu;
@@ -153,9 +150,6 @@ public sealed partial class InspirationWindow : Window
             _windowClosed = true;
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
-            foreach (var confirmation in _deleteConfirmations.Values)
-                confirmation.Timer.Stop();
-            _deleteConfirmations.Clear();
             AppWindow.Changed -= OnAppWindowChanged;
             AppWindow.Closing -= OnClosing;
             PageContent.Loaded -= OnPageLoadedForDpi;
@@ -260,6 +254,7 @@ public sealed partial class InspirationWindow : Window
 
         UpdatePageActivation();
         if (_selectedTab == SidebarTab.Inspiration) PageContent.Refresh();
+        if (_selectedTab == SidebarTab.Terminal) TerminalPageContent.OnActivated();
     }
 
     private async Task InitializeWindowAsync()
@@ -300,6 +295,8 @@ public sealed partial class InspirationWindow : Window
         _boundsDebounceTimer.Stop();
         CostPageContent.Shutdown();
         FilesPageContent.Shutdown();
+        BrowserPageContent.Shutdown();
+        TerminalPageContent.Shutdown();
         await PersistWindowSettingsAsync(CaptureCurrentBoundsSnapshot());
         _allowClose = true;
         Close();
@@ -344,6 +341,7 @@ public sealed partial class InspirationWindow : Window
         OnPageLevelChanged(_navigationPage?.PageLevel ?? SidebarPageLevel.Primary);
         UpdatePageActivation();
         if (tab == SidebarTab.Browser) _ = ActivateBrowserPageWhenReadyAsync();
+        if (tab == SidebarTab.Terminal) _ = ActivateTerminalPageWhenReadyAsync();
         if (tab == SidebarTab.Inspiration) PageContent.Refresh();
     }
 
@@ -360,6 +358,21 @@ public sealed partial class InspirationWindow : Window
 
         if (!_windowClosed && _selectedTab == SidebarTab.Browser)
             BrowserPageContent.OnActivated(_selectedProjectId);
+    }
+
+    private async Task ActivateTerminalPageWhenReadyAsync()
+    {
+        try
+        {
+            await _initializationTask;
+        }
+        catch
+        {
+            // A failed sidebar restore still permits the explicitly selected terminal page.
+        }
+
+        if (!_windowClosed && _selectedTab == SidebarTab.Terminal)
+            TerminalPageContent.OnActivated();
     }
 
     private void UpdatePageActivation()
@@ -773,10 +786,12 @@ public sealed partial class InspirationWindow : Window
 
     private void ApplyPreferredMinimumSize(OverlappedPresenter presenter)
     {
-        var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
+        var scale = GetWindowDpiScale(WinRT.Interop.WindowNative.GetWindowHandle(this)) ??
+                    PageContent.XamlRoot?.RasterizationScale ??
+                    1.0;
         if (_layoutLocked) return;
-        presenter.PreferredMinimumWidth = (int)Math.Ceiling(320 * scale);
-        presenter.PreferredMinimumHeight = (int)Math.Ceiling(480 * scale);
+        presenter.PreferredMinimumWidth = (int)Math.Ceiling(SidebarWindowLayout.MinimumWidthDip * scale);
+        presenter.PreferredMinimumHeight = (int)Math.Ceiling(SidebarWindowLayout.MinimumHeightDip * scale);
         _preferredMinimumScale = scale;
     }
 
@@ -1072,6 +1087,7 @@ public sealed partial class InspirationWindow : Window
             _projectCards.Clear();
             foreach (var project in projects)
                 _projectCards.Add(new ProjectPickerCard(project));
+            EmptyProjectListHint.Visibility = _projectCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             return true;
         }
         catch (Exception exception)
@@ -1081,77 +1097,64 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private void AddProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    internal async Task RefreshProjectsFromCatalogAsync(
+        string? archivedProjectId = null,
+        IReadOnlyList<string>? archivedItemIds = null)
     {
-        HideProjectPicker();
+        if (_windowClosed || _projectRepository is null) return;
         try
         {
-            var picker = new FolderPicker();
-            picker.FileTypeFilter.Add("*");
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is null) return;
+            if (archivedItemIds is { Count: > 0 })
+                PageContent.ClearAutoReviewTracking(archivedItemIds);
 
-            LLMGateway.Core.Inspirations.InspirationProject project;
-            if (_catalogSynchronizer is not null)
+            var projects = await _projectRepository.ListAsync();
+            _projectCards.Clear();
+            foreach (var project in projects)
+                _projectCards.Add(new ProjectPickerCard(project));
+            EmptyProjectListHint.Visibility = _projectCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+            if (!string.IsNullOrWhiteSpace(_selectedProjectId))
             {
-                var created = await _catalogSynchronizer.CreateProjectAsync(
-                    folder.Name, folder.Path, Environment.MachineName);
-                project = (await _projectRepository!.ListAsync())
-                    .First(item => item.Id == created.InspirationProjectId);
+                var updated = projects.FirstOrDefault(project =>
+                    string.Equals(project.Id, _selectedProjectId, StringComparison.Ordinal));
+                if (updated is not null)
+                {
+                    UpdateProjectIdentity(updated.Name);
+                    FilesPageContent.SetProject(updated);
+                    TerminalPageContent.SetProject(updated);
+                    PageContent.Refresh();
+                }
+                else
+                {
+                    await TrySelectProjectAsync(null, persistSelection: true);
+                    if (string.Equals(archivedProjectId, _selectedProjectId, StringComparison.Ordinal) || _selectedProjectId is null)
+                        PageContent.Refresh();
+                }
             }
             else
             {
-                project = await _projectRepository!.CreateAsync(folder.Name, folder.Path);
-            }
-            await RefreshProjectCardsAsync();
-            await TrySelectProjectAsync(project, persistSelection: true);
-        }
-        catch (Exception exception)
-        {
-            await ShowProjectErrorAsync("添加项目失败", exception.Message);
-        }
-    }, nameof(AddProjectButton_Click));
-
-    private void BindProjectFolderButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        if ((sender as FrameworkElement)?.Tag is not InspirationProject project || _projectRepository is null) return;
-        try
-        {
-            var picker = new FolderPicker();
-            picker.FileTypeFilter.Add("*");
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is null) return;
-
-            LLMGateway.Core.Inspirations.InspirationProject bound;
-            if (_catalogSynchronizer is not null)
-            {
-                await _catalogSynchronizer.SynchronizeWorkspaceAsync(project.Id, Environment.MachineName, folder.Path);
-                bound = (await _projectRepository.ListAsync())
-                    .First(item => item.Id == project.Id);
-            }
-            else
-            {
-                bound = await _projectRepository.BindFolderAsync(project.Id, folder.Path);
-            }
-            await RefreshProjectCardsAsync();
-            if (string.Equals(_projectScopePage.CurrentProjectScopeId, InspirationWorkspace.ForProject(project.Id), StringComparison.Ordinal))
-            {
-                await TrySelectProjectAsync(bound, persistSelection: false);
+                PageContent.Refresh();
             }
         }
         catch (Exception exception)
         {
-            await ShowProjectErrorAsync("绑定项目文件夹失败", exception.Message);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
         }
-    }, nameof(BindProjectFolderButton_Click));
+    }
 
     private void SelectProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if ((sender as FrameworkElement)?.Tag is not InspirationProject project) return;
+        if ((sender as FrameworkElement)?.Tag is not InspirationProject project || _projectRepository is null) return;
         HideProjectPicker();
-        await TrySelectProjectAsync(project, persistSelection: true);
+        var latest = (await _projectRepository.ListAsync()).FirstOrDefault(item =>
+            string.Equals(item.Id, project.Id, StringComparison.Ordinal));
+        if (latest is null)
+        {
+            await RefreshProjectCardsAsync();
+            await ShowProjectErrorAsync("找不到该项目", "该项目可能已在主窗口归档，已刷新项目列表。");
+            return;
+        }
+        await TrySelectProjectAsync(latest, persistSelection: true);
     }, nameof(SelectProjectButton_Click));
 
     private void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -1244,94 +1247,6 @@ public sealed partial class InspirationWindow : Window
         AppWindow.Title = title;
         WindowTitleBar.Title = title;
     }
-
-    private void DeleteProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        if (sender is not Button button || button.Tag is not InspirationProject project || _projectRepository is null)
-            return;
-
-        var now = DateTime.UtcNow;
-        if (!_deleteConfirmations.TryGetValue(project.Id, out var confirmation) ||
-            now - confirmation.StartedAtUtc > TimeSpan.FromSeconds(1.5))
-        {
-            ArmDeleteConfirmation(project.Id, button, now);
-            return;
-        }
-
-        confirmation.Timer.Stop();
-        _deleteConfirmations.Remove(project.Id);
-        button.Content = "删除";
-        button.IsEnabled = false;
-        HideProjectPicker();
-        try
-        {
-            var workspaceId = InspirationWorkspace.ForProject(project.Id);
-            var removesCurrentProject = string.Equals(
-                _projectScopePage.CurrentProjectScopeId,
-                workspaceId,
-                StringComparison.Ordinal);
-            if (removesCurrentProject &&
-                !await TrySelectProjectAsync(null, persistSelection: true))
-                return;
-
-            var deletion = _catalogSynchronizer is null
-                ? await DeleteSidebarProjectOnlyAsync(project.Id)
-                : await DeleteSidebarProjectAndContextAsync(project.Id);
-            if (!deletion.ProjectDeleted)
-            {
-                await ShowProjectErrorAsync("找不到该项目", "请刷新项目列表后重试。");
-                return;
-            }
-
-            PageContent.ClearAutoReviewTracking(deletion.ArchivedItemIds);
-            if (removesCurrentProject)
-                await PageContent.ShowArchiveForWorkspaceAsync(InspirationWorkspace.Local);
-            else
-                PageContent.Refresh();
-
-            await RefreshProjectCardsAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowProjectErrorAsync("删除项目失败", exception.Message);
-        }
-        finally
-        {
-            button.IsEnabled = true;
-        }
-    }, nameof(DeleteProjectButton_Click));
-
-    private void ArmDeleteConfirmation(string projectId, Button button, DateTime startedAtUtc)
-    {
-        if (_deleteConfirmations.Remove(projectId, out var previous))
-        {
-            previous.Timer.Stop();
-            previous.Button.Content = "删除";
-        }
-
-        var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromSeconds(1.5);
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {
-            if (_deleteConfirmations.Remove(projectId, out var armed))
-                armed.Button.Content = "删除";
-            timer.Stop();
-
-        }, "InspirationWindow.ProjectDeleteConfirmationTimer");
-        _deleteConfirmations[projectId] = (startedAtUtc, button, timer);
-        button.Content = "确认";
-        timer.Start();
-    }
-
-    private async Task<LLMGateway.Core.Inspirations.InspirationProjectDeletionResult> DeleteSidebarProjectAndContextAsync(string projectId)
-    {
-        return _catalogSynchronizer is null
-            ? await _projectRepository!.DeleteAndArchiveAsync(projectId)
-            : await _catalogSynchronizer.DeleteSidebarProjectAsync(projectId);
-    }
-
-    private async Task<LLMGateway.Core.Inspirations.InspirationProjectDeletionResult> DeleteSidebarProjectOnlyAsync(string projectId) =>
-        await _projectRepository!.DeleteAndArchiveAsync(projectId);
 
     private async Task ShowProjectErrorAsync(string title, string message)
     {
@@ -1435,16 +1350,7 @@ public sealed class ProjectPickerCard
 {
     public InspirationProject Project { get; set; } = null!;
     public string Name => Project.Name;
-    public string FolderActionLabel => IsUnbound ? "绑定" : "更换";
-    public string FolderActionAccessibleName => IsUnbound
-        ? $"为项目 {Project.Name} 绑定本地文件夹"
-        : $"为项目 {Project.Name} 更换本地文件夹";
-    public string PathSummary => IsUnbound
-        ? "未绑定文件夹 · 灵感已同步"
-        : Directory.Exists(Project.FolderPath) ? Project.FolderPath : "找不到文件夹 · " + Project.FolderPath;
-
-    private bool IsUnbound => string.IsNullOrWhiteSpace(Project.FolderPath) ||
-        Project.FolderPath.StartsWith("unbound://", StringComparison.OrdinalIgnoreCase);
+    public string PathSummary => ProjectCatalogEditorState.FormatProjectFolderSummary(Project);
 
     public ProjectPickerCard() { }
 

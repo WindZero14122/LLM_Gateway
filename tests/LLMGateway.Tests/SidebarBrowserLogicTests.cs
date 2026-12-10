@@ -1,3 +1,4 @@
+using System.Xml.Linq;
 using LLMGateway.App;
 
 namespace LLMGateway.Tests;
@@ -457,6 +458,89 @@ public sealed class SidebarBrowserLogicTests
         Assert.False(store.TryCreateTab(out _, "javascript:alert(1)"));
         Assert.False(store.TryUpdateTab(store.ActiveTabId, url: "https://user:pass@example.com"));
         Assert.Equal(string.Empty, store.ActiveTab!.Url);
+    }
+
+    [Fact]
+    public void Hover_tracker_never_drops_hover_when_crossing_between_hot_zone_and_toolbar()
+    {
+        var tracker = new SidebarBrowserHoverTracker();
+        tracker.EnterHotZone();
+        Assert.True(tracker.IsPointerOver);
+
+        // Pointer enters toolbar before exiting hot zone.
+        tracker.EnterToolbar();
+        tracker.ExitHotZone();
+        Assert.True(tracker.IsPointerOver);
+
+        // Pointer leaves toolbar back into hot zone.
+        tracker.EnterHotZone();
+        tracker.ExitToolbar();
+        Assert.True(tracker.IsPointerOver);
+
+        tracker.ExitHotZone();
+        Assert.False(tracker.IsPointerOver);
+    }
+
+    [Fact]
+    public void Viewport_layout_docks_toolbar_on_row_zero_when_pinned_or_on_quick_start_and_overlays_only_when_auto_hiding()
+    {
+        var quickStart = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: false, isExpanded: true);
+        Assert.True(quickStart.IsDocked);
+        Assert.False(quickStart.ShowHotZone);
+        Assert.True(quickStart.IsToolbarHitTestVisible);
+        Assert.Equal(1, quickStart.ToolbarRowSpan);
+
+        var pinned = SidebarBrowserViewportLayout.Resolve(isPinned: true, hasActivePage: true, isExpanded: true);
+        Assert.True(pinned.IsDocked);
+        Assert.False(pinned.ShowHotZone);
+        Assert.True(pinned.IsToolbarHitTestVisible);
+        Assert.Equal(1, pinned.ToolbarRowSpan);
+
+        var collapsedPage = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: true, isExpanded: false);
+        Assert.False(collapsedPage.IsDocked);
+        Assert.True(collapsedPage.ShowHotZone);
+        Assert.True(collapsedPage.ShowHotZoneHint);
+        Assert.False(collapsedPage.IsToolbarHitTestVisible);
+        Assert.Equal(2, collapsedPage.ToolbarRowSpan);
+
+        var expandedPage = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: true, isExpanded: true);
+        Assert.False(expandedPage.IsDocked);
+        Assert.True(expandedPage.ShowHotZone);
+        Assert.False(expandedPage.ShowHotZoneHint);
+        Assert.True(expandedPage.IsToolbarHitTestVisible);
+        Assert.Equal(2, expandedPage.ToolbarRowSpan);
+    }
+
+    [Fact]
+    public void Browser_xaml_removes_forward_puts_address_bar_on_row_two_and_uses_larger_non_overlaying_hot_zone()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var doc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml"));
+        var ns = doc.Root!.Name.Namespace;
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+        var browserLayer = doc.Descendants(ns + "Grid")
+            .Single(el => (string?)el.Attribute(x + "Name") == "BrowserLayer");
+        Assert.Equal("Auto,*", (string?)browserLayer.Attribute("RowDefinitions"));
+
+        var browserHost = doc.Descendants(ns + "Grid")
+            .Single(el => (string?)el.Attribute(x + "Name") == "BrowserHost");
+        Assert.Equal("1", (string?)browserHost.Attribute("Grid.Row"));
+
+        var hotZone = doc.Descendants(ns + "Border")
+            .Single(el => (string?)el.Attribute(x + "Name") == "TopHotZone");
+        Assert.Equal("0", (string?)hotZone.Attribute("Grid.Row"));
+        Assert.True(double.TryParse((string?)hotZone.Attribute("Height"), out var hotZoneHeight) && hotZoneHeight >= 16);
+
+        var allNames = doc.Descendants()
+            .Select(el => (string?)el.Attribute(x + "Name"))
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain("ForwardButton", allNames);
+
+        var addressBox = doc.Descendants(ns + "AutoSuggestBox")
+            .Single(el => (string?)el.Attribute(x + "Name") == "AddressBox");
+        Assert.Equal("1", (string?)addressBox.Attribute("Grid.Row"));
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()

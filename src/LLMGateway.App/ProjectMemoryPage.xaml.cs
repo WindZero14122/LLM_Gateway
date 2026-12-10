@@ -1,3 +1,4 @@
+using LLMGateway.Core.Inspirations;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Server.ProjectContext;
 using System.Diagnostics;
@@ -44,6 +45,7 @@ public sealed partial class ProjectMemoryPage : Page
     private bool? _shortViewportApplied;
     private double _availableHeightApplied = -1;
     private IReadOnlyList<ContextProject> _projects = Array.Empty<ContextProject>();
+    private IReadOnlyList<InspirationProject> _catalogProjects = Array.Empty<InspirationProject>();
     private IReadOnlyList<ContextWorkspace> _workspaces = Array.Empty<ContextWorkspace>();
 
     internal ContentDialog? ActiveDialog => _activeDialog;
@@ -137,6 +139,12 @@ public sealed partial class ProjectMemoryPage : Page
             Grid.SetRow(SearchBox, compact ? 2 : 0);
             Grid.SetColumn(SearchBox, compact ? 0 : 2);
 
+            ProjectSummaryGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
+            ProjectSummaryGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
+            Grid.SetRow(ProjectSummaryActions, compact ? 1 : 0);
+            Grid.SetColumn(ProjectSummaryActions, compact ? 0 : 1);
+            ProjectSummaryActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+
             ContentGrid.ColumnDefinitions[0].Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
             ContentGrid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
             Grid.SetColumnSpan(ListCard, 1);
@@ -199,7 +207,7 @@ public sealed partial class ProjectMemoryPage : Page
         }, "ProjectMemoryPage.InitialLoad", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error)));
     }
 
-    private async Task InitializeAsync()
+    private async Task InitializeAsync(string? preferredProjectId = null)
     {
         var version = ++_loadVersion;
         ++_workspaceVersion;
@@ -224,7 +232,11 @@ public sealed partial class ProjectMemoryPage : Page
                 return;
             }
 
-            var selectedProjectId = (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
+            var catalogResult = await _host.ListCatalogProjectsAsync(CancellationToken.None);
+            if (version != _loadVersion || !_loaded) return;
+            _catalogProjects = catalogResult.Success ? catalogResult.Projects : Array.Empty<InspirationProject>();
+
+            var selectedProjectId = preferredProjectId ?? (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
             _projects = result.Projects;
             _updatingSelectors = true;
             try
@@ -239,6 +251,7 @@ public sealed partial class ProjectMemoryPage : Page
             {
                 _updatingSelectors = false;
             }
+            UpdateProjectSummaryCard();
             await LoadWorkspacesAndMemoriesAsync();
         }
         catch (Exception exception)
@@ -368,7 +381,7 @@ public sealed partial class ProjectMemoryPage : Page
         UpdateCountLabel();
         var noProjects = _projects.Count == 0;
         var hasProjectsWithoutWorkspace = !noProjects && _workspaces.Count == 0;
-        CreateProjectButton.Visibility = noProjects ? Visibility.Visible : Visibility.Collapsed;
+        CreateProjectButton.Visibility = Visibility.Visible;
         NewMemoryButton.Visibility = noProjects ? Visibility.Collapsed : Visibility.Visible;
         EmptyStatePanel.Visibility = _allItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         EmptyStateText.Visibility = _allItems.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -447,6 +460,7 @@ public sealed partial class ProjectMemoryPage : Page
     private void ProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_updatingSelectors) return;
+        UpdateProjectSummaryCard();
         await LoadWorkspacesAndMemoriesAsync();
     }, nameof(ProjectCombo_SelectionChanged), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
@@ -493,64 +507,542 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        await LoadMemoriesAsync();
+        await InitializeAsync();
     }, nameof(RefreshButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
-    private async Task CreateProjectAsync()
+    private InspirationProject? SelectedCatalogProject
+    {
+        get
+        {
+            var projectId = (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
+            return string.IsNullOrWhiteSpace(projectId)
+                ? null
+                : _catalogProjects.FirstOrDefault(project => string.Equals(project.Id, projectId, StringComparison.Ordinal));
+        }
+    }
+
+    private void UpdateProjectSummaryCard()
+    {
+        var catalogProject = SelectedCatalogProject;
+        if (catalogProject is null)
+        {
+            ProjectSummaryCard.Visibility = Visibility.Collapsed;
+            ProjectSummaryNameText.Text = string.Empty;
+            ProjectSummaryCountText.Text = string.Empty;
+            ProjectSummaryFoldersText.Text = string.Empty;
+            return;
+        }
+
+        var folders = ProjectCatalogEditorState.GetBoundFolders(catalogProject);
+        ProjectSummaryNameText.Text = catalogProject.Name;
+        ProjectSummaryCountText.Text = folders.Count == 0 ? "未绑定文件夹" : $"{folders.Count} 个文件夹";
+        if (folders.Count == 0)
+        {
+            ProjectSummaryFoldersText.Text = "当前未绑定本地文件夹（仅保留项目记录与记忆）。";
+        }
+        else
+        {
+            var lines = folders.Select((folder, index) =>
+            {
+                var prefix = index == 0 ? "主目录" : $"#{index + 1}";
+                var suffix = Directory.Exists(folder.FolderPath) ? string.Empty : "（目录不存在）";
+                return $"{prefix}: {folder.FolderPath}{suffix}";
+            });
+            ProjectSummaryFoldersText.Text = string.Join("  |  ", lines);
+        }
+
+        ProjectSummaryCard.Visibility = Visibility.Visible;
+    }
+
+    private async Task<string?> PickFolderPathAsync()
+    {
+        var picker = new Windows.Storage.Pickers.FolderPicker();
+        picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.ComputerFolder;
+        picker.FileTypeFilter.Add("*");
+        if (Application.Current is not IProjectMemoryWindowHost app) return null;
+        var handleMember = ((object)app).GetType().GetProperty(
+            "MainWindowHandle",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        if (handleMember?.GetValue(app) is not IntPtr handle || handle == IntPtr.Zero) return null;
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+        var folder = await picker.PickSingleFolderAsync();
+        return folder?.Path;
+    }
+
+    private async Task ShowProjectEditorDialogAsync(InspirationProject? existing)
     {
         if (_dialogOpen)
             return;
-        var fileName = new TextBox
+
+        var isCreate = existing is null;
+        var draft = isCreate
+            ? ProjectCatalogEditorState.FromNew(initialFolderPath: _projectRootHint)
+            : ProjectCatalogEditorState.FromExisting(existing!);
+        var initialExistingKeys = isCreate
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : ProjectCatalogEditorState.GetBoundFolders(existing)
+                .Select(folder => ProjectCatalogEditorState.NormalizeFolderKey(folder.FolderPath))
+                .ToHashSet(StringComparer.Ordinal);
+
+        var dialogErrorBar = new InfoBar
+        {
+            IsOpen = false,
+            IsClosable = false,
+            Severity = InfoBarSeverity.Error,
+            Visibility = Visibility.Collapsed
+        };
+        AutomationProperties.SetLiveSetting(dialogErrorBar, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Assertive);
+
+        void ShowDialogError(string message)
+        {
+            dialogErrorBar.Message = message;
+            dialogErrorBar.IsOpen = true;
+            dialogErrorBar.Visibility = Visibility.Visible;
+        }
+
+        void ClearDialogError()
+        {
+            dialogErrorBar.IsOpen = false;
+            dialogErrorBar.Visibility = Visibility.Collapsed;
+            dialogErrorBar.Message = string.Empty;
+        }
+
+        var nameInput = new TextBox
         {
             Name = "NewProjectNameInput",
             Header = "项目名称",
             PlaceholderText = "例如：LLM Gateway",
-            Text = "LLM Gateway"
+            Text = isCreate ? "LLM Gateway" : draft.Name,
+            MaxLength = ProjectCatalogEditorState.MaxNameLength
         };
-        AutomationProperties.SetAutomationId(fileName, "NewProjectNameInput");
-        var path = new TextBox
+        AutomationProperties.SetAutomationId(nameInput, "NewProjectNameInput");
+
+        var pathInput = new TextBox
         {
             Name = "NewProjectPathInput",
-            Header = "工作区目录",
-            PlaceholderText = "选择项目根目录",
-            IsReadOnly = true
+            PlaceholderText = "选择或输入本地文件夹绝对路径",
+            Text = isCreate ? (_projectRootHint ?? string.Empty) : string.Empty
         };
-        path.Text = _projectRootHint ?? string.Empty;
-        AutomationProperties.SetAutomationId(path, "NewProjectPathInput");
-        var pick = new Button { Content = "选择目录" };
-        AutomationProperties.SetAutomationId(pick, "NewProjectPickFolderButton");
-        pick.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
-            var picker = new Windows.Storage.Pickers.FolderPicker();
-            picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.ComputerFolder;
-            picker.FileTypeFilter.Add("*");
-            if (Application.Current is not IProjectMemoryWindowHost app) return;
-            var handleMember = ((object)app).GetType().GetProperty(
-                "MainWindowHandle",
-                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-            if (handleMember?.GetValue(app) is not IntPtr handle || handle == IntPtr.Zero) return;
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
-            var folder = await picker.PickSingleFolderAsync();
-            if (folder is not null)
-                path.Text = folder.Path;
+        AutomationProperties.SetAutomationId(pathInput, "NewProjectPathInput");
 
-        }, "ProjectMemoryPage.SelectWorkspaceFolder", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+        var pickButton = new Button { Content = "浏览…" };
+        AutomationProperties.SetAutomationId(pickButton, "NewProjectPickFolderButton");
+        AutomationProperties.SetName(pickButton, "浏览本地文件夹");
+
+        var addFolderButton = new Button { Content = "添加" };
+        AutomationProperties.SetAutomationId(addFolderButton, "ProjectAddFolderButton");
+        AutomationProperties.SetName(addFolderButton, "添加文件夹到项目");
+
+        var addFolderRow = new Grid { ColumnSpacing = 6 };
+        addFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        addFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        addFolderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(pathInput, 0);
+        Grid.SetColumn(pickButton, 1);
+        Grid.SetColumn(addFolderButton, 2);
+        addFolderRow.Children.Add(pathInput);
+        addFolderRow.Children.Add(pickButton);
+        addFolderRow.Children.Add(addFolderButton);
+
+        var folderRowsPanel = new StackPanel { Spacing = 8 };
+        var folderScroll = new ScrollViewer
+        {
+            MaxHeight = 220,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = folderRowsPanel
+        };
+
+        bool TryValidateNewFolderInput(string rawPath, out string? error)
+        {
+            var trimmed = rawPath.Trim();
+            if (!Path.IsPathFullyQualified(trimmed))
+            {
+                error = "文件夹路径必须是完整的绝对路径。";
+                return false;
+            }
+
+            var fullPath = Path.GetFullPath(trimmed);
+            if (!Directory.Exists(fullPath))
+            {
+                error = "找不到该文件夹，或没有访问权限：" + fullPath;
+                return false;
+            }
+
+            var probe = ProjectPathPolicy.ResolveForEnumeration(fullPath, string.Empty);
+            if (!probe.Allowed)
+            {
+                error = probe.Message ?? "无法使用该工作区文件夹。";
+                return false;
+            }
+
+            error = null;
+            return true;
+        }
+
+        void RebuildFolderList()
+        {
+            folderRowsPanel.Children.Clear();
+            if (draft.Folders.Count == 0)
+            {
+                folderRowsPanel.Children.Add(new TextBlock
+                {
+                    Text = isCreate
+                        ? "尚未添加文件夹。请至少绑定一个本地文件夹。"
+                        : "当前未绑定本地文件夹，保存后仅保留项目记录与记忆。",
+                    Opacity = 0.68,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                return;
+            }
+
+            for (var i = 0; i < draft.Folders.Count; i++)
+            {
+                var index = i;
+                var folder = draft.Folders[i];
+                var isPrimary = i == 0;
+                var exists = Directory.Exists(folder.FolderPath);
+
+                var rowCard = new Border
+                {
+                    Padding = new Thickness(10, 8, 10, 8),
+                    CornerRadius = new CornerRadius(6),
+                    BorderThickness = new Thickness(1)
+                };
+                if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorSecondaryBrush", out var bg) &&
+                    bg is Microsoft.UI.Xaml.Media.Brush bgBrush)
+                    rowCard.Background = bgBrush;
+                if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) &&
+                    stroke is Microsoft.UI.Xaml.Media.Brush strokeBrush)
+                    rowCard.BorderBrush = strokeBrush;
+
+                var rowStack = new StackPanel { Spacing = 6 };
+                var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var badgeText = isPrimary ? "主目录" : $"#{i + 1}";
+                var badge = new Border
+                {
+                    Padding = new Thickness(6, 1, 6, 1),
+                    CornerRadius = new CornerRadius(4),
+                    Child = new TextBlock { Text = badgeText, FontSize = 11 }
+                };
+                if (Application.Current.Resources.TryGetValue("LayerFillColorDefaultBrush", out var layerBg) &&
+                    layerBg is Microsoft.UI.Xaml.Media.Brush layerBrush)
+                    badge.Background = layerBrush;
+                headerRow.Children.Add(badge);
+
+                if (!exists)
+                {
+                    headerRow.Children.Add(new TextBlock
+                    {
+                        Text = "目录不存在",
+                        FontSize = 11,
+                        Opacity = 0.78,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                }
+
+                var pathLabel = new TextBlock
+                {
+                    Text = folder.FolderPath,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    FontSize = 12
+                };
+                ToolTipService.SetToolTip(pathLabel, folder.FolderPath);
+
+                var actionsRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                if (!isPrimary)
+                {
+                    var primaryButton = new Button { Content = "设为主目录", Padding = new Thickness(8, 3, 8, 3), MinHeight = 28 };
+                    AutomationProperties.SetName(primaryButton, $"将 {folder.FolderPath} 设为主目录");
+                    primaryButton.Click += (_, _) =>
+                    {
+                        ClearDialogError();
+                        draft.TrySetPrimary(index);
+                        RebuildFolderList();
+                    };
+                    actionsRow.Children.Add(primaryButton);
+
+                    var upButton = new Button { Content = "上移", Padding = new Thickness(8, 3, 8, 3), MinHeight = 28 };
+                    AutomationProperties.SetName(upButton, $"上移 {folder.FolderPath}");
+                    upButton.Click += (_, _) =>
+                    {
+                        ClearDialogError();
+                        draft.TryMoveUp(index);
+                        RebuildFolderList();
+                    };
+                    actionsRow.Children.Add(upButton);
+                }
+
+                if (index < draft.Folders.Count - 1)
+                {
+                    var downButton = new Button { Content = "下移", Padding = new Thickness(8, 3, 8, 3), MinHeight = 28 };
+                    AutomationProperties.SetName(downButton, $"下移 {folder.FolderPath}");
+                    downButton.Click += (_, _) =>
+                    {
+                        ClearDialogError();
+                        draft.TryMoveDown(index);
+                        RebuildFolderList();
+                    };
+                    actionsRow.Children.Add(downButton);
+                }
+
+                var replaceButton = new Button { Content = "更换", Padding = new Thickness(8, 3, 8, 3), MinHeight = 28 };
+                AutomationProperties.SetName(replaceButton, $"更换文件夹 {folder.FolderPath}");
+                replaceButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+                {
+                    var picked = await PickFolderPathAsync();
+                    if (string.IsNullOrWhiteSpace(picked)) return;
+                    if (!TryValidateNewFolderInput(picked, out var diskError))
+                    {
+                        ShowDialogError(diskError!);
+                        return;
+                    }
+                    if (!draft.TryReplaceFolder(index, picked, out var replaceError))
+                    {
+                        ShowDialogError(replaceError!);
+                        return;
+                    }
+                    ClearDialogError();
+                    RebuildFolderList();
+                }, "ProjectMemoryPage.ReplaceProjectFolder", _ => ShowDialogError("无法更换文件夹，请重试。"));
+                actionsRow.Children.Add(replaceButton);
+
+                var unbindButton = new Button { Content = "解绑", Padding = new Thickness(8, 3, 8, 3), MinHeight = 28 };
+                AutomationProperties.SetName(unbindButton, $"解绑文件夹 {folder.FolderPath}");
+                unbindButton.Click += (_, _) =>
+                {
+                    ClearDialogError();
+                    draft.TryUnbindFolder(index);
+                    RebuildFolderList();
+                };
+                actionsRow.Children.Add(unbindButton);
+
+                rowStack.Children.Add(headerRow);
+                rowStack.Children.Add(pathLabel);
+                rowStack.Children.Add(actionsRow);
+                rowCard.Child = rowStack;
+                folderRowsPanel.Children.Add(rowCard);
+            }
+        }
+
+        void TryAddFromInput(bool clearOnSuccess)
+        {
+            var raw = pathInput.Text;
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                ShowDialogError("请输入或选择要绑定的文件夹路径。");
+                return;
+            }
+            if (!TryValidateNewFolderInput(raw, out var diskError))
+            {
+                ShowDialogError(diskError!);
+                return;
+            }
+            if (!draft.TryAddFolder(raw, out var addError))
+            {
+                ShowDialogError(addError!);
+                return;
+            }
+            ClearDialogError();
+            if (clearOnSuccess) pathInput.Text = string.Empty;
+            RebuildFolderList();
+        }
+
+        pickButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            var picked = await PickFolderPathAsync();
+            if (string.IsNullOrWhiteSpace(picked)) return;
+            pathInput.Text = picked;
+            if (isCreate && draft.Folders.Count == 0 &&
+                (string.IsNullOrWhiteSpace(nameInput.Text) || string.Equals(nameInput.Text.Trim(), "LLM Gateway", StringComparison.Ordinal)))
+            {
+                var leaf = Path.GetFileName(Path.TrimEndingDirectorySeparator(picked));
+                if (!string.IsNullOrWhiteSpace(leaf)) nameInput.Text = leaf;
+            }
+            TryAddFromInput(clearOnSuccess: true);
+        }, "ProjectMemoryPage.SelectWorkspaceFolder", _ => ShowDialogError("无法选择文件夹，请重试。"));
+
+        addFolderButton.Click += (_, _) => TryAddFromInput(clearOnSuccess: true);
+
+        RebuildFolderList();
+
         var panel = new StackPanel { Spacing = 10, MinWidth = 460 };
-        panel.Children.Add(fileName);
-        panel.Children.Add(path);
-        panel.Children.Add(pick);
+        panel.Children.Add(dialogErrorBar);
+        panel.Children.Add(nameInput);
+        panel.Children.Add(new TextBlock { Text = "工作区文件夹（首项为主目录，供终端默认启动使用）", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(addFolderRow);
+        panel.Children.Add(folderScroll);
         panel.Children.Add(new TextBlock
         {
-            Text = "创建后会关联当前工作区，方便新会话直接读取项目上下文。",
+            Text = "仅更新 Gateway 数据库记录，不会创建、移动或删除磁盘上的实际文件夹。",
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.68
         });
+
         var dialog = new ContentDialog
         {
-            Title = "创建项目",
+            Title = isCreate ? "创建项目" : "编辑项目",
             Content = panel,
-            PrimaryButtonText = "创建",
+            PrimaryButtonText = isCreate ? "创建" : "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = XamlRoot
+        };
+
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            draft.SetName(nameInput.Text);
+            if (!string.IsNullOrWhiteSpace(pathInput.Text))
+            {
+                var key = Path.IsPathFullyQualified(pathInput.Text.Trim())
+                    ? ProjectCatalogEditorState.NormalizeFolderKey(pathInput.Text)
+                    : null;
+                var alreadyAdded = key is not null && draft.Folders.Any(item =>
+                    string.Equals(ProjectCatalogEditorState.NormalizeFolderKey(item.FolderPath), key, StringComparison.Ordinal));
+                if (!alreadyAdded)
+                {
+                    if (!draft.TryAddFolder(pathInput.Text, out var addError))
+                    {
+                        args.Cancel = true;
+                        ShowDialogError(addError!);
+                        return;
+                    }
+                    pathInput.Text = string.Empty;
+                    RebuildFolderList();
+                }
+            }
+
+            if (!draft.Validate(out var validationError))
+            {
+                args.Cancel = true;
+                ShowDialogError(validationError!);
+                return;
+            }
+
+            foreach (var folder in draft.Folders)
+            {
+                var key = ProjectCatalogEditorState.NormalizeFolderKey(folder.FolderPath);
+                if (initialExistingKeys.Contains(key))
+                    continue;
+                if (!TryValidateNewFolderInput(folder.FolderPath, out var diskError))
+                {
+                    args.Cancel = true;
+                    ShowDialogError(diskError!);
+                    return;
+                }
+            }
+
+            ClearDialogError();
+        };
+
+        _activeDialog = dialog;
+        _dialogOpen = true;
+        ContentDialogResult dialogResult;
+        try
+        {
+            dialogResult = await GatewayDialog.ShowAsync(dialog);
+        }
+        finally
+        {
+            _dialogOpen = false;
+            _activeDialog = null;
+        }
+        if (dialogResult != ContentDialogResult.Primary)
+            return;
+
+        SetBusy(true);
+        try
+        {
+            if (isCreate)
+            {
+                var result = await _host.CreateCatalogProjectAsync(
+                    draft.Name,
+                    draft.BuildCreatePaths(),
+                    CancellationToken.None);
+                if (!result.Success || string.IsNullOrWhiteSpace(result.ProjectId))
+                {
+                    ShowStatus(result.Error ?? "创建项目失败。", InfoBarSeverity.Error);
+                    return;
+                }
+                ShowStatus("项目已创建并绑定工作区。", InfoBarSeverity.Success);
+                if (Application.Current is IProjectMemoryWindowHost windowHost)
+                    await windowHost.NotifySidebarProjectsChangedAsync();
+                await InitializeAsync(preferredProjectId: result.ProjectId);
+            }
+            else
+            {
+                var result = await _host.UpdateCatalogProjectAsync(
+                    draft.ProjectId!,
+                    draft.ExpectedRevision,
+                    draft.Name,
+                    draft.BuildUpdateEdits(),
+                    CancellationToken.None);
+                if (!result.Success || result.Project is null)
+                {
+                    ShowStatus(result.Error ?? "保存项目失败。", result.IsConflict ? InfoBarSeverity.Warning : InfoBarSeverity.Error);
+                    if (result.IsConflict)
+                        await InitializeAsync(preferredProjectId: existing!.Id);
+                    return;
+                }
+                ShowStatus("项目设置已保存。", InfoBarSeverity.Success);
+                if (Application.Current is IProjectMemoryWindowHost windowHost)
+                    await windowHost.NotifySidebarProjectsChangedAsync();
+                await InitializeAsync(preferredProjectId: result.Project.Id);
+            }
+        }
+        catch (Exception exception)
+        {
+            ShowStatus((isCreate ? "创建项目失败：" : "保存项目失败：") + exception.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    private void CreateProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await ShowProjectEditorDialogAsync(null);
+    }, nameof(CreateProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
+    private void EmptyCreateProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        var current = SelectedCatalogProject;
+        if (current is not null && ProjectCatalogEditorState.GetBoundFolders(current).Count == 0)
+            await ShowProjectEditorDialogAsync(current);
+        else
+            await ShowProjectEditorDialogAsync(null);
+    }, nameof(EmptyCreateProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
+    private void EditProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        var current = SelectedCatalogProject;
+        if (current is null)
+        {
+            ShowStatus("当前项目暂无可编辑的目录记录，请刷新后重试。", InfoBarSeverity.Warning);
+            return;
+        }
+        await ShowProjectEditorDialogAsync(current);
+    }, nameof(EditProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
+    private void ArchiveProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_dialogOpen)
+            return;
+        var current = SelectedCatalogProject;
+        if (current is null)
+        {
+            ShowStatus("找不到要归档的项目，请刷新后重试。", InfoBarSeverity.Warning);
+            return;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "归档项目？",
+            Content = $"确定要归档项目“{current.Name}”吗？\n\n归档后会从侧边栏隐藏该项目，并归档其关联灵感与项目记忆记录；此操作仅修改 Gateway 数据库，不会删除或改动磁盘上的任何本地文件夹。",
+            PrimaryButtonText = "归档项目",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
         };
         _activeDialog = dialog;
@@ -567,43 +1059,30 @@ public sealed partial class ProjectMemoryPage : Page
         }
         if (dialogResult != ContentDialogResult.Primary)
             return;
-        if (string.IsNullOrWhiteSpace(fileName.Text))
-        {
-            ShowStatus("项目名称不能为空。", InfoBarSeverity.Warning);
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(path.Text) || !Directory.Exists(path.Text))
-        {
-            ShowStatus("请选择存在且可访问的工作区目录。", InfoBarSeverity.Warning);
-            return;
-        }
 
         SetBusy(true);
         try
         {
-            var result = await _host.CreateProjectAsync(fileName.Text, path.Text, null, CancellationToken.None);
-            if (!result.Success || result.Project is null)
+            var result = await _host.ArchiveCatalogProjectAsync(current.Id, CancellationToken.None);
+            if (!result.Success)
             {
-                ShowStatus(result.Error ?? "创建项目失败。", InfoBarSeverity.Error);
+                ShowStatus(result.Error ?? "归档项目失败。", InfoBarSeverity.Error);
                 return;
             }
-            ShowStatus("项目已创建并绑定工作区。", InfoBarSeverity.Success);
+            ShowStatus("项目已归档，本地文件夹未受影响。", InfoBarSeverity.Success);
+            if (Application.Current is IProjectMemoryWindowHost windowHost)
+                await windowHost.NotifySidebarProjectsChangedAsync(current.Id, result.ArchivedItemIds);
             await InitializeAsync();
         }
         catch (Exception exception)
         {
-            ShowStatus("创建项目失败：" + exception.Message, InfoBarSeverity.Error);
+            ShowStatus("归档项目失败：" + exception.Message, InfoBarSeverity.Error);
         }
         finally
         {
             SetBusy(false);
         }
-    }
-
-    private void CreateProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        await CreateProjectAsync();
-    }, nameof(CreateProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+    }, nameof(ArchiveProjectButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
 
     private void NewMemoryButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
@@ -787,6 +1266,8 @@ public sealed partial class ProjectMemoryPage : Page
         NewMemoryButton.IsEnabled = !busy;
         CreateProjectButton.IsEnabled = !busy;
         EmptyCreateProjectButton.IsEnabled = !busy;
+        EditProjectButton.IsEnabled = !busy;
+        ArchiveProjectButton.IsEnabled = !busy;
         RefreshButton.IsEnabled = !busy;
         ProjectCombo.IsEnabled = !busy;
         WorkspaceCombo.IsEnabled = !busy;

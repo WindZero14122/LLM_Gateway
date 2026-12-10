@@ -23,6 +23,7 @@ public sealed class ProjectContextWorkspaceRow
     public string RootPath { get; set; } = string.Empty;
     public string NormalizedRootPath { get; set; } = string.Empty;
     public bool IsActive { get; set; } = true;
+    public bool IsCatalogManaged { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }

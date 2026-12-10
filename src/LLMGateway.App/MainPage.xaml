@@ -988,7 +988,7 @@
                                             <Button Content="扩展 (680×820)" Click="SidebarPresetExtended_Click" Padding="10,4" />
                                         </StackPanel>
                                         <StackPanel Orientation="Horizontal" Spacing="16">
-                                            <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="320" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
+                                            <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="352" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
                                             <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
                                             <Button Content="应用尺寸" Click="ApplySidebarSizeButton_Click" VerticalAlignment="Bottom" Padding="16,6" Style="{ThemeResource AccentButtonStyle}" />
                                         </StackPanel>

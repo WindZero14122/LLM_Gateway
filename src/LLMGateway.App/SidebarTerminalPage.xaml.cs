@@ -1,9 +1,13 @@
 using System.ComponentModel;
 using LLMGateway.Core.Inspirations;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.UI.Core;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace LLMGateway.App;
@@ -14,13 +18,15 @@ public sealed partial class SidebarTerminalPage : UserControl
     private const int CommandLineLimit = 8192;
     private const int TranscriptLimit = SidebarPowerShellSession.TranscriptLimit;
     private readonly DispatcherQueueTimer _outputTimer;
+    private readonly SidebarTerminalCommandHistory _history = new();
     private SidebarPowerShellSession? _session;
-    private string? _projectFolder;
+    private string? _projectPrimaryFolder;
     private string? _sessionDirectory;
     private string _transcript = string.Empty;
     private bool _historyOmitted;
     private bool _waitingForCommand;
     private bool _updatingTerminal;
+    private bool _startupFailed;
     private bool _closed;
 
     public SidebarTerminalPage()
@@ -28,71 +34,89 @@ public sealed partial class SidebarTerminalPage : UserControl
         InitializeComponent();
         _outputTimer = DispatcherQueue.CreateTimer();
         _outputTimer.Interval = TimeSpan.FromMilliseconds(120);
-        _outputTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {ReadOutput();
-        }, "SidebarTerminalPage.OutputTimer");
+        _outputTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(ReadOutput, "SidebarTerminalPage.OutputTimer");
         TerminalBox.IsReadOnly = true;
-        UpdateDirectory();
     }
 
     internal void SetProject(InspirationProject? project)
     {
-        _projectFolder = project?.FolderPath;
-        UpdateDirectory();
+        // Only updates the primary folder for a future lazy start; a running shell is never stopped or restarted.
+        _projectPrimaryFolder = ProjectCatalogEditorState.GetPrimaryFolderPath(project);
+        if (_session is null)
+            _startupFailed = false;
     }
 
-    private string StartingDirectory => _projectFolder is { Length: > 0 } folder &&
-        !folder.StartsWith("unbound://", StringComparison.OrdinalIgnoreCase)
-            ? folder : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-
-    private void UpdateDirectory()
+    internal void OnActivated()
     {
-        var label = (_sessionDirectory is null ? "启动目录 · " : "工作目录 · ") +
-            (_sessionDirectory ?? StartingDirectory);
-        DirectoryText.Text = label;
-        ToolTipService.SetToolTip(DirectoryText, label);
+        if (_closed) return;
+        if (_session is null && !_startupFailed)
+            TryStartSession();
+        TerminalBox.Focus(FocusState.Programmatic);
     }
 
-    private void Start_Click(object sender, RoutedEventArgs e)
+    private void RetryStart_Click(object sender, RoutedEventArgs e)
     {
         if (_closed || _session is not null) return;
-        var directory = StartingDirectory;
-        if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory))
+        _startupFailed = false;
+        TryStartSession();
+        TerminalBox.Focus(FocusState.Programmatic);
+    }
+
+    private void TryStartSession()
+    {
+        if (_closed || _session is not null) return;
+
+        var resolution = SidebarTerminalStartupResolver.ResolveStartingDirectory(
+            _projectPrimaryFolder,
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+            Directory.Exists);
+        if (!resolution.Succeeded || string.IsNullOrWhiteSpace(resolution.DirectoryPath))
         {
-            StatusText.Text = "启动目录不可用。请在项目菜单选择可用的文件夹或切换到未绑定事项。";
+            _startupFailed = true;
+            ShowError(resolution.ErrorMessage ?? "启动目录不可用，请检查项目文件夹设置后重试。", InfoBarSeverity.Error, "重试");
+            UpdateTerminalEditability();
             return;
         }
 
         try
         {
-            var session = SidebarPowerShellSession.Start(directory);
+            var session = SidebarPowerShellSession.Start(resolution.DirectoryPath);
             _session = session;
-            _sessionDirectory = directory;
+            _sessionDirectory = resolution.DirectoryPath;
             _historyOmitted = false;
             _waitingForCommand = false;
+            _startupFailed = false;
             _transcript = string.Empty;
+            _history.ResetNavigation();
+            ClearError();
             AppendPrompt();
             RenderTerminal(string.Empty);
-            StatusText.Text = "PowerShell 会话运行中";
-            UpdateDirectory();
-            UpdateCommands();
-            TerminalBox.Focus(FocusState.Programmatic);
+            UpdateTerminalEditability();
             _outputTimer.Start();
             _ = ObserveCompletionAsync(session);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
-            StatusText.Text = "无法启动 PowerShell。请检查 Windows PowerShell 和启动目录。";
+            _startupFailed = true;
+            ShowError("无法启动 PowerShell，请检查系统 Windows PowerShell 后重试。", InfoBarSeverity.Error, "重试");
+            UpdateTerminalEditability();
         }
     }
 
     private async Task ObserveCompletionAsync(SidebarPowerShellSession session)
     {
-        var status = "PowerShell 会话已退出。";
+        var message = "PowerShell 会话已结束。";
+        var isError = false;
         try { await session.Completion; }
         catch (OperationCanceledException) { }
-        catch (Exception) { status = "PowerShell 会话连接已断开。"; }
+        catch (Exception)
+        {
+            message = "PowerShell 会话连接已断开。";
+            isError = true;
+        }
 
-        if (_session == session) EndSession(status);
+        if (_session == session)
+            EndSession(message, isError);
     }
 
     private void TerminalBox_BeforeTextChanging(TextBox sender, TextBoxBeforeTextChangingEventArgs args)
@@ -109,12 +133,129 @@ public sealed partial class SidebarTerminalPage : UserControl
             args.Cancel = true;
     }
 
-    private void TerminalBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private void TerminalBox_PreviewKeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (e.Key != VirtualKey.Enter) return;
-        e.Handled = true;
-        await SendCommandAsync();
-    }, nameof(TerminalBox_KeyDown), _ => StatusText.Text = "命令未能完成，请检查终端状态后重试。");
+        var ctrl = IsModifierDown(VirtualKey.Control);
+        var shift = IsModifierDown(VirtualKey.Shift);
+        var alt = IsModifierDown(VirtualKey.Menu);
+
+        if (e.Key == VirtualKey.Enter && !ctrl && !shift && !alt)
+        {
+            e.Handled = true;
+            if (_session is null)
+            {
+                _startupFailed = false;
+                TryStartSession();
+                return;
+            }
+            await SendCommandAsync();
+            return;
+        }
+
+        var currentText = TerminalBox.Text;
+        var hasSelection = TerminalBox.SelectionLength > 0;
+        var inputLength = currentText.StartsWith(_transcript, StringComparison.Ordinal)
+            ? currentText.Length - _transcript.Length
+            : 0;
+        var isInInputLine = _session is not null &&
+                            !_waitingForCommand &&
+                            TerminalBox.SelectionStart >= _transcript.Length;
+
+        var action = SidebarTerminalLogic.ResolveShortcut(
+            (int)e.Key,
+            ctrl,
+            shift,
+            alt,
+            hasSelection,
+            hasInput: inputLength > 0,
+            isInInputLine);
+
+        if (action == SidebarTerminalShortcutAction.None)
+            return;
+
+        switch (action)
+        {
+            case SidebarTerminalShortcutAction.CopySelection:
+                e.Handled = true;
+                CopySelection();
+                break;
+            case SidebarTerminalShortcutAction.CancelInput:
+                e.Handled = true;
+                CancelCurrentInput();
+                break;
+            case SidebarTerminalShortcutAction.Paste:
+                e.Handled = true;
+                await PasteFromClipboardAsync();
+                break;
+            case SidebarTerminalShortcutAction.SelectAll:
+                e.Handled = true;
+                TerminalBox.Select(0, TerminalBox.Text.Length);
+                break;
+            case SidebarTerminalShortcutAction.ZoomIn:
+                e.Handled = true;
+                TerminalBox.FontSize = SidebarTerminalLogic.AdjustFontSize(TerminalBox.FontSize, +1);
+                break;
+            case SidebarTerminalShortcutAction.ZoomOut:
+                e.Handled = true;
+                TerminalBox.FontSize = SidebarTerminalLogic.AdjustFontSize(TerminalBox.FontSize, -1);
+                break;
+            case SidebarTerminalShortcutAction.ResetZoom:
+                e.Handled = true;
+                TerminalBox.FontSize = SidebarTerminalLogic.DefaultFontSizeDip;
+                break;
+            case SidebarTerminalShortcutAction.ScrollUpLine:
+                e.Handled = true;
+                ScrollViewportLines(-1);
+                break;
+            case SidebarTerminalShortcutAction.ScrollDownLine:
+                e.Handled = true;
+                ScrollViewportLines(+1);
+                break;
+            case SidebarTerminalShortcutAction.ScrollUpPage:
+                e.Handled = true;
+                ScrollViewportPages(-1);
+                break;
+            case SidebarTerminalShortcutAction.ScrollDownPage:
+                e.Handled = true;
+                ScrollViewportPages(+1);
+                break;
+            case SidebarTerminalShortcutAction.ScrollToTop:
+                e.Handled = true;
+                ScrollViewportToEdge(top: true);
+                break;
+            case SidebarTerminalShortcutAction.ScrollToBottom:
+                e.Handled = true;
+                ScrollViewportToEdge(top: false);
+                break;
+            case SidebarTerminalShortcutAction.ClearScreen:
+                e.Handled = true;
+                ClearScreen();
+                break;
+            case SidebarTerminalShortcutAction.HistoryPrevious:
+                e.Handled = true;
+                ApplyHistoryEntry(previous: true);
+                break;
+            case SidebarTerminalShortcutAction.HistoryNext:
+                e.Handled = true;
+                ApplyHistoryEntry(previous: false);
+                break;
+            case SidebarTerminalShortcutAction.MoveToInputStart:
+                e.Handled = true;
+                TerminalBox.Select(_transcript.Length, 0);
+                break;
+            case SidebarTerminalShortcutAction.ClearInput:
+                if (_session is not null && !_waitingForCommand)
+                {
+                    e.Handled = true;
+                    _history.ResetNavigation();
+                    RenderTerminal(string.Empty);
+                }
+                break;
+        }
+    }, nameof(TerminalBox_PreviewKeyDown), _ => ShowError("命令未能完成，请检查终端状态后重试。", InfoBarSeverity.Error, "重试"));
+
+    private static bool IsModifierDown(VirtualKey key)
+        => (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
     private async Task SendCommandAsync()
     {
@@ -124,18 +265,19 @@ public sealed partial class SidebarTerminalPage : UserControl
         var command = currentText[_transcript.Length..];
         if (command.Length == 0) return;
 
+        _history.Record(command);
         _waitingForCommand = true;
         _transcript = currentText + Environment.NewLine;
         RenderTerminal(string.Empty);
-        StatusText.Text = "正在运行命令…";
-        UpdateCommands();
+        UpdateTerminalEditability();
         try
         {
             await session.SendAsync(command);
         }
         catch (Exception exception) when (exception is InvalidOperationException or IOException)
         {
-            if (_session == session) EndSession("命令未发送。PowerShell 会话已断开。");
+            if (_session == session)
+                EndSession("命令未发送，PowerShell 会话已断开。", isError: true);
         }
     }
 
@@ -158,20 +300,16 @@ public sealed partial class SidebarTerminalPage : UserControl
         if (output.CommandCompleted && _waitingForCommand)
         {
             if (!string.IsNullOrWhiteSpace(output.WorkingDirectory))
-            {
                 _sessionDirectory = output.WorkingDirectory;
-                UpdateDirectory();
-            }
             if (!_transcript.EndsWith('\n')) _transcript += Environment.NewLine;
             AppendPrompt();
             _waitingForCommand = false;
-            StatusText.Text = "PowerShell 会话运行中";
         }
 
         if (output.Text.Length == 0 && !output.CommandCompleted && !output.Omitted) return;
         TrimTranscript();
         RenderTerminal(input, followTail, selectionStart, selectionLength);
-        UpdateCommands();
+        UpdateTerminalEditability();
     }
 
     private void AppendPrompt() => _transcript += $"PS {_sessionDirectory}> ";
@@ -223,15 +361,130 @@ public sealed partial class SidebarTerminalPage : UserControl
         }
     }
 
-    private void Stop_Click(object sender, RoutedEventArgs e) => EndSession("PowerShell 会话已结束。");
+    private void CopySelection()
+    {
+        var selected = TerminalBox.SelectedText;
+        if (string.IsNullOrEmpty(selected)) return;
+        var package = new DataPackage();
+        package.SetText(selected);
+        Clipboard.SetContent(package);
+        Clipboard.Flush();
+    }
+
+    private void CancelCurrentInput()
+    {
+        if (_session is null || _waitingForCommand) return;
+        var currentText = TerminalBox.Text;
+        _history.ResetNavigation();
+        _transcript = currentText + "^C" + Environment.NewLine;
+        AppendPrompt();
+        TrimTranscript();
+        RenderTerminal(string.Empty);
+    }
+
+    private async Task PasteFromClipboardAsync()
+    {
+        if (_session is null || _waitingForCommand) return;
+        try
+        {
+            var view = Clipboard.GetContent();
+            if (!view.Contains(StandardDataFormats.Text)) return;
+            var raw = await view.GetTextAsync();
+            var currentText = TerminalBox.Text;
+            var currentInput = currentText.StartsWith(_transcript, StringComparison.Ordinal)
+                ? currentText[_transcript.Length..]
+                : string.Empty;
+            var remaining = CommandLineLimit - currentInput.Length;
+            var sanitized = SidebarTerminalLogic.SanitizePasteText(raw, remaining);
+            if (sanitized.Length == 0) return;
+
+            var selStart = Math.Max(_transcript.Length, TerminalBox.SelectionStart) - _transcript.Length;
+            var selLength = Math.Clamp(TerminalBox.SelectionLength, 0, Math.Max(0, currentInput.Length - selStart));
+            selStart = Math.Clamp(selStart, 0, currentInput.Length);
+            var updatedInput = currentInput[..selStart] + sanitized + currentInput[(selStart + selLength)..];
+            if (updatedInput.Length > CommandLineLimit)
+                updatedInput = updatedInput[..CommandLineLimit];
+            RenderTerminal(updatedInput, followTail: false,
+                selectionStart: _transcript.Length + selStart + sanitized.Length,
+                selectionLength: 0);
+        }
+        catch (Exception)
+        {
+            ShowError("无法读取剪贴板内容，请重试。", InfoBarSeverity.Warning, "重试");
+        }
+    }
+
+    private void ClearScreen()
+    {
+        if (_session is null) return;
+        var currentText = TerminalBox.Text;
+        var input = currentText.StartsWith(_transcript, StringComparison.Ordinal)
+            ? currentText[_transcript.Length..]
+            : string.Empty;
+        _historyOmitted = false;
+        _transcript = string.Empty;
+        if (!_waitingForCommand)
+            AppendPrompt();
+        RenderTerminal(input);
+    }
+
+    private void ApplyHistoryEntry(bool previous)
+    {
+        if (_session is null || _waitingForCommand) return;
+        var currentText = TerminalBox.Text;
+        var input = currentText.StartsWith(_transcript, StringComparison.Ordinal)
+            ? currentText[_transcript.Length..]
+            : string.Empty;
+        var next = previous ? _history.NavigatePrevious(input) : _history.NavigateNext();
+        if (next is not null)
+            RenderTerminal(next);
+    }
+
+    private void ScrollViewportLines(int lineDelta)
+    {
+        var scroller = FindVisualChild<ScrollViewer>(TerminalBox);
+        if (scroller is null) return;
+        var step = Math.Max(18, TerminalBox.FontSize * 1.4);
+        var target = Math.Clamp(scroller.VerticalOffset + lineDelta * step, 0, scroller.ScrollableHeight);
+        scroller.ChangeView(null, target, null, disableAnimation: true);
+    }
+
+    private void ScrollViewportPages(int pageDelta)
+    {
+        var scroller = FindVisualChild<ScrollViewer>(TerminalBox);
+        if (scroller is null) return;
+        var page = Math.Max(64, scroller.ViewportHeight * 0.85);
+        var target = Math.Clamp(scroller.VerticalOffset + pageDelta * page, 0, scroller.ScrollableHeight);
+        scroller.ChangeView(null, target, null, disableAnimation: true);
+    }
+
+    private void ScrollViewportToEdge(bool top)
+    {
+        var scroller = FindVisualChild<ScrollViewer>(TerminalBox);
+        if (scroller is null) return;
+        scroller.ChangeView(null, top ? 0 : scroller.ScrollableHeight, null, disableAnimation: true);
+    }
+
+    private static T? FindVisualChild<T>(DependencyObject parent) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var index = 0; index < count; index++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, index);
+            if (child is T match) return match;
+            var nested = FindVisualChild<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
 
     internal void Shutdown()
     {
         _closed = true;
-        EndSession(string.Empty);
+        EndSession(string.Empty, isError: false);
     }
 
-    private void EndSession(string status)
+    private void EndSession(string status, bool isError)
     {
         if (_session is not { } session) return;
         _outputTimer.Stop();
@@ -243,16 +496,33 @@ public sealed partial class SidebarTerminalPage : UserControl
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or AggregateException)
         {
             status = "无法确认 PowerShell 会话已结束。";
+            isError = true;
         }
-        StatusText.Text = status;
-        UpdateDirectory();
-        UpdateCommands();
+
+        if (!_closed && !string.IsNullOrWhiteSpace(status))
+            ShowError(status, isError ? InfoBarSeverity.Error : InfoBarSeverity.Informational, "重新启动");
+
+        UpdateTerminalEditability();
     }
 
-    private void UpdateCommands()
+    private void ShowError(string message, InfoBarSeverity severity, string actionLabel)
     {
-        StartButton.IsEnabled = !_closed && _session is null;
-        StopButton.IsEnabled = _session is not null;
-        TerminalBox.IsReadOnly = _session is null || _waitingForCommand;
+        ErrorBar.Severity = severity;
+        ErrorBar.Message = message;
+        RetryButton.Content = actionLabel;
+        ErrorBar.IsOpen = true;
+        ErrorBar.Visibility = Visibility.Visible;
+    }
+
+    private void ClearError()
+    {
+        ErrorBar.IsOpen = false;
+        ErrorBar.Visibility = Visibility.Collapsed;
+        ErrorBar.Message = string.Empty;
+    }
+
+    private void UpdateTerminalEditability()
+    {
+        TerminalBox.IsReadOnly = _closed || _session is null || _waitingForCommand;
     }
 }

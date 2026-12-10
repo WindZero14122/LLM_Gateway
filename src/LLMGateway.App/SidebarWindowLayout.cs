@@ -27,7 +27,7 @@ public enum SidebarResizeResult
 
 public static class SidebarWindowLayout
 {
-    public const int MinimumWidthDip = 320;
+    public const int MinimumWidthDip = 352;
     public const int MinimumHeightDip = 480;
     public const int MaximumWidthDip = 3840;
     public const int MaximumHeightDip = 2160;

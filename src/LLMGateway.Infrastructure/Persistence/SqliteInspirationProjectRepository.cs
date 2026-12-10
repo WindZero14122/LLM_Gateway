@@ -1,5 +1,7 @@
 using System.Text.Json;
 using LLMGateway.Core.Inspirations;
+using LLMGateway.Core.ProjectContext;
+using LLMGateway.Infrastructure.ProjectContext;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -28,18 +30,17 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
     public async Task<IReadOnlyList<InspirationProject>> ListAsync(CancellationToken cancellationToken = default)
     {
         await using var db = new GatewayDbContext(_options);
-        var rows = await db.InspirationProjects.AsNoTracking()
-            .OrderBy(row => row.SortOrder)
-            .ThenBy(row => row.Name)
-            .ThenBy(row => row.Id)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-        var bindings = await db.InspirationProjectBindings.AsNoTracking()
-            .ToDictionaryAsync(binding => binding.ProjectId, binding => binding.FolderPath, StringComparer.OrdinalIgnoreCase, cancellationToken)
-            .ConfigureAwait(false);
-        return rows.Select(row => bindings.TryGetValue(row.Id, out var path)
-            ? new InspirationProject(row.Id, row.Name, path, row.CreatedAtUtc, row.SortOrder)
-            : ToContract(row)).ToArray();
+        var rows = await (
+            from project in db.InspirationProjects.AsNoTracking()
+            join binding in db.InspirationProjectBindings.AsNoTracking()
+                on project.Id equals binding.ProjectId into projectBindings
+            from binding in projectBindings.DefaultIfEmpty()
+            orderby project.SortOrder, project.Name, project.Id, binding!.SortOrder, binding.Id
+            select new { Project = project, Binding = binding })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return rows.GroupBy(row => row.Project.Id, StringComparer.Ordinal)
+            .Select(group => ToContract(group.First().Project,
+                group.Select(row => row.Binding).OfType<InspirationProjectBindingRow>())).ToArray();
     }
 
     public async Task<InspirationProject> CreateAsync(
@@ -47,63 +48,39 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         string folderPath,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(name);
-        ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
-        var normalizedName = name.Trim();
-        if (normalizedName.Length > 256)
-            throw new ArgumentException("Project name cannot exceed 256 characters.", nameof(name));
-
+        var normalizedName = NormalizeName(name);
         var fullPath = NormalizeFolderPath(folderPath);
-        if (!Directory.Exists(fullPath))
-            throw new DirectoryNotFoundException($"Project folder does not exist: {fullPath}");
+        ValidateNewFolder(fullPath);
         var pathKey = NormalizeFolderPathKey(fullPath);
 
         await using var db = new GatewayDbContext(_options);
-        if (await db.InspirationProjects.AnyAsync(row => row.NormalizedFolderPath == pathKey, cancellationToken).ConfigureAwait(false) ||
-            await db.InspirationProjectBindings.AnyAsync(binding => binding.NormalizedFolderPath == pathKey, cancellationToken).ConfigureAwait(false))
-            throw DuplicateFolderPath(fullPath);
-
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await EnsureFolderAvailableAsync(db, null, fullPath, pathKey, cancellationToken).ConfigureAwait(false);
         var maxSortOrder = await db.InspirationProjects.Select(row => (int?)row.SortOrder)
             .MaxAsync(cancellationToken).ConfigureAwait(false) ?? -1;
         var row = new InspirationProjectRow
         {
             Id = Guid.NewGuid().ToString("N"),
             Name = normalizedName,
-            FolderPath = fullPath,
-            NormalizedFolderPath = pathKey,
             CreatedAtUtc = DateTime.UtcNow,
             SortOrder = checked(maxSortOrder + 1)
         };
+        var binding = NewBinding(row.Id, fullPath, 0, row.CreatedAtUtc);
+        SetPrimaryFolder(row, binding);
         db.InspirationProjects.Add(row);
-        db.InspirationProjectBindings.Add(new InspirationProjectBindingRow
-        {
-            ProjectId = row.Id,
-            FolderPath = fullPath,
-            NormalizedFolderPath = pathKey,
-            BoundAtUtc = DateTime.UtcNow
-        });
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
-        {
-            throw DuplicateFolderPath(fullPath, exception);
-        }
-        return ToContract(row);
+        db.InspirationProjectBindings.Add(binding);
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return ToContract(row, [binding]);
     }
 
-    public async Task<InspirationProject> BindFolderAsync(
+    public Task<InspirationProject> BindFolderAsync(
         string id,
         string folderPath,
         CancellationToken cancellationToken = default)
-        => await BindFolderAsync(id, folderPath, updateProjectRowPath: false, cancellationToken)
-            .ConfigureAwait(false);
+        => BindFolderAsync(id, folderPath, updateProjectRowPath: false, cancellationToken);
 
-    /// <summary>
-    /// Rebinds a sidebar project. The project catalog synchronizer updates the
-    /// legacy project-row path in the same transaction as the workspace mapping.
-    /// </summary>
+    /// <summary>Legacy API replaces only the primary binding; callers must reconcile its context separately.</summary>
     public async Task<InspirationProject> BindFolderAsync(
         string id,
         string folderPath,
@@ -111,42 +88,42 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
         var fullPath = NormalizeFolderPath(folderPath);
-        if (!Directory.Exists(fullPath)) throw new DirectoryNotFoundException($"Project folder does not exist: {fullPath}");
+        ValidateNewFolder(fullPath);
         var pathKey = NormalizeFolderPathKey(fullPath);
 
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.InspirationProjects.SingleOrDefaultAsync(p => p.Id == id, cancellationToken).ConfigureAwait(false)
-            ?? throw new KeyNotFoundException("同步导入的项目不存在。");
-        if (await db.InspirationProjects.AnyAsync(p => p.Id != id && p.NormalizedFolderPath == pathKey, cancellationToken).ConfigureAwait(false) ||
-            await db.InspirationProjectBindings.AnyAsync(p => p.ProjectId != id && p.NormalizedFolderPath == pathKey, cancellationToken).ConfigureAwait(false))
-        {
+            ?? throw new KeyNotFoundException("The sidebar project does not exist.");
+        var bindings = await LoadBindingsAsync(db, id, cancellationToken).ConfigureAwait(false);
+        await EnsureFolderAvailableAsync(db, id, fullPath, pathKey, cancellationToken).ConfigureAwait(false);
+        if (bindings.Skip(1).Any(binding => binding.NormalizedFolderPath == pathKey))
             throw DuplicateFolderPath(fullPath);
+
+        var binding = bindings.FirstOrDefault();
+        if (binding is null)
+        {
+            binding = NewBinding(id, fullPath, 0, DateTime.UtcNow);
+            db.InspirationProjectBindings.Add(binding);
+            bindings.Add(binding);
+            row.CatalogRevision = checked(row.CatalogRevision + 1);
+        }
+        else if (!string.Equals(binding.FolderPath, fullPath, StringComparison.Ordinal))
+        {
+            if (binding.NormalizedFolderPath != pathKey) binding.ContextWorkspaceId = null;
+            binding.FolderPath = fullPath;
+            binding.NormalizedFolderPath = pathKey;
+            binding.BoundAtUtc = DateTime.UtcNow;
+            row.CatalogRevision = checked(row.CatalogRevision + 1);
         }
 
-        var binding = await db.InspirationProjectBindings.FindAsync([id], cancellationToken).ConfigureAwait(false)
-            ?? new InspirationProjectBindingRow { ProjectId = id };
-        binding.FolderPath = fullPath;
-        binding.NormalizedFolderPath = pathKey;
-        binding.BoundAtUtc = DateTime.UtcNow;
-        if (db.Entry(binding).State == EntityState.Detached) db.InspirationProjectBindings.Add(binding);
         if (updateProjectRowPath)
-        {
-            row.FolderPath = fullPath;
-            row.NormalizedFolderPath = pathKey;
-        }
-        try
-        {
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (DbUpdateException exception) when (IsUniqueConstraintViolation(exception))
-        {
-            throw DuplicateFolderPath(fullPath, exception);
-        }
-        return new InspirationProject(row.Id, row.Name, fullPath, row.CreatedAtUtc, row.SortOrder);
+            SetPrimaryFolder(row, binding);
+
+        await SaveCatalogAsync(db, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return ToContract(row, bindings);
     }
 
     public async Task<InspirationProjectDeletionResult> DeleteAndArchiveAsync(
@@ -251,30 +228,101 @@ public sealed class SqliteInspirationProjectRepository : IInspirationProjectRepo
         }
 
         db.InspirationProjects.Remove(project);
-        var binding = await db.InspirationProjectBindings.FindAsync([id], cancellationToken).ConfigureAwait(false);
-        if (binding is not null) db.InspirationProjectBindings.Remove(binding);
+        db.InspirationProjectBindings.RemoveRange(await LoadBindingsAsync(db, id, cancellationToken).ConfigureAwait(false));
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return new InspirationProjectDeletionResult(true, Array.AsReadOnly(itemIds.ToArray()));
     }
 
-    private static string NormalizeFolderPath(string folderPath)
+    internal static string NormalizeName(string name)
     {
-        var fullPath = Path.GetFullPath(folderPath.Trim());
-        return Path.TrimEndingDirectorySeparator(fullPath);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var normalizedName = name.Trim();
+        if (normalizedName.Length > 256)
+            throw new ArgumentException("Project name cannot exceed 256 characters.", nameof(name));
+        return normalizedName;
     }
 
-    private static string NormalizeFolderPathKey(string fullPath)
-        => fullPath.ToUpperInvariant();
+    internal static string NormalizeFolderPath(string folderPath)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(folderPath);
+        var path = folderPath.Trim();
+        if (!Path.IsPathFullyQualified(path))
+            throw new ArgumentException("Project folder must be an absolute path.", nameof(folderPath));
+        var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (fullPath.Length > 4096)
+            throw new ArgumentException("Project folder path cannot exceed 4096 characters.", nameof(folderPath));
+        return fullPath;
+    }
 
-    private static bool IsUniqueConstraintViolation(DbUpdateException exception)
-        => exception.InnerException is SqliteException
+    internal static string NormalizeFolderPathKey(string fullPath) => fullPath.ToUpperInvariant();
+
+    internal static void ValidateNewFolder(string fullPath)
+    {
+        if (!Directory.Exists(fullPath))
+            throw new DirectoryNotFoundException("The selected project folder does not exist or is unavailable.");
+        var probe = ProjectPathPolicy.ResolveForEnumeration(fullPath, string.Empty);
+        if (!probe.Allowed)
+            throw new ArgumentException(probe.Message ?? "The project folder is not accessible.", nameof(fullPath));
+    }
+
+    internal static Task<List<InspirationProjectBindingRow>> LoadBindingsAsync(
+        GatewayDbContext db, string projectId, CancellationToken cancellationToken)
+        => db.InspirationProjectBindings.Where(binding => binding.ProjectId == projectId)
+            .OrderBy(binding => binding.SortOrder).ThenBy(binding => binding.Id)
+            .ToListAsync(cancellationToken);
+
+    internal static InspirationProjectBindingRow NewBinding(
+        string projectId, string fullPath, int sortOrder, DateTime now)
+        => new()
         {
-            SqliteExtendedErrorCode: 2067
+            ProjectId = projectId,
+            FolderPath = fullPath,
+            NormalizedFolderPath = NormalizeFolderPathKey(fullPath),
+            SortOrder = sortOrder,
+            BoundAtUtc = now
         };
 
-    private static InvalidOperationException DuplicateFolderPath(string fullPath, Exception? innerException = null)
-        => new($"This folder is already registered as an inspiration project: {fullPath}", innerException);
+    internal static void SetPrimaryFolder(InspirationProjectRow row, InspirationProjectBindingRow? primary)
+    {
+        row.FolderPath = primary?.FolderPath ?? string.Empty;
+        row.NormalizedFolderPath = primary?.NormalizedFolderPath ?? $"unbound://{row.Id}";
+    }
 
-    private static InspirationProject ToContract(InspirationProjectRow row)
-        => new(row.Id, row.Name, row.FolderPath, row.CreatedAtUtc, row.SortOrder);
+    internal static async Task EnsureFolderAvailableAsync(
+        GatewayDbContext db, string? projectId, string fullPath, string pathKey, CancellationToken cancellationToken)
+    {
+        if (await db.InspirationProjects.AnyAsync(row => row.Id != projectId && row.NormalizedFolderPath == pathKey, cancellationToken).ConfigureAwait(false) ||
+            await db.InspirationProjectBindings.AnyAsync(binding => binding.ProjectId != projectId && binding.NormalizedFolderPath == pathKey, cancellationToken).ConfigureAwait(false))
+            throw DuplicateFolderPath(fullPath);
+    }
+
+    internal static async Task SaveCatalogAsync(GatewayDbContext db, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException exception)
+        {
+            throw new ProjectCatalogConflictException("The project changed; reload it and try again.", exception);
+        }
+        catch (DbUpdateException exception) when (exception.InnerException is SqliteException { SqliteExtendedErrorCode: 2067 })
+        {
+            throw new ProjectCatalogConflictException("A folder is already registered to a project.", exception);
+        }
+    }
+
+    internal static ProjectCatalogConflictException DuplicateFolderPath(string fullPath)
+        => new("This folder is already registered as an inspiration project: " + fullPath);
+
+    internal static InspirationProject ToContract(InspirationProjectRow row, IEnumerable<InspirationProjectBindingRow> bindings)
+    {
+        var folders = bindings.OrderBy(binding => binding.SortOrder).ThenBy(binding => binding.Id, StringComparer.Ordinal)
+            .Select(binding => new InspirationProjectFolder(binding.Id, binding.FolderPath)).ToArray();
+        return new InspirationProject(row.Id, row.Name, folders.FirstOrDefault()?.FolderPath ?? string.Empty, row.CreatedAtUtc, row.SortOrder)
+        {
+            CatalogRevision = row.CatalogRevision,
+            Folders = Array.AsReadOnly(folders)
+        };
+    }
 }

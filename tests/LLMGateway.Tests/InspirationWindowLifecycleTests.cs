@@ -23,9 +23,10 @@ public sealed class InspirationWindowLifecycleTests
         Assert.True(start >= 0 && end > start);
         var closing = window[start..end];
         Assert.Contains("_projectPickerCloseTimer?.Stop();", closing, StringComparison.Ordinal);
-        Assert.Contains("confirmation.Timer.Stop();", closing, StringComparison.Ordinal);
         Assert.Contains("AppWindow.Changed -= OnAppWindowChanged;", closing, StringComparison.Ordinal);
         Assert.Contains("PageContent.Shutdown();", closing, StringComparison.Ordinal);
+        Assert.Contains("BrowserPageContent.Shutdown();", closing, StringComparison.Ordinal);
+        Assert.Contains("TerminalPageContent.Shutdown();", closing, StringComparison.Ordinal);
     }
 
     private static string ReadAppSource(string filename)

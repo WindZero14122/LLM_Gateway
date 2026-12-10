@@ -143,7 +143,7 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
-    public void Sidebar_project_menu_uses_requested_copy_and_two_row_layout()
+    public void Sidebar_project_menu_keeps_only_switching_controls_and_removes_management_actions()
     {
         var repoRoot = FindRepositoryRoot();
         var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml");
@@ -157,27 +157,30 @@ public sealed class SidebarWindowLayoutTests
             .Descendants(ns + "Border")
             .Single(element => (string?)element.Attribute(xaml + "Name") == "ProjectPickerBorder");
         var menuGrid = picker.Elements(ns + "Grid").Single();
-        var rows = menuGrid.Elements(ns + "Grid")
-            .Where(element => (string?)element.Attribute("RowDefinitions") is null)
-            .Where(element => (string?)element.Attribute("ColumnDefinitions") is not null)
-            .ToList();
+        var topRow = menuGrid.Elements(ns + "Grid")
+            .Single(element => (string?)element.Attribute("ColumnDefinitions") == "*,8,*");
 
-        Assert.Equal(2, rows.Count);
-        Assert.Equal("*,8,*", (string?)rows[0].Attribute("ColumnDefinitions"));
-        Assert.Equal("*,8,*", (string?)rows[1].Attribute("ColumnDefinitions"));
-        Assert.Equal("主窗口", (string?)rows[0].Elements(ns + "Button").Single().Attribute("Content"));
-        Assert.Equal("锁定布局", (string?)rows[0].Elements(ns + "ToggleButton").Single().Attribute("Content"));
-        Assert.Equal(
-            ["添加项目", "未绑定事项"],
-            rows[1].Elements(ns + "Button").Select(button => (string?)button.Attribute("Content")));
+        Assert.Equal("主窗口", (string?)topRow.Elements(ns + "Button").Single().Attribute("Content"));
+        Assert.Equal("锁定布局", (string?)topRow.Elements(ns + "ToggleButton").Single().Attribute("Content"));
 
         var allButtonCopy = picker.Descendants(ns + "Button")
             .Select(button => (string?)button.Attribute("Content"))
             .OfType<string>()
             .ToList();
+        Assert.Contains("未绑定事项", allButtonCopy);
+        Assert.DoesNotContain("添加项目", allButtonCopy);
+        Assert.DoesNotContain("更换", allButtonCopy);
+        Assert.DoesNotContain("绑定", allButtonCopy);
+        Assert.DoesNotContain("删除", allButtonCopy);
         Assert.DoesNotContain("打开主窗口", allButtonCopy);
         Assert.DoesNotContain("＋ 添加项目", allButtonCopy);
         Assert.DoesNotContain("未绑定", allButtonCopy);
+
+        var allAutomationIds = picker.Descendants()
+            .Select(el => (string?)el.Attribute("AutomationProperties.AutomationId"))
+            .OfType<string>()
+            .ToList();
+        Assert.DoesNotContain("SidebarAddProjectButton", allAutomationIds);
     }
 
     [Fact]
@@ -204,10 +207,11 @@ public sealed class SidebarWindowLayoutTests
 
     [Theory]
     [InlineData(520, 760, 1, 520, 760)]
-    [InlineData(319, 479, 1, 320, 480)]
+    [InlineData(319, 479, 1, 352, 480)]
+    [InlineData(351, 479, 1, 352, 480)]
     [InlineData(4000, 3000, 1, 3840, 2160)]
     [InlineData(520, 760, 1.5, 780, 1140)]
-    [InlineData(200, 200, 1.5, 480, 720)]
+    [InlineData(200, 200, 1.5, 528, 720)]
     public void DIP_dimensions_scale_and_apply_product_bounds(
         double widthDip,
         double heightDip,
@@ -229,7 +233,8 @@ public sealed class SidebarWindowLayoutTests
             () => SidebarWindowLayout.ScaleAndClampSize(widthDip, heightDip, scale));
 
     [Theory]
-    [InlineData(200, 200, 1920, 1080, 320, 480)]
+    [InlineData(200, 200, 1920, 1080, 352, 480)]
+    [InlineData(320, 480, 1920, 1080, 352, 480)]
     [InlineData(3000, 2000, 1920, 1080, 1920, 1080)]
     [InlineData(900, 700, 800, 600, 800, 600)]
     [InlineData(0, 0, 250, 300, 250, 300)]
@@ -247,14 +252,34 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Theory]
-    [InlineData(1.0, 320, 480)]
-    [InlineData(1.5, 480, 720)]
-    [InlineData(2.0, 640, 960)]
+    [InlineData(1.0, 352, 480)]
+    [InlineData(1.5, 528, 720)]
+    [InlineData(2.0, 704, 960)]
     public void Minimum_pixel_size_scales_with_target_dpi(double dpiScale, int expectedWidth, int expectedHeight)
     {
         Assert.Equal(
             (expectedWidth, expectedHeight),
             SidebarWindowLayout.ClampSize(1, 1, 2000, 1200, dpiScale));
+    }
+
+    [Fact]
+    public void Minimum_width_is_increased_by_exactly_ten_percent_everywhere_without_changing_tabs()
+    {
+        Assert.Equal(352, SidebarWindowLayout.MinimumWidthDip);
+        Assert.Equal(62, SidebarTabStripLogic.FixedTabWidthDip);
+
+        var repoRoot = FindRepositoryRoot();
+        var windowSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml.cs"));
+        var mainPageXaml = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var mainPageSource = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        XNamespace ui = mainPageXaml.Root!.Name.Namespace;
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+        Assert.Contains("SidebarWindowLayout.MinimumWidthDip", windowSource, StringComparison.Ordinal);
+        var widthBox = Assert.Single(mainPageXaml.Descendants(ui + "NumberBox"),
+            box => (string?)box.Attribute(x + "Name") == "SidebarWidthBox");
+        Assert.Equal("352", (string?)widthBox.Attribute("Minimum"));
+        Assert.Contains("SidebarWindowLayout.MinimumWidthDip", mainPageSource, StringComparison.Ordinal);
     }
 
     [Fact]

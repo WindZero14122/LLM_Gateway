@@ -410,6 +410,34 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             await window.ApplyQuotaVisibilityAsync(visibility);
     }
 
+    public Task NotifySidebarProjectsChangedAsync(
+        string? archivedProjectId = null,
+        IReadOnlyList<string>? archivedItemIds = null)
+    {
+        var window = _inspirationWindow;
+        if (window is null || _isExiting)
+            return Task.CompletedTask;
+
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!window.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            try
+            {
+                if (ReferenceEquals(_inspirationWindow, window) && !_isExiting)
+                    await window.RefreshProjectsFromCatalogAsync(archivedProjectId, archivedItemIds);
+            }
+            finally
+            {
+                completion.TrySetResult();
+            }
+        }, "App.NotifySidebarProjectsChanged", _ => completion.TrySetResult())))
+        {
+            completion.TrySetResult();
+        }
+
+        return completion.Task;
+    }
+
     internal Task ApplySidebarQuotaVisibilityIfOpenAsync(SidebarQuotaVisibilitySettings visibility)
         => _inspirationWindow is null
             ? Task.CompletedTask

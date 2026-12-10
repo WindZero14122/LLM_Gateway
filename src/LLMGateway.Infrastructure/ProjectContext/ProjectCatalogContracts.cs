@@ -1,5 +1,10 @@
 namespace LLMGateway.Infrastructure.ProjectContext;
 
+public sealed record ProjectFolderEdit(string? Id, string FolderPath);
+
+public sealed class ProjectCatalogConflictException(string message, Exception? innerException = null)
+    : InvalidOperationException(message, innerException);
+
 public enum ProjectCatalogSyncChange
 {
     Imported,
