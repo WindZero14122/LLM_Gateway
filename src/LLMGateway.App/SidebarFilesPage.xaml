@@ -4,7 +4,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App">
-    <Grid RowDefinitions="Auto,Auto,*">
+    <Grid RowDefinitions="Auto,Auto,Auto,*">
         <Grid x:Name="ToolbarRow" Padding="10,8,10,6" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
             <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
                 <TextBlock x:Name="ProjectNameText" Text="未绑定项目" FontSize="13" FontWeight="SemiBold"
@@ -25,10 +25,16 @@
             </Button>
         </Grid>
 
-        <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True"
+        <ComboBox x:Name="RootFolderCombo" Grid.Row="1" Margin="10,0,10,6"
+                  HorizontalAlignment="Stretch" Visibility="Collapsed"
+                  SelectionChanged="RootFolderCombo_SelectionChanged"
+                  AutomationProperties.AutomationId="SidebarFilesRootCombo"
+                  AutomationProperties.Name="切换项目根目录" />
+
+        <InfoBar x:Name="StatusBar" Grid.Row="2" IsOpen="False" IsClosable="True"
                  Severity="Informational" Margin="10,0,10,4" />
 
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="3">
             <Grid x:Name="TreeHost" Padding="6,0,6,8">
                 <Grid>
                     <ListView x:Name="FileTree" SelectionMode="Single" IsItemClickEnabled="True"

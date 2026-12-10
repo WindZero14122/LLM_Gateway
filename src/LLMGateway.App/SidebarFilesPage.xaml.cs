@@ -19,6 +19,7 @@ namespace LLMGateway.App;
 public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 {
     private readonly SidebarFilesSession _session = new();
+    private readonly SidebarFilesRootState _rootState = new();
     private readonly FileRows _rows = new();
     private readonly HashSet<ProjectFileNode> _loadingDirectories = new();
     private int _treeRevision;
@@ -32,11 +33,14 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private bool _active;
     private bool _previewVisible;
     private bool _projectInitialized;
+    private bool _updatingRootSelector;
     private int _previewGeneration;
     private ProjectFilePreview? _lastPreview;
     private ProjectTextWindow? _textWindow;
     private CancellationTokenSource? _textWindowLoad;
     private bool _syncingTextPosition;
+
+    private string? ActiveRootPath => _rootState.SelectedRoot?.FolderPath;
 
     public SidebarFilesPage()
     {
@@ -75,15 +79,29 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     internal void SetProject(InspirationProject? project)
     {
-        var previousFolder = _project?.FolderPath;
         _project = project;
-        _ = NavigateToPrimaryPageAsync();
+        var change = _rootState.ApplyProject(project);
+        _updatingRootSelector = true;
+        try
+        {
+            RootFolderCombo.ItemsSource = _rootState.Roots;
+            RootFolderCombo.SelectedItem = _rootState.SelectedRoot;
+            RootFolderCombo.Visibility = _rootState.Roots.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        finally
+        {
+            _updatingRootSelector = false;
+        }
+
         if (project is null)
         {
+            _ = NavigateToPrimaryPageAsync();
             _projectInitialized = false;
+            _loadingDirectories.Clear();
             _session.Clear();
             ProjectNameText.Text = "未绑定项目";
             ProjectPathText.Text = "选择一个项目后浏览文件";
+            ToolTipService.SetToolTip(ProjectPathText, null);
             RefreshButton.IsEnabled = false;
             OpenRootButton.IsEnabled = false;
             ResetTree();
@@ -91,18 +109,54 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             return;
         }
 
-        var sameProject = _projectInitialized &&
-            string.Equals(previousFolder, project.FolderPath, StringComparison.OrdinalIgnoreCase);
+        if (ActiveRootPath is not { Length: > 0 } activeRoot)
+        {
+            _ = NavigateToPrimaryPageAsync();
+            _projectInitialized = false;
+            _loadingDirectories.Clear();
+            _session.Clear();
+            ProjectNameText.Text = project.Name;
+            ProjectPathText.Text = "未绑定本地文件夹";
+            ToolTipService.SetToolTip(ProjectPathText, null);
+            RefreshButton.IsEnabled = false;
+            OpenRootButton.IsEnabled = false;
+            ResetTree();
+            ShowEmptyState("当前项目未绑定文件夹。请在主窗口“项目”页绑定文件夹。", showButton: false);
+            return;
+        }
+
+        var hadInitialized = _projectInitialized;
         _projectInitialized = true;
         ProjectNameText.Text = project.Name;
-        ProjectPathText.Text = project.FolderPath;
-        ToolTipService.SetToolTip(ProjectPathText, project.FolderPath);
+        ProjectPathText.Text = activeRoot;
+        ToolTipService.SetToolTip(ProjectPathText, activeRoot);
         RefreshButton.IsEnabled = true;
         OpenRootButton.IsEnabled = true;
-        if (sameProject) return;
-        _session.BeginProject(project.FolderPath);
+        if (hadInitialized && !change.ShouldResetNavigation) return;
+        ResetNavigationForRoot(activeRoot);
+    }
+
+    private void ResetNavigationForRoot(string rootPath)
+    {
+        _ = NavigateToPrimaryPageAsync();
+        _loadingDirectories.Clear();
+        _session.BeginProject(rootPath);
         ResetTree();
         if (_active) _ = ReloadRootAsync();
+    }
+
+    private void RootFolderCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingRootSelector || RootFolderCombo.SelectedItem is not SidebarFileRootOption option)
+            return;
+
+        var change = _rootState.SelectRoot(option.FolderPath);
+        if (!change.ShouldResetNavigation || change.ActiveRoot is not { } active)
+            return;
+
+        ProjectPathText.Text = active.FolderPath;
+        ToolTipService.SetToolTip(ProjectPathText, active.FolderPath);
+        ResetNavigationForRoot(active.FolderPath);
     }
 
     internal void SetActive(bool active)
@@ -122,7 +176,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void UpdateActivation()
     {
-        if (_active && IsLoaded && Visibility == Visibility.Visible && _project is not null)
+        if (_active && IsLoaded && Visibility == Visibility.Visible && _project is not null && ActiveRootPath is not null)
         {
             if (_lifetime is null || _lifetime.IsCancellationRequested)
             {
@@ -162,13 +216,13 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async Task ReloadRootAsync()
     {
-        if (_project is null || _source is null || _loadingRoot) return;
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _source is null || _loadingRoot) return;
         var revision = _treeRevision;
         var token = LifetimeToken;
         _loadingRoot = true;
         try
         {
-            var snapshot = await _source.ReadDirectoryAsync(_project.FolderPath, string.Empty, token);
+            var snapshot = await _source.ReadDirectoryAsync(rootPath, string.Empty, token);
             if (revision != _treeRevision || token.IsCancellationRequested) return;
             _rows.ReplaceRange(0, _rows.Count, snapshot.Entries.Select(entry => new ProjectFileNode(entry, 0)));
             UpdateEmptyState(snapshot);
@@ -447,13 +501,13 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async Task<ProjectDirectorySnapshot?> LoadDirectoryAsync(string relativeDirectory)
     {
-        if (_project is null || _source is null) return null;
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _source is null) return null;
         var generation = _session.ProjectGeneration;
         var cached = _session.TryGetSnapshot(relativeDirectory);
         if (cached is not null) return cached;
         try
         {
-            var snapshot = await _source.ReadDirectoryAsync(_project.FolderPath, relativeDirectory, LifetimeToken);
+            var snapshot = await _source.ReadDirectoryAsync(rootPath, relativeDirectory, LifetimeToken);
             if (!IsCurrent(generation)) return null;
             _session.StoreSnapshot(relativeDirectory, snapshot);
             return snapshot;
@@ -466,11 +520,11 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async Task<ProjectDirectorySnapshot?> ReReadDirectoryAsync(string relativeDirectory)
     {
-        if (_project is null || _source is null) return null;
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _source is null) return null;
         var generation = _session.ProjectGeneration;
         try
         {
-            var snapshot = await _source.ReadDirectoryAsync(_project.FolderPath, relativeDirectory, LifetimeToken);
+            var snapshot = await _source.ReadDirectoryAsync(rootPath, relativeDirectory, LifetimeToken);
             if (!IsCurrent(generation)) return null;
             _session.StoreSnapshot(relativeDirectory, snapshot);
             return snapshot;
@@ -487,7 +541,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async Task ShowPreviewAsync(ProjectFileEntry entry)
     {
-        if (_project is null || _source is null) return;
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _source is null) return;
         _previewCancellation?.Cancel();
         _previewCancellation?.Dispose();
         _previewCancellation = CancellationTokenSource.CreateLinkedTokenSource(LifetimeToken);
@@ -512,7 +566,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
         try
         {
-            var preview = await _source.ReadPreviewAsync(_project.FolderPath, entry.RelativePath, token);
+            var preview = await _source.ReadPreviewAsync(rootPath, entry.RelativePath, token);
             if (generation != _previewGeneration || token.IsCancellationRequested) return;
             await RenderPreviewAsync(preview);
         }
@@ -618,7 +672,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private async Task LoadTextWindowAsync(long position, bool backwards, bool debounce = false)
     {
-        if (_project is null || _source is null || _lastPreview is not { Truncated: true } preview ||
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _source is null || _lastPreview is not { Truncated: true } preview ||
             _lifetime is not { IsCancellationRequested: false } lifetime) return;
         _textWindowLoad?.Cancel();
         using var load = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -626,7 +680,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         try
         {
             if (debounce) await Task.Delay(120, load.Token);
-            var window = await _source.ReadTextWindowAsync(_project.FolderPath, preview, position, backwards, load.Token);
+            var window = await _source.ReadTextWindowAsync(rootPath, preview, position, backwards, load.Token);
             if (load.IsCancellationRequested || !_previewVisible || !ReferenceEquals(_textWindowLoad, load)) return;
             _textWindow = window;
             PreviewTextBox.TextWrapping = TextWrapping.Wrap;
@@ -704,8 +758,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void RefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_project is null) return;
-        _session.BeginProject(_project!.FolderPath);
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath) return;
+        _session.BeginProject(rootPath);
         _projectInitialized = true;
         ResetTree();
         await ReloadRootAsync();
@@ -713,8 +767,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void OpenRootButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_project is null || _shell is null) return;
-        var error = await _shell.OpenFolderAsync(_project.FolderPath);
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _shell is null) return;
+        var error = await _shell.OpenFolderAsync(rootPath);
         if (error is not null) ShowStatus(error, InfoBarSeverity.Warning);
     }, nameof(OpenRootButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
@@ -796,13 +850,13 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     /// </summary>
     private string? TryResolveFullPath(ProjectFileEntry entry)
     {
-        if (_project is null)
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath)
         {
-            ShowStatus("请先选择一个项目。", InfoBarSeverity.Warning);
+            ShowStatus("请先选择一个绑定了文件夹的项目。", InfoBarSeverity.Warning);
             return null;
         }
 
-        var resolved = ProjectFileAccessPolicy.ResolveForRead(_project.FolderPath, entry.RelativePath);
+        var resolved = ProjectFileAccessPolicy.ResolveForRead(rootPath, entry.RelativePath);
         if (resolved.Allowed) return resolved.FullPath!;
         ShowStatus(resolved.Message ?? "无法访问该文件或文件夹。", InfoBarSeverity.Warning);
         return null;

@@ -47,7 +47,8 @@ public sealed partial class SidebarBrowserPage : UserControl
     private bool _initialActivationHandled;
     private bool _closed;
     private bool _addressBoxFocused;
-    private bool _pointerInHotZoneOrToolbar;
+    private bool _toolbarFocused;
+    private readonly SidebarBrowserHoverTracker _hoverTracker = new();
     private bool _statusIsError;
 
     public SidebarBrowserPage()
@@ -64,12 +65,12 @@ public sealed partial class SidebarBrowserPage : UserControl
         _statusDismissTimer.IsRepeating = false;
         _statusDismissTimer.Tick += StatusDismissTimer_Tick;
 
-        TopBarOverlay.TranslationTransition = new Vector3Transition
+        TopBarContainer.TranslationTransition = new Vector3Transition
         {
             Components = Vector3TransitionComponents.Y,
             Duration = ToolbarAnimationDuration
         };
-        TopBarOverlay.SizeChanged += (_, _) => ApplyToolbarTranslation();
+        TopBarContainer.SizeChanged += (_, _) => ApplyToolbarTranslation();
         GlobalBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
         ProjectBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
         AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);
@@ -280,14 +281,13 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void UpdateToolbarState(bool collapseImmediately = false)
     {
         if (_closed) return;
-        var active = _tabs.ActiveTab;
-        var hasActivePage = active is not null && (!string.IsNullOrWhiteSpace(active.Url) || _loadingTabs.Contains(active.Id));
+        var hasActivePage = HasActivePage();
         var signals = new SidebarBrowserToolbarSignals(
             PinButton.IsChecked == true,
             hasActivePage,
             StatusBanner.Visibility == Visibility.Visible,
-            _pointerInHotZoneOrToolbar,
-            _addressBoxFocused,
+            _hoverTracker.IsPointerOver,
+            _addressBoxFocused || _toolbarFocused,
             _moreFlyout.IsOpen || _tabsFlyout.IsOpen,
             FindBar.Visibility == Visibility.Visible);
         var now = _clock.Elapsed;
@@ -306,37 +306,60 @@ public sealed partial class SidebarBrowserPage : UserControl
         else _toolbarCollapseTimer.Stop();
     }
 
+    private bool HasActivePage()
+    {
+        var active = _tabs.ActiveTab;
+        return active is not null && (!string.IsNullOrWhiteSpace(active.Url) || _loadingTabs.Contains(active.Id));
+    }
+
     private void ApplyToolbarTranslation(bool? expanded = null)
     {
-        if (TopBarOverlay is null) return;
+        if (TopBarContainer is null) return;
         var isExpanded = expanded ?? _toolbarState.IsExpanded;
-        var height = (float)Math.Max(TopBarOverlay.ActualHeight, TopBarOverlay.DesiredSize.Height);
-        TopBarOverlay.Translation = new Vector3(0, isExpanded ? 0 : -height, 8);
-        HotZoneHint.Visibility = isExpanded ? Visibility.Collapsed : Visibility.Visible;
+        var layout = SidebarBrowserViewportLayout.Resolve(
+            PinButton.IsChecked == true,
+            HasActivePage(),
+            isExpanded);
+
+        TopHotZone.Visibility = layout.ShowHotZone ? Visibility.Visible : Visibility.Collapsed;
+        HotZoneHint.Visibility = layout.ShowHotZoneHint ? Visibility.Visible : Visibility.Collapsed;
+        Grid.SetRowSpan(TopBarContainer, layout.ToolbarRowSpan);
+        TopBarContainer.IsHitTestVisible = layout.IsToolbarHitTestVisible;
+
+        var height = (float)Math.Max(TopBarContainer.ActualHeight, TopBarContainer.DesiredSize.Height);
+        if (height <= 0) height = 120f;
+        var visible = layout.IsDocked || isExpanded;
+        TopBarContainer.Translation = new Vector3(0, visible ? 0 : -height, 8);
         LoadProgress.Translation = new Vector3(0, 0, 12);
     }
 
     private void TopHotZone_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
-        _pointerInHotZoneOrToolbar = true;
+        _hoverTracker.EnterHotZone();
         UpdateToolbarState();
     }
 
     private void TopHotZone_PointerExited(object sender, PointerRoutedEventArgs e)
     {
-        _pointerInHotZoneOrToolbar = false;
+        _hoverTracker.ExitHotZone();
+        UpdateToolbarState();
+    }
+
+    private void TopHotZone_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        _hoverTracker.EnterHotZone();
         UpdateToolbarState();
     }
 
     private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
-        _pointerInHotZoneOrToolbar = true;
+        _hoverTracker.EnterToolbar();
         UpdateToolbarState();
     }
 
     private void TopBarOverlay_PointerExited(object sender, PointerRoutedEventArgs e)
     {
-        _pointerInHotZoneOrToolbar = false;
+        _hoverTracker.ExitToolbar();
         UpdateToolbarState();
     }
 
@@ -356,6 +379,37 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         _addressBoxFocused = false;
         DispatcherQueue.TryEnqueue(() => UpdateToolbarState());
+    }
+
+    private void TopBarContainer_GotFocus(object sender, RoutedEventArgs e)
+    {
+        _toolbarFocused = true;
+        UpdateToolbarState();
+    }
+
+    private void TopBarContainer_LostFocus(object sender, RoutedEventArgs e)
+    {
+        _toolbarFocused = false;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (XamlRoot is not null &&
+                FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+                IsDescendantOf(focused, TopBarContainer))
+            {
+                _toolbarFocused = true;
+            }
+            UpdateToolbarState();
+        });
+    }
+
+    private static bool IsDescendantOf(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = element; current is not null; current = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(current))
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+        }
+        return false;
     }
 
     private void PinButton_Click(object sender, RoutedEventArgs e)
@@ -1001,9 +1055,6 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void Back_Click(object sender, RoutedEventArgs e)
         => RunBrowserAction(core => core.GoBack());
 
-    private void Forward_Click(object sender, RoutedEventArgs e)
-        => RunBrowserAction(core => core.GoForward());
-
     private void Reload_Click(object sender, RoutedEventArgs e)
     {
         if (_tabs.ActiveTab is not { } tab || !_webViews.TryGetValue(tab.Id, out var webView) || webView.CoreWebView2 is not { } core)
@@ -1028,7 +1079,6 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (!_addressBoxFocused && SidebarBrowserAddress.IsWebAddress(core.Source)) AddressBox.Text = core.Source;
         BackButton.IsEnabled = core.CanGoBack;
-        ForwardButton.IsEnabled = core.CanGoForward;
         ReloadButton.IsEnabled = true;
         UpdateReloadGlyph();
     }
@@ -1038,14 +1088,12 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_webViews.TryGetValue(tabId, out var webView) && webView.CoreWebView2 is { } core && tabId == _tabs.ActiveTabId)
         {
             BackButton.IsEnabled = core.CanGoBack;
-            ForwardButton.IsEnabled = core.CanGoForward;
             ReloadButton.IsEnabled = true;
             UpdateReloadGlyph();
         }
         else if (tabId == _tabs.ActiveTabId)
         {
             BackButton.IsEnabled = false;
-            ForwardButton.IsEnabled = false;
             ReloadButton.IsEnabled = !string.IsNullOrWhiteSpace(_tabs.ActiveTab?.Url);
             UpdateReloadGlyph();
         }

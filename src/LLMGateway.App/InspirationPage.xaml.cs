@@ -1575,7 +1575,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     string.Equals(candidate.Id, projectId, StringComparison.Ordinal));
                 if (project is not null)
                     projectContext = await ProjectInspirationContextReader.BuildAsync(
-                        project.FolderPath, original.Title, original.Body);
+                        ProjectCatalogEditorState.GetPrimaryFolderPath(project), original.Title, original.Body);
             }
             static async Task ValidateReviewImageAsync(byte[] bytes, string mediaType)
             {

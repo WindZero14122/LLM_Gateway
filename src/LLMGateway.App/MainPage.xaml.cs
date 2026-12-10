@@ -1346,9 +1346,9 @@ private void UpdateGatewayStatus()
                 {
                     using var doc = System.Text.Json.JsonDocument.Parse(boundsJson);
                     if (doc.RootElement.TryGetProperty("Width", out var width) && width.TryGetInt32(out var widthValue))
-                        SidebarWidthBox.Value = Math.Clamp(widthValue, 320, 3840);
+                        SidebarWidthBox.Value = Math.Clamp(widthValue, SidebarWindowLayout.MinimumWidthDip, SidebarWindowLayout.MaximumWidthDip);
                     if (doc.RootElement.TryGetProperty("Height", out var height) && height.TryGetInt32(out var heightValue))
-                        SidebarHeightBox.Value = Math.Clamp(heightValue, 480, 2160);
+                        SidebarHeightBox.Value = Math.Clamp(heightValue, SidebarWindowLayout.MinimumHeightDip, SidebarWindowLayout.MaximumHeightDip);
                 }
                 catch (System.Text.Json.JsonException) { }
             }
@@ -1757,9 +1757,9 @@ private void UpdateGatewayStatus()
                         {
                             using var doc = System.Text.Json.JsonDocument.Parse(boundsJson);
                             if (doc.RootElement.TryGetProperty("Width", out var wProp) && wProp.TryGetInt32(out var wVal))
-                                SidebarWidthBox.Value = Math.Clamp(wVal, 320, 3840);
+                                SidebarWidthBox.Value = Math.Clamp(wVal, SidebarWindowLayout.MinimumWidthDip, SidebarWindowLayout.MaximumWidthDip);
                             if (doc.RootElement.TryGetProperty("Height", out var hProp) && hProp.TryGetInt32(out var hVal))
-                                SidebarHeightBox.Value = Math.Clamp(hVal, 480, 2160);
+                                SidebarHeightBox.Value = Math.Clamp(hVal, SidebarWindowLayout.MinimumHeightDip, SidebarWindowLayout.MaximumHeightDip);
                         }
                         catch { }
                     }
@@ -11599,8 +11599,8 @@ private void UpdateGatewayStatus()
 
     private void ApplySidebarSizeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), 320, 3840);
-        var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), 480, 2160);
+        var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), SidebarWindowLayout.MinimumWidthDip, SidebarWindowLayout.MaximumWidthDip);
+        var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), SidebarWindowLayout.MinimumHeightDip, SidebarWindowLayout.MaximumHeightDip);
         var applied = await ApplySidebarDimensionsAsync(w, h);
         if (applied)
             await ShowMessageAsync("已应用尺寸", $"外置侧边栏已调整为 {w} × {h} 像素。", null);

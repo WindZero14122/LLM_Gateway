@@ -81,10 +81,15 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
         modelBuilder.Entity<InspirationProjectBindingRow>(entity =>
         {
             entity.ToTable("inspiration_project_bindings");
-            entity.HasKey(row => row.ProjectId);
-            entity.Property(row => row.ProjectId).HasMaxLength(128);
+            entity.HasKey(row => row.Id);
+            entity.Property(row => row.Id).HasMaxLength(128);
+            entity.Property(row => row.ProjectId).HasMaxLength(128).IsRequired();
             entity.Property(row => row.FolderPath).HasMaxLength(4096).IsRequired();
             entity.Property(row => row.NormalizedFolderPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.ContextWorkspaceId).HasMaxLength(128);
+            entity.HasIndex(row => row.NormalizedFolderPath).IsUnique();
+            entity.HasIndex(row => new { row.ProjectId, row.SortOrder });
+            entity.HasOne<InspirationProjectRow>().WithMany().HasForeignKey(row => row.ProjectId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<SyncDatabaseStateRow>(entity =>
@@ -417,6 +422,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.CreatedAtUtc).IsRequired();
             entity.HasIndex(row => row.NormalizedFolderPath).IsUnique();
             entity.HasIndex(row => row.SortOrder);
+            entity.Property(row => row.CatalogRevision).HasDefaultValue(1L).IsConcurrencyToken();
         });
 
         modelBuilder.Entity<ProjectContextProjectRow>(entity =>
@@ -435,6 +441,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.InspirationProjectId).HasMaxLength(128);
             entity.Property(row => row.ContextProjectId).HasMaxLength(128).IsRequired();
             entity.Property(row => row.ContextWorkspaceId).HasMaxLength(128);
+            entity.Property(row => row.CatalogDefaultWorkstreamId).HasMaxLength(128);
             entity.Property(row => row.IsSourceDeleted).IsRequired();
             entity.Property(row => row.CreatedAtUtc).IsRequired();
             entity.Property(row => row.UpdatedAtUtc).IsRequired();
@@ -451,6 +458,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.MachineId).HasMaxLength(128).IsRequired();
             entity.Property(row => row.RootPath).HasMaxLength(4096).IsRequired();
             entity.Property(row => row.NormalizedRootPath).HasMaxLength(4096).IsRequired();
+            entity.Property(row => row.IsCatalogManaged).HasDefaultValue(false);
             entity.HasIndex(row => new { row.ProjectId, row.NormalizedRootPath });
         });
 
@@ -467,6 +475,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.AcceptanceCriteriaJson).IsRequired();
             entity.Property(row => row.TargetBranch).HasMaxLength(256);
             entity.Property(row => row.WorkspaceId).HasMaxLength(128);
+            entity.Property(row => row.Revision).IsConcurrencyToken();
             entity.HasIndex(row => new { row.ProjectId, row.Status });
         });
 
@@ -842,6 +851,7 @@ public sealed class InspirationProjectRow
     public string NormalizedFolderPath { get; set; } = string.Empty;
     public DateTime CreatedAtUtc { get; set; }
     public int SortOrder { get; set; }
+    public long CatalogRevision { get; set; } = 1;
 }
 
 /// <summary>Sanitized Antigravity OAuth quota observation for one account identity scope.</summary>
@@ -857,10 +867,15 @@ public sealed class AntigravityOAuthQuotaSnapshotRow
 
 public sealed class InspirationProjectBindingRow
 {
+    public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string ProjectId { get; set; } = string.Empty;
     public string FolderPath { get; set; } = string.Empty;
     public string NormalizedFolderPath { get; set; } = string.Empty;
+    public int SortOrder { get; set; }
     public DateTime BoundAtUtc { get; set; }
+
+    // Only a workspace created or inherited by this binding is managed by the catalog.
+    public string? ContextWorkspaceId { get; set; }
 }
 
 public sealed class SyncDatabaseStateRow

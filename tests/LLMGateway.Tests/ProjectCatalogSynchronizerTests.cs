@@ -1,9 +1,24 @@
-using LLMGateway.Core.ProjectContext;
+using System.Text.Json;
+using LLMGateway.Core;
 using LLMGateway.Infrastructure;
+using LLMGateway.Server;
+using LLMGateway.Server.Mcp;
+using LLMGateway.Server.OAuth;
+using LLMGateway.Server.ProjectContext;
+using LLMGateway.Server.Search;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using LLMGateway.Core.Inspirations;
+using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ProjectContext;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace LLMGateway.Tests;
 
@@ -272,6 +287,460 @@ public sealed class ProjectCatalogSynchronizerTests
         Assert.True(link.IsSourceDeleted);
     }
 
+    [Fact]
+    public async Task Changing_folder_order_and_removing_bindings_preserves_workspace_history_and_files()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var firstPath = fixture.CreateDirectory("primary-multi");
+        var secondPath = fixture.CreateDirectory("secondary-multi");
+        var manualPath = fixture.CreateDirectory("manual-worktree");
+        var replacementPath = fixture.CreateDirectory("replacement-multi");
+        var retainedFile = Path.Combine(firstPath, "keep.txt");
+        await File.WriteAllTextAsync(retainedFile, "no filesystem deletion");
+
+        var created = await fixture.Synchronizer.CreateProjectAsync("Multiple", [firstPath, secondPath], MachineId);
+        var stored = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        Assert.Equal([firstPath, secondPath], stored.Folders.Select(folder => folder.FolderPath));
+        Assert.Equal(firstPath, stored.FolderPath);
+        var firstId = stored.Folders[0].Id;
+        var secondId = stored.Folders[1].Id;
+        var manual = await fixture.ContextRepository.RegisterWorkspaceAsync(stored.Id, MachineId, manualPath);
+        var history = await fixture.ContextRepository.StoreMemoryAsync(
+            stored.Id, created.WorkspaceId, null, "This workspace history survives unbind", null, null, ["history"]);
+        var oldSecondary = Assert.Single(
+            await fixture.ContextRepository.ListWorkspacesAsync(stored.Id), workspace => workspace.RootPath == secondPath);
+
+        var edited = await fixture.Synchronizer.UpdateProjectAsync(stored.Id, stored.CatalogRevision, "Renamed",
+            [new(secondId, secondPath), new(firstId, replacementPath)], MachineId);
+        Assert.Equal("Renamed", edited.Name);
+        Assert.Equal(secondPath, edited.FolderPath);
+        Assert.Equal([secondId, firstId], edited.Folders.Select(folder => folder.Id));
+        Assert.Equal(stored.CatalogRevision + 1, edited.CatalogRevision);
+        var updated = await fixture.ContextRepository.ListWorkspacesAsync(stored.Id);
+        Assert.False(Assert.Single(updated, workspace => workspace.Id == created.WorkspaceId).IsActive);
+        Assert.True(Assert.Single(updated, workspace => workspace.Id == manual.Id).IsActive);
+        Assert.Equal(oldSecondary.Id, Assert.Single(updated, workspace => workspace.RootPath == secondPath).Id);
+        Assert.Equal(oldSecondary.Id, Assert.Single(await fixture.ContextRepository.ListWorkstreamsAsync(stored.Id)).WorkspaceId);
+        Assert.Contains(await fixture.ContextRepository.ListMemoriesAsync(stored.Id), memory => memory.Id == history.Id);
+
+        var unbound = await fixture.Synchronizer.UpdateProjectAsync(stored.Id, edited.CatalogRevision, edited.Name, [], MachineId);
+        Assert.Empty(unbound.Folders);
+        Assert.Equal(string.Empty, unbound.FolderPath);
+        Assert.Null(Assert.Single(await fixture.ContextRepository.ListWorkstreamsAsync(stored.Id)).WorkspaceId);
+        Assert.Equal(unbound.Name, Assert.Single(await fixture.SidebarRepository.ListAsync()).Name);
+        Assert.Equal(manual.Id, Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(stored.Id),
+            workspace => workspace.IsActive).Id);
+        Assert.Equal("no filesystem deletion", await File.ReadAllTextAsync(retainedFile));
+
+        var rebound = await fixture.Synchronizer.UpdateProjectAsync(stored.Id, unbound.CatalogRevision, unbound.Name,
+            [new(null, firstPath)], MachineId);
+        Assert.True(Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(stored.Id),
+            workspace => workspace.Id == created.WorkspaceId).IsActive);
+        Assert.Equal(created.WorkspaceId, Assert.Single(await fixture.ContextRepository.ListWorkstreamsAsync(stored.Id)).WorkspaceId);
+        await fixture.Synchronizer.UpdateProjectAsync(stored.Id, rebound.CatalogRevision, unbound.Name, [], MachineId);
+        Assert.False(Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(stored.Id),
+            workspace => workspace.Id == created.WorkspaceId).IsActive);
+        Assert.Equal("no filesystem deletion", await File.ReadAllTextAsync(retainedFile));
+    }
+
+    [Fact]
+    public async Task Folder_edits_are_compare_and_swap_and_duplicate_paths_do_not_partially_commit()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var primary = fixture.CreateDirectory("primary-concurrency");
+        var taken = fixture.CreateDirectory("primary-conflict");
+        await fixture.Synchronizer.CreateProjectAsync("Primary", primary, MachineId);
+        await fixture.Synchronizer.CreateProjectAsync("Other", taken, MachineId);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync(), project => project.Name == "Primary");
+
+        Task<InspirationProject> Edit(string name) => fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision,
+            name, [new(source.Folders[0].Id, primary)], MachineId);
+        var attempts = await Task.WhenAll(Record.ExceptionAsync(() => Edit("Writer A")), Record.ExceptionAsync(() => Edit("Writer B")));
+        Assert.Single(attempts, result => result is null);
+        Assert.IsType<ProjectCatalogConflictException>(Assert.Single(attempts, result => result is not null));
+        var after = Assert.Single(await fixture.SidebarRepository.ListAsync(), project => project.Id == source.Id);
+        Assert.Equal(source.CatalogRevision + 1, after.CatalogRevision);
+        Assert.Equal(after.Name, (await fixture.ContextRepository.GetProjectAsync(source.Id))?.Name);
+
+        await Assert.ThrowsAsync<ProjectCatalogConflictException>(() => fixture.Synchronizer.UpdateProjectAsync(source.Id,
+            after.CatalogRevision, "Must not persist", [new(null, taken), new(source.Folders[0].Id, primary)], MachineId));
+        await Assert.ThrowsAsync<ProjectCatalogConflictException>(() => fixture.Synchronizer.UpdateProjectAsync(source.Id,
+            after.CatalogRevision, "Must not duplicate", [new(null, primary), new(null, primary + Path.DirectorySeparatorChar)], MachineId));
+        var final = Assert.Single(await fixture.SidebarRepository.ListAsync(), project => project.Id == source.Id);
+        Assert.Equal(after.Name, final.Name);
+        Assert.Equal(after.CatalogRevision, final.CatalogRevision);
+        Assert.Equal(after.Folders, final.Folders);
+    }
+
+    [Fact]
+    public async Task A_manual_workspace_matching_a_binding_is_not_deactivated_by_unbind()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var primary = fixture.CreateDirectory("primary-catalog");
+        var second = fixture.CreateDirectory("already-manual");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Existing manual", primary, MachineId);
+        var manual = await fixture.ContextRepository.RegisterWorkspaceAsync(created.ContextProjectId, MachineId, second);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        var bound = await fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision, source.Name,
+            [new(source.Folders[0].Id, primary), new(null, second)], MachineId);
+        var unbound = await fixture.Synchronizer.UpdateProjectAsync(source.Id, bound.CatalogRevision, source.Name,
+            [new(source.Folders[0].Id, primary)], MachineId);
+        Assert.Single(unbound.Folders);
+        Assert.True(Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(source.Id),
+            workspace => workspace.Id == manual.Id).IsActive);
+    }
+
+    [Fact]
+    public async Task Missing_one_root_does_not_disable_active_secondary_or_manual_workspaces()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var first = fixture.CreateDirectory("removed-primary");
+        var second = fixture.CreateDirectory("still-secondary");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Missing root", [first, second], MachineId);
+        var manual = await fixture.ContextRepository.RegisterWorkspaceAsync(
+            created.ContextProjectId, MachineId, fixture.CreateDirectory("other-local"));
+        Directory.Delete(first);
+
+        var outcome = await fixture.Synchronizer.SynchronizeAllAsync(MachineId);
+        Assert.NotEmpty(outcome.Warnings ?? []);
+        var workspaces = await fixture.ContextRepository.ListWorkspacesAsync(created.ContextProjectId);
+        Assert.False(Assert.Single(workspaces, workspace => workspace.Id == created.WorkspaceId).IsActive);
+        Assert.True(Assert.Single(workspaces, workspace => workspace.RootPath == second).IsActive);
+        Assert.True(Assert.Single(workspaces, workspace => workspace.Id == manual.Id).IsActive);
+        Assert.Null(Assert.Single(await fixture.ContextRepository.ListWorkstreamsAsync(created.ContextProjectId)).WorkspaceId);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        var renamed = await fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision, "Still bound",
+            source.Folders.Select(folder => new ProjectFolderEdit(folder.Id, folder.FolderPath)).ToArray(), MachineId);
+        Assert.Equal(first, renamed.FolderPath);
+        Directory.CreateDirectory(first);
+        await fixture.Synchronizer.SynchronizeAllAsync(MachineId);
+        Assert.Equal(created.WorkspaceId,
+            Assert.Single(await fixture.ContextRepository.ListWorkstreamsAsync(created.ContextProjectId)).WorkspaceId);
+    }
+
+    [Fact]
+    public async Task Exact_secondary_path_sync_checks_the_authorized_project_and_does_not_follow_descendants()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var first = fixture.CreateDirectory("scope-primary");
+        var second = fixture.CreateDirectory("scope-secondary");
+        var child = Directory.CreateDirectory(Path.Combine(second, "not-a-workspace")).FullName;
+        var selected = await fixture.Synchronizer.CreateProjectAsync("Selected", [first, second], MachineId);
+        var other = await fixture.CreateSidebarProjectAsync("Auth Other");
+        var secondary = Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(selected.ContextProjectId),
+            workspace => workspace.RootPath == second);
+
+        var rejected = await fixture.Synchronizer.SynchronizeWorkspacePathAsync(MachineId, second, other.Id);
+        var descendant = await fixture.Synchronizer.SynchronizeWorkspacePathAsync(MachineId, child, selected.ContextProjectId);
+        Assert.Empty(rejected.ActiveWorkspaceIds ?? []);
+        Assert.Empty(descendant.ActiveWorkspaceIds ?? []);
+        await fixture.ContextRepository.SetWorkspaceActiveAsync(secondary.Id, false);
+        var accepted = await fixture.Synchronizer.SynchronizeWorkspacePathAsync(MachineId, second, selected.ContextProjectId);
+        Assert.Equal([secondary.Id], accepted.ActiveWorkspaceIds);
+        Assert.Equal([selected.ContextProjectId], accepted.SyncedProjectIds);
+        Assert.Equal(selected.WorkspaceId, Assert.Single(await fixture.ContextRepository.ListWorkstreamsAsync(selected.ContextProjectId)).WorkspaceId);
+    }
+
+    [Fact]
+    public async Task Project_mcp_opens_a_secondary_root_only_for_the_right_credential()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var first = fixture.CreateDirectory("mcp-primary");
+        var second = fixture.CreateDirectory("mcp-secondary");
+        var created = await fixture.Synchronizer.CreateProjectAsync("MCP scoped", [first, second], Environment.MachineName);
+        var unrelated = await fixture.Synchronizer.CreateProjectAsync("Other", fixture.CreateDirectory("mcp-other"), Environment.MachineName);
+        var secondary = Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(created.ContextProjectId),
+            workspace => workspace.RootPath == second);
+        await fixture.ContextRepository.SetWorkspaceActiveAsync(secondary.Id, false);
+        var tokenService = new ProjectContextCredentialService();
+        var (raw, keyHash) = tokenService.GenerateCredential();
+        var (wrongRaw, wrongHash) = tokenService.GenerateCredential();
+        await fixture.ContextRepository.CreateCredentialAsync(created.ContextProjectId, "fixture", keyHash, ["context:read"]);
+        await fixture.ContextRepository.CreateCredentialAsync(unrelated.ContextProjectId, "unrelated fixture", wrongHash, ["context:read"]);
+
+        var configuration = await fixture.CreateMcpRuntimeAsync();
+        await using var provider = new ServiceCollection()
+            .AddSingleton(configuration)
+            .AddSingleton<IProjectContextRepository>(fixture.ContextRepository)
+            .BuildServiceProvider();
+        var tools = new ProjectContextTools(new ProjectContextService(fixture.ContextRepository), fixture.Synchronizer);
+
+        async Task<string> Open(string key)
+        {
+            var context = new DefaultHttpContext { RequestServices = provider };
+            context.Request.Path = "/mcp";
+            context.Request.Headers.Authorization = "Bearer " + key;
+            string? payload = null;
+            await ProjectContextMcpAccessFilter.HandleMcpRequestAsync(context, async () =>
+            {
+                payload = await tools.OpenContextAsync(workspacePath: second);
+            });
+            Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+            return Assert.IsType<string>(payload);
+        }
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Open(wrongRaw));
+        Assert.False((await fixture.ContextRepository.GetWorkspaceAsync(secondary.Id))!.IsActive);
+        var payload = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Open(raw));
+        Assert.NotNull(payload);
+        Assert.Equal(secondary.Id, payload.WorkspaceId);
+        Assert.Equal(created.InspirationProjectId, payload.ProjectId);
+        Assert.NotEmpty(payload.SessionId);
+    }
+
+    [Fact]
+    public async Task Conflict_with_independent_context_workspace_rolls_back_replaced_rows_and_project_rename()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var primary = fixture.CreateDirectory("late-conflict-primary");
+        var taken = fixture.CreateDirectory("late-conflict-taken");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Atomic", primary, MachineId);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        var independent = await fixture.ContextRepository.CreateProjectAsync("Independent");
+        var reserved = await fixture.ContextRepository.RegisterWorkspaceAsync(independent.Id, MachineId, taken);
+
+        await Assert.ThrowsAsync<ProjectCatalogConflictException>(() => fixture.Synchronizer.UpdateProjectAsync(
+            source.Id, source.CatalogRevision, "Uncommitted", [new(source.Folders[0].Id, taken)], MachineId));
+
+        var after = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        Assert.Equal(source.Name, after.Name);
+        Assert.Equal(source.CatalogRevision, after.CatalogRevision);
+        Assert.Equal(source.Folders, after.Folders);
+        Assert.Equal(source.Name, (await fixture.ContextRepository.GetProjectAsync(created.ContextProjectId))!.Name);
+        Assert.True((await fixture.ContextRepository.GetWorkspaceAsync(created.WorkspaceId))!.IsActive);
+        Assert.True((await fixture.ContextRepository.GetWorkspaceAsync(reserved.Id))!.IsActive);
+    }
+
+    [Fact]
+    public async Task Unbinding_preserves_an_independently_selected_default_focus()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var primary = fixture.CreateDirectory("owned-default-project");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Independent focus", primary, MachineId);
+        var independent = await fixture.ContextRepository.RegisterWorkspaceAsync(created.ContextProjectId, MachineId,
+            fixture.CreateDirectory("independent-focus-root"));
+        var manuallySelected = await fixture.ContextRepository.CreateWorkstreamAsync(created.ContextProjectId,
+            "My custom default", "Preserve my workspace", "Development", ["manual"], ["No reassignment"],
+            workspaceId: independent.Id);
+        var context = (await fixture.ContextRepository.GetProjectAsync(created.ContextProjectId))!;
+        await fixture.ContextRepository.UpdateProjectAsync(context.Id, context.Revision, null, manuallySelected.Id);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        var unbound = await fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision, source.Name, [], MachineId);
+        await fixture.Synchronizer.UpdateProjectAsync(source.Id, unbound.CatalogRevision, source.Name,
+            [new(null, fixture.CreateDirectory("rebind-independent-focus"))], MachineId);
+
+        Assert.Equal(manuallySelected.Id, (await fixture.ContextRepository.GetProjectAsync(created.ContextProjectId))!.DefaultWorkstreamId);
+        var preserved = (await fixture.ContextRepository.GetWorkstreamAsync(manuallySelected.Id))!;
+        Assert.Equal(independent.Id, preserved.WorkspaceId);
+        Assert.Equal(manuallySelected.Revision, preserved.Revision);
+    }
+
+    [Fact]
+    public async Task Reattaching_a_primary_does_not_overwrite_focus_edited_after_catalog_detaches_it()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var primary = fixture.CreateDirectory("detach-root");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Edited focus", primary, MachineId);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        var unbound = await fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision, source.Name, [], MachineId);
+        var detached = (await fixture.ContextRepository.GetWorkstreamAsync(created.WorkstreamId))!;
+        Assert.Null(detached.WorkspaceId);
+        var customized = await fixture.ContextRepository.UpdateWorkstreamAsync(detached.Id, detached.Revision,
+            objective: "Intentionally project-wide work");
+        await fixture.Synchronizer.UpdateProjectAsync(source.Id, unbound.CatalogRevision, source.Name,
+            [new(null, primary)], MachineId);
+
+        var stillDetached = (await fixture.ContextRepository.GetWorkstreamAsync(detached.Id))!;
+        Assert.Null(stillDetached.WorkspaceId);
+        Assert.Equal(customized.Revision, stillDetached.Revision);
+        Assert.Equal(customized.Objective, stillDetached.Objective);
+    }
+
+    [Fact]
+    public async Task Concurrent_catalog_detach_rejects_the_stale_manual_edit_and_its_audit_event()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var primary = fixture.CreateDirectory("workstream-cas-primary");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Concurrent focus", primary, MachineId);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        var original = (await fixture.ContextRepository.GetWorkstreamAsync(created.WorkstreamId))!;
+        var pauseManualSave = new PauseWorkstreamSave(original.Id);
+        var independentWriter = fixture.CreateIndependentContextRepository(pauseManualSave);
+
+        var manual = independentWriter.UpdateWorkstreamAsync(original.Id, original.Revision,
+            objective: "Stale manual intent");
+        try
+        {
+            await pauseManualSave.Ready.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision, source.Name, [], MachineId);
+        }
+        finally
+        {
+            pauseManualSave.Resume.TrySetResult();
+        }
+
+        var conflict = await Assert.ThrowsAsync<InvalidOperationException>(() => manual);
+        Assert.Contains("Revision conflict", conflict.Message, StringComparison.Ordinal);
+        Assert.IsType<DbUpdateConcurrencyException>(conflict.InnerException);
+        var detached = (await fixture.ContextRepository.GetWorkstreamAsync(original.Id))!;
+        Assert.Equal(original.Revision + 1, detached.Revision);
+        Assert.Equal(original.Objective, detached.Objective);
+        Assert.Null(detached.WorkspaceId);
+        await using var verify = fixture.CreateDbContext();
+        Assert.False(await verify.ProjectContextEvents.AnyAsync(row => row.EntityId == original.Id &&
+            row.EventType == "WorkstreamUpdated"));
+    }
+
+    private sealed class PauseWorkstreamSave(string workstreamId) : SaveChangesInterceptor
+    {
+        public TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Resume { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (eventData.Context?.ChangeTracker.Entries<ProjectContextWorkstreamRow>()
+                .Any(row => row.State == EntityState.Modified && row.Entity.Id == workstreamId) == true)
+            {
+                Ready.TrySetResult();
+                await Resume.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            }
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task Down_keeps_only_the_primary_binding_and_deactivates_owned_secondary_workspaces()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var first = fixture.CreateDirectory("downgrade-secondary");
+        var promoted = fixture.CreateDirectory("downgrade-primary");
+        var manualPath = fixture.CreateDirectory("downgrade-manual");
+        var created = await fixture.Synchronizer.CreateProjectAsync("Downgrade projection", [first, promoted], MachineId);
+        var manual = await fixture.ContextRepository.RegisterWorkspaceAsync(created.ContextProjectId, MachineId, manualPath);
+        var source = Assert.Single(await fixture.SidebarRepository.ListAsync());
+        await fixture.Synchronizer.UpdateProjectAsync(source.Id, source.CatalogRevision, source.Name,
+            [new(source.Folders[1].Id, promoted), new(source.Folders[0].Id, first)], MachineId);
+
+        await using var db = fixture.CreateDbContext();
+        const string previousMigration = "202611290055_GatewayConfigurationRevision";
+        var previousName = db.Database.GetService<IMigrationsIdGenerator>().GetName(previousMigration);
+        await db.Database.GetService<IMigrator>().MigrateAsync(previousName);
+        Assert.Equal(previousMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        await db.Database.OpenConnectionAsync();
+        await using var check = db.Database.GetDbConnection().CreateCommand();
+        check.CommandText = "SELECT FolderPath FROM inspiration_project_bindings;";
+        Assert.Equal(promoted, await check.ExecuteScalarAsync());
+        check.CommandText = "SELECT Id, RootPath FROM project_context_workspaces WHERE IsActive = 1 ORDER BY RootPath;";
+        await using var reader = await check.ExecuteReaderAsync();
+        var ids = new List<string>();
+        var roots = new List<string>();
+        while (await reader.ReadAsync())
+        {
+            ids.Add(reader.GetString(0));
+            roots.Add(reader.GetString(1));
+        }
+        Assert.DoesNotContain(created.WorkspaceId, ids);
+        Assert.Contains(manual.Id, ids);
+        Assert.Equal([manualPath, promoted], roots);
+        Assert.True(Directory.Exists(first));
+    }
+
+    [Fact]
+    public async Task Migration_keeps_effective_legacy_binding_even_if_offline_and_keeps_unbound_empty()
+    {
+        await using var fixture = await Fixture.CreateAsync(initializeCurrent: false);
+        var old = fixture.CreateDirectory("prior-alias");
+        var fallback = fixture.CreateDirectory("legacy-project-fallback");
+        var unavailable = Path.Combine(old, "offline-removable-folder");
+        var now = DateTime.UtcNow;
+        var manuallyRegisteredAt = now.AddMinutes(-1);
+        var manualPath = fixture.CreateDirectory("legacy-manual-workspace");
+        await using (var db = fixture.CreateDbContext())
+        {
+            const string previousMigration = "202611290055_GatewayConfigurationRevision";
+            // Existing migration IDs pre-date EF's fourteen-digit timestamp format.
+            var previousName = db.Database.GetService<IMigrationsIdGenerator>().GetName(previousMigration);
+            await db.Database.GetService<IMigrator>().MigrateAsync(previousName);
+            Assert.Equal(previousMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO inspiration_projects (Id, Name, FolderPath, NormalizedFolderPath, CreatedAtUtc, SortOrder)
+                VALUES ('legacy-bound', 'Legacy binding', {old}, {old.ToUpperInvariant()}, {now}, 0),
+                    ('legacy-unbound', 'No folder', '', 'unbound://legacy-unbound', {now}, 1),
+                    ('legacy-fallback', 'Old project only', {fallback}, {fallback.ToUpperInvariant()}, {now}, 2),
+                    ('legacy-independent', 'Manually registered', {manualPath}, {manualPath.ToUpperInvariant()}, {now}, 3);
+                """);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO inspiration_project_bindings (ProjectId, FolderPath, NormalizedFolderPath, BoundAtUtc)
+                VALUES ('legacy-bound', {unavailable}, {unavailable.ToUpperInvariant()}, {now});
+                """);
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+                INSERT INTO inspiration_project_context_links
+                    (InspirationProjectId, ContextProjectId, ContextWorkspaceId, IsSourceDeleted, CreatedAtUtc, UpdatedAtUtc)
+                VALUES ('legacy-bound', 'legacy-bound', 'legacy-workspace', 0, {now}, {now}),
+                    ('legacy-fallback', 'legacy-fallback', 'matching-workspace', 0, {now}, {now}),
+                    ('legacy-independent', 'legacy-independent', 'manual-workspace', 0, {now}, {now});
+                INSERT INTO project_context_workspaces
+                    (Id, ProjectId, MachineId, RootPath, NormalizedRootPath, IsActive, CreatedAtUtc, UpdatedAtUtc)
+                VALUES ('legacy-workspace', 'legacy-bound', {MachineId}, {old}, {old.ToUpperInvariant()}, 1, {now}, {now}),
+                    ('matching-workspace', 'legacy-fallback', {MachineId}, {fallback}, {fallback.ToUpperInvariant()}, 1, {now}, {now}),
+                    ('manual-workspace', 'legacy-independent', {MachineId}, {manualPath}, {manualPath.ToUpperInvariant()}, 1, {manuallyRegisteredAt}, {now});
+                INSERT INTO project_context_projects (Id, Name, Revision, DefaultWorkstreamId, IsArchived, CreatedAtUtc, UpdatedAtUtc)
+                VALUES ('legacy-bound', 'Legacy binding', 1, 'legacy-built-in', 0, {now}, {now}),
+                    ('legacy-independent', 'Manually registered', 1, 'manual-lookalike', 0, {now}, {now});
+                INSERT INTO project_context_workstreams
+                    (Id, ProjectId, Title, Objective, Phase, ScopeJson, AcceptanceCriteriaJson, WorkspaceId, Revision, Status, CreatedAtUtc, UpdatedAtUtc)
+                VALUES ('legacy-built-in', 'legacy-bound', 'Main Development', 'Active focus for Legacy binding',
+                    'Development', '["general"]', '["Focused verification complete","Changes documented"]',
+                    'legacy-workspace', 1, {(int)ProjectContextWorkstreamStatus.Active}, {now}, {now}),
+                    ('manual-lookalike', 'legacy-independent', 'Main Development', 'Active focus for Manually registered',
+                    'Development', '["general"]', '["Focused verification complete","Changes documented"]',
+                    'manual-workspace', 1, {(int)ProjectContextWorkstreamStatus.Active}, {now}, {now});
+                INSERT INTO project_context_events
+                    (ProjectId, WorkstreamId, EventType, EntityId, EntityRevision, PayloadJson, CreatedAtUtc)
+                VALUES ('legacy-independent', 'manual-lookalike', 'WorkstreamCreated', 'manual-lookalike', 1, {JsonSerializer.Serialize(new { origin = "manual" })}, {now});
+                """);
+        }
+        await fixture.InitializeAsync();
+        var rows = await fixture.SidebarRepository.ListAsync();
+        var bound = Assert.Single(rows, row => row.Id == "legacy-bound");
+        var unbound = Assert.Single(rows, row => row.Id == "legacy-unbound");
+        var oldRow = Assert.Single(rows, row => row.Id == "legacy-fallback");
+        Assert.Equal(unavailable, bound.FolderPath);
+        var binding = Assert.Single(bound.Folders);
+        Assert.False(string.IsNullOrWhiteSpace(binding.Id));
+        Assert.Equal(1, bound.CatalogRevision);
+        Assert.Equal(string.Empty, unbound.FolderPath);
+        Assert.Empty(unbound.Folders);
+        Assert.Equal(fallback, Assert.Single(oldRow.Folders).FolderPath);
+        await using var verify = fixture.CreateDbContext();
+        var persisted = Assert.Single(await verify.InspirationProjectBindings.AsNoTracking()
+            .Where(item => item.ProjectId == "legacy-bound").ToListAsync());
+        Assert.Null(persisted.ContextWorkspaceId);
+        var matching = await verify.InspirationProjectBindings.AsNoTracking()
+            .SingleAsync(item => item.ProjectId == "legacy-fallback");
+        Assert.Equal("matching-workspace", matching.ContextWorkspaceId);
+        var manual = await verify.InspirationProjectBindings.AsNoTracking()
+            .SingleAsync(item => item.ProjectId == "legacy-independent");
+        Assert.Null(manual.ContextWorkspaceId);
+        Assert.True((await verify.ProjectContextWorkspaces.FindAsync("legacy-workspace"))!.IsCatalogManaged);
+        Assert.False((await verify.ProjectContextWorkspaces.FindAsync("manual-workspace"))!.IsCatalogManaged);
+        var link = (await verify.InspirationProjectContextLinks.FindAsync("legacy-bound"))!;
+        Assert.Equal("legacy-workspace", link.ContextWorkspaceId);
+        Assert.Equal("legacy-built-in", link.CatalogDefaultWorkstreamId);
+        Assert.Null((await verify.InspirationProjectContextLinks.FindAsync("legacy-independent"))!.CatalogDefaultWorkstreamId);
+        Assert.Equal(binding.Id, Assert.Single(
+            (await fixture.SidebarRepository.ListAsync()).Single(row => row.Id == "legacy-bound").Folders).Id);
+
+        await fixture.Synchronizer.SynchronizeProjectAsync("legacy-bound", MachineId);
+        Assert.Null((await fixture.ContextRepository.GetWorkstreamAsync("legacy-built-in"))!.WorkspaceId);
+        Assert.False((await fixture.ContextRepository.GetWorkspaceAsync("legacy-workspace"))!.IsActive);
+        var manualSource = Assert.Single(rows, row => row.Id == "legacy-independent");
+        await fixture.Synchronizer.UpdateProjectAsync(manualSource.Id, manualSource.CatalogRevision, manualSource.Name, [], MachineId);
+        Assert.Equal("manual-workspace", (await fixture.ContextRepository.GetWorkstreamAsync("manual-lookalike"))!.WorkspaceId);
+        Assert.True((await fixture.ContextRepository.GetWorkspaceAsync("manual-workspace"))!.IsActive);
+    }
+
     private sealed class Fixture : IAsyncDisposable
     {
         private readonly string _root;
@@ -300,13 +769,13 @@ public sealed class ProjectCatalogSynchronizerTests
         public SqliteProjectContextRepository ContextRepository { get; }
         public ProjectCatalogSynchronizer Synchronizer { get; }
 
-        public static async Task<Fixture> CreateAsync()
+        public static async Task<Fixture> CreateAsync(bool initializeCurrent = true)
         {
             var root = Path.Combine(Path.GetTempPath(), "LLMGateway.CatalogSynchronizer", Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(root);
             var directories = new LocalAppDataDirectoryProvider("GatewayData", root);
             var databaseInitializer = new SqliteGatewayConfigurationRepository(directories);
-            await databaseInitializer.InitializeAsync();
+            if (initializeCurrent) await databaseInitializer.InitializeAsync();
             var sidebarRepository = new SqliteInspirationProjectRepository(directories);
             var contextRepository = new SqliteProjectContextRepository(databaseInitializer.DatabaseOptions);
             var synchronizer = new ProjectCatalogSynchronizer(databaseInitializer.DatabaseOptions, databaseInitializer);
@@ -335,11 +804,37 @@ public sealed class ProjectCatalogSynchronizerTests
 
         public GatewayDbContext CreateDbContext() => new(_options);
 
+        public SqliteProjectContextRepository CreateIndependentContextRepository(IInterceptor interceptor)
+            => new(new DbContextOptionsBuilder<GatewayDbContext>(_options).AddInterceptors(interceptor).Options);
+
+        public Task InitializeAsync() => _databaseInitializer.InitializeAsync();
+
+        public async Task<GatewayRuntimeConfiguration> CreateMcpRuntimeAsync()
+        {
+            await _databaseInitializer.SetAppSettingAsync("Mcp.Enabled", "true");
+            var protector = new FixtureSecretProtector();
+            var snapshots = new GatewayRuntimeSnapshotStore(new HttpContextAccessor());
+            var runtime = new GatewayRuntimeConfiguration(
+                _databaseInitializer, new LocalApiKeyService(), protector, NullLogger<GatewayRuntimeConfiguration>.Instance,
+                new JsonFileDevelopmentConfigurationStore(Path.Combine(_root, "legacy.json"), protector),
+                new SearchQuotaManager(), new CodexOAuthRuntimeConfiguration(
+                    new ConfigurationBuilder().Build(), _databaseInitializer, protector,
+                    NullLogger<CodexOAuthRuntimeConfiguration>.Instance, snapshots), snapshots);
+            await runtime.ReloadAsync();
+            return runtime;
+        }
+
+        private sealed class FixtureSecretProtector : IReversibleSecretProtector
+        {
+            public string Protect(string value) => value;
+            public string Unprotect(string value) => value;
+        }
+
         public ValueTask DisposeAsync()
         {
-            _ = _directories;
-            _ = _databaseInitializer;
-            SqliteConnection.ClearAllPools();
+            var databasePath = Path.GetFullPath(_directories.GetFilePath("gateway.db"));
+            using var connection = new SqliteConnection($"Data Source={databasePath}");
+            SqliteConnection.ClearPool(connection);
             if (Directory.Exists(_root)) Directory.Delete(_root, recursive: true);
             return ValueTask.CompletedTask;
         }

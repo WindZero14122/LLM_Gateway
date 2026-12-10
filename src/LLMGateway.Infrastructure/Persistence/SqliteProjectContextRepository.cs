@@ -274,7 +274,15 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         row.Revision++;
         row.UpdatedAtUtc = now;
         await AppendEventInternalAsync(db, row.ProjectId, row.Id, "WorkstreamUpdated", row.Id, row.Revision, JsonSerializer.Serialize(row), now, cancellationToken).ConfigureAwait(false);
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException exception)
+        {
+            throw new InvalidOperationException(
+                $"Revision conflict: expected {expectedRevision}, but the workstream changed concurrently.", exception);
+        }
         return ToContract(row);
     }
 
