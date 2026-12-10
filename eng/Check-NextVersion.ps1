@@ -339,27 +339,7 @@ try {
     $terminal = Ready $win 'SidebarTerminalOutputBox'
     [void](Until { (ReadTerminal $terminal).Contains("$(Join-Path $fixture 'fixture-b')>") } 'Lazy terminal did not start in the primary folder.')
     SendFixtureKeys $win $terminal 'Write-Output 123456789{ENTER}'
-    [void](Until { (ReadTerminal $terminal) -match '(?m)^123456789\r?
-    $null = Resize $win 352
-    SaveScreenshot $win '04-terminal-narrow'
-    $report.Checks += 'Checked that real Terminal opens with output visible at 352 DIP.'
-    AssertForeground $main
-    InvokeControl (Ready $main 'ProjectArchiveButton')
-    InvokeControl (Ready $main '归档项目' -ByName)
-    [void](Until { -not (Find $main 'ProjectArchiveButton') -or (Find $main 'ProjectArchiveButton').Current.IsOffscreen } 'Archived project still selected.')
-    foreach ($name in @('fixture-a','fixture-b')) {
-        if (-not (Test-Path -LiteralPath (Join-Path $fixture "$name/$name.txt") -PathType Leaf)) {
-            throw 'Archiving changed an actual fixture folder.'
-        }
-    }
-    $report.Checks += 'Archived through the real dialog; both disk folders and sentinel files remain.'
-    $report.Passed = $true
-} finally {
-    $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $ArtifactDirectory 'next-version-native.json') -Encoding utf8
-    CloseFixture
-    if ($web -and -not $web.HasExited) { Stop-Process -InputObject $web -Force }
-    [void][SidebarAcceptanceInput]::SetThreadDpiAwarenessContext($previousDpiContext)
-} } 'Terminal command produced no standalone output.')
+    [void](Until { (ReadTerminal $terminal) -match '(?m)^123456789\r?$' } 'Terminal command produced no standalone output.')
     $report.Checks += 'Verified terminal launched in the primary folder, not the chosen Files root, and the shell executed a real harmless command.'
 
     $null = Resize $win 352
@@ -379,5 +359,6 @@ try {
 } finally {
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $ArtifactDirectory 'next-version-native.json') -Encoding utf8
     CloseFixture
+    if ($web -and -not $web.HasExited) { Stop-Process -InputObject $web -Force }
     [void][SidebarAcceptanceInput]::SetThreadDpiAwarenessContext($previousDpiContext)
 }
