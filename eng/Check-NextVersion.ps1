@@ -202,6 +202,12 @@ function NamedPart($root,[string]$part,$type) {
         if (-not $c.Current.IsOffscreen -and $c.Current.Name.Contains($part)) { return $c }
     }
 }
+function FixtureFile($root, [string]$label) {
+    $item = NamedPart $root ($label + '，') ([System.Windows.Automation.ControlType]::ListItem)
+    if ($item) { return $item }
+    $text = Find $root $label -ByName
+    if ($text -and -not $text.Current.IsOffscreen) { return $text }
+}
 function SendFixtureKeys($root,$control,[string]$keys) {
     AssertForeground $root
     $control.SetFocus()
@@ -288,17 +294,43 @@ try {
     AssertForeground $win
 
     $menu = Ready $win '打开项目菜单' -ByName
-    Click $win $menu
-    $project = Until { NamedPart $win 'Native UI fixture renamed' ([System.Windows.Automation.ControlType]::Button) } 'Renamed project missing from the already-open sidebar selector.'
+    # Hover opens the picker; clicking immediately can toggle it closed.
+    PointAt $win $menu
+    $project = Until {
+        $p = NamedPart $win 'Native UI fixture renamed' ([System.Windows.Automation.ControlType]::Button)
+        if ($p) { return $p }
+        $label = Find $win 'Native UI fixture renamed' -ByName
+        if ($label -and -not $label.Current.IsOffscreen) {
+            $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+            $node = $label
+            for ($i=0; $node -and $i -lt 10; $i++) {
+                if ($node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { return $node }
+                $node = $walker.GetParent($node)
+            }
+        }
+    } 'Renamed project missing from the hovered sidebar selector.'
     InvokeControl $project
     PickTab $win 'Files'
     $combo = Ready $win 'SidebarFilesRootCombo'
-    [void](Until { Find $win 'fixture-b.txt' -ByName } 'Primary root content did not load.')
+    [void](Until { FixtureFile $win 'fixture-b.txt' } 'Primary root content did not load.')
     $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-    $option = Until { NamedPart $win 'fixture-a' ([System.Windows.Automation.ControlType]::ListItem) } 'Secondary root option not visible.'
-    $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-    [void](Until { Find $win 'fixture-a.txt' -ByName } 'Secondary root content did not load.')
-    if (Find $win 'fixture-b.txt' -ByName) { throw 'Previous root files remained in the new root.' }
+    $optionPattern = Until {
+        $automationRoot = [System.Windows.Automation.AutomationElement]::RootElement
+        $scope = [System.Windows.Automation.TreeScope]::Children
+        $processProperty = [System.Windows.Automation.AutomationElement]::ProcessIdProperty
+        $filter = [System.Windows.Automation.PropertyCondition]::new($processProperty, $proc.Id)
+        foreach ($root in $automationRoot.FindAll($scope, $filter)) {
+            foreach ($type in @([System.Windows.Automation.ControlType]::ListItem, [System.Windows.Automation.ControlType]::DataItem)) {
+                if (-not $type) { continue }
+                $option = NamedPart $root 'fixture-a' $type
+                $pattern = $null
+                if ($option -and $option.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) { return $pattern }
+            }
+        }
+    } 'Secondary root option not visible.'
+    $optionPattern.Select()
+    [void](Until { FixtureFile $win 'fixture-a.txt' } 'Secondary root content did not load.')
+    if (FixtureFile $win 'fixture-b.txt') { throw 'Previous root files remained in the new root.' }
     SaveScreenshot $win '05-sidebar-secondary-root'
     $report.Checks += 'Selected renamed project in the open sidebar, then switched from primary to secondary and confirmed file listing changed.'
     PickTab $win 'Browser'
@@ -356,6 +388,22 @@ try {
     }
     $report.Checks += 'Archived through the real dialog; both disk folders and sentinel files remain.'
     $report.Passed = $true
+} catch {
+    $failure = $_
+    if ($win) {
+        try {
+            SaveScreenshot $win 'failure-sidebar-state'
+            $report.VisibleSidebarControls = @(
+                foreach ($node in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.Condition]::TrueCondition)) {
+                    if (-not $node.Current.IsOffscreen -and $node.Current.Name) {
+                        "$($node.Current.ControlType.ProgrammaticName) $($node.Current.AutomationId) $($node.Current.Name)"
+                    }
+                }
+            ) | Select-Object -First 100
+        } catch { Write-Warning "Sidebar diagnostic unavailable: $_" }
+    }
+    throw $failure
 } finally {
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $ArtifactDirectory 'next-version-native.json') -Encoding utf8
     CloseFixture
