@@ -293,9 +293,56 @@ try {
     $report.Checks += 'Opened real project navigation, created two bound folders, chose a primary and renamed the project.'
     AssertForeground $win
 
+    $browserFailure = $null
+    try {
+        PickTab $win 'Browser'
+        # The browser's top hit target begins immediately below the fixed tab strip.
+        $tabRect = (Tab $win 'Browser').Current.BoundingRectangle
+        $winRect = $win.Current.BoundingRectangle
+        $x = [int]($winRect.X + ($winRect.Width * 0.48))
+        $y = [int]($tabRect.Bottom + (10*$dpi/96))
+        if ([SidebarAcceptanceInput]::TopWindowAt($x,$y) -ne [IntPtr]$win.Current.NativeWindowHandle) {
+            throw 'Wrong browser hit target; no input sent.'
+        }
+        [void][SidebarAcceptanceInput]::SetCursorPos($x,$y)
+        $address = Ready $win 'SidebarBrowserAddressBox'
+        $back = Ready $win 'SidebarBrowserTabsButton'
+        if ($address.Current.BoundingRectangle.Top -lt $back.Current.BoundingRectangle.Bottom - 2) {
+            throw 'Address is not below first-row browser controls.'
+        }
+        PointAt $win $address
+        Start-Sleep -Milliseconds 450
+        [void](Ready $win 'SidebarBrowserAddressBox')
+        SaveScreenshot $win '03-browser-two-rows'
+        $report.Checks += 'Checked native hover activation, movement to the toolbar and second-row address geometry.'
+
+        $localPage = StartWebFixture
+        $textType = [System.Windows.Automation.ControlType]::Edit
+        $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $textType)
+        $editor = $address.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        if (-not $editor) { $editor = $address }
+        SetValue $editor $localPage
+        SendFixtureKeys $win $editor '{ENTER}'
+        $pageButton = Ready $win 'Viewport click target' -ByName
+        Click $win $pageButton
+        [void](Ready $win 'Viewport click passed' -ByName)
+        SaveScreenshot $win '06-browser-rendered-page'
+        $report.Checks += 'Navigated actual WebView2 to a local fixture and used a clickable control at the top of the page.'
+    } catch {
+        $browserFailure = $_
+        $report.BrowserFailure = [string]$_
+        try { SaveScreenshot $win 'failure-browser-state' } catch { Write-Warning "Browser screenshot unavailable: $_" }
+    }
+
+
+    PickTab $win 'Inspiration'
     $menu = Ready $win '打开项目菜单' -ByName
-    # Hover opens the picker; clicking immediately can toggle it closed.
-    PointAt $win $menu
+    # Use the keyboard-accessible invoke path without also firing header hover.
+    PointAt $win (Tab $win 'Inspiration')
+    Start-Sleep -Milliseconds 800
+    InvokeControl $menu
+    [void](Ready $win '未绑定事项' -ByName)
+    SaveScreenshot $win '07-project-menu-open'
     $project = Until {
         $p = NamedPart $win 'Native UI fixture renamed' ([System.Windows.Automation.ControlType]::Button)
         if ($p) { return $p }
@@ -308,7 +355,7 @@ try {
                 $node = $walker.GetParent($node)
             }
         }
-    } 'Renamed project missing from the hovered sidebar selector.'
+    } 'Renamed project missing from the open sidebar selector.'
     InvokeControl $project
     PickTab $win 'Files'
     $combo = Ready $win 'SidebarFilesRootCombo'
@@ -333,39 +380,6 @@ try {
     if (FixtureFile $win 'fixture-b.txt') { throw 'Previous root files remained in the new root.' }
     SaveScreenshot $win '05-sidebar-secondary-root'
     $report.Checks += 'Selected renamed project in the open sidebar, then switched from primary to secondary and confirmed file listing changed.'
-    PickTab $win 'Browser'
-    # The browser's top hit target begins immediately below the fixed tab strip.
-    $tabRect = (Tab $win 'Browser').Current.BoundingRectangle
-    $winRect = $win.Current.BoundingRectangle
-    $x = [int]($winRect.X + ($winRect.Width * 0.48))
-    $y = [int]($tabRect.Bottom + (10*$dpi/96))
-    if ([SidebarAcceptanceInput]::TopWindowAt($x,$y) -ne [IntPtr]$win.Current.NativeWindowHandle) {
-        throw 'Wrong browser hit target; no input sent.'
-    }
-    [void][SidebarAcceptanceInput]::SetCursorPos($x,$y)
-    $address = Ready $win 'SidebarBrowserAddressBox'
-    $back = Ready $win 'SidebarBrowserTabsButton'
-    if ($address.Current.BoundingRectangle.Top -lt $back.Current.BoundingRectangle.Bottom - 2) {
-        throw 'Address is not below first-row browser controls.'
-    }
-    PointAt $win $address
-    Start-Sleep -Milliseconds 450
-    [void](Ready $win 'SidebarBrowserAddressBox')
-    SaveScreenshot $win '03-browser-two-rows'
-    $report.Checks += 'Checked native hover activation, movement to the toolbar and second-row address geometry.'
-
-    $localPage = StartWebFixture
-    $textType = [System.Windows.Automation.ControlType]::Edit
-    $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $textType)
-    $editor = $address.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
-    if (-not $editor) { $editor = $address }
-    SetValue $editor $localPage
-    SendFixtureKeys $win $editor '{ENTER}'
-    $pageButton = Ready $win 'Viewport click target' -ByName
-    Click $win $pageButton
-    [void](Ready $win 'Viewport click passed' -ByName)
-    SaveScreenshot $win '06-browser-rendered-page'
-    $report.Checks += 'Navigated actual WebView2 to a local fixture and used a clickable control at the top of the page.'
     PickTab $win 'Terminal'
 
     $terminal = Ready $win 'SidebarTerminalOutputBox'
@@ -387,6 +401,7 @@ try {
         }
     }
     $report.Checks += 'Archived through the real dialog; both disk folders and sentinel files remain.'
+    if ($browserFailure) { throw $browserFailure }
     $report.Passed = $true
 } catch {
     $failure = $_
