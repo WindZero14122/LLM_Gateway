@@ -48,7 +48,7 @@ internal sealed class VerifiedLiveDotRoomAdapter : ISidebarDotRoomAdapter
     public const string EditorSelector = "div[contenteditable='true'][role='textbox'][data-composer-markdown]";
     public const string AttachmentsContainerSelector = "[data-composer-attachments]";
     public const string TrailingControlsSelector = "[data-composer-trailing-controls]";
-    public const string SubmitButtonSelector = "button[aria-label='Send']";
+    public const string SubmitButtonSelector = "button[aria-label='Send'], button[aria-label='\u53d1\u9001']";
     public const string ArticleSelector = "article[data-message-id]";
     public const string MessageIdAttribute = "data-message-id";
     public const string MessageIdMarkerToken = "CalpicoMessage";
