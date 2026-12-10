@@ -221,12 +221,12 @@ function SendFixtureKeys($root,$control,[string]$keys) {
 function ReadTerminal($control) {
     $pattern = $null
     if ($control.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)) {
-        return $pattern.Current.Value
-    }
+        $value = $pattern.Current.Value
+    } else { $value = '' }
     if ($control.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern,[ref]$pattern)) {
-        return $pattern.DocumentRange.GetText(-1)
+        return $value + "`n" + $pattern.DocumentRange.GetText(-1)
     }
-    return ''
+    return $value
 }
 Add-Type -AssemblyName System.Windows.Forms
 $web = $null
@@ -239,15 +239,32 @@ import http.server
 from pathlib import Path
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/health":
+            self.send_response(204)
+            self.end_headers()
+            return
+        if self.path == "/page-ready":
+            Path("loaded").write_text("yes")
+            self.send_response(204)
+            self.end_headers()
+            return
         page = b"""<!doctype html><meta charset="utf-8"><title>Native view fixture</title>
         <body style="margin:0;background:#ddefff"><button style="margin:1px"
-        onclick="this.textContent='Viewport click passed'">Viewport click target</button>
-        <p>Local visual fixture. No external requests.</p></body>"""
+        onclick="this.textContent='Viewport click passed';fetch('/clicked',{method:'POST'})">Viewport click target</button>
+        <p>Local visual fixture. No external requests.</p>
+        <script>window.addEventListener('load',()=>fetch('/page-ready'));</script></body>"""
         self.send_response(200)
         self.send_header("Content-Type","text/html; charset=utf-8")
         self.send_header("Content-Length",len(page))
         self.end_headers()
         self.wfile.write(page)
+    def do_POST(self):
+        if self.path != "/clicked":
+            self.send_error(404)
+            return
+        Path("clicked").write_text("yes")
+        self.send_response(204)
+        self.end_headers()
 server = http.server.ThreadingHTTPServer(("127.0.0.1",0),Fixture)
 Path("port").write_text(str(server.server_port))
 server.serve_forever()
@@ -255,7 +272,8 @@ server.serve_forever()
     $script:web = Start-Process -FilePath (Get-Command python).Source -ArgumentList 'fixture.py' -WorkingDirectory $root -WindowStyle Hidden -PassThru
     $port = Until { if (Test-Path -LiteralPath $portFile) { (Get-Content -LiteralPath $portFile -Raw).Trim() } } 'Local browser fixture did not start.'
     $uri = "http://127.0.0.1:$port/"
-    [void](Invoke-WebRequest -Uri $uri -TimeoutSec 5)
+    $script:webFixtureRoot = $root
+    [void](Invoke-WebRequest -Uri ($uri + 'health') -TimeoutSec 5)
     return $uri
 }
 
@@ -323,9 +341,26 @@ try {
         if (-not $editor) { $editor = $address }
         SetValue $editor $localPage
         SendFixtureKeys $win $editor '{ENTER}'
-        $pageButton = Ready $win 'Viewport click target' -ByName
-        Click $win $pageButton
-        [void](Ready $win 'Viewport click passed' -ByName)
+        [void](Until { Test-Path -LiteralPath (Join-Path $webFixtureRoot 'loaded') } 'WebView did not render the local fixture.')
+        [void](Until {
+            $bar = Find $win 'SidebarBrowserAddressBox'
+            -not $bar -or $bar.Current.IsOffscreen
+        } 'Browser toolbar did not collapse after navigation.')
+        AssertForeground $win
+        # The fixture button is drawn at the left margin and 1px below the viewport origin;
+        # the collapsed strip and browser header end about 24 DIP below the tab bottom.
+        $winRect = $win.Current.BoundingRectangle
+        $tabRect = (Tab $win 'Browser').Current.BoundingRectangle
+        $cx = [int]($winRect.Left + (40*$dpi/96))
+        $cy = [int]($tabRect.Bottom + (35*$dpi/96))
+        $handle = [IntPtr]$win.Current.NativeWindowHandle
+        if ([SidebarAcceptanceInput]::GetForegroundWindow() -ne $handle -or
+            [SidebarAcceptanceInput]::TopWindowAt($cx,$cy) -ne $handle) { throw 'Web fixture is not the pointer target.' }
+        if (-not [SidebarAcceptanceInput]::SetCursorPos($cx,$cy)) { throw 'Cannot position pointer over web fixture.' }
+        Mouse 2
+        Start-Sleep -Milliseconds 65
+        Mouse 4
+        [void](Until { Test-Path -LiteralPath (Join-Path $webFixtureRoot 'clicked') } 'The real click did not reach the top-of-page fixture button.')
         SaveScreenshot $win '06-browser-rendered-page'
         $report.Checks += 'Navigated actual WebView2 to a local fixture and used a clickable control at the top of the page.'
     } catch {
@@ -385,7 +420,11 @@ try {
     $terminal = Ready $win 'SidebarTerminalOutputBox'
     [void](Until { (ReadTerminal $terminal).Contains("$(Join-Path $fixture 'fixture-b')>") } 'Lazy terminal did not start in the primary folder.')
     SendFixtureKeys $win $terminal 'Write-Output 123456789{ENTER}'
-    [void](Until { (ReadTerminal $terminal) -match '(?m)^123456789\r?$' } 'Terminal command produced no standalone output.')
+    [void](Until {
+        $value = ReadTerminal $terminal
+        if ($value.Length -lt 3000) { $report.FixtureTerminalTranscript = $value }
+        @($value -split '[\r\n\u2028\u2029]+' | Where-Object { $_.Trim() -eq '123456789' }).Count -ge 1
+    } 'Terminal command produced no standalone output.')
     $report.Checks += 'Verified terminal launched in the primary folder, not the chosen Files root, and the shell executed a real harmless command.'
 
     $null = Resize $win 352
