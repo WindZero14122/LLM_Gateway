@@ -1,6 +1,7 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
@@ -117,6 +118,42 @@ public sealed partial class InspirationWindow
             var index = Array.IndexOf(_tabOrder, tab);
             if (index >= 0 && index < _tabOrder.Length - 1) MoveTabByMenu(index, index + 1, button);
         }, "InspirationWindow.TabMoveRight");
+        if (tab == SidebarTab.Browser)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var revealToolbar = new MenuFlyoutItem { Text = "显示浏览器工具栏" };
+            AutomationProperties.SetAutomationId(revealToolbar, "SidebarBrowserTabRevealToolbarMenuItem");
+            revealToolbar.Click += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+            {
+                void QueueReveal()
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_windowClosed) return;
+                        if (_selectedTab != SidebarTab.Browser)
+                            SelectTab(SidebarTab.Browser);
+                        RevealBrowserToolbarFromFallback();
+                    });
+                }
+
+                if (menu.IsOpen)
+                {
+                    void OnClosed(object? _, object __)
+                    {
+                        menu.Closed -= OnClosed;
+                        QueueReveal();
+                    }
+
+                    menu.Closed += OnClosed;
+                    menu.Hide();
+                }
+                else
+                {
+                    QueueReveal();
+                }
+            }, "InspirationWindow.TabRevealBrowserToolbar");
+            menu.Items.Add(revealToolbar);
+        }
         button.ContextFlyout = menu;
     }
 
@@ -156,7 +193,11 @@ public sealed partial class InspirationWindow
             return;
         }
 
+        var wasAlreadyBrowser = tab == SidebarTab.Browser && _selectedTab == SidebarTab.Browser;
+        var wasProjectPickerOpen = ProjectPickerPopup.Visibility == Visibility.Visible;
         SelectTab(tab);
+        if (wasAlreadyBrowser && !wasProjectPickerOpen)
+            BrowserPageContent.RevealToolbarForInput();
     }
 
     private void OnTabButtonPointerPressed(SidebarTab tab, ToggleButton button, PointerRoutedEventArgs e)

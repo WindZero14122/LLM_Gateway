@@ -31,6 +31,7 @@ public sealed partial class InspirationWindow : Window
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
     private DispatcherQueueTimer? _projectPickerCloseTimer;
+    private readonly MenuFlyout _browserToolbarContextFlyout;
     private bool _pointerOverProjectMenuButton;
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
@@ -67,6 +68,7 @@ public sealed partial class InspirationWindow : Window
     {
         InitializeComponent();
         ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        _browserToolbarContextFlyout = CreateBrowserToolbarContextFlyout();
         InitializeTabStrip();
         _navigationPage = PageContent;
         _projectScopePage = PageContent;
@@ -135,7 +137,10 @@ public sealed partial class InspirationWindow : Window
         Activated += (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
+            {
                 CancelTabDrag();
+                BrowserPageContent.NotifyHamburgerPointerExited();
+            }
             UpdatePageActivation();
         };
         _boundsDebounceTimer = DispatcherQueue.CreateTimer();
@@ -153,6 +158,7 @@ public sealed partial class InspirationWindow : Window
             _windowClosed = true;
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
+            _browserToolbarContextFlyout.Hide();
             AppWindow.Changed -= OnAppWindowChanged;
             AppWindow.Closing -= OnClosing;
             PageContent.Loaded -= OnPageLoadedForDpi;
@@ -308,6 +314,7 @@ public sealed partial class InspirationWindow : Window
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        BrowserPageContent.NotifyHamburgerPointerExited();
         BrowserPageContent.NotifySidebarHidden("sidebar_closing");
         CostPageContent.SetActive(false);
         FilesPageContent.SetActive(false);
@@ -328,6 +335,8 @@ public sealed partial class InspirationWindow : Window
     private void SelectTab(SidebarTab tab)
     {
         HideProjectPicker();
+        if (tab != SidebarTab.Browser)
+            BrowserPageContent.ClearHoverState();
         _selectedTab = tab;
         SyncTabCheckedStates();
         GetTabButton(tab).StartBringIntoView();
@@ -892,8 +901,43 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
+    private MenuFlyout CreateBrowserToolbarContextFlyout()
+    {
+        var flyout = new MenuFlyout();
+        var item = new MenuFlyoutItem { Text = "显示浏览器工具栏" };
+        AutomationProperties.SetAutomationId(item, "SidebarBrowserRevealToolbarMenuItem");
+        item.Click += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (flyout.IsOpen)
+            {
+                void OnClosed(object? _, object __)
+                {
+                    flyout.Closed -= OnClosed;
+                    DispatcherQueue.TryEnqueue(RevealBrowserToolbarFromFallback);
+                }
+
+                flyout.Closed += OnClosed;
+                flyout.Hide();
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(RevealBrowserToolbarFromFallback);
+            }
+        }, "InspirationWindow.HamburgerRevealBrowserToolbar");
+        flyout.Items.Add(item);
+        return flyout;
+    }
+
+    private void RevealBrowserToolbarFromFallback()
+    {
+        if (_windowClosed || _selectedTab != SidebarTab.Browser) return;
+        HideProjectPicker();
+        BrowserPageContent.RevealToolbarForInput();
+    }
+
     private void PageNavigationButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        BrowserPageContent.NotifyHamburgerClicked();
         if (HeaderAction == SidebarHeaderAction.Back)
         {
             HideProjectPicker();
@@ -935,7 +979,21 @@ public sealed partial class InspirationWindow : Window
 
     private void ProjectMenuButton_PointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (HeaderAction != SidebarHeaderAction.ProjectMenu)
+        var behavior = SidebarHeaderState.ResolveHamburgerHoverBehavior(
+            HeaderAction,
+            _selectedTab,
+            ProjectPickerPopup.Visibility == Visibility.Visible,
+            e.Pointer.PointerDeviceType == PointerDeviceType.Mouse);
+
+        if (behavior == SidebarHamburgerHoverBehavior.BrowserToolbarDwell)
+        {
+            _pointerOverProjectMenuButton = false;
+            BrowserPageContent.NotifyHamburgerPointerEntered();
+            return;
+        }
+
+        BrowserPageContent.NotifyHamburgerPointerExited();
+        if (behavior != SidebarHamburgerHoverBehavior.ProjectMenu)
         {
             _pointerOverProjectMenuButton = false;
             return;
@@ -943,6 +1001,7 @@ public sealed partial class InspirationWindow : Window
 
         _pointerOverProjectMenuButton = true;
         _projectPickerCloseTimer?.Stop();
+        if (ProjectPickerPopup.Visibility == Visibility.Visible) return;
         var requestVersion = ++_projectMenuRequestVersion;
         if (await RefreshProjectCardsAsync())
         {
@@ -955,6 +1014,7 @@ public sealed partial class InspirationWindow : Window
     private void ProjectMenuButton_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
         _pointerOverProjectMenuButton = false;
+        BrowserPageContent.NotifyHamburgerPointerExited();
         ScheduleProjectPickerClose();
     }
 
@@ -1018,6 +1078,7 @@ public sealed partial class InspirationWindow : Window
     {
         if (PageNavigationIcon is null || PageNavigationButton is null) return;
         string label;
+        var isBrowserProjectMenu = false;
         if (HeaderAction == SidebarHeaderAction.Back)
         {
             label = "返回";
@@ -1033,9 +1094,24 @@ public sealed partial class InspirationWindow : Window
         {
             label = "打开项目菜单";
             PageNavigationIcon.Glyph = "\uE700";
+            isBrowserProjectMenu = _selectedTab == SidebarTab.Browser;
         }
-        ToolTipService.SetToolTip(PageNavigationButton, label);
+
         AutomationProperties.SetName(PageNavigationButton, label);
+        if (isBrowserProjectMenu)
+        {
+            ToolTipService.SetToolTip(PageNavigationButton, "打开项目菜单（悬停显示浏览器工具栏）");
+            AutomationProperties.SetHelpText(
+                PageNavigationButton,
+                "鼠标悬停显示浏览器工具栏；右键或长按可打开显示工具栏菜单；点击打开项目菜单");
+            PageNavigationButton.ContextFlyout = _browserToolbarContextFlyout;
+        }
+        else
+        {
+            ToolTipService.SetToolTip(PageNavigationButton, label);
+            AutomationProperties.SetHelpText(PageNavigationButton, string.Empty);
+            PageNavigationButton.ContextFlyout = null;
+        }
     }
 
     private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
@@ -1051,6 +1127,7 @@ public sealed partial class InspirationWindow : Window
                         state == OverlappedPresenterState.Minimized;
         if (!visible || minimized)
         {
+            BrowserPageContent.NotifyHamburgerPointerExited();
             BrowserPageContent.NotifySidebarHidden(minimized ? "sidebar_minimized" : "sidebar_hidden");
             _boundsDebounceTimer.Stop();
             return;

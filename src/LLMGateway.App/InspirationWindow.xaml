@@ -74,6 +74,7 @@
                     Click="PageNavigationButton_Click"
                     PointerEntered="ProjectMenuButton_PointerEntered"
                     PointerExited="ProjectMenuButton_PointerExited"
+                    PointerCanceled="ProjectMenuButton_PointerExited"
                     Width="32" Height="32" Padding="0" VerticalAlignment="Center"
                     ToolTipService.ToolTip="打开项目菜单"
                     AutomationProperties.Name="打开项目菜单">

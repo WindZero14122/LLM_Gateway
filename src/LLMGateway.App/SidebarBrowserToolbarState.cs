@@ -4,7 +4,8 @@ internal readonly record struct SidebarBrowserToolbarSignals(
     bool IsPinned,
     bool HasActivePage,
     bool HasStatusBanner,
-    bool IsPointerInHotZoneOrToolbar,
+    bool IsPointerOnTrigger,
+    bool IsPointerInToolbar,
     bool IsAddressBoxFocused,
     bool IsFlyoutOpen,
     bool IsFindBarOpen)
@@ -15,32 +16,75 @@ internal readonly record struct SidebarBrowserToolbarSignals(
 
 internal sealed class SidebarBrowserToolbarState
 {
+    public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
 
+    private TimeSpan? _dwellDeadline;
     private TimeSpan? _collapseDeadline;
 
     public bool IsExpanded { get; private set; } = true;
+    public bool IsDwellPending => _dwellDeadline.HasValue;
 
-    public bool Update(SidebarBrowserToolbarSignals signals, TimeSpan now)
+    public TimeSpan? GetRemainingDwellDelay(TimeSpan now)
+    {
+        if (!_dwellDeadline.HasValue) return null;
+        var remaining = _dwellDeadline.Value - now;
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    public TimeSpan? GetRemainingCollapseDelay(TimeSpan now)
+    {
+        if (!_collapseDeadline.HasValue) return null;
+        var remaining = _collapseDeadline.Value - now;
+        return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+    }
+
+    public bool Update(SidebarBrowserToolbarSignals signals, TimeSpan now, bool collapseImmediately = false)
     {
         if (signals.RequiresExpandedToolbar)
         {
+            _dwellDeadline = null;
             _collapseDeadline = null;
             IsExpanded = true;
             return IsExpanded;
         }
 
-        if (signals.IsPointerInHotZoneOrToolbar)
+        if (signals.IsPointerInToolbar && IsExpanded)
+        {
+            _dwellDeadline = null;
+            _collapseDeadline = null;
+            return IsExpanded;
+        }
+
+        if (signals.IsPointerOnTrigger)
+        {
+            if (IsExpanded)
+            {
+                _dwellDeadline = null;
+                _collapseDeadline = null;
+                return IsExpanded;
+            }
+
+            _collapseDeadline = null;
+            _dwellDeadline ??= now + DefaultDwellDelay;
+            if (now >= _dwellDeadline.Value)
+            {
+                _dwellDeadline = null;
+                IsExpanded = true;
+            }
+
+            return IsExpanded;
+        }
+
+        _dwellDeadline = null;
+        if (!IsExpanded)
         {
             _collapseDeadline = null;
-            IsExpanded = true;
-            return IsExpanded;
+            return false;
         }
 
-        if (!IsExpanded) return false;
-
         _collapseDeadline ??= now + DefaultCollapseDelay;
-        if (now >= _collapseDeadline.Value)
+        if (collapseImmediately || now >= _collapseDeadline.Value)
         {
             _collapseDeadline = null;
             IsExpanded = false;
@@ -52,31 +96,27 @@ internal sealed class SidebarBrowserToolbarState
 
 internal sealed class SidebarBrowserHoverTracker
 {
-    public bool IsPointerInHotZone { get; private set; }
+    public bool IsPointerOnTrigger { get; private set; }
     public bool IsPointerInToolbar { get; private set; }
-    public bool IsPointerOver => IsPointerInHotZone || IsPointerInToolbar;
+    public bool IsPointerOver => IsPointerOnTrigger || IsPointerInToolbar;
 
-    public void EnterHotZone() => IsPointerInHotZone = true;
-    public void ExitHotZone() => IsPointerInHotZone = false;
+    public void EnterTrigger() => IsPointerOnTrigger = true;
+    public void ExitTrigger() => IsPointerOnTrigger = false;
     public void EnterToolbar() => IsPointerInToolbar = true;
     public void ExitToolbar() => IsPointerInToolbar = false;
 
     public void Reset()
     {
-        IsPointerInHotZone = false;
+        IsPointerOnTrigger = false;
         IsPointerInToolbar = false;
     }
 }
 
 internal readonly record struct SidebarBrowserViewportLayout(
     bool IsDocked,
-    bool ShowHotZone,
-    bool ShowHotZoneHint,
     bool IsToolbarHitTestVisible,
     int ToolbarRowSpan)
 {
-    public const double HoverRevealTargetHeightDip = 18;
-
     public static SidebarBrowserViewportLayout Resolve(
         bool isPinned,
         bool hasActivePage,
@@ -85,8 +125,6 @@ internal readonly record struct SidebarBrowserViewportLayout(
         var isDocked = isPinned || !hasActivePage;
         return new SidebarBrowserViewportLayout(
             IsDocked: isDocked,
-            ShowHotZone: !isDocked,
-            ShowHotZoneHint: !isDocked && !isExpanded,
             IsToolbarHitTestVisible: isDocked || isExpanded,
             ToolbarRowSpan: isDocked ? 1 : 2);
     }
