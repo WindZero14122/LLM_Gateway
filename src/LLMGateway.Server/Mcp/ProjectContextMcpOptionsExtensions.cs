@@ -15,17 +15,16 @@ public static class ProjectContextMcpOptionsExtensions
         {
             filters.AddListToolsFilter(next => (request, cancellationToken) =>
             {
-                var state = ResolveState(request);
-                if (state is { Credential: null, Group: null })
-                    return next(request, cancellationToken);
-
-                return FilterToolsAsync(next, request, state, cancellationToken);
+                var context = ResolveContext(request);
+                var state = ResolveState(context);
+                return FilterToolsAsync(next, request, context, state, cancellationToken);
             });
             filters.AddCallToolFilter(next => (request, cancellationToken) =>
             {
-                var state = ResolveState(request);
+                var context = ResolveContext(request);
+                var state = ResolveState(context);
                 var toolName = request.Params?.Name;
-                if (state is null || (toolName is not null && !IsAllowed(state, toolName)))
+                if (state is null || (toolName is not null && !IsAllowed(context, state, toolName)))
                 {
                     return ValueTask.FromResult(new CallToolResult
                     {
@@ -47,6 +46,7 @@ public static class ProjectContextMcpOptionsExtensions
     private static async ValueTask<ListToolsResult> FilterToolsAsync(
         McpRequestHandler<ListToolsRequestParams, ListToolsResult> next,
         RequestContext<ListToolsRequestParams> request,
+        HttpContext? context,
         ProjectContextMcpCredentialState? state,
         CancellationToken cancellationToken)
     {
@@ -55,7 +55,7 @@ public static class ProjectContextMcpOptionsExtensions
 
         var result = await next(request, cancellationToken).ConfigureAwait(false);
         var tools = result.Tools
-            .Where(tool => IsAllowed(state, tool.Name))
+            .Where(tool => IsAllowed(context, state, tool.Name))
             .ToArray();
         return tools.Length == result.Tools.Count ? result : new ListToolsResult
         {
@@ -66,15 +66,20 @@ public static class ProjectContextMcpOptionsExtensions
         };
     }
 
-    private static bool IsAllowed(ProjectContextMcpCredentialState state, string name) =>
-        (state.Credential is null || ProjectContextMcpConstants.AllToolNames.Contains(name)) &&
-        (state.Group is not { } group || McpManagementCatalog.IsToolInGroup(group, name));
-
-    private static ProjectContextMcpCredentialState? ResolveState<TParams>(RequestContext<TParams> request)
+    private static bool IsAllowed(HttpContext? context, ProjectContextMcpCredentialState state, string name)
     {
-        var httpContext = request.Services?.GetService<IHttpContextAccessor>()?.HttpContext;
-        return httpContext?.Items.TryGetValue(typeof(ProjectContextMcpCredentialState).FullName!, out var item) == true
+        if (string.Equals(name, ProgressCheckTools.StopToolName, StringComparison.OrdinalIgnoreCase))
+            return ProgressCheckTools.IsAllowed(context, state);
+
+        return (state.Credential is null || ProjectContextMcpConstants.AllToolNames.Contains(name)) &&
+            (state.Group is not { } group || McpManagementCatalog.IsToolInGroup(group, name));
+    }
+
+    private static HttpContext? ResolveContext<TParams>(RequestContext<TParams> request)
+        => request.Services?.GetService<IHttpContextAccessor>()?.HttpContext;
+
+    private static ProjectContextMcpCredentialState? ResolveState(HttpContext? context)
+        => context?.Items.TryGetValue(typeof(ProjectContextMcpCredentialState).FullName!, out var item) == true
             ? item as ProjectContextMcpCredentialState
             : null;
-    }
 }

@@ -21,8 +21,13 @@ public sealed record GatewayAuthenticationResult(GatewayAuthenticationStatus Sta
 /// <summary>Stable caller partition for state that spans API requests.</summary>
 public sealed record GatewayAuthenticationPartition(string Key)
 {
+    private const string LocalApiKeyPrefix = "local-api-key:";
+
+    internal bool IsLocalApiKey =>
+        Key.Length > LocalApiKeyPrefix.Length && Key.StartsWith(LocalApiKeyPrefix, StringComparison.Ordinal);
+
     public static GatewayAuthenticationPartition ForLocalApiKey(string keyId)
-        => new("local-api-key:" + keyId);
+        => new(LocalApiKeyPrefix + keyId);
 
     public static GatewayAuthenticationPartition ForCodexClientToken(string accountId)
         => ForCodexClientToken(accountId, subjectId: null);
