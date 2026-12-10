@@ -145,6 +145,7 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var emptyStateActionButton = Control<Button>(page, "EmptyStateActionButton");
             var list = Control<ListView>(page, "MemoriesList");
             var details = Control<Border>(page, "DetailsCard");
+            var memoryCountBadge = Control<Border>(page, "MemoryCountBadge");
             var count = Control<TextBlock>(page, "MemoryCountText");
             var content = Control<TextBlock>(page, "MemoryContentText");
             var contentShell = Control<Grid>(page, "ContentShell");
@@ -399,6 +400,8 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var project1Option = projectCombo.Items.Cast<object>().First(item => item.ToString() == "GUI acceptance project");
             var project2Option = projectCombo.Items.Cast<object>().First(item => item.ToString() == "Many-folders synthetic project");
 
+            var statusSeverityBeforeFailure = status.Severity;
+            var statusMessageBeforeFailure = status.Message;
             host.FailListMemoriesForProjectId = secondProject.Id;
             projectCombo.SelectedItem = project2Option;
             await UntilAsync(() => memoryFailurePanel.Visibility == Visibility.Visible, "记忆失败仅展示局部失败态与重试");
@@ -410,16 +413,21 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                   list.Items.Count == 0 &&
                   listCard.Visibility == Visibility.Collapsed &&
                   details.Visibility == Visibility.Collapsed &&
-                  count.Text == "—",
-                "记忆读取失败时保留项目概览与目录管理且不泄露旧记忆");
+                  memoryCountBadge.Visibility == Visibility.Collapsed &&
+                  status.Severity == statusSeverityBeforeFailure &&
+                  status.Message == statusMessageBeforeFailure,
+                "记忆读取失败时保留项目概览且仅在记忆区块报错、隐藏计数并保留原有通知");
             await Capture(memorySection, "memory-failure-scoped");
 
             host.FailListMemoriesForProjectId = null;
             Invoke(memoryRetryButton);
-            await UntilAsync(() => list.Items.Count == 1 && count.Text == "1" &&
+            await UntilAsync(() => list.Items.Count == 1 &&
+                                   memoryCountBadge.Visibility == Visibility.Visible &&
+                                   count.Text == "1" &&
                                    content.Text == "Second project scoped memory" &&
-                                   memoryFailurePanel.Visibility == Visibility.Collapsed,
-                "局部重试按钮恢复当前项目记忆");
+                                   memoryFailurePanel.Visibility == Visibility.Collapsed &&
+                                   status.Severity == statusSeverityBeforeFailure,
+                "局部重试按钮恢复当前项目记忆及计数且不残留全局错误");
 
             var loadingGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             host.NextListMemoriesGate = loadingGate;
@@ -431,12 +439,14 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                   list.Items.Count == 0 &&
                   listCard.Visibility == Visibility.Collapsed &&
                   details.Visibility == Visibility.Collapsed &&
-                  count.Text == "—",
-                "切换项目读取期间不显示上一项目的过期记忆");
+                  memoryCountBadge.Visibility == Visibility.Collapsed,
+                "切换项目读取期间不显示上一项目的过期记忆且隐藏计数");
             loadingGate.TrySetResult(true);
-            await UntilAsync(() => list.Items.Count == 3 && count.Text == "3" &&
+            await UntilAsync(() => list.Items.Count == 3 &&
+                                   memoryCountBadge.Visibility == Visibility.Visible &&
+                                   count.Text == "3" &&
                                    memoryLoadingPanel.Visibility == Visibility.Collapsed,
-                "切换项目读取完成后恢复目标项目记忆");
+                "切换项目读取完成后恢复目标项目记忆及计数");
 
             projectCombo.SelectedItem = project2Option;
             await UntilAsync(() => list.Items.Count == 1 && count.Text == "1" &&
