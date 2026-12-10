@@ -121,6 +121,9 @@ public sealed partial class InspirationWindow : Window
             directories.GetFilePath("sidebar-browser"),
             LoadBrowserSettingsAsync,
             SaveBrowserSettingsAsync);
+        BrowserPageContent.ConfigureProgressChecks(
+            ((App)Application.Current).ProgressChecks,
+            CaptureBrowserWindowProgressState);
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
@@ -293,6 +296,7 @@ public sealed partial class InspirationWindow : Window
         }
 
         _boundsDebounceTimer.Stop();
+        BrowserPageContent.NotifySidebarHidden("app_exiting");
         CostPageContent.Shutdown();
         FilesPageContent.Shutdown();
         BrowserPageContent.Shutdown();
@@ -304,6 +308,7 @@ public sealed partial class InspirationWindow : Window
 
     private void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
+        BrowserPageContent.NotifySidebarHidden("sidebar_closing");
         CostPageContent.SetActive(false);
         FilesPageContent.SetActive(false);
         _boundsDebounceTimer.Stop();
@@ -381,6 +386,35 @@ public sealed partial class InspirationWindow : Window
                       !IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this));
         CostPageContent.SetActive(_selectedTab == SidebarTab.Cost && visible);
         FilesPageContent.SetActive(_selectedTab == SidebarTab.Files && visible);
+        BrowserPageContent.NotifyPaneActiveChanged(_selectedTab == SidebarTab.Browser && visible);
+    }
+
+    internal void NotifyProgressChecksStopped()
+        => BrowserPageContent.NotifyExternalProgressChecksStopped();
+
+    private SidebarWindowProgressState CaptureBrowserWindowProgressState()
+    {
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var isVisible = !_windowClosed && !_allowClose && AppWindow.IsVisible && IsWindowVisible(handle);
+        var isMinimized = IsIconic(handle) ||
+                          (AppWindow.Presenter is OverlappedPresenter presenter &&
+                           presenter.State == OverlappedPresenterState.Minimized);
+        var foreground = GetForegroundWindow();
+        var isForeground = foreground != IntPtr.Zero &&
+                           (foreground == handle || GetAncestor(foreground, GaRoot) == handle);
+        var (isGatewayRunning, isMcpEnabled, hasEnabledLocalApiKey) = Application.Current is App app
+            ? app.GetLiveGatewayMcpState()
+            : (false, false, false);
+        return new SidebarWindowProgressState(
+            IsOpen: !_windowClosed && !_allowClose,
+            IsVisible: isVisible,
+            IsMinimized: isMinimized,
+            IsForeground: isForeground,
+            IsBrowserPaneActive: _selectedTab == SidebarTab.Browser && isVisible && !isMinimized,
+            IsProjectPickerOpen: ProjectPickerPopup.Visibility == Visibility.Visible,
+            IsGatewayRunning: isGatewayRunning,
+            IsMcpEnabled: isMcpEnabled,
+            HasEnabledLocalApiKey: hasEnabledLocalApiKey);
     }
 
     private async Task RestoreWindowSettingsAsync()
@@ -1017,6 +1051,7 @@ public sealed partial class InspirationWindow : Window
                         state == OverlappedPresenterState.Minimized;
         if (!visible || minimized)
         {
+            BrowserPageContent.NotifySidebarHidden(minimized ? "sidebar_minimized" : "sidebar_hidden");
             _boundsDebounceTimer.Stop();
             return;
         }
@@ -1268,6 +1303,18 @@ public sealed partial class InspirationWindow : Window
             // Project picker failures must not tear down the inspiration window.
         }
     }
+
+    private const uint GaRoot = 2;
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hWnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int command);

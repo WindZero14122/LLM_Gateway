@@ -96,6 +96,10 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             {
                 Name = "ProjectMemorySection",
                 Padding = new Thickness(28, 20, 28, 20),
+                Background = Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out var surfaceBrush) &&
+                             surfaceBrush is Microsoft.UI.Xaml.Media.Brush themeBrush
+                    ? themeBrush
+                    : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x20, 0x20, 0x20)),
                 Visibility = Visibility.Visible
             };
             var frame = new Frame { Name = "ProjectMemoryFrame" };
@@ -118,10 +122,30 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var projectCombo = Control<ComboBox>(page, "ProjectCombo");
             var workspaceCombo = Control<ComboBox>(page, "WorkspaceCombo");
             var search = Control<TextBox>(page, "SearchBox");
+            var headerActionsGrid = Control<Grid>(page, "HeaderActionsGrid");
+            var createProjectButton = Control<Button>(page, "CreateProjectButton");
             var newButton = Control<Button>(page, "NewMemoryButton");
             var refreshButton = Control<Button>(page, "RefreshButton");
+            var projectSummaryCard = Control<Border>(page, "ProjectSummaryCard");
+            var projectSummaryName = Control<TextBlock>(page, "ProjectSummaryNameText");
+            var projectSummaryCount = Control<TextBlock>(page, "ProjectSummaryCountText");
+            var projectSummaryFoldersList = Control<ItemsControl>(page, "ProjectSummaryFoldersList");
+            var projectSummaryOverflowPanel = Control<StackPanel>(page, "ProjectSummaryFoldersOverflowPanel");
+            var projectSummaryOverflowText = Control<TextBlock>(page, "ProjectSummaryFoldersOverflowText");
+            var projectSummaryViewAllButton = Control<HyperlinkButton>(page, "ProjectSummaryViewAllFoldersButton");
+            var editProjectButton = Control<Button>(page, "EditProjectButton");
+            var archiveProjectButton = Control<Button>(page, "ArchiveProjectButton");
+            var noProjectsCard = Control<Border>(page, "NoProjectsCard");
+            var noProjectsTitle = Control<TextBlock>(page, "NoProjectsTitleText");
+            var failureStatePanel = Control<StackPanel>(page, "FailureStatePanel");
+            var memorySectionCard = Control<Border>(page, "MemorySectionCard");
+            var memoryLoadingPanel = Control<StackPanel>(page, "MemoryLoadingPanel");
+            var memoryFailurePanel = Control<StackPanel>(page, "MemoryFailurePanel");
+            var memoryRetryButton = Control<Button>(page, "MemoryRetryButton");
+            var emptyStateActionButton = Control<Button>(page, "EmptyStateActionButton");
             var list = Control<ListView>(page, "MemoriesList");
             var details = Control<Border>(page, "DetailsCard");
+            var memoryCountBadge = Control<Border>(page, "MemoryCountBadge");
             var count = Control<TextBlock>(page, "MemoryCountText");
             var content = Control<TextBlock>(page, "MemoryContentText");
             var contentShell = Control<Grid>(page, "ContentShell");
@@ -140,14 +164,20 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             {
                 var emptyCreate = Control<Button>(page, "EmptyCreateProjectButton");
                 var emptyText = Control<TextBlock>(page, "EmptyStateText");
-                await UntilAsync(() => emptyText.Text == "还没有项目" && emptyText.Visibility == Visibility.Visible,
-                    "空库显示项目初始化说明");
-                await UntilAsync(() => listCard.Visibility == Visibility.Collapsed && emptyPanel.Visibility == Visibility.Visible,
-                    "空项目初始化提示使用完整结果区域");
-                Check(contentScroll.ScrollableHeight < 1, "项目初始化空态没有多余纵向滚动");
-                await Capture(page, "no-projects");
-                await UntilAsync(() => emptyCreate.Visibility == Visibility.Visible && emptyCreate.ActualHeight > 0, "空库显示创建项目入口");
+                await UntilAsync(() => noProjectsCard.Visibility == Visibility.Visible && noProjectsTitle.Text == "还没有项目",
+                    "空库显示项目初始化引导卡片");
+                Check(projectSummaryCard.Visibility == Visibility.Collapsed, "无项目时隐藏项目概览卡片");
+                Check(memorySectionCard.Visibility == Visibility.Collapsed, "无项目时隐藏项目记忆区块");
                 Check(newButton.Visibility == Visibility.Collapsed, "空库隐藏无项目的添加按钮");
+                await UntilAsync(() => createProjectButton.ActualHeight > 0 && refreshButton.ActualHeight > 0,
+                    "空库头部按钮完成视觉测量");
+                Check(Math.Abs(createProjectButton.ActualHeight - 32) < 1.5 && Math.Abs(refreshButton.ActualHeight - 32) < 1.5,
+                    $"空库头部按钮统一 32 DIP 高度 (create={createProjectButton.ActualHeight:F1}, refresh={refreshButton.ActualHeight:F1})");
+                Check(Math.Abs(createProjectButton.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y -
+                               refreshButton.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y) < 1,
+                    "空库头部按钮垂直对齐");
+                await Capture(memorySection, "no-projects");
+                await UntilAsync(() => emptyCreate.Visibility == Visibility.Visible && emptyCreate.ActualHeight > 0, "空库显示创建项目入口");
                 Invoke(emptyCreate);
                 var createDialog = await UntilDialogAsync(page, "创建项目");
                 var nameInput = Find<TextBox>(createDialog, "NewProjectNameInput") ?? throw new InvalidOperationException("Missing NewProjectNameInput");
@@ -159,6 +189,15 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                 await UntilAsync(() => projectCombo.Items.Count == 1 && workspaceCombo.Items.Count >= 3, "创建项目后选择器刷新");
                 Check(projectCombo.Items.Cast<object>().Single().ToString() == "Created from empty page", "创建后的项目已选中");
                 Check(workspaceCombo.Items.Count >= 3, "创建项目同时绑定工作区");
+                await UntilAsync(() => noProjectsCard.Visibility == Visibility.Collapsed &&
+                                       projectSummaryCard.Visibility == Visibility.Visible &&
+                                       memorySectionCard.Visibility == Visibility.Visible &&
+                                       newButton.Visibility == Visibility.Visible,
+                    "创建项目后展示项目概览与记忆区块");
+                await UntilAsync(() => emptyText.Text == "当前范围还没有记忆" && emptyPanel.Visibility == Visibility.Visible,
+                    "新项目空记忆状态提示正确");
+                Check(emptyStateActionButton.Visibility == Visibility.Visible && emptyStateActionButton.Content?.ToString() == "新增记忆",
+                    "新项目空记忆态提供局部新增记忆入口");
                 TryWriteProgressReport("empty-project-created");
             }
 
@@ -168,36 +207,46 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             TryWriteProgressReport("selectors-loaded");
             await UntilAsync(() =>
                     projectCombo.ActualHeight > 0 && workspaceCombo.ActualHeight > 0 && search.ActualHeight > 0 &&
-                    newButton.ActualHeight > 0 && refreshButton.ActualHeight > 0,
+                    createProjectButton.ActualHeight > 0 && newButton.ActualHeight > 0 && refreshButton.ActualHeight > 0,
                 "页面控件完成视觉测量");
+            Check(Math.Abs(createProjectButton.ActualHeight - 32) < 1.5 &&
+                  Math.Abs(refreshButton.ActualHeight - 32) < 1.5 &&
+                  Math.Abs(newButton.ActualHeight - 32) < 1.5,
+                $"操作按钮统一 32 DIP 高度 (create={createProjectButton.ActualHeight:F1}, refresh={refreshButton.ActualHeight:F1}, memory={newButton.ActualHeight:F1})");
+            Check(Math.Abs(createProjectButton.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y -
+                           refreshButton.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y) < 1,
+                "头部操作按钮垂直对齐");
             var projectTop = projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var summaryTop = projectSummaryCard.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            var memorySectionTop = memorySectionCard.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            Check(projectSummaryCard.Visibility == Visibility.Visible &&
+                  memorySectionCard.Visibility == Visibility.Visible &&
+                  projectTop < summaryTop && summaryTop < memorySectionTop,
+                $"页面结构自上而下为项目选择 -> 项目概览 -> 记忆区块 (header={projectTop:F1}, summary={summaryTop:F1}, memory={memorySectionTop:F1})");
             var workspaceTop = workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             var searchTop = search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             var resultsTop = contentShell.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
-            var projectLeft = projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
             var workspaceLeft = workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
             var searchLeft = search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
             await UntilAsync(() => page.ActualWidth >= 760
-                    ? Math.Abs(projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y -
-                               workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y) < 1 &&
-                      workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X >
-                      projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X
-                    : workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y >
-                      projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y,
+                    ? Math.Abs(workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y -
+                               search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y) < 1 &&
+                      search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X >
+                      workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X
+                    : search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y >
+                      workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y,
                 "筛选区响应式布局完成");
-            projectTop = projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             workspaceTop = workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             searchTop = search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             resultsTop = contentShell.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
-            projectLeft = projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
             workspaceLeft = workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
             searchLeft = search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
             var filtersOrdered = page.ActualWidth >= 760
-                ? Math.Abs(projectTop - workspaceTop) < 1 && Math.Abs(workspaceTop - searchTop) < 1 &&
-                  projectLeft < workspaceLeft && workspaceLeft < searchLeft
-                : projectTop < workspaceTop && workspaceTop < searchTop && searchTop + search.ActualHeight <= resultsTop + 1;
+                ? Math.Abs(workspaceTop - searchTop) < 1 &&
+                  workspaceLeft < searchLeft
+                : workspaceTop < searchTop && searchTop + search.ActualHeight <= resultsTop + 1;
             Check(filtersOrdered,
-                $"筛选控件顺序和结果区位置正确 (page={page.ActualWidth:F1}, project={projectLeft:F1},{projectTop:F1}, workspace={workspaceLeft:F1},{workspaceTop:F1}, search={searchLeft:F1},{searchTop:F1}+{search.ActualHeight:F1}, results={resultsTop:F1})");
+                $"记忆筛选控件顺序和结果区位置正确 (page={page.ActualWidth:F1}, workspace={workspaceLeft:F1},{workspaceTop:F1}, search={searchLeft:F1},{searchTop:F1}+{search.ActualHeight:F1}, results={resultsTop:F1})");
             if (seedExistingProject)
             {
             try
@@ -226,7 +275,7 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                     .TransformPoint(new Windows.Foundation.Point(emptyPanel.ActualWidth / 2, emptyPanel.ActualHeight / 2)).X;
                 Check(Math.Abs(emptyCenter - contentGrid.ActualWidth / 2) < 2, "空态在完整内容宽度内居中");
                 Check(contentScroll.ScrollableHeight < 1, "正常高度空态没有多余纵向滚动");
-                await Capture(page, "empty-created");
+                await Capture(memorySection, "empty-created");
                 Finish(null);
                 return;
             }
@@ -236,6 +285,10 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                 Finish(null);
                 return;
             }
+            Check(Control<ItemsControl>(page, "ProjectSummaryFoldersList").Items.Count == 2 &&
+                  editProjectButton.Visibility == Visibility.Visible &&
+                  archiveProjectButton.Visibility == Visibility.Visible,
+                "项目概览展示绑定目录清单与编辑归档操作");
             TryWriteProgressReport("initial-content-verified");
             Check(details.Visibility == Visibility.Visible, "详情默认选中首条");
             Check(content.Text.Length > 0, "详情内容可见");
@@ -265,12 +318,15 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             await UntilAsync(() => list.Items.Count == 0 && emptyPanel.Visibility == Visibility.Visible &&
                     listCard.Visibility == Visibility.Collapsed && details.Visibility == Visibility.Collapsed,
                 "搜索无结果时切换为全宽空态");
+            Check(Control<TextBlock>(page, "EmptyStateText").Text == "没有找到匹配的记忆" &&
+                  emptyStateActionButton.Content?.ToString() == "清空搜索",
+                "搜索无结果提示与清空搜索操作区分正确");
             Check(listCard.Visibility == Visibility.Collapsed && details.Visibility == Visibility.Collapsed,
                 "搜索空态不保留列表或详情列");
             Check(contentScroll.ScrollableHeight < 1, "搜索空态没有多余纵向滚动");
-            await Capture(page, "search-empty");
-            search.Text = string.Empty;
-            await UntilAsync(() => list.Items.Count == 3, "清空搜索恢复列表");
+            await Capture(memorySection, "search-empty");
+            Invoke(emptyStateActionButton);
+            await UntilAsync(() => string.IsNullOrEmpty(search.Text) && list.Items.Count == 3, "点击清空搜索恢复列表");
             await UntilAsync(() => list.SelectedItem is not null && details.Visibility == Visibility.Visible,
                 "搜索恢复后选中记忆并恢复详情");
             TryWriteProgressReport("filters-verified");
@@ -280,20 +336,24 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             await ExerciseArchiveDialogAsync(page, list, count);
             TryWriteProgressReport("archive-verified");
 
-            await Capture(page, "wide");
+            await Capture(memorySection, "wide");
             WriteLayoutSnapshot(page, "wide", projectCombo, workspaceCombo, search, newButton, refreshButton, list, details, content);
             TryWriteProgressReport("wide-captured");
             var callsBeforeResize = host.ListMemoryCalls;
             var selectedMemoryId = (list.SelectedItem as LLMGateway.App.ProjectMemoryListItem)?.Memory.Id;
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(680, 900));
             await UntilAsync(() => page.ActualWidth < 760, "窄窗口布局生效");
-            await UntilAsync(() => workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y >
-                    projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y &&
-                    search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y >
+            await UntilAsync(() => search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y >
                     workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y,
                 "窄窗口筛选区纵向重排");
-            await Capture(page, "compact");
+            await Capture(memorySection, "compact");
             TryWriteProgressReport("compact-captured");
+            var headerActionsRight = headerActionsGrid.TransformToVisual(page)
+                .TransformPoint(new Windows.Foundation.Point(headerActionsGrid.ActualWidth, 0)).X;
+            Check(headerActionsRight <= page.ActualWidth + 1 &&
+                  createProjectButton.ActualHeight > 0 &&
+                  refreshButton.ActualHeight > 0,
+                $"窄窗口头部操作区未横向溢出 (right={headerActionsRight:F1}, page={page.ActualWidth:F1})");
             Check(Control<Grid>(page, "ContentGrid").ActualWidth > 0, "窄窗口内容区有界");
             var compactDetailsTop = details.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             Check(compactDetailsTop >= 0, "窄窗口详情位于页面流内");
@@ -309,9 +369,9 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 900));
             await UntilAsync(() => page.ActualWidth >= 760, "恢复宽窗口布局");
             await UntilAsync(() => Math.Abs(workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y -
-                    projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y) < 1 &&
-                    workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X >
-                    projectCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X,
+                    search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y) < 1 &&
+                    search.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X >
+                    workspaceCombo.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).X,
                 "宽窗口筛选区横向恢复");
             var detailsTop = details.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             Check(details.ActualHeight > 260, "宽窗口详情区域具有可读高度");
@@ -327,8 +387,90 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             Check(detailsBorderTop <= 1 && scopeTop >= 0 && scopeTop < 80 && contentTop > scopeTop && contentTop < details.ActualHeight,
                 "宽窗口详情内容从顶部显示");
             Check(listRight <= detailsLeft + 1 && details.ActualWidth > 400, "宽窗口列表和详情分列且没有重叠");
-            await Capture(page, "wide-final");
+            await Capture(memorySection, "wide-final");
             TryWriteProgressReport("wide-final-captured");
+
+            var secondProject = await repository.CreateProjectAsync("Many-folders synthetic project");
+            for (var folderIndex = 1; folderIndex <= 8; folderIndex++)
+                await repository.RegisterWorkspaceAsync(secondProject.Id, Environment.MachineName, Path.Combine(_root, $"many-folder-{folderIndex}"));
+            await management.StoreMemoryAsync(secondProject.Id, "Second project scoped memory", "project", null, [ProjectContextConstants.CoreStandardTag]);
+
+            Invoke(refreshButton);
+            await UntilAsync(() => projectCombo.Items.Count == 2, "刷新后加载多目录合成项目");
+            var project1Option = projectCombo.Items.Cast<object>().First(item => item.ToString() == "GUI acceptance project");
+            var project2Option = projectCombo.Items.Cast<object>().First(item => item.ToString() == "Many-folders synthetic project");
+
+            var statusSeverityBeforeFailure = status.Severity;
+            var statusMessageBeforeFailure = status.Message;
+            host.FailListMemoriesForProjectId = secondProject.Id;
+            projectCombo.SelectedItem = project2Option;
+            await UntilAsync(() => memoryFailurePanel.Visibility == Visibility.Visible, "记忆失败仅展示局部失败态与重试");
+            Check(projectSummaryCard.Visibility == Visibility.Visible &&
+                  projectSummaryName.Text == "Many-folders synthetic project" &&
+                  editProjectButton.IsEnabled &&
+                  archiveProjectButton.IsEnabled &&
+                  failureStatePanel.Visibility == Visibility.Collapsed &&
+                  list.Items.Count == 0 &&
+                  listCard.Visibility == Visibility.Collapsed &&
+                  details.Visibility == Visibility.Collapsed &&
+                  memoryCountBadge.Visibility == Visibility.Collapsed &&
+                  status.Severity == statusSeverityBeforeFailure &&
+                  status.Message == statusMessageBeforeFailure,
+                "记忆读取失败时保留项目概览且仅在记忆区块报错、隐藏计数并保留原有通知");
+            await Capture(memorySection, "memory-failure-scoped");
+
+            host.FailListMemoriesForProjectId = null;
+            Invoke(memoryRetryButton);
+            await UntilAsync(() => list.Items.Count == 1 &&
+                                   memoryCountBadge.Visibility == Visibility.Visible &&
+                                   count.Text == "1" &&
+                                   content.Text == "Second project scoped memory" &&
+                                   memoryFailurePanel.Visibility == Visibility.Collapsed &&
+                                   status.Severity == statusSeverityBeforeFailure,
+                "局部重试按钮恢复当前项目记忆及计数且不残留全局错误");
+
+            var loadingGate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            host.NextListMemoriesGate = loadingGate;
+            projectCombo.SelectedItem = project1Option;
+            await UntilAsync(() => memoryLoadingPanel.Visibility == Visibility.Visible, "切换项目时展示局部读取中且不阻塞项目概览");
+            Check(projectSummaryCard.Visibility == Visibility.Visible &&
+                  projectSummaryName.Text == "GUI acceptance project" &&
+                  editProjectButton.IsEnabled &&
+                  list.Items.Count == 0 &&
+                  listCard.Visibility == Visibility.Collapsed &&
+                  details.Visibility == Visibility.Collapsed &&
+                  memoryCountBadge.Visibility == Visibility.Collapsed,
+                "切换项目读取期间不显示上一项目的过期记忆且隐藏计数");
+            loadingGate.TrySetResult(true);
+            await UntilAsync(() => list.Items.Count == 3 &&
+                                   memoryCountBadge.Visibility == Visibility.Visible &&
+                                   count.Text == "3" &&
+                                   memoryLoadingPanel.Visibility == Visibility.Collapsed,
+                "切换项目读取完成后恢复目标项目记忆及计数");
+
+            projectCombo.SelectedItem = project2Option;
+            await UntilAsync(() => list.Items.Count == 1 && count.Text == "1" &&
+                                   projectSummaryName.Text == "Many-folders synthetic project",
+                "切换到 8 个绑定目录的合成项目");
+            Check(projectSummaryCount.Text == "8 个文件夹" &&
+                  projectSummaryFoldersList.Items.Count == 2 &&
+                  projectSummaryOverflowPanel.Visibility == Visibility.Visible &&
+                  projectSummaryOverflowText.Text.Contains("6", StringComparison.Ordinal) &&
+                  projectSummaryViewAllButton.Visibility == Visibility.Visible &&
+                  projectSummaryViewAllButton.IsEnabled,
+                "多绑定目录在概览中仅预览 2 项并提示剩余数量及编辑项目入口");
+            Check(projectSummaryCard.ActualHeight < 220 && newButton.ActualHeight > 0 && contentShell.ActualHeight > 180,
+                $"宽窗口多目录概览有界且记忆区可达 (summaryH={projectSummaryCard.ActualHeight:F1}, contentH={contentShell.ActualHeight:F1})");
+
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(680, 900));
+            await UntilAsync(() => page.ActualWidth < 760, "多目录窄窗口布局生效");
+            await UntilAsync(() => projectSummaryCard.ActualHeight < 260 && newButton.ActualHeight > 0 && contentShell.ActualHeight > 120,
+                "窄窗口多目录概览有界且记忆操作与滚动区可达");
+            await Capture(memorySection, "compact-many-folders");
+
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 900));
+            await UntilAsync(() => page.ActualWidth >= 760, "多目录测试后恢复宽窗口");
+
             memorySection.Visibility = Visibility.Collapsed;
             var skillsSection = new Grid { Visibility = Visibility.Visible };
             root.Children.Add(skillsSection);
@@ -547,9 +689,37 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
         public bool IsAvailable => true;
         public string LastListDetail { get; private set; } = "not called";
         public int ListMemoryCalls { get; private set; }
+        public string? FailListMemoriesForProjectId { get; set; }
+        public TaskCompletionSource<bool>? NextListMemoriesGate { get; set; }
 
         public async Task<LLMGateway.App.ProjectMemoryProjectsResult> ListProjectsAsync(CancellationToken cancellationToken) =>
             LLMGateway.App.ProjectMemoryProjectsResult.Ok(await repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false));
+
+        public async Task<LLMGateway.App.ProjectCatalogListResult> ListCatalogProjectsAsync(CancellationToken cancellationToken)
+        {
+            var projects = await repository.ListProjectsAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+            var list = new List<LLMGateway.Core.Inspirations.InspirationProject>(projects.Count);
+            for (var i = 0; i < projects.Count; i++)
+            {
+                var project = projects[i];
+                var workspaces = await repository.ListWorkspacesAsync(project.Id, cancellationToken).ConfigureAwait(false);
+                var folders = workspaces
+                    .Select(ws => new LLMGateway.Core.Inspirations.InspirationProjectFolder(ws.Id, ws.RootPath))
+                    .ToArray();
+                var primaryPath = folders.FirstOrDefault()?.FolderPath ?? string.Empty;
+                list.Add(new LLMGateway.Core.Inspirations.InspirationProject(
+                    project.Id,
+                    project.Name,
+                    primaryPath,
+                    project.CreatedAtUtc,
+                    i)
+                {
+                    CatalogRevision = 1,
+                    Folders = folders
+                });
+            }
+            return LLMGateway.App.ProjectCatalogListResult.Ok(list);
+        }
 
         public async Task<LLMGateway.App.ProjectMemoryProjectResult> CreateProjectAsync(
             string name,
@@ -572,6 +742,17 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             int limit, CancellationToken cancellationToken)
         {
             ListMemoryCalls++;
+            var gate = NextListMemoriesGate;
+            if (gate is not null)
+            {
+                NextListMemoriesGate = null;
+                await gate.Task.ConfigureAwait(false);
+            }
+            if (string.Equals(FailListMemoriesForProjectId, projectId, StringComparison.Ordinal))
+            {
+                LastListDetail = $"injected-failure project={projectId}";
+                return LLMGateway.App.ProjectMemoryListResult.Failed("模拟记忆服务暂时不可用");
+            }
             var (response, error) = await management.ListMemoriesAsync(
                 projectId, workspaceId, query, includeWorkspaceMemories, limit, cancellationToken).ConfigureAwait(false);
             LastListDetail = $"workspace={workspaceId ?? "<null>"}, include={includeWorkspaceMemories}, query={query ?? "<null>"}, count={response?.Memories.Count ?? -1}, error={error?.Code ?? "none>"}";

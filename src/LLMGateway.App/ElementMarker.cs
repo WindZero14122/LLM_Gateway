@@ -109,11 +109,18 @@ internal sealed class ElementMarker
             args.Handled = true;
             Cancel();
         };
+        // Keep shortcuts functional without WinUI's hover-generated key badge.
+        var priorPlacement = scope.ReadLocalValue(UIElement.KeyboardAcceleratorPlacementModeProperty);
+        scope.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         scope.KeyboardAccelerators.Add(mark);
         scope.KeyboardAccelerators.Add(cancel);
         return new Subscription(() =>
         {
             scope.KeyboardAccelerators.Remove(mark);
+            if (priorPlacement == DependencyProperty.UnsetValue)
+                scope.ClearValue(UIElement.KeyboardAcceleratorPlacementModeProperty);
+            else
+                scope.SetValue(UIElement.KeyboardAcceleratorPlacementModeProperty, priorPlacement);
             scope.KeyboardAccelerators.Remove(cancel);
             if (ReferenceEquals(_targetScope, scope)) Stop();
         });

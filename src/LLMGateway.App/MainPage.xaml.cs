@@ -2079,6 +2079,10 @@ private void UpdateGatewayStatus()
         {
             await _repository.SetAppSettingAsync("Mcp.Enabled", McpEnabledSwitch.IsOn ? "true" : "false");
             await AfterSaveAsync();
+            if (!McpEnabledSwitch.IsOn && Application.Current is App app)
+            {
+                await app.StopProgressChecksForMcpUnavailableAsync();
+            }
         }
         catch (Exception exception)
         {
