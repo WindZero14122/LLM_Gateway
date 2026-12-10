@@ -92,6 +92,9 @@ public sealed class SidebarProgressCheckTests
         Assert.Contains("flyout.Closed += OnClosed;", progressBridge, StringComparison.Ordinal);
         Assert.Contains("flyout.Closed -= OnClosed;", progressBridge, StringComparison.Ordinal);
         Assert.Contains("flyout.Hide();", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("code is \"tab_loading\"", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("dialog.Opened += OnOpened;", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("refreshLifetime.Cancel();", progressBridge, StringComparison.Ordinal);
         Assert.Contains("_moreFlyout.IsOpen", progressBridge, StringComparison.Ordinal);
         Assert.Contains("VerifiedLiveDotRoomAdapter.Instance", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckState.Stopping", progressBridge, StringComparison.Ordinal);

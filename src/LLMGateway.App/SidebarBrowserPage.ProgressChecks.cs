@@ -180,6 +180,9 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
         }
     }, nameof(ProgressCheckSyncTimer_Tick));
 
+    private static bool NeedsProgressPreflightRetry(string code)
+        => code is "tab_loading" or "document_not_ready" or "webview_unavailable";
+
     private async Task OpenProgressCheckDialogAsync()
     {
         if (_closed || _progressCheckCoordinator is null || _progressCheckDialogOpen)
@@ -245,10 +248,18 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
                 IsEnabled = preflight.CanArm && status.State == SidebarProgressCheckState.Stopped
             };
 
+            var retryButton = new Button
+            {
+                Content = "\u91cd\u65b0\u9884\u68c0",
+                Visibility = !preflight.CanArm && status.State == SidebarProgressCheckState.Stopped
+                    ? Visibility.Visible
+                    : Visibility.Collapsed
+            };
+
             var panel = new StackPanel
             {
                 Spacing = 10,
-                Children = { stateBlock, targetBlock, messageBlock, preflightBlock, intervalBox }
+                Children = { stateBlock, targetBlock, messageBlock, preflightBlock, intervalBox, retryButton }
             };
 
             var dialog = new ContentDialog
@@ -263,7 +274,80 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
                 XamlRoot = XamlRoot
             };
 
-            var result = await GatewayDialog.ShowAsync(dialog);
+            using var refreshLifetime = new CancellationTokenSource();
+            var refreshing = false;
+            async void OnRetry(object sender, RoutedEventArgs args) => await RefreshPreflightAsync();
+            async void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
+            {
+                if (NeedsProgressPreflightRetry(preflight.Code) && status.State == SidebarProgressCheckState.Stopped)
+                    await RefreshPreflightAsync();
+            }
+
+            async Task RefreshPreflightAsync()
+            {
+                if (refreshing || refreshLifetime.IsCancellationRequested || _closed)
+                    return;
+                refreshing = true;
+                retryButton.IsEnabled = false;
+                dialog.IsPrimaryButtonEnabled = false;
+                intervalBox.IsEnabled = false;
+                var cancellation = refreshLifetime.Token;
+                try
+                {
+                    var started = System.Diagnostics.Stopwatch.StartNew();
+                    do
+                    {
+                        preflightBlock.Text = "\u6b63\u5728\u91cd\u65b0\u9884\u68c0\u2026";
+                        preflight = await _progressCheckCoordinator.PreflightAsync(cancellation)
+                            .WaitAsync(TimeSpan.FromSeconds(4), cancellation);
+                        cancellation.ThrowIfCancellationRequested();
+                        preflightBlock.Text = $"\u9884\u68c0\u7ed3\u679c\uff1a{preflight.Summary}";
+                        var tabTitle = preflight.Snapshot.ActiveTabTitle ?? "\u5f53\u524d\u6807\u7b7e\u9875";
+                        targetBlock.Text = $"\u76ee\u6807\u6807\u7b7e\u9875\uff1a{tabTitle}";
+                        if (!NeedsProgressPreflightRetry(preflight.Code) || started.Elapsed >= TimeSpan.FromSeconds(12))
+                            break;
+                        await Task.Delay(450, cancellation);
+                    } while (!_closed);
+
+                    var canArm = !_closed && preflight.CanArm &&
+                        _progressCheckCoordinator.State == SidebarProgressCheckState.Stopped;
+                    dialog.IsPrimaryButtonEnabled = canArm;
+                    intervalBox.IsEnabled = canArm;
+                    retryButton.Visibility = canArm ? Visibility.Collapsed : Visibility.Visible;
+                }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+                {
+                    // Closing the dialog leaves the timer unarmed.
+                }
+                catch (Exception)
+                {
+                    if (!cancellation.IsCancellationRequested && !_closed)
+                    {
+                        preflightBlock.Text = "\u9884\u68c0\u672a\u5b8c\u6210\uff0c\u8bf7\u91cd\u8bd5\u3002";
+                        retryButton.Visibility = Visibility.Visible;
+                    }
+                }
+                finally
+                {
+                    refreshing = false;
+                    if (!cancellation.IsCancellationRequested && !_closed)
+                        retryButton.IsEnabled = true;
+                }
+            }
+
+            retryButton.Click += OnRetry;
+            dialog.Opened += OnOpened;
+            ContentDialogResult result;
+            try
+            {
+                result = await GatewayDialog.ShowAsync(dialog);
+            }
+            finally
+            {
+                refreshLifetime.Cancel();
+                retryButton.Click -= OnRetry;
+                dialog.Opened -= OnOpened;
+            }
             if (_closed)
             {
                 return;
