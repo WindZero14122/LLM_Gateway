@@ -248,6 +248,11 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
                 IsEnabled = preflight.CanArm && status.State == SidebarProgressCheckState.Stopped
             };
 
+            var lastStatusBlock = new TextBlock
+            {
+                Text = SidebarProgressCheckCoordinator.FormatLastStatus(status),
+                TextWrapping = TextWrapping.Wrap
+            };
             var retryButton = new Button
             {
                 Content = "\u91cd\u65b0\u9884\u68c0",
@@ -259,7 +264,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
             var panel = new StackPanel
             {
                 Spacing = 10,
-                Children = { stateBlock, targetBlock, messageBlock, preflightBlock, intervalBox, retryButton }
+                Children = { stateBlock, targetBlock, messageBlock, preflightBlock, lastStatusBlock, intervalBox, retryButton }
             };
 
             var dialog = new ContentDialog

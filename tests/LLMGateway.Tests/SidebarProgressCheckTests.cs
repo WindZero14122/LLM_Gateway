@@ -131,6 +131,18 @@ public sealed class SidebarProgressCheckTests
         Assert.Equal(1, CountOccurrences(windowSource, "private static extern bool IsWindowVisible("));
     }
 
+    [Fact]
+    public void Last_status_displays_the_known_skip_message_but_not_internal_codes_or_target()
+    {
+        var status = new SidebarProgressCheckStatusSnapshot(
+            SidebarProgressCheckState.Armed, 2, "opaque-target", "opaque-code", "safe description",
+            new DateTimeOffset(2026, 12, 10, 15, 0, 0, TimeSpan.Zero));
+        var text = SidebarProgressCheckCoordinator.FormatLastStatus(status);
+        Assert.Contains("safe description", text, StringComparison.Ordinal);
+        Assert.Contains(status.LastUpdatedAt!.Value.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture), text, StringComparison.Ordinal);
+        Assert.DoesNotContain("opaque", text, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("Send")]
     [InlineData("\u53d1\u9001")]
