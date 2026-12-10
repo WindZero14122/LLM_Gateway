@@ -28,6 +28,7 @@ public static partial class DshSkillConfigEditor
 {
     public const string ManagedByValue = "llm-gateway";
     public const string ManagedModeValue = "dsh-disabled-stub";
+    private const string UserScopeNote = "作用范围：DSH 用户级共享技能。工作区 .dsh/skills、.agents/skills 或自定义技能目录中的同名技能仍可能被发现。";
 
     [GeneratedRegex("^[a-z0-9]+(?:-[a-z0-9]+)*$", RegexOptions.CultureInvariant)]
     private static partial Regex KebabSkillNamePattern();
@@ -47,7 +48,7 @@ public static partial class DshSkillConfigEditor
                 HarnessSkillEnablementStatus.InvalidConfiguration,
                 null,
                 false,
-                snapshot?.Error ?? "无法读取 DSH 技能目录。");
+                WithUserScope(snapshot?.Error ?? "无法读取 DSH 技能目录，开关状态未知。"));
         }
 
         if (!string.IsNullOrWhiteSpace(snapshot.AgentsHomeMismatch))
@@ -56,7 +57,7 @@ public static partial class DshSkillConfigEditor
                 HarnessSkillEnablementStatus.Conflict,
                 null,
                 false,
-                $"环境变量 DSH_AGENTS_HOME 已设为“{snapshot.AgentsHomeMismatch}”，DSH 当前不会从此目录加载技能。");
+                WithUserScope($"环境变量 DSH_AGENTS_HOME 已设为“{snapshot.AgentsHomeMismatch}”，DSH 当前不会从此用户级共享目录加载技能。"));
         }
 
         if (!skillIsValid || !IsValidDshSkillName(skillName))
@@ -65,7 +66,7 @@ public static partial class DshSkillConfigEditor
                 HarnessSkillEnablementStatus.InvalidConfiguration,
                 null,
                 false,
-                "技能缺少有效 kebab-case name，DSH 不会加载此技能。");
+                WithUserScope("技能缺少有效 kebab-case name，DSH 不会加载此技能。"));
         }
 
         var normalizedName = skillName!.Trim();
@@ -87,7 +88,7 @@ public static partial class DshSkillConfigEditor
                 HarnessSkillEnablementStatus.Shadowed,
                 null,
                 false,
-                "%DSH_HOME%\\skills 中存在同名非托管技能或文件夹，为保护用户文件未开放 DSH 开关。");
+                WithUserScope("DSH 用户级技能目录中存在同名非托管技能或文件夹，为保护用户文件，开关不可用。"));
         }
 
         if (managed.Length > 1)
@@ -96,7 +97,7 @@ public static partial class DshSkillConfigEditor
                 HarnessSkillEnablementStatus.Conflict,
                 null,
                 false,
-                "%DSH_HOME%\\skills 中存在多个重复的网关禁用占位目录，请先手动清理。");
+                WithUserScope("DSH 用户级技能目录中存在多个重复的网关禁用占位目录，请先手动清理。"));
         }
 
         if (managed.Length == 1)
@@ -107,22 +108,24 @@ public static partial class DshSkillConfigEditor
                     HarnessSkillEnablementStatus.Shadowed,
                     null,
                     false,
-                    $"DSH 占位目录 {managed[0].EntryName} 内包含额外文件，已保护并暂停自动开关。");
+                    WithUserScope($"DSH 用户级禁用占位目录 {managed[0].EntryName} 内包含额外文件，已保护并暂停自动开关。"));
             }
 
             return new(
                 HarnessSkillEnablementStatus.Disabled,
                 false,
                 true,
-                "已通过 %DSH_HOME%\\skills 托管禁用占位屏蔽（不影响 Codex 与 Antigravity）。");
+                WithUserScope("已通过 DSH 用户级技能目录的托管禁用占位屏蔽。"));
         }
 
         return new(
             HarnessSkillEnablementStatus.Unconfigured,
             true,
             true,
-            "已在 DSH 中启用（自动从 ~/.agents/skills 加载）。");
+            WithUserScope("已在 DSH 用户级共享技能目录启用（自动从 ~/.agents/skills 加载）。"));
     }
+
+    private static string WithUserScope(string message) => $"{message} {UserScopeNote}";
 
     public static bool TryParseManagedStub(
         string manifestText,

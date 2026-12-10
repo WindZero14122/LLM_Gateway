@@ -22,14 +22,16 @@ public sealed record SkillListItem(
     string? Version = null,
     HarnessSkillEnablement? MappedCodex = null,
     string? LibraryRevision = null,
-    string? DirectoryIdentity = null)
+    string? DirectoryIdentity = null,
+    bool CodexUsesUnsupportedDirectorySelector = false)
 {
     public string Title => DisplayName ?? Name ?? DirectoryName;
     public bool IsValid => Name is not null && Error is null;
     public bool CanEditManifest => !string.IsNullOrEmpty(ManifestHash);
 
     public HarnessSkillEnablement Codex =>
-        MappedCodex ?? HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0));
+        MappedCodex ?? HarnessSkillEnablementConverter.FromCodex(
+            new(CodexStatus, CodexEnabled, 0, CodexUsesUnsupportedDirectorySelector));
 
     public int EnabledHarnessCount =>
         (CodexEnabled == true ? 1 : 0) +
@@ -70,7 +72,8 @@ public sealed record SkillListItem(
                 };
 
     public string ResolveCodexStatusText(bool hasConfigSnapshot) =>
-        (MappedCodex ?? HarnessSkillEnablementConverter.FromCodex(new(CodexStatus, CodexEnabled, 0), hasConfigSnapshot)).Message ?? string.Empty;
+        (MappedCodex ?? HarnessSkillEnablementConverter.FromCodex(
+            new(CodexStatus, CodexEnabled, 0, CodexUsesUnsupportedDirectorySelector), hasConfigSnapshot)).Message ?? string.Empty;
 
     public string ResolveHarnessStatusText(SkillHarnessKind harness, bool hasConfigSnapshot) => harness switch
     {
@@ -268,7 +271,8 @@ public sealed class LocalSkillStore
             : DshSkillConfigEditor.Inspect(dshSnapshot, parsed?.Name, directoryName, isValid);
 
         return new(directoryName, directory, parsed?.Name, displayName, shortDescription ?? parsed?.Description, error,
-            hash, hasBom, parsed?.DirectoryNameMatches ?? false, status.Status, status.Enabled, antigravity, dsh, version);
+            hash, hasBom, parsed?.DirectoryNameMatches ?? false, status.Status, status.Enabled, antigravity, dsh, version,
+            CodexUsesUnsupportedDirectorySelector: status.UsesUnsupportedDirectorySelector);
     }
 
     private string ReadManifest(SkillListItem skill, CancellationToken cancellationToken)

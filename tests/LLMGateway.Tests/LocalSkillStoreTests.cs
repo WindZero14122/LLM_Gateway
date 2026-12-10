@@ -179,13 +179,15 @@ public sealed class LocalSkillStoreTests : IDisposable
         var items = await _store.ListAsync(codexConfig, antigravitySnapshot, dshAfterDisable);
         var loaded = Assert.Single(items);
 
-        Assert.Equal(CodexSkillEnablementStatus.Disabled, loaded.CodexStatus);
-        Assert.False(loaded.CodexEnabled);
+        Assert.Equal(CodexSkillEnablementStatus.Enabled, loaded.CodexStatus);
+        Assert.True(loaded.CodexEnabled);
+        Assert.True(loaded.CodexUsesUnsupportedDirectorySelector);
+        Assert.Contains("忽略了旧目录路径", loaded.ResolveCodexStatusText(hasConfigSnapshot: true), StringComparison.Ordinal);
         Assert.Equal(HarnessSkillEnablementStatus.Disabled, loaded.Antigravity.Status);
         Assert.False(loaded.Antigravity.Enabled);
         Assert.Equal(HarnessSkillEnablementStatus.Disabled, loaded.Dsh.Status);
         Assert.False(loaded.Dsh.Enabled);
-        Assert.Equal(0, loaded.EnabledHarnessCount);
+        Assert.Equal(1, loaded.EnabledHarnessCount);
     }
 
     public void Dispose()

@@ -31,6 +31,7 @@ public sealed class DshSkillConfigTests : IDisposable
         Assert.Equal(HarnessSkillEnablementStatus.Unconfigured, initialState.Status);
         Assert.True(initialState.Enabled);
         Assert.True(initialState.CanToggle);
+        AssertUserScopeMessage(initialState.Message);
 
         var disabledSnapshot = await store.SetEnabledAsync(_agentsRoot, skillDir, "code-review", false, initial.Hash);
         var stubManifestPath = Path.Combine(store.DshSkillsPath, "code-review", "SKILL.md");
@@ -44,11 +45,13 @@ public sealed class DshSkillConfigTests : IDisposable
         Assert.Equal(HarnessSkillEnablementStatus.Disabled, disabledState.Status);
         Assert.False(disabledState.Enabled);
         Assert.True(disabledState.CanToggle);
+        AssertUserScopeMessage(disabledState.Message);
 
         var enabledSnapshot = await store.SetEnabledAsync(_agentsRoot, skillDir, "code-review", true, disabledSnapshot.Hash);
         Assert.False(Directory.Exists(Path.Combine(store.DshSkillsPath, "code-review")));
         var enabledState = DshSkillConfigEditor.Inspect(enabledSnapshot, "code-review", "code-review", skillIsValid: true);
         Assert.True(enabledState.Enabled);
+        AssertUserScopeMessage(enabledState.Message);
     }
 
     [Fact]
@@ -65,6 +68,7 @@ public sealed class DshSkillConfigTests : IDisposable
         var state = DshSkillConfigEditor.Inspect(snapshot, "user-skill", "user-skill", skillIsValid: true);
         Assert.Equal(HarnessSkillEnablementStatus.Shadowed, state.Status);
         Assert.False(state.CanToggle);
+        AssertUserScopeMessage(state.Message);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             store.SetEnabledAsync(_agentsRoot, skillDir, "user-skill", true, snapshot.Hash));
@@ -79,8 +83,9 @@ public sealed class DshSkillConfigTests : IDisposable
 
         var afterExtra = await store.ReadAsync(_agentsRoot);
         Assert.NotEqual(disabled.Hash, afterExtra.Hash);
-        Assert.Equal(HarnessSkillEnablementStatus.Shadowed,
-            DshSkillConfigEditor.Inspect(afterExtra, "mixed-skill", "mixed-skill", skillIsValid: true).Status);
+        var afterExtraState = DshSkillConfigEditor.Inspect(afterExtra, "mixed-skill", "mixed-skill", skillIsValid: true);
+        Assert.Equal(HarnessSkillEnablementStatus.Shadowed, afterExtraState.Status);
+        AssertUserScopeMessage(afterExtraState.Message);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             store.SetEnabledAsync(_agentsRoot, otherDir, "mixed-skill", true, afterExtra.Hash));
         Assert.True(File.Exists(Path.Combine(store.DshSkillsPath, "mixed-skill", "notes.txt")));
@@ -105,6 +110,16 @@ public sealed class DshSkillConfigTests : IDisposable
         var redirectedState = DshSkillConfigEditor.Inspect(redirected, "race-skill", "race-skill", skillIsValid: true);
         Assert.Equal(HarnessSkillEnablementStatus.Conflict, redirectedState.Status);
         Assert.False(redirectedState.CanToggle);
+        AssertUserScopeMessage(redirectedState.Message);
+    }
+
+    private static void AssertUserScopeMessage(string? message)
+    {
+        Assert.Contains("DSH 用户级", message, StringComparison.Ordinal);
+        Assert.Contains("工作区 .dsh/skills", message, StringComparison.Ordinal);
+        Assert.Contains(".agents/skills", message, StringComparison.Ordinal);
+        Assert.Contains("自定义技能目录", message, StringComparison.Ordinal);
+        Assert.Contains("仍可能被发现", message, StringComparison.Ordinal);
     }
 
     public void Dispose()
