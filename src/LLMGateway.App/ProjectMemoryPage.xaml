@@ -252,12 +252,15 @@
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                             <TextBlock Text="项目记忆" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="16" VerticalAlignment="Center" />
-                            <Border Padding="8,2"
+                            <Border x:Name="MemoryCountBadge"
+                                    Padding="8,2"
                                     CornerRadius="{ThemeResource ControlCornerRadius}"
                                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                     BorderThickness="1"
-                                    VerticalAlignment="Center">
+                                    Visibility="Collapsed"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="MemoryCountBadge">
                                 <StackPanel Orientation="Horizontal" Spacing="3">
                                     <TextBlock x:Name="MemoryCountText"
                                                Text="0"

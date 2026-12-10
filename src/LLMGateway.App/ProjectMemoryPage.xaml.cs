@@ -353,7 +353,6 @@ public sealed partial class ProjectMemoryPage : Page
             if (!workspaceResult.Success)
             {
                 MarkMemoryLoadFailed(activeProjectId, workspaceResult.Error ?? "读取工作区失败。");
-                ShowStatus(workspaceResult.Error ?? "读取工作区失败。", InfoBarSeverity.Error);
                 return;
             }
 
@@ -384,8 +383,7 @@ public sealed partial class ProjectMemoryPage : Page
         {
             if (version == _workspaceVersion && _loaded && IsSelectedProject(activeProjectId))
             {
-                MarkMemoryLoadFailed(activeProjectId, exception.Message);
-                ShowStatus("读取工作区失败：" + exception.Message, InfoBarSeverity.Error);
+                MarkMemoryLoadFailed(activeProjectId, "读取工作区失败：" + exception.Message);
             }
         }
         finally
@@ -424,7 +422,6 @@ public sealed partial class ProjectMemoryPage : Page
             if (!result.Success)
             {
                 MarkMemoryLoadFailed(activeProjectId, result.Error ?? "读取记忆失败。");
-                ShowStatus(result.Error ?? "读取记忆失败。", InfoBarSeverity.Error);
                 return;
             }
             _loadedLimit = Math.Max(_loadedLimit, result.Memories.Count);
@@ -436,8 +433,7 @@ public sealed partial class ProjectMemoryPage : Page
         {
             if (version == _loadVersion && _loaded && _searchDebouncer.IsCurrent(searchVersion) && IsSelectedProject(activeProjectId))
             {
-                MarkMemoryLoadFailed(activeProjectId, exception.Message);
-                ShowStatus("读取记忆失败：" + exception.Message, InfoBarSeverity.Error);
+                MarkMemoryLoadFailed(activeProjectId, "读取记忆失败：" + exception.Message);
             }
         }
         finally
@@ -562,13 +558,15 @@ public sealed partial class ProjectMemoryPage : Page
                                   string.Equals(_loadedMemoriesProjectId, selectedProjectId, StringComparison.Ordinal);
         if (!hasMatchingMemories || _memoryLoadFailed)
         {
-            MemoryCountText.Text = "—";
+            MemoryCountBadge.Visibility = Visibility.Collapsed;
+            MemoryCountText.Text = string.Empty;
             return;
         }
         var visibleCount = Math.Min(_visibleLimit, _allItems.Count);
         MemoryCountText.Text = _allLoaded && visibleCount == _allItems.Count
             ? _allItems.Count.ToString()
             : $"{visibleCount}+";
+        MemoryCountBadge.Visibility = Visibility.Visible;
     }
 
     private void ShowDetails(ProjectMemoryListItem item)
