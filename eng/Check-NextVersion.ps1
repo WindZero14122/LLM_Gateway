@@ -342,21 +342,28 @@ try {
         SetValue $editor $localPage
         SendFixtureKeys $win $editor '{ENTER}'
         [void](Until { Test-Path -LiteralPath (Join-Path $webFixtureRoot 'loaded') } 'WebView did not render the local fixture.')
+        $hostPane = Ready $win 'SidebarBrowserHost'
+        # Move into the webpage first so no old pointer-over-toolbar state is carried through navigation.
+        AssertForeground $win
+        PointAt $win $hostPane
+        Start-Sleep -Milliseconds 1100
         [void](Until {
             $bar = Find $win 'SidebarBrowserAddressBox'
             -not $bar -or $bar.Current.IsOffscreen
-        } 'Browser toolbar did not collapse after navigation.')
+        } 'Browser toolbar did not collapse after pointer left.')
         AssertForeground $win
-        # The fixture button is drawn at the left margin and 1px below the viewport origin;
-        # the collapsed strip and browser header end about 24 DIP below the tab bottom.
-        $winRect = $win.Current.BoundingRectangle
-        $tabRect = (Tab $win 'Browser').Current.BoundingRectangle
-        $cx = [int]($winRect.Left + (40*$dpi/96))
-        $cy = [int]($tabRect.Bottom + (35*$dpi/96))
+        # Coordinates relative to the actual WinUI web host, not the tab strip.
+        $view = $hostPane.Current.BoundingRectangle
+        $cx = [int]($view.Left + (80*$dpi/96))
+        $cy = [int]($view.Top + (10*$dpi/96))
         $handle = [IntPtr]$win.Current.NativeWindowHandle
         if ([SidebarAcceptanceInput]::GetForegroundWindow() -ne $handle -or
             [SidebarAcceptanceInput]::TopWindowAt($cx,$cy) -ne $handle) { throw 'Web fixture is not the pointer target.' }
+        $report.ClickGeometry = "Web host $view ; click $cx,$cy / DPI $dpi"
         if (-not [SidebarAcceptanceInput]::SetCursorPos($cx,$cy)) { throw 'Cannot position pointer over web fixture.' }
+        Start-Sleep -Milliseconds 300
+        $top = Find $win 'SidebarBrowserAddressBox'
+        if ($top -and -not $top.Current.IsOffscreen) { throw 'Pointer over the visible top of the webpage unexpectedly reopened the toolbar.' }
         Mouse 2
         Start-Sleep -Milliseconds 65
         Mouse 4
@@ -367,6 +374,7 @@ try {
         $browserFailure = $_
         $report.BrowserFailure = [string]$_
         try { SaveScreenshot $win 'failure-browser-state' } catch { Write-Warning "Browser screenshot unavailable: $_" }
+        try { SendFixtureKeys $win (Tab $win 'Browser') '{ESC}' } catch { Write-Warning "Could not dismiss browser popup: $_" }
     }
 
 
