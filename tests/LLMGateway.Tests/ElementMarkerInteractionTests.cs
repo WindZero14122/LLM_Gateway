@@ -88,6 +88,8 @@ public sealed class ElementMarkerInteractionTests
         var readme = File.ReadAllText(Path.Combine(repoRoot, "README.md"));
 
         Assert.Contains("VirtualKey.Z", markerSource, StringComparison.Ordinal);
+        Assert.Contains("scope.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;", markerSource, StringComparison.Ordinal);
+        Assert.Contains("scope.KeyboardAccelerators.Add(mark);", markerSource, StringComparison.Ordinal);
         Assert.DoesNotContain("VirtualKey.M", markerSource, StringComparison.Ordinal);
         Assert.DoesNotContain("Ctrl+Shift+M", markerSource, StringComparison.OrdinalIgnoreCase);
 
