@@ -88,6 +88,11 @@ public sealed class SidebarProgressCheckTests
         Assert.Contains("CalpicoMessage", contracts, StringComparison.Ordinal);
 
         var progressBridge = File.ReadAllText(Path.Combine(appDir, "SidebarBrowserPage.ProgressChecks.cs"));
+        Assert.Contains("(_, _) => OpenProgressCheckDialogAfterMoreFlyout()", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("flyout.Closed += OnClosed;", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("flyout.Closed -= OnClosed;", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("flyout.Hide();", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("_moreFlyout.IsOpen", progressBridge, StringComparison.Ordinal);
         Assert.Contains("VerifiedLiveDotRoomAdapter.Instance", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckState.Stopping", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckCoordinator.FormatStopMessage", progressBridge, StringComparison.Ordinal);

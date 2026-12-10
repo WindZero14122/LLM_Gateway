@@ -54,11 +54,35 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
     private void AddProgressCheckOverflowItems()
     {
         _moreFlyout.Items.Add(new MenuFlyoutSeparator());
-        _progressCheckMenuItem = CreateMenuItem("\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026", (_, _) => _ = OpenProgressCheckDialogAsync());
+        _progressCheckMenuItem = CreateMenuItem("\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026", (_, _) => OpenProgressCheckDialogAfterMoreFlyout());
         _stopProgressCheckMenuItem = CreateMenuItem("\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6", (_, _) => _ = StopProgressCheckFromMenuAsync());
         _stopProgressCheckMenuItem.Visibility = Visibility.Collapsed;
         _moreFlyout.Items.Add(_progressCheckMenuItem);
         _moreFlyout.Items.Add(_stopProgressCheckMenuItem);
+    }
+
+    private void OpenProgressCheckDialogAfterMoreFlyout()
+    {
+        var flyout = _moreFlyout;
+        if (!flyout.IsOpen)
+        {
+            QueueDialog();
+            return;
+        }
+
+        // Click can run before MenuFlyout closes. Keep the overlay guard intact
+        // and preflight only after this initiating menu has actually closed.
+        flyout.Closed += OnClosed;
+        flyout.Hide();
+
+        void OnClosed(object? sender, object args)
+        {
+            flyout.Closed -= OnClosed;
+            QueueDialog();
+        }
+
+        void QueueDialog()
+            => DispatcherQueue.TryEnqueue(() => _ = OpenProgressCheckDialogAsync());
     }
 
     private void UpdateProgressCheckMenuState()
