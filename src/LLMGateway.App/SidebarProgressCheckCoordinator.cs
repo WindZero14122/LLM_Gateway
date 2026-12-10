@@ -284,13 +284,13 @@ internal sealed class SidebarProgressCheckCoordinator
             return;
         }
 
-        PublishStatus(reason, FormatStopMessage(SidebarProgressCheckState.Stopping), SidebarProgressCheckState.Stopping);
+        PublishStatus(reason, FormatStopReason(reason, SidebarProgressCheckState.Stopping), SidebarProgressCheckState.Stopping);
         _ = Task.Run(async () =>
         {
             try
             {
                 var finalState = await _controller.StopAsync(CancellationToken.None).ConfigureAwait(false);
-                PublishStatus(reason, FormatStopMessage(finalState), finalState);
+                PublishStatus(reason, FormatStopReason(reason, finalState), finalState);
             }
             catch
             {
@@ -619,6 +619,31 @@ internal sealed class SidebarProgressCheckCoordinator
         }
     }
 
+    internal static string FormatLastStatus(SidebarProgressCheckStatusSnapshot status)
+    {
+        if (status.LastUpdatedAt is not { } when || string.IsNullOrWhiteSpace(status.LastMessage))
+            return "\u6700\u8fd1\u72b6\u6001\uff1a\u5c1a\u65e0\u8bb0\u5f55\u3002";
+
+        var time = when.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        return $"\u6700\u8fd1\u72b6\u6001\uff08{time}\uff09\uff1a{status.LastMessage}";
+    }
+
+    private static string FormatStopReason(string reason, SidebarProgressCheckState state)
+    {
+        var detail = reason switch
+        {
+            "tab_switched" or "tab_closed" or "tabs_reset" => "\u76ee\u6807\u6807\u7b7e\u9875\u5df2\u5207\u6362\u6216\u5173\u95ed\u3002",
+            "navigation_started" or "navigation_completed_changed" or "route_changed" => "\u76ee\u6807\u754c\u9762\u53d1\u751f\u5bfc\u822a\u6216\u5730\u5740\u53d8\u5316\u3002",
+            "sidebar_closing" or "sidebar_hidden" or "app_exiting" or "browser_shutdown" => "\u4fa7\u8fb9\u680f\u5df2\u9690\u85cf\u6216\u5173\u95ed\u3002",
+            "webview_process_failed" or "webview_released" => "\u76ee\u6807\u7f51\u9875\u5df2\u4e0d\u53ef\u7528\u3002",
+            "gateway_not_running" or "mcp_disabled" or "local_api_key_unavailable" => "\u672c\u673a\u7f51\u5173\u6216 MCP \u505c\u6b62\u901a\u9053\u4e0d\u53ef\u7528\u3002",
+            "post_insert_undo_failed_manual_check" or "post_insert_unknown_residue" or "room_id_mismatch" or "document_changed" =>
+                FormatScriptFailureMessage(reason),
+            _ => string.Empty
+        };
+        return FormatStopMessage(state) + detail;
+    }
+
     internal static string FormatStopMessage(SidebarProgressCheckState state) => state switch
     {
         SidebarProgressCheckState.Stopped => "\u5df2\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u3002",
@@ -846,7 +871,7 @@ internal sealed class SidebarProgressCheckCoordinator
         "post_insert_editor_changed" or "post_insert_composer_changed" or "post_insert_composer_body_changed" =>
             "\u8f93\u5165\u540e\u9875\u9762\u7f16\u8f91\u5668\u5df2\u66ff\u6362\u6216\u5931\u6548\uff0c\u672a\u6267\u884c\u64a4\u56de\u5e76\u5df2\u81ea\u52a8\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\uff0c\u8bf7\u624b\u52a8\u68c0\u67e5\u8f93\u5165\u6846\u3002",
         "composition_active" => "\u6b63\u5728\u4f7f\u7528\u8f93\u5165\u6cd5\u7ec4\u5b57\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002",
-        "editor_not_focused" => "\u8f93\u5165\u6846\u672a\u83b7\u5f97\u7126\u70b9\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002",
+        "document_not_focused" or "editor_not_focused" => "\u8f93\u5165\u6846\u672a\u83b7\u5f97\u7126\u70b9\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002",
         "editor_unknown_type" or "editor_missing" or "editor_ambiguous" or "editor_unavailable" or "composer_body_missing" or "composer_body_ambiguous" or "composer_body_unavailable" =>
             "\u672a\u627e\u5230\u552f\u4e00\u53ef\u7528\u7684 Dot \u8f93\u5165\u6846\u3002",
         "submit_missing" or "submit_ambiguous" or "submit_not_visible" or "submit_disabled" or "trailing_controls_missing" or "trailing_controls_ambiguous" or "trailing_controls_unavailable" =>
