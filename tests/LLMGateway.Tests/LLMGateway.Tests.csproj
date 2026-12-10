@@ -51,6 +51,11 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserToolbarState.cs" Link="Sidebar\SidebarBrowserToolbarState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserSettings.cs" Link="Sidebar\SidebarBrowserSettings.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserTabStore.cs" Link="Sidebar\SidebarBrowserTabStore.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarProgressCheckContracts.cs" Link="Sidebar\SidebarProgressCheckContracts.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarProgressCheckRoutePolicy.cs" Link="Sidebar\SidebarProgressCheckRoutePolicy.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarProgressCheckScript.cs" Link="Sidebar\SidebarProgressCheckScript.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarProgressCheckCoordinator.cs" Link="Sidebar\SidebarProgressCheckCoordinator.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProgressCheckControllerBridge.cs" Link="Sidebar\ProgressCheckControllerBridge.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPowerShellSession.cs" Link="Sidebar\SidebarPowerShellSession.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowLayout.cs" Link="Sidebar\SidebarWindowLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowGeometryGuard.cs" Link="Sidebar\SidebarWindowGeometryGuard.cs" />
