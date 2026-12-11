@@ -122,7 +122,9 @@ public sealed partial class InspirationWindow : Window
         BrowserPageContent.Initialize(
             directories.GetFilePath("sidebar-browser"),
             LoadBrowserSettingsAsync,
-            SaveBrowserSettingsAsync);
+            SaveBrowserSettingsAsync,
+            PageNavigationButton,
+            WinRT.Interop.WindowNative.GetWindowHandle(this));
         BrowserPageContent.ConfigureProgressChecks(
             ((App)Application.Current).ProgressChecks,
             CaptureBrowserWindowProgressState);
@@ -937,7 +939,12 @@ public sealed partial class InspirationWindow : Window
 
     private void PageNavigationButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        BrowserPageContent.NotifyHamburgerClicked();
+        if (_selectedTab == SidebarTab.Browser)
+        {
+            RevealBrowserToolbarFromFallback();
+            return;
+        }
+
         if (HeaderAction == SidebarHeaderAction.Back)
         {
             HideProjectPicker();
@@ -1011,6 +1018,19 @@ public sealed partial class InspirationWindow : Window
         }
     }, nameof(ProjectMenuButton_PointerEntered));
 
+    private void PageNavigationButton_PointerMoved(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        // A pointer moving across the WebView boundary can reach the button
+        // without a fresh enter event. Start dwell on an actual mouse move too.
+        if (_selectedTab == SidebarTab.Browser &&
+            HeaderAction == SidebarHeaderAction.ProjectMenu &&
+            ProjectPickerPopup.Visibility != Visibility.Visible &&
+            e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            BrowserPageContent.NotifyHamburgerPointerEntered();
+        }
+    }
+
     private void ProjectMenuButton_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
     {
         _pointerOverProjectMenuButton = false;
@@ -1078,7 +1098,7 @@ public sealed partial class InspirationWindow : Window
     {
         if (PageNavigationIcon is null || PageNavigationButton is null) return;
         string label;
-        var isBrowserProjectMenu = false;
+        var isBrowserToolbar = false;
         if (HeaderAction == SidebarHeaderAction.Back)
         {
             label = "返回";
@@ -1094,16 +1114,17 @@ public sealed partial class InspirationWindow : Window
         {
             label = "打开项目菜单";
             PageNavigationIcon.Glyph = "\uE700";
-            isBrowserProjectMenu = _selectedTab == SidebarTab.Browser;
+            isBrowserToolbar = _selectedTab == SidebarTab.Browser;
+            if (isBrowserToolbar) label = "显示浏览器工具栏";
         }
 
         AutomationProperties.SetName(PageNavigationButton, label);
-        if (isBrowserProjectMenu)
+        if (isBrowserToolbar)
         {
-            ToolTipService.SetToolTip(PageNavigationButton, "打开项目菜单（悬停显示浏览器工具栏）");
+            ToolTipService.SetToolTip(PageNavigationButton, label);
             AutomationProperties.SetHelpText(
                 PageNavigationButton,
-                "鼠标悬停显示浏览器工具栏；右键或长按可打开显示工具栏菜单；点击打开项目菜单");
+                "悬停或点击显示浏览器工具栏。");
             PageNavigationButton.ContextFlyout = _browserToolbarContextFlyout;
         }
         else

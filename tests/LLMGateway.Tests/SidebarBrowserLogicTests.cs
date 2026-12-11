@@ -516,27 +516,12 @@ public sealed class SidebarBrowserLogicTests
     }
 
     [Fact]
-    public void Viewport_layout_docks_toolbar_on_row_zero_when_pinned_or_on_quick_start_and_overlays_only_when_auto_hiding()
+    public void Viewport_layout_reserves_toolbar_space_only_when_visible()
     {
-        var quickStart = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: false, isExpanded: true);
-        Assert.True(quickStart.IsDocked);
-        Assert.True(quickStart.IsToolbarHitTestVisible);
-        Assert.Equal(1, quickStart.ToolbarRowSpan);
-
-        var pinned = SidebarBrowserViewportLayout.Resolve(isPinned: true, hasActivePage: true, isExpanded: true);
-        Assert.True(pinned.IsDocked);
-        Assert.True(pinned.IsToolbarHitTestVisible);
-        Assert.Equal(1, pinned.ToolbarRowSpan);
-
-        var collapsedPage = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: true, isExpanded: false);
-        Assert.False(collapsedPage.IsDocked);
-        Assert.False(collapsedPage.IsToolbarHitTestVisible);
-        Assert.Equal(2, collapsedPage.ToolbarRowSpan);
-
-        var expandedPage = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: true, isExpanded: true);
-        Assert.False(expandedPage.IsDocked);
-        Assert.True(expandedPage.IsToolbarHitTestVisible);
-        Assert.Equal(2, expandedPage.ToolbarRowSpan);
+        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: false, isExpanded: false));
+        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: true, hasActivePage: true, isExpanded: false));
+        Assert.False(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: false));
+        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: true));
     }
 
     [Fact]
@@ -562,7 +547,9 @@ public sealed class SidebarBrowserLogicTests
         var topBarContainer = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "TopBarContainer");
         Assert.Equal("0", (string?)topBarContainer.Attribute("Grid.Row"));
-        Assert.Equal("2", (string?)topBarContainer.Attribute("Grid.RowSpan"));
+        Assert.Null(topBarContainer.Attribute("Grid.RowSpan"));
+        var toolbarBorder = topBarContainer.Elements(ns + "Border").Single();
+        Assert.Equal("{ThemeResource SolidBackgroundFillColorBaseBrush}", (string?)toolbarBorder.Attribute("Background"));
 
         var allNames = doc.Descendants()
             .Select(el => (string?)el.Attribute(x + "Name"))
@@ -583,7 +570,7 @@ public sealed class SidebarBrowserLogicTests
     }
 
     [Fact]
-    public void Hamburger_hover_wiring_and_accessible_fallbacks_preserve_click_and_shortcuts()
+    public void Hamburger_opens_browser_toolbar_before_project_menu_in_browser_and_preserves_other_click_actions()
     {
         var repoRoot = FindRepositoryRoot();
         var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
@@ -596,6 +583,7 @@ public sealed class SidebarBrowserLogicTests
         var hamburger = windowXaml.Descendants()
             .Single(el => (string?)el.Attribute(x + "Name") == "PageNavigationButton");
         Assert.Equal("ProjectMenuButton_PointerEntered", (string?)hamburger.Attribute("PointerEntered"));
+        Assert.Equal("PageNavigationButton_PointerMoved", (string?)hamburger.Attribute("PointerMoved"));
         Assert.Equal("ProjectMenuButton_PointerExited", (string?)hamburger.Attribute("PointerExited"));
         Assert.Equal("ProjectMenuButton_PointerExited", (string?)hamburger.Attribute("PointerCanceled"));
         Assert.Null(hamburger.Attribute("PointerCaptureLost"));
@@ -608,7 +596,11 @@ public sealed class SidebarBrowserLogicTests
             windowCode,
             "private void PageNavigationButton_Click(",
             "private async Task OpenProjectPickerFromPageAsync(");
-        Assert.Contains("BrowserPageContent.NotifyHamburgerClicked();", clickSection, StringComparison.Ordinal);
+        var browserBranch = clickSection.IndexOf("if (_selectedTab == SidebarTab.Browser)", StringComparison.Ordinal);
+        var toolbarReveal = clickSection.IndexOf("RevealBrowserToolbarFromFallback();", StringComparison.Ordinal);
+        var projectMenu = clickSection.IndexOf("ShowProjectPicker()", StringComparison.Ordinal);
+        Assert.True(browserBranch >= 0 && toolbarReveal > browserBranch && projectMenu > toolbarReveal);
+        Assert.Contains("return;", clickSection[toolbarReveal..projectMenu], StringComparison.Ordinal);
         Assert.Contains("NavigateToPrimaryPageAsync()", clickSection, StringComparison.Ordinal);
         Assert.Contains("CancelMergeSelection()", clickSection, StringComparison.Ordinal);
         Assert.Contains("ShowProjectPicker()", clickSection, StringComparison.Ordinal);

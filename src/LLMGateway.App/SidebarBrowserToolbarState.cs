@@ -112,20 +112,8 @@ internal sealed class SidebarBrowserHoverTracker
     }
 }
 
-internal readonly record struct SidebarBrowserViewportLayout(
-    bool IsDocked,
-    bool IsToolbarHitTestVisible,
-    int ToolbarRowSpan)
+internal static class SidebarBrowserViewportLayout
 {
-    public static SidebarBrowserViewportLayout Resolve(
-        bool isPinned,
-        bool hasActivePage,
-        bool isExpanded)
-    {
-        var isDocked = isPinned || !hasActivePage;
-        return new SidebarBrowserViewportLayout(
-            IsDocked: isDocked,
-            IsToolbarHitTestVisible: isDocked || isExpanded,
-            ToolbarRowSpan: isDocked ? 1 : 2);
-    }
+    public static bool IsToolbarVisible(bool isPinned, bool hasActivePage, bool isExpanded)
+        => isPinned || !hasActivePage || isExpanded;
 }
