@@ -516,16 +516,27 @@ public sealed class SidebarBrowserLogicTests
     }
 
     [Fact]
-    public void Viewport_layout_reserves_toolbar_space_only_when_visible()
+    public void Manual_toolbar_dismissal_overrides_locks_and_hover_until_a_new_reveal()
     {
-        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: false, isExpanded: false));
-        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: true, hasActivePage: true, isExpanded: false));
-        Assert.False(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: false));
-        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: true));
+        var state = new SidebarBrowserToolbarState();
+        var hovered = CreateToolbarSignals() with { IsPointerOnTrigger = true };
+        state.SetManualVisibility(false);
+        Assert.False(state.Update(hovered with { IsAddressBoxFocused = true, IsPinned = true }, TimeSpan.Zero));
+        Assert.False(state.Update(hovered, TimeSpan.FromSeconds(2)));
+        Assert.Null(state.GetRemainingDwellDelay(TimeSpan.FromSeconds(2)));
+
+        state.ClearManualDismissal();
+        Assert.False(state.Update(hovered, TimeSpan.FromSeconds(3)));
+        Assert.True(state.Update(hovered, TimeSpan.FromSeconds(3) + SidebarBrowserToolbarState.DefaultDwellDelay));
+
+        state.SetManualVisibility(true);
+        Assert.True(state.Update(CreateToolbarSignals(), TimeSpan.FromSeconds(4), collapseImmediately: true));
+        state.ResetManualVisibility();
+        Assert.False(state.Update(CreateToolbarSignals(), TimeSpan.FromSeconds(5), collapseImmediately: true));
     }
 
     [Fact]
-    public void Browser_xaml_removes_forward_puts_address_bar_on_row_two_and_removes_top_hot_zone()
+    public void Browser_xaml_overlays_full_width_actions_without_a_toolbar_row_in_the_viewport()
     {
         var repoRoot = FindRepositoryRoot();
         var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml");
@@ -538,24 +549,34 @@ public sealed class SidebarBrowserLogicTests
 
         var browserLayer = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserLayer");
-        Assert.Equal("Auto,*", (string?)browserLayer.Attribute("RowDefinitions"));
+        Assert.Null(browserLayer.Attribute("RowDefinitions"));
 
         var browserHost = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserHost");
-        Assert.Equal("1", (string?)browserHost.Attribute("Grid.Row"));
+        Assert.Same(browserLayer, browserHost.Parent);
+        Assert.Null(browserHost.Attribute("Grid.Row"));
 
         var topBarContainer = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "TopBarContainer");
-        Assert.Equal("0", (string?)topBarContainer.Attribute("Grid.Row"));
-        Assert.Null(topBarContainer.Attribute("Grid.RowSpan"));
+        Assert.Equal(ns + "Popup", topBarContainer.Parent!.Name);
+        Assert.Same(browserLayer, topBarContainer.Parent.Parent);
+        Assert.Equal("False", (string?)topBarContainer.Parent.Attribute("IsLightDismissEnabled"));
+        Assert.Equal("False", (string?)topBarContainer.Parent.Attribute("ShouldConstrainToRootBounds"));
+        Assert.Contains("TopBarContainer.Width = e.NewSize.Width;", codeText, StringComparison.Ordinal);
+        Assert.Contains("TopBarContainer.MaxHeight = e.NewSize.Height;", codeText, StringComparison.Ordinal);
+        Assert.Contains("isExpanded && _pendingBrowserDialogs == 0", codeText, StringComparison.Ordinal);
         var toolbarBorder = topBarContainer.Elements(ns + "Border").Single();
         Assert.Equal("{ThemeResource SolidBackgroundFillColorBaseBrush}", (string?)toolbarBorder.Attribute("Background"));
+        var actions = toolbarBorder.Descendants(ns + "StackPanel")
+            .Single(el => (string?)el.Attribute(x + "Name") == "BrowserActions");
+        Assert.Equal(ns + "ScrollViewer", actions.Parent!.Name);
 
         var allNames = doc.Descendants()
             .Select(el => (string?)el.Attribute(x + "Name"))
             .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
         Assert.DoesNotContain("ForwardButton", allNames);
+        Assert.DoesNotContain("MoreButton", allNames);
         Assert.DoesNotContain("TopHotZone", allNames);
         Assert.DoesNotContain("HotZoneHint", allNames);
         Assert.DoesNotContain("TopHotZone", xamlText, StringComparison.Ordinal);
@@ -597,7 +618,7 @@ public sealed class SidebarBrowserLogicTests
             "private void PageNavigationButton_Click(",
             "private async Task OpenProjectPickerFromPageAsync(");
         var browserBranch = clickSection.IndexOf("if (_selectedTab == SidebarTab.Browser)", StringComparison.Ordinal);
-        var toolbarReveal = clickSection.IndexOf("RevealBrowserToolbarFromFallback();", StringComparison.Ordinal);
+        var toolbarReveal = clickSection.IndexOf("BrowserPageContent.ToggleToolbarFromHeader();", StringComparison.Ordinal);
         var projectMenu = clickSection.IndexOf("ShowProjectPicker()", StringComparison.Ordinal);
         Assert.True(browserBranch >= 0 && toolbarReveal > browserBranch && projectMenu > toolbarReveal);
         Assert.Contains("return;", clickSection[toolbarReveal..projectMenu], StringComparison.Ordinal);

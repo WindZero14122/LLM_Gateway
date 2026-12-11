@@ -88,14 +88,12 @@ public sealed class SidebarProgressCheckTests
         Assert.Contains("CalpicoMessage", contracts, StringComparison.Ordinal);
 
         var progressBridge = File.ReadAllText(Path.Combine(appDir, "SidebarBrowserPage.ProgressChecks.cs"));
-        Assert.Contains("(_, _) => OpenProgressCheckDialogAfterMoreFlyout()", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("flyout.Closed += OnClosed;", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("flyout.Closed -= OnClosed;", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("flyout.Hide();", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("(_, _) => _ = OpenProgressCheckDialogAsync()", progressBridge, StringComparison.Ordinal);
         Assert.Contains("code is \"tab_loading\"", progressBridge, StringComparison.Ordinal);
         Assert.Contains("dialog.Opened += OnOpened;", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("result = await ShowBrowserDialogAsync(dialog);", progressBridge, StringComparison.Ordinal);
         Assert.Contains("refreshLifetime.Cancel();", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("_moreFlyout.IsOpen", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("_openActionFlyout is not null", progressBridge, StringComparison.Ordinal);
         Assert.Contains("VerifiedLiveDotRoomAdapter.Instance", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckState.Stopping", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckCoordinator.FormatStopMessage", progressBridge, StringComparison.Ordinal);

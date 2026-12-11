@@ -21,9 +21,19 @@ internal sealed class SidebarBrowserToolbarState
 
     private TimeSpan? _dwellDeadline;
     private TimeSpan? _collapseDeadline;
+    private bool? _manualVisibility;
 
     public bool IsExpanded { get; private set; } = true;
     public bool IsDwellPending => _dwellDeadline.HasValue;
+
+    public void SetManualVisibility(bool visible) => _manualVisibility = visible;
+
+    public void ClearManualDismissal()
+    {
+        if (_manualVisibility == false) _manualVisibility = null;
+    }
+
+    public void ResetManualVisibility() => _manualVisibility = null;
 
     public TimeSpan? GetRemainingDwellDelay(TimeSpan now)
     {
@@ -41,6 +51,13 @@ internal sealed class SidebarBrowserToolbarState
 
     public bool Update(SidebarBrowserToolbarSignals signals, TimeSpan now, bool collapseImmediately = false)
     {
+        if (_manualVisibility is bool visible)
+        {
+            _dwellDeadline = null;
+            _collapseDeadline = null;
+            return IsExpanded = visible;
+        }
+
         if (signals.RequiresExpandedToolbar)
         {
             _dwellDeadline = null;
@@ -110,10 +127,4 @@ internal sealed class SidebarBrowserHoverTracker
         IsPointerOnTrigger = false;
         IsPointerInToolbar = false;
     }
-}
-
-internal static class SidebarBrowserViewportLayout
-{
-    public static bool IsToolbarVisible(bool isPinned, bool hasActivePage, bool isExpanded)
-        => isPinned || !hasActivePage || isExpanded;
 }

@@ -13,8 +13,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
     private SidebarProgressCheckCoordinator? _progressCheckCoordinator;
     private Func<SidebarWindowProgressState>? _windowStateProvider;
     private DispatcherQueueTimer? _progressCheckSyncTimer;
-    private MenuFlyoutItem? _progressCheckMenuItem;
-    private MenuFlyoutItem? _stopProgressCheckMenuItem;
+    private Button? _stopProgressCheckButton;
     private bool _progressCheckDialogOpen;
 
     internal void ConfigureProgressChecks(
@@ -37,6 +36,13 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
 
     internal void NotifyPaneActiveChanged(bool isBrowserPaneActive)
     {
+        _isPaneActive = isBrowserPaneActive;
+        if (!isBrowserPaneActive && ToolbarPopup.IsOpen)
+        {
+            _openActionFlyout?.Hide();
+            _tabsFlyout.Hide();
+        }
+        ApplyToolbarVisibility(_toolbarState.IsExpanded);
         if (!isBrowserPaneActive)
         {
             _progressCheckCoordinator?.SyncExternalState();
@@ -51,66 +57,26 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
         UpdateProgressCheckSyncTimer();
     }
 
-    private void AddProgressCheckOverflowItems()
+    private void AddProgressCheckActions()
     {
-        _moreFlyout.Items.Add(new MenuFlyoutSeparator());
-        _progressCheckMenuItem = CreateMenuItem("\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026", (_, _) => OpenProgressCheckDialogAfterMoreFlyout());
-        _stopProgressCheckMenuItem = CreateMenuItem("\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6", (_, _) => _ = StopProgressCheckFromMenuAsync());
-        _stopProgressCheckMenuItem.Visibility = Visibility.Collapsed;
-        _moreFlyout.Items.Add(_progressCheckMenuItem);
-        _moreFlyout.Items.Add(_stopProgressCheckMenuItem);
-    }
-
-    private void OpenProgressCheckDialogAfterMoreFlyout()
-    {
-        var flyout = _moreFlyout;
-        if (!flyout.IsOpen)
-        {
-            QueueDialog();
-            return;
-        }
-
-        // Click can run before MenuFlyout closes. Keep the overlay guard intact
-        // and preflight only after this initiating menu has actually closed.
-        flyout.Closed += OnClosed;
-        flyout.Hide();
-
-        void OnClosed(object? sender, object args)
-        {
-            flyout.Closed -= OnClosed;
-            QueueDialog();
-        }
-
-        void QueueDialog()
-            => DispatcherQueue.TryEnqueue(() => _ = OpenProgressCheckDialogAsync());
+        AddBrowserAction("\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026", (_, _) => _ = OpenProgressCheckDialogAsync());
+        _stopProgressCheckButton = AddBrowserAction("\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6", (_, _) => _ = StopProgressCheckFromMenuAsync());
+        UpdateProgressCheckMenuState();
     }
 
     private void UpdateProgressCheckMenuState()
     {
         var state = _progressCheckCoordinator?.State ?? SidebarProgressCheckState.Stopped;
-        if (_stopProgressCheckMenuItem is null)
+        if (_stopProgressCheckButton is not { } button)
         {
             return;
         }
 
-        if (state == SidebarProgressCheckState.Stopped)
-        {
-            _stopProgressCheckMenuItem.Visibility = Visibility.Collapsed;
-            _stopProgressCheckMenuItem.IsEnabled = false;
-            _stopProgressCheckMenuItem.Text = "\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6";
-        }
-        else if (state == SidebarProgressCheckState.Stopping)
-        {
-            _stopProgressCheckMenuItem.Visibility = Visibility.Visible;
-            _stopProgressCheckMenuItem.IsEnabled = false;
-            _stopProgressCheckMenuItem.Text = "\u6b63\u5728\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026";
-        }
-        else
-        {
-            _stopProgressCheckMenuItem.Visibility = Visibility.Visible;
-            _stopProgressCheckMenuItem.IsEnabled = true;
-            _stopProgressCheckMenuItem.Text = "\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6";
-        }
+        button.Visibility = state == SidebarProgressCheckState.Stopped ? Visibility.Collapsed : Visibility.Visible;
+        button.IsEnabled = state == SidebarProgressCheckState.Armed;
+        button.Content = state == SidebarProgressCheckState.Stopping
+            ? "\u6b63\u5728\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026"
+            : "\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6";
     }
 
     private void ShutdownProgressChecks()
@@ -345,7 +311,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
             ContentDialogResult result;
             try
             {
-                result = await GatewayDialog.ShowAsync(dialog);
+                result = await ShowBrowserDialogAsync(dialog);
             }
             finally
             {
@@ -529,7 +495,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
 
         var blockingOverlay = windowState.IsProjectPickerOpen ||
                               FindBar.Visibility == Visibility.Visible ||
-                              _moreFlyout.IsOpen ||
+                              _openActionFlyout is not null ||
                               _tabsFlyout.IsOpen;
 
         return new SidebarBrowserTargetSnapshot(

@@ -941,7 +941,8 @@ public sealed partial class InspirationWindow : Window
     {
         if (_selectedTab == SidebarTab.Browser)
         {
-            RevealBrowserToolbarFromFallback();
+            HideProjectPicker();
+            BrowserPageContent.ToggleToolbarFromHeader();
             return;
         }
 
@@ -1115,7 +1116,7 @@ public sealed partial class InspirationWindow : Window
             label = "打开项目菜单";
             PageNavigationIcon.Glyph = "\uE700";
             isBrowserToolbar = _selectedTab == SidebarTab.Browser;
-            if (isBrowserToolbar) label = "显示浏览器工具栏";
+            if (isBrowserToolbar) label = "显示或隐藏浏览器工具栏";
         }
 
         AutomationProperties.SetName(PageNavigationButton, label);
