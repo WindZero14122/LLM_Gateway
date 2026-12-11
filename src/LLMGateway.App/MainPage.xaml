@@ -1285,7 +1285,69 @@
                                             </StackPanel>
                                             <InfoBar x:Name="ProviderNetworkCheckBar" IsOpen="False" IsClosable="False" AutomationProperties.LiveSetting="Polite" />
                                         </StackPanel>
-                                        <ToggleSwitch x:Name="DetailEnabledBox" Header="启用供应商" Toggled="ProviderDetailBasicChanged" />
+                                        <Grid x:Name="ProviderEnabledActionRow" ColumnSpacing="6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                            </Grid.ColumnDefinitions>
+                                            <ToggleSwitch x:Name="DetailEnabledBox" AutomationProperties.AutomationId="BasaltSupplierEnabled" Header="启用供应商" Toggled="ProviderDetailBasicChanged" MinWidth="0" />
+                                            <StackPanel x:Name="BasaltHeaderControlsPanel"
+                                                        Grid.Column="1"
+                                                        Orientation="Horizontal"
+                                                        Spacing="6"
+                                                        HorizontalAlignment="Right"
+                                                        VerticalAlignment="Bottom"
+                                                        Visibility="Collapsed">
+                                                <Border x:Name="BasaltProfileSourcePill"
+                                                        AutomationProperties.AutomationId="BasaltProfileSourceSelector"
+                                                        AutomationProperties.Name="部署参数来源"
+                                                        ToolTipService.ToolTip="仅决定下次部署时使用哪套推理参数；切换不会重启运行中的实例，也不影响左侧或右侧编辑入口。"
+                                                        CornerRadius="16"
+                                                        Padding="2"
+                                                        Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                                                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                                                        BorderThickness="1"
+                                                        VerticalAlignment="Center">
+                                                    <Grid ColumnSpacing="2">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <ToggleButton x:Name="BasaltSourceProviderButton"
+                                                                      AutomationProperties.AutomationId="BasaltSourceProvider"
+                                                                      AutomationProperties.Name="下次部署使用供应商配置"
+                                                                      Content="供应商配置"
+                                                                      CornerRadius="14"
+                                                                      Padding="6,5"
+                                                                      MinWidth="0"
+                                                                      FontSize="12"
+                                                                      BorderThickness="0"
+                                                                      Click="BasaltSourceProviderButton_Click" />
+                                                        <ToggleButton x:Name="BasaltSourceModelButton"
+                                                                      Grid.Column="1"
+                                                                      AutomationProperties.AutomationId="BasaltSourceModel"
+                                                                      AutomationProperties.Name="下次部署使用模型配置"
+                                                                      Content="模型配置"
+                                                                      CornerRadius="14"
+                                                                      Padding="6,5"
+                                                                      MinWidth="0"
+                                                                      FontSize="12"
+                                                                      BorderThickness="0"
+                                                                      Click="BasaltSourceModelButton_Click" />
+                                                    </Grid>
+                                                </Border>
+                                                <Button x:Name="BasaltDeployToggleButton"
+                                                        AutomationProperties.AutomationId="BasaltDeployToggle"
+                                                        AutomationProperties.Name="部署 Basalt 模型"
+                                                        Content="部署"
+                                                        CornerRadius="16"
+                                                        Padding="10,5"
+                                                        MinWidth="52"
+                                                        FontSize="12"
+                                                        VerticalAlignment="Center"
+                                                        Click="BasaltDeployToggleButton_Click" />
+                                            </StackPanel>
+                                        </Grid>
                                         <Border x:Name="BasaltManagedSettingsPanel" AutomationProperties.AutomationId="BasaltManagedSettings" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
                                             <StackPanel Spacing="10">
                                                 <TextBlock Text="Basalt 托管配置" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />

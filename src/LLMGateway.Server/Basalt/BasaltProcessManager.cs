@@ -44,18 +44,24 @@ public sealed class BasaltProcessManager(
         IDataDirectoryProvider directories, string id, CancellationToken token = default)
         => ReadSavedConfigurationAsync(ConfigurationPath(directories, id), token);
 
-    public static Task<BasaltManagedConfiguration?> ReadSetupDraftAsync(
+    public static async Task<BasaltManagedConfiguration?> ReadSetupDraftAsync(
         IDataDirectoryProvider directories, string id, CancellationToken token = default)
-        => ReadSavedConfigurationAsync(ConfigurationPath(directories, id, "setup-draft.json"), token);
+    {
+        var saved = await ReadSavedConfigurationAsync(ConfigurationPath(directories, id, "profiles.json"), token)
+            .ConfigureAwait(false);
+        return saved ?? await ReadSavedConfigurationAsync(ConfigurationPath(directories, id, "setup-draft.json"), token)
+            .ConfigureAwait(false);
+    }
+
 
     public static async Task SaveSetupDraftAsync(IDataDirectoryProvider directories, string id,
         BasaltManagedConfiguration draft, CancellationToken token = default)
     {
-        var file = ConfigurationPath(directories, id, "setup-draft.json");
+        var file = ConfigurationPath(directories, id, "profiles.json");
         if (draft.ExecutablePath.Length > 0 && (!Path.IsPathFullyQualified(draft.ExecutablePath) ||
             !string.Equals(Path.GetFileName(draft.ExecutablePath), "basalt.exe", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Select the installed basalt.exe.");
-        BasaltManagedConfiguration.ReadDraft(draft.ConfigurationJson);
+        draft.ValidateSavedProfiles();
         var bytes = JsonSerializer.SerializeToUtf8Bytes(draft, Json);
         if (bytes.Length > 600_000) throw new ArgumentException("Basalt configuration exceeds the size limit.");
 
