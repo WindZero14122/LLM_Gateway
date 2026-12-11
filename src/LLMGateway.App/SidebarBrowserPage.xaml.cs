@@ -1,6 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
@@ -18,7 +18,6 @@ public sealed partial class SidebarBrowserPage : UserControl
 {
     private const string DesktopUserAgent = "";
     private const string MobileUserAgentFormat = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{0}.0.0.0 Mobile Safari/537.36";
-    private static readonly TimeSpan ToolbarAnimationDuration = TimeSpan.FromMilliseconds(220);
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly SidebarBrowserToolbarState _toolbarState = new();
@@ -27,11 +26,13 @@ public sealed partial class SidebarBrowserPage : UserControl
     private readonly Dictionary<string, Task> _webViewInitializations = new(StringComparer.Ordinal);
     private readonly Dictionary<WebView2, List<Action>> _webViewEventDetachers = new();
     private readonly HashSet<string> _loadingTabs = new(StringComparer.Ordinal);
-    private readonly DispatcherQueueTimer _toolbarCollapseTimer;
+    private readonly DispatcherQueueTimer _toolbarTransitionTimer;
     private readonly DispatcherQueueTimer _statusDismissTimer;
     private readonly CoreWebView2EnvironmentOptions _environmentOptions = new();
     private MenuFlyout _tabsFlyout = new();
     private MenuFlyout _moreFlyout = new();
+    private FrameworkElement? _toolbarTrigger;
+    private IntPtr _sidebarWindowHandle;
     private string? _profilePath;
     private string? _currentProjectId;
     private string? _startupTargetProjectId;
@@ -56,21 +57,15 @@ public sealed partial class SidebarBrowserPage : UserControl
         InitializeComponent();
         Unloaded += (_, _) => Shutdown();
 
-        _toolbarCollapseTimer = DispatcherQueue.CreateTimer();
-        _toolbarCollapseTimer.Interval = SidebarBrowserToolbarState.DefaultCollapseDelay;
-        _toolbarCollapseTimer.IsRepeating = false;
-        _toolbarCollapseTimer.Tick += ToolbarCollapseTimer_Tick;
+        _toolbarTransitionTimer = DispatcherQueue.CreateTimer();
+        _toolbarTransitionTimer.Interval = TimeSpan.FromMilliseconds(25);
+        _toolbarTransitionTimer.IsRepeating = true;
+        _toolbarTransitionTimer.Tick += ToolbarTransitionTimer_Tick;
         _statusDismissTimer = DispatcherQueue.CreateTimer();
         _statusDismissTimer.Interval = TimeSpan.FromSeconds(4);
         _statusDismissTimer.IsRepeating = false;
         _statusDismissTimer.Tick += StatusDismissTimer_Tick;
 
-        TopBarContainer.TranslationTransition = new Vector3Transition
-        {
-            Components = Vector3TransitionComponents.Y,
-            Duration = ToolbarAnimationDuration
-        };
-        TopBarContainer.SizeChanged += (_, _) => ApplyToolbarTranslation();
         GlobalBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
         ProjectBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
         AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);
@@ -90,8 +85,12 @@ public sealed partial class SidebarBrowserPage : UserControl
     internal void Initialize(
         string profilePath,
         Func<Task<string?>> loadSettings,
-        Func<string, Task> saveSettings)
+        Func<string, Task> saveSettings,
+        FrameworkElement toolbarTrigger,
+        IntPtr sidebarWindowHandle)
     {
+        _toolbarTrigger = toolbarTrigger;
+        _sidebarWindowHandle = sidebarWindowHandle;
         _profilePath = profilePath;
         _loadSettings = loadSettings;
         _saveSettings = saveSettings;
@@ -161,8 +160,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_closed) return;
         _closed = true;
         ShutdownProgressChecks();
-        _toolbarCollapseTimer.Stop();
-        _toolbarCollapseTimer.Tick -= ToolbarCollapseTimer_Tick;
+        _toolbarTransitionTimer.Stop();
+        _toolbarTransitionTimer.Tick -= ToolbarTransitionTimer_Tick;
         _statusDismissTimer.Stop();
         _statusDismissTimer.Tick -= StatusDismissTimer_Tick;
         _moreFlyout.Hide();
@@ -268,12 +267,13 @@ public sealed partial class SidebarBrowserPage : UserControl
         return item;
     }
 
-    private void ToolbarCollapseTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
-    {
-        _toolbarCollapseTimer.Stop();
-        if (_closed) return;
-        UpdateToolbarState();
-    }, nameof(ToolbarCollapseTimer_Tick));
+    private void ToolbarTransitionTimer_Tick(DispatcherQueueTimer sender, object args) =>
+        UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (_closed) return;
+            SyncToolbarPointerExit();
+            UpdateToolbarState();
+        }, nameof(ToolbarTransitionTimer_Tick));
 
     private void StatusDismissTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
     {
@@ -289,25 +289,74 @@ public sealed partial class SidebarBrowserPage : UserControl
             PinButton.IsChecked == true,
             hasActivePage,
             StatusBanner.Visibility == Visibility.Visible,
-            _hoverTracker.IsPointerOver,
+            _hoverTracker.IsPointerOnTrigger,
+            _hoverTracker.IsPointerInToolbar,
             _addressBoxFocused || _toolbarFocused,
             _moreFlyout.IsOpen || _tabsFlyout.IsOpen,
             FindBar.Visibility == Visibility.Visible);
         var now = _clock.Elapsed;
-        var expanded = _toolbarState.Update(signals, now);
-        if (collapseImmediately)
-            expanded = _toolbarState.Update(signals, now + SidebarBrowserToolbarState.DefaultCollapseDelay);
-        ApplyToolbarTranslation(expanded);
+        var expanded = _toolbarState.Update(signals, now, collapseImmediately);
+        ApplyToolbarVisibility(expanded);
 
-        if (signals.RequiresExpandedToolbar || signals.IsPointerInHotZoneOrToolbar)
-            _toolbarCollapseTimer.Stop();
-        else if (expanded)
-        {
-            _toolbarCollapseTimer.Stop();
-            _toolbarCollapseTimer.Start();
-        }
-        else _toolbarCollapseTimer.Stop();
+        var transitionPending = _hoverTracker.IsPointerOver ||
+                                _toolbarState.GetRemainingDwellDelay(now).HasValue ||
+                                _toolbarState.GetRemainingCollapseDelay(now).HasValue;
+        // Never re-arm a single-shot timer from its own tick; keep a short pulse
+        // while a transition is pending or a native pointer exit may be missed.
+        if (transitionPending && !_toolbarTransitionTimer.IsRunning)
+            _toolbarTransitionTimer.Start();
+        else if (!transitionPending && _toolbarTransitionTimer.IsRunning)
+            _toolbarTransitionTimer.Stop();
     }
+
+    private void SyncToolbarPointerExit()
+    {
+        var canKeepToolbarOpen = _toolbarState.IsExpanded &&
+            (_hoverTracker.IsPointerOver || _toolbarState.GetRemainingCollapseDelay(_clock.Elapsed).HasValue);
+        if ((!_hoverTracker.IsPointerOver && !canKeepToolbarOpen) || _sidebarWindowHandle == IntPtr.Zero ||
+            XamlRoot is not { RasterizationScale: > 0 } root ||
+            !GetCursorPos(out var screen))
+            return;
+
+        var origin = new ToolbarNativePoint();
+        if (!ClientToScreen(_sidebarWindowHandle, ref origin)) return;
+        var pointer = new Windows.Foundation.Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
+            (screen.Y - (double)origin.Y) / root.RasterizationScale);
+
+        // WebView2 can receive the next pointer move without a WinUI exit event.
+        // Only reconcile transit into an already open toolbar; opening remains event-driven.
+        if (_hoverTracker.IsPointerOnTrigger && !ContainsPointer(_toolbarTrigger, pointer))
+            _hoverTracker.ExitTrigger();
+        if (canKeepToolbarOpen && ContainsPointer(TopBarContainer, pointer))
+            _hoverTracker.EnterToolbar();
+        else
+            _hoverTracker.ExitToolbar();
+
+        static bool ContainsPointer(FrameworkElement? element, Windows.Foundation.Point point)
+        {
+            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
+                return false;
+            var bounds = element.TransformToVisual(null).TransformBounds(
+                new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+            return bounds.Contains(point);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ToolbarNativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out ToolbarNativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr window, ref ToolbarNativePoint point);
 
     private bool HasActivePage()
     {
@@ -315,49 +364,76 @@ public sealed partial class SidebarBrowserPage : UserControl
         return active is not null && (!string.IsNullOrWhiteSpace(active.Url) || _loadingTabs.Contains(active.Id));
     }
 
-    private void ApplyToolbarTranslation(bool? expanded = null)
+    private void ApplyToolbarVisibility(bool isExpanded)
     {
-        if (TopBarContainer is null) return;
-        var isExpanded = expanded ?? _toolbarState.IsExpanded;
-        var layout = SidebarBrowserViewportLayout.Resolve(
+        var visible = SidebarBrowserViewportLayout.IsToolbarVisible(
             PinButton.IsChecked == true,
             HasActivePage(),
             isExpanded);
 
-        TopHotZone.Visibility = layout.ShowHotZone ? Visibility.Visible : Visibility.Collapsed;
-        HotZoneHint.Visibility = layout.ShowHotZoneHint ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetRowSpan(TopBarContainer, layout.ToolbarRowSpan);
-        TopBarContainer.IsHitTestVisible = layout.IsToolbarHitTestVisible;
-
-        var height = (float)Math.Max(TopBarContainer.ActualHeight, TopBarContainer.DesiredSize.Height);
-        if (height <= 0) height = 120f;
-        var visible = layout.IsDocked || isExpanded;
-        TopBarContainer.Translation = new Vector3(0, visible ? 0 : -height, 8);
-        LoadProgress.Translation = new Vector3(0, 0, 12);
+        // Keep visible WinUI controls in a dedicated row above the WebView
+        // rather than putting them in the same native composition area.
+        // Collapsing the toolbar returns the entire row to the webpage.
+        TopBarContainer.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        TopBarContainer.IsHitTestVisible = visible;
     }
 
-    private void TopHotZone_PointerEntered(object sender, PointerRoutedEventArgs e)
+    internal void NotifyHamburgerPointerEntered()
     {
-        _hoverTracker.EnterHotZone();
+        if (_closed || _hoverTracker.IsPointerOnTrigger) return;
+        _hoverTracker.EnterTrigger();
         UpdateToolbarState();
     }
 
-    private void TopHotZone_PointerExited(object sender, PointerRoutedEventArgs e)
+    internal void NotifyHamburgerPointerExited()
     {
-        _hoverTracker.ExitHotZone();
+        if (_closed) return;
+        if (_hoverTracker.IsPointerOnTrigger || _toolbarState.IsDwellPending)
+        {
+            _hoverTracker.ExitTrigger();
+            UpdateToolbarState();
+        }
+    }
+
+    internal void ClearHoverState()
+    {
+        if (_closed) return;
+        _hoverTracker.Reset();
         UpdateToolbarState();
     }
 
-    private void TopHotZone_PointerPressed(object sender, PointerRoutedEventArgs e)
+    internal void RevealToolbarForInput(bool focusAddressBox = false)
     {
-        _hoverTracker.EnterHotZone();
+        if (_closed) return;
+        _toolbarTransitionTimer.Stop();
+        if (focusAddressBox)
+        {
+            _addressBoxFocused = true;
+            UpdateToolbarState();
+            AddressBox.Focus(FocusState.Programmatic);
+            AddressBox.UpdateLayout();
+            FindVisualChild<TextBox>(AddressBox)?.SelectAll();
+            return;
+        }
+
+        _toolbarFocused = true;
         UpdateToolbarState();
+        TabsButton.Focus(FocusState.Programmatic);
     }
 
     private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
         _hoverTracker.EnterToolbar();
         UpdateToolbarState();
+    }
+
+    private void TopBarOverlay_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_toolbarState.IsExpanded && !_hoverTracker.IsPointerInToolbar)
+        {
+            _hoverTracker.EnterToolbar();
+            UpdateToolbarState();
+        }
     }
 
     private void TopBarOverlay_PointerExited(object sender, PointerRoutedEventArgs e)
@@ -368,7 +444,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void OnFlyoutStateChanged(bool isOpen)
     {
-        if (isOpen) _toolbarCollapseTimer.Stop();
+        if (isOpen) _toolbarTransitionTimer.Stop();
         UpdateToolbarState();
     }
 
@@ -952,6 +1028,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             {
                 RootGrid.Focus(FocusState.Programmatic);
                 _addressBoxFocused = false;
+                _toolbarFocused = false;
                 UpdateToolbarState(collapseImmediately: true);
             });
         }
@@ -1615,7 +1692,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         FindBar.Visibility = Visibility.Visible;
         FindBox.Text = string.Empty;
         FindBox.Focus(FocusState.Programmatic);
-        _toolbarCollapseTimer.Stop();
+        _toolbarTransitionTimer.Stop();
         UpdateToolbarState();
     }
 
@@ -1691,13 +1768,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         UpdateToolbarState(collapseImmediately: true);
     }
 
-    private void FocusAddressBox()
-    {
-        UpdateToolbarState();
-        AddressBox.Focus(FocusState.Programmatic);
-        AddressBox.UpdateLayout();
-        FindVisualChild<TextBox>(AddressBox)?.SelectAll();
-    }
+    private void FocusAddressBox() => RevealToolbarForInput(focusAddressBox: true);
 
     private void CollapseFromEscape()
     {
@@ -1709,6 +1780,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
         RootGrid.Focus(FocusState.Programmatic);
         _addressBoxFocused = false;
+        _toolbarFocused = false;
         UpdateToolbarState(collapseImmediately: true);
     }
 
@@ -1721,11 +1793,12 @@ public sealed partial class SidebarBrowserPage : UserControl
                 e.Handled = true;
                 CloseFindBar();
             }
-            else if (AddressBox.FocusState != FocusState.Unfocused)
+            else if (AddressBox.FocusState != FocusState.Unfocused || _toolbarFocused)
             {
                 e.Handled = true;
                 RootGrid.Focus(FocusState.Programmatic);
                 _addressBoxFocused = false;
+                _toolbarFocused = false;
                 UpdateToolbarState(collapseImmediately: true);
             }
         }

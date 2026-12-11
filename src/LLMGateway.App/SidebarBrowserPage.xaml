@@ -27,26 +27,17 @@
                 </ScrollViewer>
             </Grid>
 
-            <Border x:Name="TopHotZone" Grid.Row="0" Height="18" VerticalAlignment="Top" HorizontalAlignment="Stretch"
-                    Background="Transparent"
-                    PointerEntered="TopHotZone_PointerEntered"
-                    PointerExited="TopHotZone_PointerExited"
-                    PointerPressed="TopHotZone_PointerPressed"
-                    AutomationProperties.AutomationId="SidebarBrowserTopHotZone" AutomationProperties.Name="显示浏览器工具栏">
-                <Border x:Name="HotZoneHint" Width="64" Height="4" VerticalAlignment="Center"
-                        HorizontalAlignment="Center" CornerRadius="2"
-                        Background="{ThemeResource SystemControlForegroundBaseLowBrush}"
-                        IsHitTestVisible="False" Opacity="0.6" />
-            </Border>
-
-            <Grid x:Name="TopBarContainer" Grid.Row="0" Grid.RowSpan="2" VerticalAlignment="Top"
+            <Grid x:Name="TopBarContainer" Grid.Row="0" VerticalAlignment="Top"
                   Background="Transparent" Padding="8,4,8,4"
-                  PointerEntered="TopBarOverlay_PointerEntered" PointerExited="TopBarOverlay_PointerExited"
+                  PointerEntered="TopBarOverlay_PointerEntered"
+                  PointerMoved="TopBarOverlay_PointerMoved"
+                  PointerExited="TopBarOverlay_PointerExited"
+                  PointerCanceled="TopBarOverlay_PointerExited"
                   GotFocus="TopBarContainer_GotFocus" LostFocus="TopBarContainer_LostFocus">
                 <Border x:Name="TopBarOverlay"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="12"
-                        Translation="0,0,8" AutomationProperties.AutomationId="SidebarBrowserToolbar" AutomationProperties.Name="浏览器工具栏">
+                        AutomationProperties.AutomationId="SidebarBrowserToolbar" AutomationProperties.Name="浏览器工具栏">
                     <Border.Shadow>
                         <ThemeShadow />
                     </Border.Shadow>

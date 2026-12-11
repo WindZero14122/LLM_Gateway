@@ -105,11 +105,28 @@ public sealed class SidebarBrowserLogicTests
         Assert.True(state.Update(signals, TimeSpan.Zero));
         Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(300)));
 
-        var hovered = signals with { IsPointerInHotZoneOrToolbar = true };
-        Assert.True(state.Update(hovered, TimeSpan.FromMilliseconds(301)));
-        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(400)));
-        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(699)));
-        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(700)));
+        var hoveredTrigger = signals with { IsPointerOnTrigger = true };
+        Assert.False(state.Update(hoveredTrigger, TimeSpan.FromMilliseconds(301)));
+        Assert.True(state.IsDwellPending);
+        Assert.Equal(TimeSpan.FromMilliseconds(200), state.GetRemainingDwellDelay(TimeSpan.FromMilliseconds(301)));
+        Assert.False(state.Update(hoveredTrigger, TimeSpan.FromMilliseconds(400), collapseImmediately: true));
+        Assert.False(state.Update(hoveredTrigger, TimeSpan.FromMilliseconds(500)));
+        Assert.Equal(TimeSpan.FromMilliseconds(1), state.GetRemainingDwellDelay(TimeSpan.FromMilliseconds(500)));
+
+        // Leaving before dwell completes cancels expansion.
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(500)));
+        Assert.False(state.IsDwellPending);
+        Assert.Null(state.GetRemainingDwellDelay(TimeSpan.FromMilliseconds(500)));
+
+        // Completing dwell expands the toolbar; leaving collapses after DefaultCollapseDelay.
+        Assert.False(state.Update(hoveredTrigger, TimeSpan.FromMilliseconds(510)));
+        Assert.True(state.Update(hoveredTrigger, TimeSpan.FromMilliseconds(710)));
+        Assert.False(state.IsDwellPending);
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(720)));
+        Assert.Equal(TimeSpan.FromMilliseconds(299), state.GetRemainingCollapseDelay(TimeSpan.FromMilliseconds(721)));
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(1019)));
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(1020)));
+        Assert.Null(state.GetRemainingCollapseDelay(TimeSpan.FromMilliseconds(1020)));
     }
 
     [Fact]
@@ -118,11 +135,26 @@ public sealed class SidebarBrowserLogicTests
         var state = new SidebarBrowserToolbarState();
         var signals = CreateToolbarSignals();
         state.Update(signals, TimeSpan.Zero);
-        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(100)));
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(300)));
 
-        state.Update(signals with { IsPointerInHotZoneOrToolbar = true }, TimeSpan.FromMilliseconds(250));
-        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(400)));
-        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(700)));
+        // Hovering the toolbar area while collapsed never expands it.
+        Assert.False(state.Update(signals with { IsPointerInToolbar = true }, TimeSpan.FromMilliseconds(350)));
+
+        // Expand via hamburger dwell.
+        Assert.False(state.Update(signals with { IsPointerOnTrigger = true }, TimeSpan.FromMilliseconds(400)));
+        Assert.True(state.Update(signals with { IsPointerOnTrigger = true }, TimeSpan.FromMilliseconds(600)));
+
+        // Crossing gap from hamburger to toolbar within DefaultCollapseDelay keeps toolbar open.
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(620)));
+        Assert.True(state.Update(signals with { IsPointerInToolbar = true }, TimeSpan.FromMilliseconds(750)));
+        Assert.Null(state.GetRemainingCollapseDelay(TimeSpan.FromMilliseconds(750)));
+
+        // Moving back from toolbar to hamburger never collapses or re-dwells.
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(800)));
+        Assert.True(state.Update(signals with { IsPointerOnTrigger = true }, TimeSpan.FromMilliseconds(950)));
+        Assert.False(state.IsDwellPending);
+        Assert.True(state.Update(signals, TimeSpan.FromMilliseconds(1000)));
+        Assert.False(state.Update(signals, TimeSpan.FromMilliseconds(1300)));
     }
 
     [Fact]
@@ -461,61 +493,46 @@ public sealed class SidebarBrowserLogicTests
     }
 
     [Fact]
-    public void Hover_tracker_never_drops_hover_when_crossing_between_hot_zone_and_toolbar()
+    public void Hover_tracker_never_drops_hover_when_crossing_between_trigger_and_toolbar()
     {
         var tracker = new SidebarBrowserHoverTracker();
-        tracker.EnterHotZone();
+        tracker.EnterTrigger();
         Assert.True(tracker.IsPointerOver);
+        Assert.True(tracker.IsPointerOnTrigger);
 
-        // Pointer enters toolbar before exiting hot zone.
+        // Pointer enters toolbar before exiting hamburger trigger.
         tracker.EnterToolbar();
-        tracker.ExitHotZone();
+        tracker.ExitTrigger();
         Assert.True(tracker.IsPointerOver);
+        Assert.True(tracker.IsPointerInToolbar);
 
-        // Pointer leaves toolbar back into hot zone.
-        tracker.EnterHotZone();
+        // Pointer leaves toolbar back onto hamburger trigger.
+        tracker.EnterTrigger();
         tracker.ExitToolbar();
         Assert.True(tracker.IsPointerOver);
 
-        tracker.ExitHotZone();
+        tracker.ExitTrigger();
         Assert.False(tracker.IsPointerOver);
     }
 
     [Fact]
-    public void Viewport_layout_docks_toolbar_on_row_zero_when_pinned_or_on_quick_start_and_overlays_only_when_auto_hiding()
+    public void Viewport_layout_reserves_toolbar_space_only_when_visible()
     {
-        var quickStart = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: false, isExpanded: true);
-        Assert.True(quickStart.IsDocked);
-        Assert.False(quickStart.ShowHotZone);
-        Assert.True(quickStart.IsToolbarHitTestVisible);
-        Assert.Equal(1, quickStart.ToolbarRowSpan);
-
-        var pinned = SidebarBrowserViewportLayout.Resolve(isPinned: true, hasActivePage: true, isExpanded: true);
-        Assert.True(pinned.IsDocked);
-        Assert.False(pinned.ShowHotZone);
-        Assert.True(pinned.IsToolbarHitTestVisible);
-        Assert.Equal(1, pinned.ToolbarRowSpan);
-
-        var collapsedPage = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: true, isExpanded: false);
-        Assert.False(collapsedPage.IsDocked);
-        Assert.True(collapsedPage.ShowHotZone);
-        Assert.True(collapsedPage.ShowHotZoneHint);
-        Assert.False(collapsedPage.IsToolbarHitTestVisible);
-        Assert.Equal(2, collapsedPage.ToolbarRowSpan);
-
-        var expandedPage = SidebarBrowserViewportLayout.Resolve(isPinned: false, hasActivePage: true, isExpanded: true);
-        Assert.False(expandedPage.IsDocked);
-        Assert.True(expandedPage.ShowHotZone);
-        Assert.False(expandedPage.ShowHotZoneHint);
-        Assert.True(expandedPage.IsToolbarHitTestVisible);
-        Assert.Equal(2, expandedPage.ToolbarRowSpan);
+        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: false, isExpanded: false));
+        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: true, hasActivePage: true, isExpanded: false));
+        Assert.False(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: false));
+        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: true));
     }
 
     [Fact]
-    public void Browser_xaml_removes_forward_puts_address_bar_on_row_two_and_uses_larger_non_overlaying_hot_zone()
+    public void Browser_xaml_removes_forward_puts_address_bar_on_row_two_and_removes_top_hot_zone()
     {
         var repoRoot = FindRepositoryRoot();
-        var doc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml"));
+        var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml");
+        var codePath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs");
+        var xamlText = File.ReadAllText(xamlPath);
+        var codeText = File.ReadAllText(codePath);
+        var doc = XDocument.Parse(xamlText);
         var ns = doc.Root!.Name.Namespace;
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
 
@@ -527,20 +544,74 @@ public sealed class SidebarBrowserLogicTests
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserHost");
         Assert.Equal("1", (string?)browserHost.Attribute("Grid.Row"));
 
-        var hotZone = doc.Descendants(ns + "Border")
-            .Single(el => (string?)el.Attribute(x + "Name") == "TopHotZone");
-        Assert.Equal("0", (string?)hotZone.Attribute("Grid.Row"));
-        Assert.True(double.TryParse((string?)hotZone.Attribute("Height"), out var hotZoneHeight) && hotZoneHeight >= 16);
+        var topBarContainer = doc.Descendants(ns + "Grid")
+            .Single(el => (string?)el.Attribute(x + "Name") == "TopBarContainer");
+        Assert.Equal("0", (string?)topBarContainer.Attribute("Grid.Row"));
+        Assert.Null(topBarContainer.Attribute("Grid.RowSpan"));
+        var toolbarBorder = topBarContainer.Elements(ns + "Border").Single();
+        Assert.Equal("{ThemeResource SolidBackgroundFillColorBaseBrush}", (string?)toolbarBorder.Attribute("Background"));
 
         var allNames = doc.Descendants()
             .Select(el => (string?)el.Attribute(x + "Name"))
             .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
         Assert.DoesNotContain("ForwardButton", allNames);
+        Assert.DoesNotContain("TopHotZone", allNames);
+        Assert.DoesNotContain("HotZoneHint", allNames);
+        Assert.DoesNotContain("TopHotZone", xamlText, StringComparison.Ordinal);
+        Assert.DoesNotContain("HotZoneHint", xamlText, StringComparison.Ordinal);
+        Assert.DoesNotContain("SidebarBrowserTopHotZone", xamlText, StringComparison.Ordinal);
+        Assert.DoesNotContain("TopHotZone", codeText, StringComparison.Ordinal);
+        Assert.DoesNotContain("HotZoneHint", codeText, StringComparison.Ordinal);
 
         var addressBox = doc.Descendants(ns + "AutoSuggestBox")
             .Single(el => (string?)el.Attribute(x + "Name") == "AddressBox");
         Assert.Equal("1", (string?)addressBox.Attribute("Grid.Row"));
+    }
+
+    [Fact]
+    public void Hamburger_opens_browser_toolbar_before_project_menu_in_browser_and_preserves_other_click_actions()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
+        var windowXaml = XDocument.Load(Path.Combine(appDir, "InspirationWindow.xaml"));
+        var windowCode = File.ReadAllText(Path.Combine(appDir, "InspirationWindow.xaml.cs"));
+        var tabStripCode = File.ReadAllText(Path.Combine(appDir, "InspirationWindow.TabStrip.cs"));
+        var browserCode = File.ReadAllText(Path.Combine(appDir, "SidebarBrowserPage.xaml.cs"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+        var hamburger = windowXaml.Descendants()
+            .Single(el => (string?)el.Attribute(x + "Name") == "PageNavigationButton");
+        Assert.Equal("ProjectMenuButton_PointerEntered", (string?)hamburger.Attribute("PointerEntered"));
+        Assert.Equal("PageNavigationButton_PointerMoved", (string?)hamburger.Attribute("PointerMoved"));
+        Assert.Equal("ProjectMenuButton_PointerExited", (string?)hamburger.Attribute("PointerExited"));
+        Assert.Equal("ProjectMenuButton_PointerExited", (string?)hamburger.Attribute("PointerCanceled"));
+        Assert.Null(hamburger.Attribute("PointerCaptureLost"));
+
+        Assert.Contains("SidebarHeaderState.ResolveHamburgerHoverBehavior", windowCode, StringComparison.Ordinal);
+        Assert.Contains("BrowserPageContent.NotifyHamburgerPointerEntered();", windowCode, StringComparison.Ordinal);
+        Assert.Contains("BrowserPageContent.NotifyHamburgerPointerExited();", windowCode, StringComparison.Ordinal);
+
+        var clickSection = ExtractSection(
+            windowCode,
+            "private void PageNavigationButton_Click(",
+            "private async Task OpenProjectPickerFromPageAsync(");
+        var browserBranch = clickSection.IndexOf("if (_selectedTab == SidebarTab.Browser)", StringComparison.Ordinal);
+        var toolbarReveal = clickSection.IndexOf("RevealBrowserToolbarFromFallback();", StringComparison.Ordinal);
+        var projectMenu = clickSection.IndexOf("ShowProjectPicker()", StringComparison.Ordinal);
+        Assert.True(browserBranch >= 0 && toolbarReveal > browserBranch && projectMenu > toolbarReveal);
+        Assert.Contains("return;", clickSection[toolbarReveal..projectMenu], StringComparison.Ordinal);
+        Assert.Contains("NavigateToPrimaryPageAsync()", clickSection, StringComparison.Ordinal);
+        Assert.Contains("CancelMergeSelection()", clickSection, StringComparison.Ordinal);
+        Assert.Contains("ShowProjectPicker()", clickSection, StringComparison.Ordinal);
+        Assert.Contains("HideProjectPicker()", clickSection, StringComparison.Ordinal);
+
+        Assert.Contains("SidebarBrowserRevealToolbarMenuItem", windowCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserTabRevealToolbarMenuItem", tabStripCode, StringComparison.Ordinal);
+        Assert.Contains("BrowserPageContent.RevealToolbarForInput();", tabStripCode, StringComparison.Ordinal);
+        Assert.Contains("AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);", browserCode, StringComparison.Ordinal);
+        Assert.Contains("AddKeyboardAccelerator(VirtualKey.F, OpenFindBar);", browserCode, StringComparison.Ordinal);
+        Assert.Contains("VirtualKey.Escape", browserCode, StringComparison.Ordinal);
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()
@@ -548,7 +619,8 @@ public sealed class SidebarBrowserLogicTests
             IsPinned: false,
             HasActivePage: true,
             HasStatusBanner: false,
-            IsPointerInHotZoneOrToolbar: false,
+            IsPointerOnTrigger: false,
+            IsPointerInToolbar: false,
             IsAddressBoxFocused: false,
             IsFlyoutOpen: false,
             IsFindBarOpen: false);

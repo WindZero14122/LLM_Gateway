@@ -80,4 +80,32 @@ public sealed class SidebarHeaderStateTests
             SidebarHeaderAction.ProjectMenu,
             SidebarHeaderState.Resolve(SidebarPageLevel.Primary, inspirationPageActive: true, mergeSelectionActive: false));
     }
+
+    [Theory]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Inspiration, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Files, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Cost, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Terminal, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, false, true, SidebarHamburgerHoverBehavior.BrowserToolbarDwell)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, false, false, SidebarHamburgerHoverBehavior.None)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, true, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, true, false, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.Back, SidebarTab.Browser, false, true, SidebarHamburgerHoverBehavior.None)]
+    [InlineData(SidebarHeaderAction.Back, SidebarTab.Files, false, true, SidebarHamburgerHoverBehavior.None)]
+    [InlineData(SidebarHeaderAction.CancelSelection, SidebarTab.Inspiration, false, true, SidebarHamburgerHoverBehavior.None)]
+    public void Hamburger_hover_routes_mouse_dwell_only_on_browser_tab_when_picker_is_closed(
+        SidebarHeaderAction headerAction,
+        SidebarTab selectedTab,
+        bool isProjectPickerOpen,
+        bool isMousePointer,
+        SidebarHamburgerHoverBehavior expected)
+    {
+        Assert.Equal(
+            expected,
+            SidebarHeaderState.ResolveHamburgerHoverBehavior(
+                headerAction,
+                selectedTab,
+                isProjectPickerOpen,
+                isMousePointer));
+    }
 }
