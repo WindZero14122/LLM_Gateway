@@ -635,6 +635,93 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("VirtualKey.Escape", browserCode, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(0.0, false)]
+    [InlineData(-10.0, false)]
+    [InlineData(double.NaN, false)]
+    [InlineData(double.PositiveInfinity, false)]
+    [InlineData(200.0, false)]
+    [InlineData(267.9, false)]
+    [InlineData(SidebarBrowserToolbarState.InlineZoomLabelMinimumRowWidthDip, true)]
+    [InlineData(308.0, true)]
+    [InlineData(320.0, true)]
+    [InlineData(504.0, true)]
+    public void Inline_zoom_label_visibility_hides_label_when_toolbar_row_is_narrow(double widthDip, bool expectedVisible)
+        => Assert.Equal(expectedVisible, SidebarBrowserToolbarState.ShouldShowInlineZoomLabel(widthDip));
+
+    [Fact]
+    public void Browser_toolbar_inlines_equal_width_zoom_buttons_without_a_zoom_dropdown()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+
+        Assert.DoesNotContain("AddBrowserActionMenu(\"页面缩放\"", browserCode, StringComparison.Ordinal);
+
+        var initSection = ExtractSection(
+            browserCode,
+            "private void InitializeFlyouts()",
+            "private void AddKeyboardAccelerator(");
+        var openExternalIndex = initSection.IndexOf("AddBrowserAction(\"在默认浏览器打开\"", StringComparison.Ordinal);
+        var zoomCallIndex = initSection.IndexOf("AddBrowserZoomActions();", StringComparison.Ordinal);
+        var webViewMenuIndex = initSection.IndexOf("AddBrowserActionMenu(\"网页视图\"", StringComparison.Ordinal);
+        Assert.True(openExternalIndex >= 0 && zoomCallIndex > openExternalIndex && webViewMenuIndex > zoomCallIndex);
+
+        Assert.Contains("AddBrowserAction(\"新建标签页\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"将当前页设为默认主页\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"默认页设置…\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"复制当前网址\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"查找网页内容…\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"清除当前站点 Cookie 与缓存…\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"打开开发者工具\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddProgressCheckActions();", initSection, StringComparison.Ordinal);
+        Assert.Contains("CreateMenuItem(\"桌面版\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("CreateMenuItem(\"移动版\"", initSection, StringComparison.Ordinal);
+
+        var zoomSection = ExtractSection(
+            browserCode,
+            "private void AddBrowserZoomActions()",
+            "private static MenuFlyoutItem CreateMenuItem(");
+        Assert.Contains("new Button", zoomSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("DropDownButton", zoomSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("MenuFlyoutItem", zoomSection, StringComparison.Ordinal);
+
+        var zoomOutIndex = zoomSection.IndexOf("\"缩小\"", StringComparison.Ordinal);
+        var zoomResetIndex = zoomSection.IndexOf("\"100%\"", StringComparison.Ordinal);
+        var zoomInIndex = zoomSection.IndexOf("\"放大\"", StringComparison.Ordinal);
+        Assert.True(zoomOutIndex >= 0 && zoomResetIndex > zoomOutIndex && zoomInIndex > zoomResetIndex);
+
+        var zoomOutCall = zoomSection[zoomOutIndex..zoomResetIndex];
+        var zoomResetCall = zoomSection[zoomResetIndex..zoomInIndex];
+        var zoomInCall = zoomSection[zoomInIndex..];
+        Assert.Contains("ChangeZoom(-0.1)", zoomOutCall, StringComparison.Ordinal);
+        Assert.Contains("ResetZoom()", zoomResetCall, StringComparison.Ordinal);
+        Assert.Contains("ChangeZoom(0.1)", zoomInCall, StringComparison.Ordinal);
+
+        Assert.Contains("SidebarBrowserZoomRow", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserZoomOutButton", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserZoomResetButton", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserZoomInButton", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放\"", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放：缩小\"", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放：100%\"", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放：放大\"", zoomSection, StringComparison.Ordinal);
+
+        Assert.Contains("for (var i = 0; i < 3; i++)", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("buttonsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("MinWidth = 0", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("IsTabStop = true", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("HorizontalAlignment = HorizontalAlignment.Stretch", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ShouldShowInlineZoomLabel", zoomSection, StringComparison.Ordinal);
+
+        Assert.Contains("private void ChangeZoom(double delta)", browserCode, StringComparison.Ordinal);
+        Assert.Contains("private void SetZoom(double zoom, bool saveDomain)", browserCode, StringComparison.Ordinal);
+        Assert.Contains("private void ResetZoom()", browserCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserSettings.MinimumZoomFactor", browserCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserSettings.MaximumZoomFactor", browserCode, StringComparison.Ordinal);
+        Assert.Contains("_settings.DomainZoomFactors", browserCode, StringComparison.Ordinal);
+        Assert.Contains("_settings.DefaultZoomFactor", browserCode, StringComparison.Ordinal);
+    }
+
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()
         => new(
             IsPinned: false,
