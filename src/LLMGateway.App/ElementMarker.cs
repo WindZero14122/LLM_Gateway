@@ -380,9 +380,8 @@ internal sealed class ElementMarker
             return false;
 
         var scope = _targetScope;
-        // Main-window accelerators can still bubble from a modal in some templates.
-        // When a native popup owns the point, inspect its child before the main tree.
-        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Reverse())
+        // WinUI lists the topmost popups first. A menu can overlap the popup that opened it.
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
         {
             if (ReferenceEquals(popup, _overlay) || popup.Child is not UIElement child) continue;
             if (TryHit(pointer, child, out hit))
@@ -396,17 +395,18 @@ internal sealed class ElementMarker
         hit = default;
         foreach (var visual in VisualTreeHelper.FindElementsInHostCoordinates(pointer, scope))
         {
-            if (visual is not FrameworkElement element || ReferenceEquals(element, scope)) continue;
-            // Decorator glyphs and template parts of a clickable control should resolve to the control.
-            for (DependencyObject? current = element; current is not null && !ReferenceEquals(current, scope);
-                 current = VisualTreeHelper.GetParent(current))
+            if (visual is not FrameworkElement leaf || ReferenceEquals(leaf, scope)) continue;
+            FrameworkElement? control = null;
+            DependencyObject? current = leaf;
+            // Hit testing can also return overlapping visuals outside the requested subtree.
+            while (current is not null && !ReferenceEquals(current, scope))
             {
-                if (current is ButtonBase or ToggleSwitch or TextBox or PasswordBox or ComboBox or Slider or Expander)
-                {
-                    element = (FrameworkElement)current;
-                    break;
-                }
+                if (current is ButtonBase or MenuFlyoutItemBase or ToggleSwitch or TextBox or PasswordBox or ComboBox or Slider or Expander)
+                    control ??= (FrameworkElement)current;
+                current = VisualTreeHelper.GetParent(current);
             }
+            if (current is null) continue;
+            var element = control ?? leaf;
             if (element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
             var bounds = element.TransformToVisual(null).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
             if (bounds.Width > 0 && bounds.Height > 0 &&
