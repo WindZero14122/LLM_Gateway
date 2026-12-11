@@ -73,7 +73,9 @@
             <Button x:Name="PageNavigationButton" Grid.Column="1"
                     Click="PageNavigationButton_Click"
                     PointerEntered="ProjectMenuButton_PointerEntered"
+                    PointerMoved="PageNavigationButton_PointerMoved"
                     PointerExited="ProjectMenuButton_PointerExited"
+                    PointerCanceled="ProjectMenuButton_PointerExited"
                     Width="32" Height="32" Padding="0" VerticalAlignment="Center"
                     ToolTipService.ToolTip="打开项目菜单"
                     AutomationProperties.Name="打开项目菜单">
