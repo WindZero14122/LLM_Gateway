@@ -205,7 +205,16 @@ internal sealed class ElementMarker
         canvas.RightTapped += OverlayCanvas_RightTapped;
 
         _overlayCanvas = canvas;
-        _overlay = new Popup { XamlRoot = _xamlRoot, IsHitTestVisible = true, Child = canvas };
+        // An in-tree overlay renders below native popup windows and cannot intercept their clicks.
+        var hasWindowedPopup = VisualTreeHelper.GetOpenPopupsForXamlRoot(_xamlRoot)
+            .Any(popup => popup.IsOpen && !popup.IsConstrainedToRootBounds);
+        _overlay = new Popup
+        {
+            XamlRoot = _xamlRoot,
+            ShouldConstrainToRootBounds = !hasWindowedPopup,
+            IsHitTestVisible = true,
+            Child = canvas
+        };
         _overlay.IsOpen = true;
         _timer.Start();
         UpdatePreview();
