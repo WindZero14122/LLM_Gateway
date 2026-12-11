@@ -16,8 +16,12 @@ internal readonly record struct SidebarBrowserToolbarSignals(
 
 internal sealed class SidebarBrowserToolbarState
 {
+    public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
     public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
+
+    public static bool ShouldShowInlineZoomLabel(double availableRowWidthDip)
+        => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineZoomLabelMinimumRowWidthDip;
 
     private TimeSpan? _dwellDeadline;
     private TimeSpan? _collapseDeadline;

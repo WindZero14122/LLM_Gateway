@@ -31,6 +31,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private readonly CoreWebView2EnvironmentOptions _environmentOptions = new();
     private MenuFlyout _tabsFlyout = new();
     private MenuFlyout? _openActionFlyout;
+    private TextBlock? _zoomLabel;
     private FrameworkElement? _toolbarTrigger;
     private IntPtr _sidebarWindowHandle;
     private string? _profilePath;
@@ -80,6 +81,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         TopBarContainer.Width = e.NewSize.Width;
         TopBarContainer.MaxHeight = e.NewSize.Height;
+        if (!ToolbarPopup.IsOpen) UpdateZoomLabelVisibility(e.NewSize.Width - 16.0);
         ApplyToolbarVisibility(_toolbarState.IsExpanded);
     }
 
@@ -219,10 +221,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         AddBrowserAction("默认页设置…", (_, _) => _ = ShowBrowserSettingsAsync());
         AddBrowserAction("复制当前网址", (_, _) => CopyCurrentAddress());
         AddBrowserAction("在默认浏览器打开", (_, _) => _ = OpenInDefaultBrowserAsync());
-        AddBrowserActionMenu("页面缩放",
-            CreateMenuItem("缩小", (_, _) => ChangeZoom(-0.1)),
-            CreateMenuItem("100%", (_, _) => ResetZoom()),
-            CreateMenuItem("放大", (_, _) => ChangeZoom(0.1)));
+        AddBrowserZoomActions();
         AddBrowserActionMenu("网页视图",
             CreateMenuItem("桌面版", (_, _) => SetUserAgent(false)),
             CreateMenuItem("移动版", (_, _) => SetUserAgent(true)));
@@ -284,6 +283,88 @@ public sealed partial class SidebarBrowserPage : UserControl
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left
         });
+    }
+
+    private void AddBrowserZoomActions()
+    {
+        var row = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        AutomationProperties.SetAutomationId(row, "SidebarBrowserZoomRow");
+        AutomationProperties.SetName(row, "页面缩放");
+
+        _zoomLabel = new TextBlock
+        {
+            Text = "页面缩放",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 8, 0),
+            TextWrapping = TextWrapping.NoWrap,
+            Visibility = Visibility.Collapsed
+        };
+        Grid.SetColumn(_zoomLabel, 0);
+        row.Children.Add(_zoomLabel);
+
+        var buttonsGrid = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ColumnSpacing = 4
+        };
+        for (var i = 0; i < 3; i++)
+            buttonsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(buttonsGrid, 1);
+
+        var zoomOutButton = CreateZoomButton("缩小", "SidebarBrowserZoomOutButton", "页面缩放：缩小", "缩小页面", (_, _) => ChangeZoom(-0.1));
+        Grid.SetColumn(zoomOutButton, 0);
+        buttonsGrid.Children.Add(zoomOutButton);
+
+        var resetZoomButton = CreateZoomButton("100%", "SidebarBrowserZoomResetButton", "页面缩放：100%", "重置页面缩放为 100%", (_, _) => ResetZoom());
+        Grid.SetColumn(resetZoomButton, 1);
+        buttonsGrid.Children.Add(resetZoomButton);
+
+        var zoomInButton = CreateZoomButton("放大", "SidebarBrowserZoomInButton", "页面缩放：放大", "放大页面", (_, _) => ChangeZoom(0.1));
+        Grid.SetColumn(zoomInButton, 2);
+        buttonsGrid.Children.Add(zoomInButton);
+
+        row.Children.Add(buttonsGrid);
+        row.SizeChanged += (_, e) => UpdateZoomLabelVisibility(e.NewSize.Width);
+        BrowserActions.Children.Add(row);
+    }
+
+    private static Button CreateZoomButton(
+        string label,
+        string automationId,
+        string automationName,
+        string toolTip,
+        RoutedEventHandler handler)
+    {
+        var button = new Button
+        {
+            Content = label,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
+            MinWidth = 0,
+            MinHeight = 32,
+            Padding = new Thickness(6, 4, 6, 5),
+            IsTabStop = true
+        };
+        AutomationProperties.SetAutomationId(button, automationId);
+        AutomationProperties.SetName(button, automationName);
+        ToolTipService.SetToolTip(button, toolTip);
+        button.Click += handler;
+        return button;
+    }
+
+    private void UpdateZoomLabelVisibility(double availableRowWidthDip)
+    {
+        if (_closed || _zoomLabel is null) return;
+        var expected = SidebarBrowserToolbarState.ShouldShowInlineZoomLabel(availableRowWidthDip)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (_zoomLabel.Visibility != expected) _zoomLabel.Visibility = expected;
     }
 
     private static MenuFlyoutItem CreateMenuItem(string title, RoutedEventHandler handler)
