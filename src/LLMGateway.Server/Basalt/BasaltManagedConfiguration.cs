@@ -8,7 +8,7 @@ public enum BasaltPendingModelChange { Added, Modified, Removed }
 
 public sealed record BasaltPendingModel(string Alias, string FileName, int? Context, BasaltPendingModelChange Change);
 
-public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson, string? ActiveModelAlias = null)
+public sealed record BasaltManagedConfiguration(string ExecutablePath, string ConfigurationJson, string? ActiveModelAlias = null, bool? UseModelConfiguration = null, string? MigratedEngineScopesJson = null)
 {
     public const int NewModelContextTokens = 128_000;
 
@@ -21,6 +21,15 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         }
         """;
 
+    public const string InitialProfilesJson = """
+        {
+          "version": 2,
+          "server": {},
+          "engine": { "max-context": 128000 },
+          "models": []
+        }
+        """;
+
     // Transport, credentials, file serving, logging and extra process execution are owned by Gateway.
     private static readonly HashSet<string> Reserved = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -28,6 +37,92 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         "allowed-host", "cors-origin", "image-dir", "image-url-host", "image-remote-only", "debug", "request-lines",
         "totals-file", "totals-reset"
     };
+
+    /// <summary>Legacy settings combined engine defaults with model overrides. Migrate the effective
+    /// model settings to an independent profile without changing which values will be used.</summary>
+    public BasaltManagedConfiguration NormalizeProfiles()
+    {
+        if (UseModelConfiguration is not null || !TryReadDraft(ConfigurationJson, out var root))
+            return this;
+        var engine = root["engine"]!.AsObject();
+        var models = root["models"]!.AsArray();
+        var scopes = new JsonObject();
+        foreach (var entry in models.OfType<JsonObject>())
+        {
+            var inherited = new JsonObject();
+            foreach (var (key, value) in engine)
+            {
+                if (!entry.Any(pair => string.Equals(pair.Key, key, StringComparison.OrdinalIgnoreCase)))
+                {
+                    entry[key] = value?.DeepClone();
+                    inherited[key] = value?.DeepClone();
+                }
+            }
+            // Fill for display, but keep the permissive engine scope of legacy inherited
+            // values at deployment. A model may legally ignore a shared engine flag.
+            if (inherited.Count > 0)
+                scopes[entry["alias"]!.GetValue<string>()] = inherited;
+        }
+        // In the old combined format each model could supply the slots. The new
+        // provider-only profile needs its own minimum if it turns the KV pool off.
+        if (engine["kv-pool"] is JsonValue pool && pool.TryGetValue<bool>(out var pooled) && !pooled &&
+            !engine.Any(pair => string.Equals(pair.Key, "max-running", StringComparison.OrdinalIgnoreCase)) &&
+            models.Count > 0)
+            engine["max-running"] = 2;
+        return this with
+        {
+            ConfigurationJson = root.ToJsonString(),
+            UseModelConfiguration = models.Count > 0,
+            MigratedEngineScopesJson = scopes.Count > 0 ? scopes.ToJsonString() : null
+        };
+    }
+
+    public static string? RenameMigratedEngineScope(string? serialized, string previousAlias, string? nextAlias)
+    {
+        if (serialized is null || JsonNode.Parse(serialized) is not JsonObject scopes) return serialized;
+        var key = FindAliasKey(scopes, previousAlias);
+        if (key is null) return serialized;
+        var inherited = scopes[key]?.DeepClone();
+        scopes.Remove(key);
+        if (nextAlias is not null) scopes[nextAlias] = inherited;
+        return scopes.Count > 0 ? scopes.ToJsonString() : null;
+    }
+
+    private static string? FindAliasKey(JsonObject scopes, string alias)
+        => scopes.Select(item => item.Key).FirstOrDefault(key => string.Equals(key, alias, StringComparison.OrdinalIgnoreCase));
+
+    private JsonObject ExtractLegacyEngineScope(JsonObject row)
+    {
+        var result = new JsonObject();
+        if (MigratedEngineScopesJson is null || JsonNode.Parse(MigratedEngineScopesJson) is not JsonObject scopes)
+            return result;
+        var key = FindAliasKey(scopes, row["alias"]!.GetValue<string>());
+        if (key is null || scopes[key] is not JsonObject inherited)
+            return result;
+        foreach (var (name, original) in inherited)
+        {
+            if (name is "model" or "alias" || !row.ContainsKey(name) || !JsonNode.DeepEquals(row[name], original)) continue;
+            result[name] = row[name]?.DeepClone();
+            row.Remove(name);
+        }
+        return result;
+    }
+
+    public static void CopyProviderParametersToModel(JsonObject root, JsonObject entry)
+    {
+        var provider = root["engine"]!.AsObject().DeepClone().AsObject();
+        foreach (var key in entry.Select(pair => pair.Key).Where(key => key is not ("model" or "alias")).ToArray())
+            entry.Remove(key);
+        foreach (var (key, value) in provider)
+        {
+            if (key is not ("model" or "alias"))
+                entry[key] = value?.DeepClone();
+        }
+    }
+
+    internal void ValidateSavedProfiles()
+        => BasaltParameterValidation.Validate(ReadDraft(ConfigurationJson), independentProfiles: UseModelConfiguration is not null);
+
 
     public JsonObject CreateLaunchConfiguration(int port, bool checkFiles = true)
     {
@@ -45,6 +140,22 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
                 ?? throw new ArgumentException("Select an active model to launch.");
             root["models"] = new JsonArray(activeEntry.DeepClone());
         }
+        if (UseModelConfiguration == true)
+        {
+            var rows = root["models"]!.AsArray();
+            if (MigratedEngineScopesJson is not null && rows.Count > 1)
+                throw new ArgumentException("Select one active Basalt model to deploy its independent configuration.");
+            root["engine"] = rows.Count == 1 ? ExtractLegacyEngineScope(rows[0]!.AsObject()) : new JsonObject();
+        }
+        else if (UseModelConfiguration == false)
+        {
+            foreach (var entry in root["models"]!.AsArray().OfType<JsonObject>())
+            {
+                foreach (var key in entry.Select(pair => pair.Key).Where(key => key is not ("model" or "alias")).ToArray())
+                    entry.Remove(key);
+            }
+        }
+        BasaltParameterValidation.Validate(root);
         if (checkFiles)
         {
             foreach (var node in root["models"]!.AsArray())
@@ -155,7 +266,7 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         return false;
     }
 
-    public static bool AddDraftModel(JsonObject draft, string path)
+    public static bool AddDraftModel(JsonObject draft, string path, bool inheritGlobalSettings = true)
     {
         if (!Path.IsPathFullyQualified(path) || !Path.GetExtension(path).Equals(".basalt", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Select an absolute .basalt model file.");
@@ -170,9 +281,10 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
         var alias = stem;
         for (var suffix = 2; aliases.Contains(alias); suffix++) alias = stem + "-" + suffix;
         var entry = new JsonObject { ["alias"] = alias, ["model"] = path };
-        if (!HasGlobalSetting(draft, "max-context"))
+        var defaults = inheritGlobalSettings ? draft : ReadDraft(InitialJson);
+        if (!HasGlobalSetting(defaults, "max-context"))
             entry["max-context"] = NewModelContextTokens;
-        var filled = FillStarterDefaults(draft, entry);
+        var filled = FillStarterDefaults(defaults, entry);
         models.Add(entry);
         return filled;
     }

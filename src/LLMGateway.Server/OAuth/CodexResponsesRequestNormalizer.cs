@@ -21,8 +21,7 @@ public static class CodexResponsesRequestNormalizer
         }
 
         var root = document.RootElement;
-        var hasChanges = root.EnumerateObject().Any(static property =>
-            string.Equals(property.Name, "max_output_tokens", StringComparison.OrdinalIgnoreCase));
+        var hasChanges = root.EnumerateObject().Any(static property => IsUnsupportedTopLevelProperty(property.Name));
         if (!hasChanges)
         {
             hasChanges = root.EnumerateObject().Any(static property =>
@@ -40,7 +39,7 @@ public static class CodexResponsesRequestNormalizer
             writer.WriteStartObject();
             foreach (var property in root.EnumerateObject())
             {
-                if (string.Equals(property.Name, "max_output_tokens", StringComparison.OrdinalIgnoreCase))
+                if (IsUnsupportedTopLevelProperty(property.Name))
                 {
                     continue;
                 }
@@ -61,6 +60,10 @@ public static class CodexResponsesRequestNormalizer
 
         return Encoding.UTF8.GetString(buffer.ToArray());
     }
+
+    private static bool IsUnsupportedTopLevelProperty(string name)
+        => string.Equals(name, "max_output_tokens", StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(name, "temperature", StringComparison.OrdinalIgnoreCase);
 
     private static bool InputNeedsNormalization(JsonElement input)
     {
