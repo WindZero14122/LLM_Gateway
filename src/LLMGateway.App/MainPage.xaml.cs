@@ -4560,6 +4560,7 @@ private void UpdateGatewayStatus()
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         var isBasalt = provider.Kind == ProviderKind.Basalt;
         BasaltManagedSettingsPanel.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
+        BasaltHeaderControlsPanel.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
         BasaltAddModelButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
         DetailUrlBox.Text = provider.BaseUrl;
         var isBailianMedia = BailianMediaProvider.IsNativeMedia(provider.Kind);
@@ -9782,11 +9783,6 @@ private void UpdateGatewayStatus()
         }
 
         e.Handled = true;
-        if (card.IsBasalt)
-        {
-            _basaltSelectModelForEdit?.Invoke(card.Source.UpstreamModelId);
-            return;
-        }
         await EditProviderModelAsync(card.Source);
     }, nameof(ProviderModelCard_Tapped), ShowAsyncEventFailure);
 
@@ -9794,6 +9790,21 @@ private void UpdateGatewayStatus()
     {
         var model = GetLatestProviderModel(taggedModel);
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        BasaltModelEditSession? basaltModelSession = null;
+        if (provider?.Kind == ProviderKind.Basalt)
+        {
+            if (_basaltEditorBusy)
+            {
+                await ShowMessageAsync("请稍候", "正在部署或卸载 Basalt 实例，请完成后再编辑模型。", null);
+                return;
+            }
+            basaltModelSession = TryCreateBasaltModelEditSession(provider, model);
+            if (basaltModelSession is null)
+            {
+                await ShowMessageAsync("请稍候", "托管配置正在读取，请稍候再试。", null);
+                return;
+            }
+        }
         UsagePerformanceMetrics? modelPerformance = null;
         var performanceUnavailable = false;
         try
@@ -9879,49 +9890,40 @@ private void UpdateGatewayStatus()
         reasoningPolicyCombo.Items.Add("强制覆盖（总是用配置档）");
         reasoningPolicyCombo.SelectedIndex = (int)GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson).Policy;
 
+        var dialogChildren = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                displayNameBox, protocolCombo, decisionProtocolCombo,
+                modelTypeEditor.Root,
+                BuildToggleRow("音频输入", audioInputSwitch),
+                capabilitySection,
+                new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                pricingPanel, reasoningPolicyCombo, performancePanel
+            }
+        };
+        if (basaltModelSession is not null)
+            dialogChildren.Children.Insert(1, basaltModelSession.Root);
+
+
         var dialogContent = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             HorizontalScrollMode = ScrollMode.Disabled,
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    displayNameBox, protocolCombo, decisionProtocolCombo,
-                    modelTypeEditor.Root,
-                    BuildToggleRow("音频输入", audioInputSwitch),
-                    capabilitySection,
-                    new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
-                    pricingPanel,
-                    reasoningPolicyCombo,
-                    performancePanel
-                }
-            }
+            Content = dialogChildren
         };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = "编辑模型",
-            PrimaryButtonText = "保存",
+            PrimaryButtonText = basaltModelSession is not null ? "保存配置" : "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
             Content = dialogContent
         };
 
-        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        var displayName = displayNameBox.Text.Trim();
-        if (string.IsNullOrWhiteSpace(displayName))
-        {
-            await ShowMessageAsync("请检查输入", "显示名称是必填项。", null);
-            return;
-        }
-
-        try
+        StoredProviderModel BuildUpdatedModel(string displayName, string? savedAlias, int? savedContextTokens)
         {
             var primaryModelType = ReadModelType(modelTypeEditor);
             var modelTypes = new[] { primaryModelType };
@@ -9933,16 +9935,25 @@ private void UpdateGatewayStatus()
                 _ => ReasoningHandlingPolicy.Passthrough
             };
             var defaultEffort = policy == ReasoningHandlingPolicy.Passthrough ? (ReasoningEffort?)null : ReasoningEffort.Medium;
-            var updated = model with
+            var effectiveAlias = string.IsNullOrWhiteSpace(savedAlias) ? model.UpstreamModelId : savedAlias;
+            var effectiveDisplayName = !string.IsNullOrWhiteSpace(savedAlias) &&
+                !string.Equals(savedAlias, model.UpstreamModelId, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(displayName, model.UpstreamModelId, StringComparison.OrdinalIgnoreCase)
+                ? savedAlias
+                : displayName;
+            return model with
             {
-                DisplayName = displayName,
+                UpstreamModelId = effectiveAlias,
+                DisplayName = effectiveDisplayName,
                 CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
                     ReadCapabilityEditor(capabilityEditor, model, primaryModelType)
                         .With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
-                ContextWindowTokens = provider?.Kind == ProviderKind.Basalt ? model.ContextWindowTokens : ReadContextWindow(capabilityEditor),
+                ContextWindowTokens = provider?.Kind == ProviderKind.Basalt
+                    ? (savedContextTokens ?? model.ContextWindowTokens)
+                    : ReadContextWindow(capabilityEditor),
                 ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(modelTypes),
                 PrimaryModelType = primaryModelType,
                 Protocol = primaryModelType == ModelType.Decision
@@ -9959,6 +9970,112 @@ private void UpdateGatewayStatus()
                         : null
                 }
             };
+        }
+
+        var savingBasaltModel = false;
+        var savedBasaltModel = false;
+        if (basaltModelSession is not null)
+        {
+            dialog.Closing += (_, args) => args.Cancel = savingBasaltModel;
+            dialog.PrimaryButtonClick += (sender, args) =>
+            {
+                Action? completeDeferral = null;
+                _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+                {
+                    if (savingBasaltModel || savedBasaltModel)
+                    {
+                        args.Cancel = true;
+                        return;
+                    }
+
+                    var displayName = displayNameBox.Text.Trim();
+                    if (string.IsNullOrWhiteSpace(displayName))
+                    {
+                        basaltModelSession.SetError("显示名称是必填项。");
+                        args.Cancel = true;
+                        return;
+                    }
+
+                    var deferral = args.GetDeferral();
+                    var deferralCompleted = false;
+                    completeDeferral = () =>
+                    {
+                        if (deferralCompleted) return;
+                        deferralCompleted = true;
+                        deferral.Complete();
+                    };
+
+                    savingBasaltModel = true;
+                    dialog.IsPrimaryButtonEnabled = false;
+                    basaltModelSession.SetError("");
+                    try
+                    {
+                        var saveResult = await basaltModelSession.SaveAsync();
+                        if (!saveResult.Succeeded)
+                        {
+                            basaltModelSession.SetError(saveResult.ErrorMessage ?? "模型配置未保存，请检查参数后重试。");
+                            args.Cancel = true;
+                            return;
+                        }
+
+                        try
+                        {
+                            var updated = BuildUpdatedModel(displayName, saveResult.SavedAlias, saveResult.SavedContextTokens);
+                            await _repository.UpsertProviderModelAsync(updated);
+                        }
+                        catch
+                        {
+                            if (saveResult.RevertSaveAsync is not null) await saveResult.RevertSaveAsync();
+                            throw;
+                        }
+                        savedBasaltModel = true;
+                        await ReloadAsync();
+                        await RefreshCodexCatalogAfterModelSaveAsync();
+                    }
+                    catch (Exception exception)
+                    {
+                        if (savedBasaltModel)
+                        {
+                            ShowAsyncEventFailure(exception); // The save committed; do not roll back a refresh failure.
+                        }
+                        else
+                        {
+                            basaltModelSession.SetError("配置未保存，请重试。");
+                            args.Cancel = true;
+                        }
+                    }
+                    finally
+                    {
+                        savingBasaltModel = false;
+                        dialog.IsPrimaryButtonEnabled = !savedBasaltModel;
+                        completeDeferral();
+                    }
+                }, "MainPage.BasaltModelEditPrimaryClick", exception =>
+                {
+                    args.Cancel = true;
+                    savingBasaltModel = false;
+                    dialog.IsPrimaryButtonEnabled = true;
+                    completeDeferral?.Invoke();
+                    ShowAsyncEventFailure(exception);
+                });
+            };
+        }
+
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary || savedBasaltModel)
+        {
+            return;
+        }
+
+        var displayName = displayNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(displayName))
+        {
+            await ShowMessageAsync("请检查输入", "显示名称是必填项。", null);
+            return;
+        }
+
+        try
+        {
+            var updated = BuildUpdatedModel(displayName, savedAlias: null, savedContextTokens: null);
             await _repository.UpsertProviderModelAsync(updated);
             await ReloadAsync();
             await RefreshCodexCatalogAfterModelSaveAsync();
@@ -9991,7 +10108,7 @@ private void UpdateGatewayStatus()
             _ = UiAsyncEventGuard.RunSafeAsync(async () =>
             {
                 _basaltNotifyLockedToggle?.Invoke();
-                await ShowMessageAsync("请先关闭当前实例", "Basalt 实例正在运行。请先点击左侧「停止托管」关闭当前实例，再切换要使用的模型。", null);
+                await ShowMessageAsync("请先卸载当前实例", "Basalt 实例正在运行。请先在左侧点击「卸载」关闭当前实例，再切换要使用的模型。", null);
             }, nameof(ProviderModelToggleContainer_Tapped), ShowAsyncEventFailure);
         }
     }
@@ -10028,7 +10145,7 @@ private void UpdateGatewayStatus()
                 toggle.IsOn = model.Enabled;
                 toggle.Tag = model;
                 _basaltNotifyLockedToggle?.Invoke();
-                await ShowMessageAsync("请先关闭当前实例", "Basalt 实例正在运行。请先点击左侧「停止托管」关闭当前实例，再切换要使用的模型。", null);
+                await ShowMessageAsync("请先卸载当前实例", "Basalt 实例正在运行。请先在左侧点击「卸载」关闭当前实例，再切换要使用的模型。", null);
                 return;
             }
 
@@ -13275,7 +13392,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
     public string ContextText => _isBasalt && _basaltDraftContextTokens is int draftTokens && draftTokens > 0 && draftTokens != _contextWindowTokens
-        ? $"上下文：{draftTokens / 1000}k（待应用）"
+        ? $"上下文：{draftTokens / 1000}k（待部署）"
         : $"上下文：{(_isBasalt && _basaltDraftContextTokens is int initialTokens && initialTokens > 0 ? initialTokens : _contextWindowTokens) / 1000}k";
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
@@ -13306,7 +13423,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public string? TestToolTip => _isBasalt && !_basaltModelRunning ? "启动并验证模型后，才能测试。" : null;
     public bool CanToggleEnabled => !_isBasalt || !_basaltRunningInstance;
     public string? ToggleToolTip => _isBasalt && _basaltRunningInstance
-        ? "请先点击左侧「停止托管」关闭当前实例，再切换模型。"
+        ? "请先在左侧点击「卸载」关闭当前实例，再切换模型。"
         : null;
     public Brush CardBorderBrush => _isBasalt && _isSelectedForEdit &&
         Application.Current?.Resources.TryGetValue("AccentFillColorDefaultBrush", out var resource) == true &&
@@ -13321,11 +13438,11 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
             if (!_isBasalt) return _source.Enabled ? "已启用" : "已停用";
             var enabledText = _source.Enabled ? "已启用" : "未启用";
             if (_basaltPendingChange == BasaltPendingModelChange.Added)
-                return "待启动 · " + enabledText;
+                return "待部署 · " + enabledText;
             if (_basaltPendingChange == BasaltPendingModelChange.Modified)
-                return (_basaltModelRunning ? "运行中" : "未运行") + " · 已修改待生效";
+                return (_basaltModelRunning ? "运行中" : "未运行") + " · 已修改待部署";
             if (_basaltPendingChange == BasaltPendingModelChange.Removed)
-                return "待移除 · 应用后下线";
+                return "待移除 · 重新部署后下线";
             return (_basaltModelRunning ? "运行中 · " : "未运行 · ") + enabledText;
         }
     }

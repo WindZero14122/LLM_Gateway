@@ -143,6 +143,41 @@ public sealed class CodexResponsesExecutorTests
     }
 
     [Fact]
+    public async Task Approval_reviewer_request_with_zero_temperature_reaches_codex_without_the_unsupported_field()
+    {
+        string? sent = null;
+        using var transport = new HttpClient(new Handler(request =>
+        {
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            using var document = JsonDocument.Parse(sent!);
+            var hasTemperature = document.RootElement.TryGetProperty("temperature", out _);
+            return new HttpResponseMessage(hasTemperature ? HttpStatusCode.BadRequest : HttpStatusCode.OK)
+            {
+                Content = new StringContent("{}")
+            };
+        }));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, new CodexResponsesClient(transport,
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test")));
+        const string request = """
+            {"model":"m","temperature":0,"input":[{"role":"developer","content":"Review this proposed action."},{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"read_fixture","arguments":"{\"temperature\":3}"}]}
+            """;
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", request, false);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+        Assert.Equal(1, tokens.AcquireCount);
+        Assert.Equal(0, tokens.InvalidateCount);
+        using var received = JsonDocument.Parse(sent!);
+        Assert.False(received.RootElement.TryGetProperty("temperature", out _));
+        var input = received.RootElement.GetProperty("input");
+        Assert.Equal("Review this proposed action.", input[0].GetProperty("content").GetString());
+        Assert.Equal("call_fixture", input[1].GetProperty("call_id").GetString());
+        Assert.Equal("{\"temperature\":3}", input[1].GetProperty("arguments").GetString());
+    }
+
+    [Fact]
     public async Task Rewrites_system_message_even_when_max_output_tokens_is_absent()
     {
         string? sent = null;

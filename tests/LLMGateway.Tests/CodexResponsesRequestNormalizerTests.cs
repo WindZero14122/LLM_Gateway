@@ -42,10 +42,35 @@ public sealed class CodexResponsesRequestNormalizerTests
         Assert.Equal(normalized, CodexResponsesRequestNormalizer.Normalize(normalized));
     }
 
+    [Theory]
+    [InlineData("temperature", "0")]
+    [InlineData("Temperature", "0.7")]
+    public void Removes_only_top_level_temperature(string propertyName, string value)
+    {
+        var request = JsonSerializer.Serialize(propertyName) + ":" + value;
+        request = "{\"model\":\"m\"," + request + "," + """
+            "metadata":{"temperature":0.2},
+            "input":[{"type":"function_call","id":"fc_fixture","call_id":"call_fixture","name":"read_fixture","arguments":"{\"temperature\":3}"}],
+            "tools":[{"type":"function","name":"read_fixture","parameters":{"type":"object","properties":{"temperature":{"type":"number"}}}}]}
+            """;
+
+        var normalized = CodexResponsesRequestNormalizer.Normalize(request);
+
+        using var document = JsonDocument.Parse(normalized);
+        var root = document.RootElement;
+        Assert.DoesNotContain(root.EnumerateObject(), property =>
+            string.Equals(property.Name, "temperature", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(0.2, root.GetProperty("metadata").GetProperty("temperature").GetDouble());
+        Assert.Equal("{\"temperature\":3}", root.GetProperty("input")[0].GetProperty("arguments").GetString());
+        Assert.Equal("number", root.GetProperty("tools")[0].GetProperty("parameters").GetProperty("properties")
+            .GetProperty("temperature").GetProperty("type").GetString());
+        Assert.Same(normalized, CodexResponsesRequestNormalizer.Normalize(normalized));
+    }
+
     [Fact]
     public void Leaves_requests_without_system_messages_unchanged()
     {
-        const string request = "{\"model\":\"m\",\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"hello\"}]}";
+        const string request = "{ \"model\":\"m\", \"metadata\":{\"temperature\":0.4}, \"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":\"hello\"}] }";
 
         Assert.Same(request, CodexResponsesRequestNormalizer.Normalize(request));
     }

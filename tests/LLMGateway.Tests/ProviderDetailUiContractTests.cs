@@ -46,7 +46,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("BasaltManagedEditorHost.Content = body;", basaltSource, StringComparison.Ordinal);
         Assert.DoesNotContain("BasaltConfiguredModels", basaltSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ConfigureBasalt_Click", main + basaltSource, StringComparison.Ordinal);
-        Assert.Contains("HasActiveLaunchModel() &&", basaltSource, StringComparison.Ordinal);
+        Assert.Contains("HasLaunchModels() && HasActiveLaunchModel()", basaltSource, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -54,9 +54,9 @@ public sealed class ProviderDetailUiContractTests
     {
         var path = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.Basalt.cs");
         var code = File.ReadAllText(path);
-        var initializer = code.IndexOf("var advanced = new TextBox", StringComparison.Ordinal);
+        var initializer = code.IndexOf("AdvancedBox = new TextBox", StringComparison.Ordinal);
         var multiline = code.IndexOf("AcceptsReturn = true", initializer, StringComparison.Ordinal);
-        var firstAssignment = code.IndexOf("advanced.Text = lastSavedJson;", initializer, StringComparison.Ordinal);
+        var firstAssignment = code.IndexOf("AdvancedBox.Text = formatted;", initializer, StringComparison.Ordinal);
         Assert.True(initializer >= 0 && multiline > initializer && firstAssignment > multiline);
         Assert.DoesNotContain("Text = current?.ConfigurationJson", code, StringComparison.Ordinal);
     }
@@ -66,14 +66,14 @@ public sealed class ProviderDetailUiContractTests
     {
         var path = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.Basalt.cs");
         var code = File.ReadAllText(path);
-        Assert.Contains("var kv = Choice(", code, StringComparison.Ordinal);
-        Assert.Contains("var vision = Choice(", code, StringComparison.Ordinal);
-        Assert.Contains("var visionGpu = new NumberBox", code, StringComparison.Ordinal);
-        Assert.Contains("var context = Choice(", code, StringComparison.Ordinal);
+        Assert.Contains("_kv = CreateChoice(", code, StringComparison.Ordinal);
+        Assert.Contains("_vision = CreateChoice(", code, StringComparison.Ordinal);
+        Assert.Contains("_visionGpu = new NumberBox", code, StringComparison.Ordinal);
+        Assert.Contains("_context = CreateChoice(", code, StringComparison.Ordinal);
         Assert.Contains("ModelContextWindowTiers.Options.Select(", code, StringComparison.Ordinal);
-        Assert.Contains("var gpu = Choice(", code, StringComparison.Ordinal);
+        Assert.Contains("_gpu = CreateChoice(", code, StringComparison.Ordinal);
         Assert.Contains("Tag = value", code, StringComparison.Ordinal);
-        Assert.Contains("if (edited.Vision != loadedFields.Vision)", code, StringComparison.Ordinal);
+        Assert.Contains("if (edited.Vision != _loadedFields.Vision)", code, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -82,7 +82,7 @@ public sealed class ProviderDetailUiContractTests
         var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
         var source = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
         var retryStart = source.IndexOf("var retrySync = ButtonFor(", StringComparison.Ordinal);
-        var retryEnd = source.IndexOf("apply.Style =", retryStart, StringComparison.Ordinal);
+        var retryEnd = source.IndexOf("var body = new StackPanel", retryStart, StringComparison.Ordinal);
         Assert.True(retryStart >= 0 && retryEnd > retryStart);
         var retry = source[retryStart..retryEnd];
         Assert.Contains("GetRunningModels(", retry, StringComparison.Ordinal);
@@ -91,6 +91,33 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("HasLaunchModels() &&", source, StringComparison.Ordinal);
         var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         Assert.Contains("runningAliases.Contains(model.UpstreamModelId)", main, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Basalt_profile_selection_and_deployment_actions_are_separate()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
+        var row = doc.Descendants().Single(element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == "ProviderEnabledActionRow");
+        var controls = row.Descendants().Select(x => (string?)x.Attribute("AutomationProperties.AutomationId")).ToArray();
+        Assert.Contains("BasaltSupplierEnabled", controls);
+        Assert.Contains("BasaltProfileSourceSelector", controls);
+        Assert.DoesNotContain(row.Elements(), element => element.Name.LocalName == "Grid.RowDefinitions");
+        var actionPanel = row.Elements().Single(element => (string?)element.Attribute(XamlNamespace + "Name") == "BasaltHeaderControlsPanel");
+        Assert.Equal("1", (string?)actionPanel.Attribute("Grid.Column"));
+        Assert.Null(actionPanel.Attribute("Grid.Row"));
+        Assert.Contains("BasaltDeployToggle", controls);
+        Assert.Contains("BasaltSourceProvider", controls);
+        Assert.Contains("BasaltSourceModel", controls);
+        Assert.DoesNotContain("BasaltFillStarterDefaults", source, StringComparison.Ordinal);
+        Assert.Contains("BasaltCopyProviderToModel", source, StringComparison.Ordinal);
+        Assert.Contains("ButtonFor(\"保存配置\"", source, StringComparison.Ordinal);
+        Assert.Contains("Section(\"Basalt 程序\", executableRow)", source, StringComparison.Ordinal);
+        Assert.Contains("nextUseModelConfig: targetUseModel", source, StringComparison.Ordinal);
+        Assert.Matches(@"BasaltManagedEditorHost\.Content = body;\s+updateButtons\(\);", source);
+        Assert.Contains("ReferenceEquals(BasaltManagedEditorHost.Content, body)", source, StringComparison.Ordinal);
     }
 
     [Fact]

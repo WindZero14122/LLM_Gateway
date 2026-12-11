@@ -14,8 +14,8 @@ public sealed class BasaltManagedProviderTests
         => new()
         {
             ["version"] = 2,
-            ["server"] = new JsonObject { ["idle-unload"] = 120 },
-            ["engine"] = new JsonObject { ["gpu"] = 0 },
+            ["server"] = new JsonObject {},
+            ["engine"] = new JsonObject { ["gpu"] = 0, ["idle-unload"] = 120 },
             ["models"] = new JsonArray(new JsonObject
             {
                 ["alias"] = "qwen4",
@@ -26,6 +26,245 @@ public sealed class BasaltManagedProviderTests
 
     private static BasaltManagedConfiguration Config(JsonObject root) =>
         new(Path.Combine(Root, "basalt.exe"), root.ToJsonString());
+
+    [Fact]
+    public void DeploymentSourceUsesExactlyOneIndependentProfile()
+    {
+        var root = Setup();
+        var model = root["models"]![0]!;
+        root["engine"]!["max-context"] = 131072;
+        root["engine"]!["kv"] = "int8";
+        model["kv"] = "fp16";
+        model["spec"] = 4;
+        var config = Config(root) with { ActiveModelAlias = "qwen4" };
+
+        var providerLaunch = (config with { UseModelConfiguration = false })
+            .CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.Equal(131072, providerLaunch["engine"]!["max-context"]!.GetValue<int>());
+        Assert.Equal("int8", providerLaunch["engine"]!["kv"]!.GetValue<string>());
+        Assert.Equal("qwen4", providerLaunch["models"]![0]!["alias"]!.GetValue<string>());
+        Assert.Equal(model["model"]!.GetValue<string>(), providerLaunch["models"]![0]!["model"]!.GetValue<string>());
+        Assert.Null(providerLaunch["models"]![0]!["kv"]);
+        Assert.Null(providerLaunch["models"]![0]!["spec"]);
+
+        var modelLaunch = (config with { UseModelConfiguration = true })
+            .CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.Empty(modelLaunch["engine"]!.AsObject());
+        Assert.Equal(262144, modelLaunch["models"]![0]!["max-context"]!.GetValue<int>());
+        Assert.Equal("fp16", modelLaunch["models"]![0]!["kv"]!.GetValue<string>());
+        Assert.Equal(4, modelLaunch["models"]![0]!["spec"]!.GetValue<int>());
+        Assert.Equal(131072, root["engine"]!["max-context"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void LegacyProfileMigrationPreservesEffectiveParametersAndIsIdempotent()
+    {
+        var root = Setup();
+        root["engine"]!["kv"] = "int8";
+        root["engine"]!["max-context"] = 128_000;
+        root["models"]![0]!["spec"] = 8;
+        var old = Config(root) with { ActiveModelAlias = "qwen4" };
+        var migrated = old.NormalizeProfiles();
+
+        Assert.True(migrated.UseModelConfiguration);
+        Assert.Equal(migrated, migrated.NormalizeProfiles());
+        var original = old.CreateLaunchConfiguration(18082, checkFiles: false);
+        var next = migrated.CreateLaunchConfiguration(18082, checkFiles: false);
+        var effective = original["engine"]!.DeepClone().AsObject();
+        foreach (var (key, value) in original["models"]![0]!.AsObject())
+            effective[key] = value?.DeepClone();
+        var migratedEffective = next["engine"]!.DeepClone().AsObject();
+        foreach (var (key, value) in next["models"]![0]!.AsObject())
+            migratedEffective[key] = value?.DeepClone();
+        Assert.True(JsonNode.DeepEquals(effective, migratedEffective));
+        Assert.Equal("int8", next["engine"]!["kv"]!.GetValue<string>());
+        Assert.Null(next["models"]![0]!["kv"]); // optional shared flags must not become strict model flags
+        Assert.Equal(8, next["models"]![0]!["spec"]!.GetValue<int>());
+        Assert.Equal(128_000, BasaltManagedConfiguration.ReadDraft(migrated.ConfigurationJson)
+            ["engine"]!["max-context"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void LegacyEngineScopeIsIndependentOfEditsAndSurvivesModelRename()
+    {
+        var root = Setup();
+        root["engine"]!["ple-io"] = "direct";
+        var normalized = Config(root).NormalizeProfiles();
+        var profiles = BasaltManagedConfiguration.ReadDraft(normalized.ConfigurationJson);
+        profiles["models"]![0]!["alias"] = "renamed";
+        profiles["engine"]!["ple-io"] = "ram";
+        var edited = normalized with
+        {
+            ConfigurationJson = profiles.ToJsonString(),
+            ActiveModelAlias = "renamed",
+            MigratedEngineScopesJson = BasaltManagedConfiguration.RenameMigratedEngineScope(
+                normalized.MigratedEngineScopesJson, "qwen4", "renamed")
+        };
+        var launch = edited.CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.Equal("direct", launch["engine"]!["ple-io"]!.GetValue<string>());
+        Assert.Null(launch["models"]![0]!["ple-io"]);
+
+        profiles["models"]![0]!["ple-io"] = "ram";
+        launch = (edited with { ConfigurationJson = profiles.ToJsonString() })
+            .CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.Null(launch["engine"]!["ple-io"]);
+        Assert.Equal("ram", launch["models"]![0]!["ple-io"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void CopyFromProviderIsOneTimeAndKeepsModelIdentity()
+    {
+        var root = Setup();
+        var row = root["models"]![0]!.AsObject();
+        var path = row["model"]!.GetValue<string>();
+        row["spec"] = 8;
+        root["engine"]!["max-context"] = 131072;
+        root["engine"]!["gpu"] = new JsonArray(JsonValue.Create(0));
+
+        BasaltManagedConfiguration.CopyProviderParametersToModel(root, row);
+        Assert.Equal("qwen4", row["alias"]!.GetValue<string>());
+        Assert.Equal(path, row["model"]!.GetValue<string>());
+        Assert.Null(row["spec"]);
+        Assert.Equal(131072, row["max-context"]!.GetValue<int>());
+        root["engine"]!["max-context"] = 65536;
+        root["engine"]!["gpu"]![0] = 1;
+        Assert.Equal(131072, row["max-context"]!.GetValue<int>());
+        Assert.Equal(0, row["gpu"]![0]!.GetValue<int>());
+    }
+
+    [Fact]
+    public void AddingASeparateModelProfilePrefillsWithoutInheritingProviderValues()
+    {
+        var root = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialProfilesJson);
+        root["engine"]!["kv"] = "fp16";
+        root["engine"]!["max-context"] = 65536;
+        BasaltManagedConfiguration.AddDraftModel(root, Path.Combine(Root, "Qwen4-35B-A3B.basalt"),
+            inheritGlobalSettings: false);
+        Assert.Equal("int8", root["models"]![0]!["kv"]!.GetValue<string>());
+        Assert.Equal(128_000, root["models"]![0]!["max-context"]!.GetValue<int>());
+        Assert.Equal("fp16", root["engine"]!["kv"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task SavedProfilesSupersedeLegacyFileWithoutDeletingIt()
+    {
+        var folder = Path.Combine(Root, Guid.NewGuid().ToString("N"));
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway.Tests", folder);
+        var providerId = "provider-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            var legacyFile = directories.GetFilePath(Path.Combine("basalt-managed", providerId, "setup-draft.json"));
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyFile)!);
+            var old = Config(Setup());
+            await File.WriteAllTextAsync(legacyFile, System.Text.Json.JsonSerializer.Serialize(old));
+            Assert.Equal(old, await BasaltProcessManager.ReadSetupDraftAsync(directories, providerId));
+
+            var migrated = old.NormalizeProfiles() with { UseModelConfiguration = false };
+            await BasaltProcessManager.SaveSetupDraftAsync(directories, providerId, migrated);
+            Assert.Equal(migrated, await BasaltProcessManager.ReadSetupDraftAsync(directories, providerId));
+            Assert.Equal(old, System.Text.Json.JsonSerializer.Deserialize<BasaltManagedConfiguration>(
+                await File.ReadAllTextAsync(legacyFile)));
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+    }
+
+
+    [Theory]
+    [InlineData("engine", "max-context", "-1")]
+    [InlineData("engine", "max-context", "\"wrong\"")]
+    [InlineData("engine", "idle-unload", "-1")]
+    [InlineData("server", "max-context", "131072")]
+    [InlineData("engine", "gpu", "[0,0]")]
+    [InlineData("engine", "max-Context", "0")]
+    [InlineData("engine", "kv", "\"bogus\"")]
+    [InlineData("engine", "spec", "129")]
+    [InlineData("engine", "gpu", "\"0,0\"")]
+    [InlineData("engine", "vision", "\"sideways\"")]
+    [InlineData("engine", "drafter", "\"invalid\"")]
+    [InlineData("engine", "adapt-decay", "1.2")]
+    [InlineData("engine", "resident-experts", "\"true\"")]
+    [InlineData("model", "max-running", "1.5")]
+    [InlineData("model", "max-running", "65")]
+    public void InvalidSettingsKeepTheDraftReadableButCannotLaunch(string scope, string name, string json)
+    {
+        var root = Setup();
+        var block = scope == "model" ? root["models"]![0]!.AsObject() : root[scope]!.AsObject();
+        block[name] = JsonNode.Parse(json);
+        Assert.True(BasaltManagedConfiguration.TryReadDraft(root.ToJsonString(), out _));
+        var error = Assert.Throws<BasaltParameterException>(() =>
+            Config(root).CreateLaunchConfiguration(18082, checkFiles: false));
+        Assert.Contains((scope == "model" ? "models[0]" : scope) + "." + name.ToLowerInvariant(), error.Message);
+        Assert.DoesNotContain("bogus", error.Message);
+    }
+
+    [Fact]
+    public void ExplicitlyDisablingKvPoolRequiresAtLeastTwoEffectiveSlots()
+    {
+        var root = Setup();
+        root["engine"]!["kv-pool"] = false;
+        root["engine"]!["max-running"] = 2;
+        _ = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+        root["models"]![0]!["max-running"] = 1;
+        Assert.Contains("models[0].kv-pool", Assert.Throws<BasaltParameterException>(() =>
+            Config(root).CreateLaunchConfiguration(18082, checkFiles: false)).Message);
+    }
+
+    [Fact]
+    public void MultiGpuConfigRequiresModeAndMatchingPositiveShares()
+    {
+        var root = Setup();
+        var engine = root["engine"]!;
+        engine["gpu"] = new JsonArray(JsonValue.Create(0), JsonValue.Create(1));
+        Assert.Contains("gpu-mode", Assert.Throws<BasaltParameterException>(() =>
+            Config(root).CreateLaunchConfiguration(18082, checkFiles: false)).Message);
+        engine["gpu-mode"] = "peer";
+        engine["gpu-share"] = "3,0";
+        Assert.Contains("gpu-share", Assert.Throws<BasaltParameterException>(() =>
+            Config(root).CreateLaunchConfiguration(18082, checkFiles: false)).Message);
+        engine["gpu-share"] = "3,1";
+        _ = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+        engine.AsObject().Remove("gpu-share");
+        engine["gpu"] = 0;
+        Assert.Contains("gpu-mode", Assert.Throws<BasaltParameterException>(() =>
+            Config(root).CreateLaunchConfiguration(18082, checkFiles: false)).Message);
+    }
+
+    [Fact]
+    public void BasaltNativeEquivalentLegacyOptionSpellingsRemainValid()
+    {
+        var root = Setup();
+        root["engine"]!["gpu"] = " all ";
+        root["models"]![0]!["reasoning-effort"] = "High";
+        root["models"]![0]!["vision"] = "Dynamic";
+        root["models"]![0]!["max-running"] = "2";
+        _ = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+    }
+
+
+    [Fact]
+    public void StandardQwen4ProfilePreservesExactContextAndAdvancedTuning()
+    {
+        var root = Setup();
+        var entry = root["models"]![0]!;
+        entry["max-context"] = 131072;
+        entry["max-running"] = 1;
+        entry["fit-max-tokens"] = true;
+        entry["reasoning-effort"] = "low";
+        var engine = root["engine"]!;
+        engine["kv"] = "int8";
+        engine["drafter"] = "mtp";
+        engine["spec"] = 8;
+        engine["vram-reserve-mib"] = 896;
+        engine["adapt-decay"] = 0.85;
+        var launch = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.Equal(131072, launch["models"]![0]!["max-context"]!.GetValue<int>());
+        Assert.Equal(8, launch["engine"]!["spec"]!.GetValue<int>());
+        Assert.Equal(0.85, launch["engine"]!["adapt-decay"]!.GetValue<double>());
+    }
+
 
     [Fact]
     public void KnownModelGetsConservativeStarterParameters()
@@ -194,6 +433,12 @@ public sealed class BasaltManagedProviderTests
             Assert.Equal(second, await BasaltProcessManager.ReadSetupDraftAsync(reopened, providerId));
             Assert.Equal(applied, await BasaltProcessManager.ReadConfigurationAsync(reopened, providerId));
             Assert.Null(await BasaltProcessManager.ReadSetupDraftAsync(reopened, otherId));
+
+            picked["models"]![0]!["spec"] = -1;
+            var invalid = second with { ConfigurationJson = picked.ToJsonString() };
+            var failed = await Assert.ThrowsAsync<BasaltParameterException>(() =>
+                BasaltProcessManager.SaveSetupDraftAsync(reopened, providerId, invalid));
+            Assert.Contains("models[0].spec", failed.Message);
 
             await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() =>
                 BasaltProcessManager.SaveSetupDraftAsync(reopened, providerId, second with { ConfigurationJson = "{" }));
