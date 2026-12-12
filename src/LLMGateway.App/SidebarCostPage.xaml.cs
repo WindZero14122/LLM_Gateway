@@ -15,6 +15,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     private readonly HashSet<string> _quotaRefreshesCanceledByVisibility = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _quotaVisibilityLock = new(1, 1);
     private ISidebarCostDataSource? _source;
+    private bool _ownsSource;
     private Func<DateTimeOffset> _now = static () => DateTimeOffset.UtcNow;
     private CancellationTokenSource? _lifetime;
     private SidebarCostSnapshot? _lastSnapshot;
@@ -55,10 +56,11 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
 
     internal void Initialize(
         ISidebarCostDataSource source,
-        Func<DateTimeOffset>? now = null)
+        Func<DateTimeOffset>? now = null, bool ownsSource = true)
     {
         if (_source is not null) throw new InvalidOperationException("Cost page already initialized.");
         _source = source;
+        _ownsSource = ownsSource;
         if (now is not null) _now = now;
         SynchronizeActivation();
     }
@@ -124,7 +126,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _disposed = true;
         _activationRequested = false;
         StopPolling();
-        if (_source is IDisposable disposable) disposable.Dispose();
+        if (_ownsSource && _source is IDisposable disposable) disposable.Dispose();
     }
 
     private void SynchronizeActivation()
@@ -232,6 +234,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     {
         var token = cycle.Token;
         var lifetimeCanceled = lifetimeToken.IsCancellationRequested;
+        var discovered = false;
         try
         {
             await Task.Yield();
@@ -240,6 +243,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
             var allProviders = await _source!.ReadQuotaProvidersAsync(token);
             if (!IsCurrent(generation, token)) return;
             _quotaProviders = allProviders;
+            discovered = true;
             if (!HasVisibleQuotaProviders())
             {
                 ApplyVisibleQuotaProviders();
@@ -300,6 +304,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 {
                     var quota = await _source.RefreshQuotaAsync(provider, providerToken);
                     if (!IsCurrent(generation, token)) return;
+                    if (providerToken.IsCancellationRequested) continue;
                     if (_quotaCards.TryGetValue(provider.Key, out var currentCard))
                         currentCard.ApplySnapshot(quota, _now());
                 }
@@ -307,6 +312,12 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 {
                     providerTokenCanceled = true;
                     canceledByVisibility = _quotaRefreshesCanceledByVisibility.Remove(provider.Key);
+                }
+                catch (InvalidOperationException error) when (error.Message == "oauth_account_changed")
+                {
+                    if (!IsCurrent(generation, providerToken)) continue;
+                    _quotaCards.Remove(provider.Key);
+                    ApplyVisibleQuotaProviders();
                 }
                 catch
                 {
@@ -351,6 +362,15 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
             _quotaRefreshVisibility = SidebarQuotaVisibilitySettings.AllVisible;
             cycle.Dispose();
             if (_quotaBusyGeneration == generation) _quotaBusyGeneration = -1;
+            if (IsCurrent(generation, token))
+            {
+                // Keep local account discovery at least once a minute, regardless of upstream cadence.
+                _quotaTimer.Stop();
+                _quotaTimer.Interval = discovered
+                    ? VisibleQuotaProviders().Select(_source!.NextRefresh).Append(TimeSpan.FromMinutes(1)).Min()
+                    : TimeSpan.FromMinutes(1);
+                _quotaTimer.Start();
+            }
             if (_quotaRefreshPending && _quotaRefreshPendingGeneration == generation && IsCurrent(generation, token))
             {
                 _quotaRefreshPending = false;

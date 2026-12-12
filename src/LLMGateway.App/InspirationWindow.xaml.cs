@@ -133,9 +133,10 @@ public sealed partial class InspirationWindow : Window
         _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
         FilesPageContent.Initialize(new LocalProjectFileSource(), new ProjectFileShellService());
-        ISidebarCostDataSource costDataSource = new SidebarCostDataSource(directories, static () =>
-            Application.Current is App app ? (app.GatewayRunning, app.GatewayPort) : (false, 8317));
-        CostPageContent.Initialize(costDataSource);
+        if (Application.Current is App gatewayApp)
+            CostPageContent.Initialize(gatewayApp.QuotaSource, ownsSource: false);
+        else
+            CostPageContent.Initialize(new SidebarCostDataSource(directories, static () => (false, 8317)));
         Activated += (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)

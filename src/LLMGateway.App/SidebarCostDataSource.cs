@@ -28,6 +28,7 @@ internal sealed record SidebarQuotaProvider(
 
 internal sealed record SidebarQuotaSnapshot(CodexOAuthUsageSnapshot? Codex, AntigravityQuotaSnapshot? Antigravity)
 {
+    internal DateTimeOffset? FetchedAtUtc => Codex?.FetchedAtUtc ?? Antigravity?.FetchedAtUtc;
     internal static SidebarQuotaSnapshot FromCodex(CodexOAuthUsageSnapshot snapshot) => new(snapshot, null);
     internal static SidebarQuotaSnapshot FromAntigravity(AntigravityQuotaSnapshot snapshot) => new(null, snapshot);
 }
@@ -38,7 +39,8 @@ internal interface ISidebarCostDataSource
     Task<SidebarCostSnapshot> ReadStatsAsync(DateTimeOffset now, CancellationToken cancellationToken);
     Task<IReadOnlyList<SidebarQuotaProvider>> ReadQuotaProvidersAsync(CancellationToken cancellationToken);
     Task<SidebarQuotaSnapshot?> ReadSavedQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken);
-    Task<SidebarQuotaSnapshot> RefreshQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken);
+    TimeSpan NextRefresh(SidebarQuotaProvider provider);
+    Task<SidebarQuotaSnapshot> RefreshQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken, bool manual = false);
 }
 
 /// <summary>
@@ -47,6 +49,7 @@ internal interface ISidebarCostDataSource
 /// </summary>
 internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposable
 {
+    private readonly OAuthQuotaCoordinator _polls;
     private readonly SqliteUsageLedger _usage;
     private readonly SqliteGatewayConfigurationRepository _configuration;
     private readonly SqliteOAuthCredentialRepository _accounts;
@@ -60,6 +63,7 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
 
     internal SidebarCostDataSource(IDataDirectoryProvider directories, Func<(bool Running, int Port)> gatewayState)
     {
+        _polls = new(FetchAsync, static () => DateTimeOffset.UtcNow);
         _usage = new(directories);
         _configuration = new(directories);
         _accounts = new(directories);
@@ -90,7 +94,8 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
                 : provider.Name;
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                result.Add(new(provider.Id, account.Id, name));
+                var scope = OAuthAccountScopeKey.FromCodexAccount(account);
+                if (scope is not null) result.Add(new(provider.Id, account.Id, name, AccountScopeKey: scope));
                 continue;
             }
 
@@ -103,20 +108,44 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
 
     public async Task<SidebarQuotaSnapshot?> ReadSavedQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
     {
-        if (provider.AccountId is null) return null;
+        if (provider.AccountId is null || provider.AccountScopeKey is null) return null;
+        await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
         if (provider.Kind == SidebarQuotaProviderKind.Codex)
         {
-            var codex = await _history.GetLatestAsync(provider.ProviderId, provider.AccountId, cancellationToken).ConfigureAwait(false);
-            return codex is null ? null : SidebarQuotaSnapshot.FromCodex(codex);
+            var codex = await _history.GetLatestAsync(provider.ProviderId, provider.AccountId, provider.AccountScopeKey, cancellationToken).ConfigureAwait(false);
+            await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
+            return codex is null ? null : _polls.Observe(provider, SidebarQuotaSnapshot.FromCodex(codex));
         }
 
-        if (provider.AccountScopeKey is null) return null;
         var antigravity = await _antigravityHistory.GetLatestAsync(
             provider.ProviderId, provider.AccountId, provider.AccountScopeKey, cancellationToken).ConfigureAwait(false);
-        return antigravity is null ? null : SidebarQuotaSnapshot.FromAntigravity(antigravity);
+        await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
+        return antigravity is null ? null : _polls.Observe(provider, SidebarQuotaSnapshot.FromAntigravity(antigravity));
     }
 
-    public Task<SidebarQuotaSnapshot> RefreshQuotaAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
+    internal SidebarQuotaSnapshot Observe(SidebarQuotaProvider provider, SidebarQuotaSnapshot snapshot)
+        => _polls.Observe(provider, snapshot);
+
+    public TimeSpan NextRefresh(SidebarQuotaProvider provider) => _polls.Delay(provider);
+
+    public async Task<SidebarQuotaSnapshot> RefreshQuotaAsync(
+        SidebarQuotaProvider provider, CancellationToken cancellationToken, bool manual = false)
+    {
+        if (provider.AccountId is null || provider.AccountScopeKey is null)
+            throw new InvalidOperationException("oauth_account_identity_missing");
+        try
+        {
+            return await _polls.ReadAsync(provider, manual, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            // Check identity even on cache hits and failed requests: a refresh can revoke the account.
+            if (!cancellationToken.IsCancellationRequested)
+                await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private Task<SidebarQuotaSnapshot> FetchAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
         => provider.Kind == SidebarQuotaProviderKind.Codex
             ? RefreshCodexQuotaAsync(provider, cancellationToken)
             : RefreshAntigravityQuotaAsync(provider, cancellationToken);
@@ -130,21 +159,22 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
         cancellationToken = deadline.Token;
+        await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
         var gateway = _gatewayState();
-        if (!gateway.Running) throw new InvalidOperationException("Gateway unavailable.");
+        if (!gateway.Running) throw new InvalidOperationException("网关未运行");
 
         // This is the local gateway key, never the supplier API key or OAuth token.
         var configuration = await _configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
         var protectedKey = configuration.LocalApiKeys.FirstOrDefault(static key => key.Enabled && !string.IsNullOrWhiteSpace(key.ProtectedRawKey));
-        if (protectedKey is null) throw new InvalidOperationException("Local authorization unavailable.");
+        if (protectedKey is null) throw new InvalidOperationException("没有可用的 Local API Key");
         cancellationToken.ThrowIfCancellationRequested();
         var localKey = new WindowsDpapiSecretProtector().Unprotect(protectedKey.ProtectedRawKey!);
-        if (string.IsNullOrWhiteSpace(localKey)) throw new InvalidOperationException("Local authorization unavailable.");
+        if (string.IsNullOrWhiteSpace(localKey)) throw new InvalidOperationException("没有可用的 Local API Key");
         var url = GatewayHost.BuildListenUrl(gateway.Port) + "/admin/oauth/codex/usage?providerId=" + Uri.EscapeDataString(provider.ProviderId);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localKey);
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        EnsureSuccess(response);
         const int maximumBytes = 256 * 1024;
         if (response.Content.Headers.ContentLength > maximumBytes) throw new JsonException();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -157,6 +187,7 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
             body.Write(buffer, 0, read);
         }
         cancellationToken.ThrowIfCancellationRequested();
+        await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
         return SidebarQuotaSnapshot.FromCodex(ParseQuota(body.ToArray()));
     }
 
@@ -168,22 +199,22 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(25));
         cancellationToken = deadline.Token;
-        await EnsureCurrentAntigravityScopeAsync(provider, cancellationToken).ConfigureAwait(false);
+        await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
         var gateway = _gatewayState();
-        if (!gateway.Running) throw new InvalidOperationException("Gateway unavailable.");
+        if (!gateway.Running) throw new InvalidOperationException("网关未运行");
 
         var configuration = await _configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
         var protectedKey = configuration.LocalApiKeys.FirstOrDefault(static key => key.Enabled && !string.IsNullOrWhiteSpace(key.ProtectedRawKey));
-        if (protectedKey is null) throw new InvalidOperationException("Local authorization unavailable.");
+        if (protectedKey is null) throw new InvalidOperationException("没有可用的 Local API Key");
         cancellationToken.ThrowIfCancellationRequested();
         var localKey = new WindowsDpapiSecretProtector().Unprotect(protectedKey.ProtectedRawKey!);
-        if (string.IsNullOrWhiteSpace(localKey)) throw new InvalidOperationException("Local authorization unavailable.");
+        if (string.IsNullOrWhiteSpace(localKey)) throw new InvalidOperationException("没有可用的 Local API Key");
 
         var url = GatewayHost.BuildListenUrl(gateway.Port) + "/admin/oauth/antigravity/usage?providerId=" + Uri.EscapeDataString(provider.ProviderId);
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localKey);
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        EnsureSuccess(response);
         const int maximumBytes = 256 * 1024;
         if (response.Content.Headers.ContentLength > maximumBytes) throw new JsonException();
         await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
@@ -196,19 +227,36 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
             body.Write(buffer, 0, read);
         }
         cancellationToken.ThrowIfCancellationRequested();
-        await EnsureCurrentAntigravityScopeAsync(provider, cancellationToken).ConfigureAwait(false);
+        await EnsureCurrentScopeAsync(provider, cancellationToken).ConfigureAwait(false);
         return SidebarQuotaSnapshot.FromAntigravity(ParseAntigravityQuota(body.ToArray()));
     }
 
-    private async Task EnsureCurrentAntigravityScopeAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
+    private static void EnsureSuccess(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode && response.Headers.RetryAfter is { } retry)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (retry.Date is { } until && until > now)
+                throw new OAuthQuotaRateLimitException(until);
+            if (retry.Delta is { } delay && delay > TimeSpan.Zero && delay < DateTimeOffset.MaxValue - now)
+                throw new OAuthQuotaRateLimitException(now + delay);
+        }
+        response.EnsureSuccessStatusCode();
+    }
+
+    private async Task EnsureCurrentScopeAsync(SidebarQuotaProvider provider, CancellationToken cancellationToken)
     {
         var account = await _accounts.FindAccountAsync(provider.AccountId!, cancellationToken).ConfigureAwait(false);
-        var currentScope = OAuthAccountScopeKey.FromAntigravitySubject(account?.SubjectId);
-        if (account is null || !account.Enabled || account.Kind != OAuthProviderKind.Antigravity ||
+        var isGoogle = provider.Kind == SidebarQuotaProviderKind.Antigravity;
+        var currentScope = isGoogle ? OAuthAccountScopeKey.FromAntigravitySubject(account?.SubjectId)
+            : OAuthAccountScopeKey.FromCodexAccount(account);
+        if (account is null || !account.Enabled || currentScope is null ||
+            account.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled ||
+            account.Kind != (isGoogle ? OAuthProviderKind.Antigravity : OAuthProviderKind.Codex) ||
             !string.Equals(account.ProviderId, provider.ProviderId, StringComparison.Ordinal) ||
             !string.Equals(currentScope, provider.AccountScopeKey, StringComparison.Ordinal))
         {
-            throw new InvalidOperationException("The Antigravity OAuth account changed; refresh the provider list.");
+            throw new InvalidOperationException("oauth_account_changed");
         }
     }
 

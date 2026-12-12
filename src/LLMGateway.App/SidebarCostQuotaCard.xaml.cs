@@ -79,6 +79,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
 
     internal void ApplySnapshot(SidebarQuotaSnapshot snapshot, DateTimeOffset now)
     {
+        if (_snapshot?.FetchedAtUtc >= snapshot.FetchedAtUtc) return;
         _snapshot = snapshot;
         _presentation = snapshot switch
         {

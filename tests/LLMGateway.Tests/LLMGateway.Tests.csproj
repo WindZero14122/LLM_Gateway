@@ -76,6 +76,7 @@
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaReferencePresentation.cs" Link="Sidebar\OAuthQuotaReferencePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaEstimateResponseParser.cs" Link="Sidebar\OAuthQuotaEstimateResponseParser.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaPolling.cs" Link="Sidebar\OAuthQuotaPolling.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostDataSource.cs" Link="Sidebar\SidebarCostDataSource.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarQuotaVisibilitySettings.cs" Link="Sidebar\SidebarQuotaVisibilitySettings.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarQuotaRefreshRules.cs" Link="Sidebar\SidebarQuotaRefreshRules.cs" />
