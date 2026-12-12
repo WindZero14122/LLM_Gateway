@@ -4,6 +4,26 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     KeyDown="Page_KeyDown"
     IsTabStop="True">
+    <UserControl.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="SidebarBrowserToolbarBackgroundBrush"
+                                     Color="{ThemeResource SolidBackgroundFillColorBase}"
+                                     Opacity="0.82" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="SidebarBrowserToolbarBackgroundBrush"
+                                     Color="{ThemeResource SolidBackgroundFillColorBase}"
+                                     Opacity="0.82" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="SidebarBrowserToolbarBackgroundBrush"
+                                     Color="{ThemeResource SystemColorWindowColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </UserControl.Resources>
     <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
         <Grid x:Name="BrowserLayer" SizeChanged="BrowserLayer_SizeChanged">
             <Grid x:Name="BrowserHost" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" MinHeight="0"
@@ -29,16 +49,19 @@
 
             <Popup x:Name="ToolbarPopup" IsLightDismissEnabled="False" ShouldConstrainToRootBounds="False">
                 <Grid x:Name="TopBarContainer" VerticalAlignment="Top"
-                      Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                      Background="Transparent"
                       PointerEntered="TopBarOverlay_PointerEntered"
                       PointerMoved="TopBarOverlay_PointerMoved"
                       PointerExited="TopBarOverlay_PointerExited"
                       PointerCanceled="TopBarOverlay_PointerExited"
                       GotFocus="TopBarContainer_GotFocus" LostFocus="TopBarContainer_LostFocus" KeyDown="Page_KeyDown">
                     <Border x:Name="TopBarOverlay"
-                            Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                            Background="{ThemeResource SidebarBrowserToolbarBackgroundBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
                             AutomationProperties.AutomationId="SidebarBrowserToolbar" AutomationProperties.Name="浏览器工具栏">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="TopBarOverlayTransform" />
+                        </Border.RenderTransform>
                         <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
                             <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="4" Margin="8,8,8,0">
                                 <Button x:Name="TabsButton" Content="1 ▾" Click="TabsButton_Click" MinWidth="40" Height="32" Padding="8,0"

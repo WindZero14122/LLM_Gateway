@@ -651,8 +651,40 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("TopBarContainer.Width = e.NewSize.Width;", codeText, StringComparison.Ordinal);
         Assert.Contains("TopBarContainer.MaxHeight = e.NewSize.Height;", codeText, StringComparison.Ordinal);
         Assert.Contains("isExpanded && _pendingBrowserDialogs == 0", codeText, StringComparison.Ordinal);
+        Assert.Equal("Transparent", (string?)topBarContainer.Attribute("Background"));
         var toolbarBorder = topBarContainer.Elements(ns + "Border").Single();
-        Assert.Equal("{ThemeResource SolidBackgroundFillColorBaseBrush}", (string?)toolbarBorder.Attribute("Background"));
+        Assert.Equal("{ThemeResource SidebarBrowserToolbarBackgroundBrush}", (string?)toolbarBorder.Attribute("Background"));
+        Assert.Null(toolbarBorder.Attribute("Opacity"));
+
+        var themeDictionaries = doc.Descendants(ns + "ResourceDictionary.ThemeDictionaries").Single();
+        var lightDict = themeDictionaries.Elements(ns + "ResourceDictionary")
+            .Single(el => (string?)el.Attribute(x + "Key") == "Light");
+        var darkDict = themeDictionaries.Elements(ns + "ResourceDictionary")
+            .Single(el => (string?)el.Attribute(x + "Key") == "Dark");
+        var highContrastDict = themeDictionaries.Elements(ns + "ResourceDictionary")
+            .Single(el => (string?)el.Attribute(x + "Key") == "HighContrast");
+
+        var lightBrush = lightDict.Elements(ns + "SolidColorBrush")
+            .Single(el => (string?)el.Attribute(x + "Key") == "SidebarBrowserToolbarBackgroundBrush");
+        Assert.Equal("{ThemeResource SolidBackgroundFillColorBase}", (string?)lightBrush.Attribute("Color"));
+        Assert.Equal("0.82", (string?)lightBrush.Attribute("Opacity"));
+
+        var darkBrush = darkDict.Elements(ns + "SolidColorBrush")
+            .Single(el => (string?)el.Attribute(x + "Key") == "SidebarBrowserToolbarBackgroundBrush");
+        Assert.Equal("{ThemeResource SolidBackgroundFillColorBase}", (string?)darkBrush.Attribute("Color"));
+        Assert.Equal("0.82", (string?)darkBrush.Attribute("Opacity"));
+
+        var hcBrush = highContrastDict.Elements(ns + "SolidColorBrush")
+            .Single(el => (string?)el.Attribute(x + "Key") == "SidebarBrowserToolbarBackgroundBrush");
+        Assert.Equal("{ThemeResource SystemColorWindowColor}", (string?)hcBrush.Attribute("Color"));
+        Assert.Null(hcBrush.Attribute("Opacity"));
+
+        var translateTransform = toolbarBorder
+            .Element(ns + "Border.RenderTransform")!
+            .Element(ns + "TranslateTransform");
+        Assert.NotNull(translateTransform);
+        Assert.Equal("TopBarOverlayTransform", (string?)translateTransform!.Attribute(x + "Name"));
+
         var actions = toolbarBorder.Descendants(ns + "StackPanel")
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserActions");
         Assert.Equal(ns + "ScrollViewer", actions.Parent!.Name);
@@ -948,6 +980,88 @@ public sealed class SidebarBrowserLogicTests
             "internal void Initialize(");
         Assert.Contains("UpdateZoomLabelVisibility", sizeChangedSection, StringComparison.Ordinal);
         Assert.Contains("UpdateViewModeLabelVisibility", sizeChangedSection, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, true, true, nameof(SidebarBrowserToolbarEntranceAction.AnimateOpen))]
+    [InlineData(false, true, false, nameof(SidebarBrowserToolbarEntranceAction.ShowImmediate))]
+    [InlineData(true, true, true, nameof(SidebarBrowserToolbarEntranceAction.None))]
+    [InlineData(true, true, false, nameof(SidebarBrowserToolbarEntranceAction.None))]
+    [InlineData(true, false, true, nameof(SidebarBrowserToolbarEntranceAction.ResetClosed))]
+    [InlineData(true, false, false, nameof(SidebarBrowserToolbarEntranceAction.ResetClosed))]
+    [InlineData(false, false, true, nameof(SidebarBrowserToolbarEntranceAction.None))]
+    [InlineData(false, false, false, nameof(SidebarBrowserToolbarEntranceAction.None))]
+    public void Toolbar_entrance_action_only_animates_genuine_closed_to_open_transitions(
+        bool wasOpen,
+        bool isOpen,
+        bool animationsEnabled,
+        string expectedAction)
+        => Assert.Equal(
+            Enum.Parse<SidebarBrowserToolbarEntranceAction>(expectedAction),
+            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen, isOpen, animationsEnabled));
+
+    [Fact]
+    public void Toolbar_entrance_policy_keeps_expected_duration_offset_and_rapid_reopen_sequence()
+    {
+        Assert.Equal(TimeSpan.FromMilliseconds(150), SidebarBrowserToolbarState.EntranceDuration);
+        Assert.InRange(SidebarBrowserToolbarState.EntranceStartOffsetYDip, -16.0, -2.0);
+
+        Assert.Equal(
+            SidebarBrowserToolbarEntranceAction.AnimateOpen,
+            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: false, isOpen: true, animationsEnabled: true));
+        Assert.Equal(
+            SidebarBrowserToolbarEntranceAction.None,
+            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: true, isOpen: true, animationsEnabled: true));
+        Assert.Equal(
+            SidebarBrowserToolbarEntranceAction.ResetClosed,
+            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: true, isOpen: false, animationsEnabled: true));
+        Assert.Equal(
+            SidebarBrowserToolbarEntranceAction.AnimateOpen,
+            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: false, isOpen: true, animationsEnabled: true));
+    }
+
+    [Fact]
+    public void Toolbar_entrance_wiring_resets_cleanly_on_close_completion_and_shutdown()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+
+        var shutdownSection = ExtractSection(
+            browserCode,
+            "internal void Shutdown()",
+            "private void ReleaseWebView(WebView2 webView)");
+        Assert.Contains("ToolbarPopup.IsOpen = false;", shutdownSection, StringComparison.Ordinal);
+        Assert.Contains("ResetToolbarEntrance();", shutdownSection, StringComparison.Ordinal);
+
+        var applySection = ExtractSection(
+            browserCode,
+            "private void ApplyToolbarVisibility(bool isExpanded)",
+            "private bool AreSystemAnimationsEnabled()");
+        Assert.Contains("SidebarBrowserToolbarState.ResolveEntranceAction(", applySection, StringComparison.Ordinal);
+        Assert.Contains("AreSystemAnimationsEnabled()", applySection, StringComparison.Ordinal);
+        Assert.Contains("PrepareToolbarEntranceAnimation();", applySection, StringComparison.Ordinal);
+        Assert.Contains("StartToolbarEntranceAnimation();", applySection, StringComparison.Ordinal);
+        Assert.Contains("ResetToolbarEntrance();", applySection, StringComparison.Ordinal);
+
+        var startSection = ExtractSection(
+            browserCode,
+            "private void StartToolbarEntranceAnimation()",
+            "private void ToolbarEntranceStoryboard_Completed(");
+        Assert.Contains("\"Opacity\"", startSection, StringComparison.Ordinal);
+        Assert.Contains("EnableDependentAnimation = true", startSection, StringComparison.Ordinal);
+        Assert.Contains("Storyboard.SetTarget(slide, TopBarOverlayTransform);", startSection, StringComparison.Ordinal);
+        Assert.Contains("Storyboard.SetTargetProperty(slide, \"Y\");", startSection, StringComparison.Ordinal);
+        Assert.Contains("new CubicEase", startSection, StringComparison.Ordinal);
+        Assert.Contains("storyboard.Completed += ToolbarEntranceStoryboard_Completed;", startSection, StringComparison.Ordinal);
+
+        var resetSection = ExtractSection(
+            browserCode,
+            "private void ResetToolbarEntrance()",
+            "private void StopToolbarEntranceStoryboard()");
+        var opacityIndex = resetSection.IndexOf("TopBarOverlay.Opacity = 1.0;", StringComparison.Ordinal);
+        var transformIndex = resetSection.IndexOf("TopBarOverlayTransform.Y = 0.0;", StringComparison.Ordinal);
+        var stopIndex = resetSection.IndexOf("StopToolbarEntranceStoryboard();", StringComparison.Ordinal);
+        Assert.True(opacityIndex >= 0 && transformIndex > opacityIndex && stopIndex > transformIndex);
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()
