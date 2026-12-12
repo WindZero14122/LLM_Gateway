@@ -516,16 +516,113 @@ public sealed class SidebarBrowserLogicTests
     }
 
     [Fact]
-    public void Viewport_layout_reserves_toolbar_space_only_when_visible()
+    public void Manual_toolbar_dismissal_overrides_locks_and_hover_until_a_new_reveal()
     {
-        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: false, isExpanded: false));
-        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: true, hasActivePage: true, isExpanded: false));
-        Assert.False(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: false));
-        Assert.True(SidebarBrowserViewportLayout.IsToolbarVisible(isPinned: false, hasActivePage: true, isExpanded: true));
+        var state = new SidebarBrowserToolbarState();
+        var hovered = CreateToolbarSignals() with { IsPointerOnTrigger = true };
+        state.SetManualVisibility(false);
+        Assert.False(state.Update(hovered with { IsAddressBoxFocused = true, IsPinned = true }, TimeSpan.Zero));
+        Assert.False(state.Update(hovered, TimeSpan.FromSeconds(2)));
+        Assert.Null(state.GetRemainingDwellDelay(TimeSpan.FromSeconds(2)));
+
+        state.ClearManualDismissal();
+        Assert.False(state.Update(hovered, TimeSpan.FromSeconds(3)));
+        Assert.True(state.Update(hovered, TimeSpan.FromSeconds(3) + SidebarBrowserToolbarState.DefaultDwellDelay));
+
+        state.SetManualVisibility(true);
+        Assert.True(state.Update(CreateToolbarSignals(), TimeSpan.FromSeconds(4), collapseImmediately: true));
+        state.ResetManualVisibility();
+        Assert.False(state.Update(CreateToolbarSignals(), TimeSpan.FromSeconds(5), collapseImmediately: true));
+    }
+
+    [Theory]
+    [InlineData(true, true, nameof(SidebarBrowserAddressEscapeAction.CloseSuggestionList))]
+    [InlineData(true, false, nameof(SidebarBrowserAddressEscapeAction.CloseSuggestionList))]
+    [InlineData(false, true, nameof(SidebarBrowserAddressEscapeAction.CollapseToolbar))]
+    [InlineData(false, false, nameof(SidebarBrowserAddressEscapeAction.None))]
+    public void Address_escape_action_closes_suggestions_before_collapsing_toolbar(
+        bool isSuggestionListOpen,
+        bool isToolbarOpen,
+        string expectedAction)
+        => Assert.Equal(
+            Enum.Parse<SidebarBrowserAddressEscapeAction>(expectedAction),
+            SidebarBrowserToolbarState.ResolveAddressEscapeAction(isSuggestionListOpen, isToolbarOpen));
+
+    [Fact]
+    public void Manual_open_then_address_focus_and_escape_closes_toolbar_and_restores_hover_on_new_reveal()
+    {
+        var state = new SidebarBrowserToolbarState();
+        var signals = CreateToolbarSignals();
+        Assert.True(state.Update(signals, TimeSpan.Zero));
+        Assert.False(state.Update(signals, SidebarBrowserToolbarState.DefaultCollapseDelay));
+
+        // Simulate clicking hamburger to open toolbar manually, then focusing the address box.
+        state.SetManualVisibility(true);
+        Assert.True(state.Update(signals with { IsAddressBoxFocused = true }, TimeSpan.FromSeconds(1)));
+
+        // Simulate Escape from AddressBox: CollapseFromEscape sets manual visibility false and clears focus/hover.
+        state.SetManualVisibility(false);
+        Assert.False(state.Update(signals with { IsAddressBoxFocused = true, IsPinned = true, IsPointerOnTrigger = true },
+            TimeSpan.FromSeconds(2)));
+
+        // Re-entering hamburger clears manual dismissal and restores dwell hover expansion.
+        state.ClearManualDismissal();
+        var hovered = signals with { IsPointerOnTrigger = true };
+        Assert.False(state.Update(hovered, TimeSpan.FromSeconds(3)));
+        Assert.True(state.Update(hovered, TimeSpan.FromSeconds(3) + SidebarBrowserToolbarState.DefaultDwellDelay));
+
+        // Clicking hamburger again when open can toggle closed, and clicking when closed opens manually.
+        state.SetManualVisibility(false);
+        Assert.False(state.Update(hovered, TimeSpan.FromSeconds(4)));
+        state.SetManualVisibility(true);
+        Assert.True(state.Update(signals, TimeSpan.FromSeconds(5), collapseImmediately: true));
     }
 
     [Fact]
-    public void Browser_xaml_removes_forward_puts_address_bar_on_row_two_and_removes_top_hot_zone()
+    public void Address_box_escape_closes_suggestions_or_collapses_manually_opened_toolbar_preserving_keyboard_paths()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var browserXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml"));
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var doc = XDocument.Parse(browserXaml);
+        var ns = doc.Root!.Name.Namespace;
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+        var addressBox = doc.Descendants(ns + "AutoSuggestBox")
+            .Single(el => (string?)el.Attribute(x + "Name") == "AddressBox");
+        Assert.Equal("AddressBox_PreviewKeyDown", (string?)addressBox.Attribute("PreviewKeyDown"));
+        Assert.Equal("AddressBox_KeyDown", (string?)addressBox.Attribute("KeyDown"));
+
+        var addressPreviewKeyDown = ExtractSection(
+            browserCode,
+            "private void AddressBox_PreviewKeyDown(",
+            "private void AddressBox_KeyDown(");
+
+        Assert.Contains("if (e.Handled || e.Key != VirtualKey.Escape) return;", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ResolveAddressEscapeAction(", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("AddressBox.IsSuggestionListOpen", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("ToolbarPopup.IsOpen", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("e.Handled = true;", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("AddressBox.IsSuggestionListOpen = false;", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("CollapseFromEscape();", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.DoesNotContain("UpdateToolbarState(collapseImmediately: true)", addressPreviewKeyDown, StringComparison.Ordinal);
+
+        var addressKeyDown = ExtractSection(
+            browserCode,
+            "private void AddressBox_KeyDown(",
+            "private void AddressBox_SuggestionChosen(");
+
+        Assert.Contains("if (e.Key != VirtualKey.Enter) return;", addressKeyDown, StringComparison.Ordinal);
+        Assert.Contains("NavigateCurrentAsync(AddressBox.Text)", addressKeyDown, StringComparison.Ordinal);
+        Assert.DoesNotContain("VirtualKey.Escape", addressKeyDown, StringComparison.Ordinal);
+
+        Assert.Contains("private void AddressBox_QuerySubmitted(", browserCode, StringComparison.Ordinal);
+        Assert.Contains("private void AddressBox_SuggestionChosen(", browserCode, StringComparison.Ordinal);
+        Assert.Contains("private void AddressBox_TextChanged(", browserCode, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Browser_xaml_overlays_full_width_actions_without_a_toolbar_row_in_the_viewport()
     {
         var repoRoot = FindRepositoryRoot();
         var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml");
@@ -538,24 +635,34 @@ public sealed class SidebarBrowserLogicTests
 
         var browserLayer = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserLayer");
-        Assert.Equal("Auto,*", (string?)browserLayer.Attribute("RowDefinitions"));
+        Assert.Null(browserLayer.Attribute("RowDefinitions"));
 
         var browserHost = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserHost");
-        Assert.Equal("1", (string?)browserHost.Attribute("Grid.Row"));
+        Assert.Same(browserLayer, browserHost.Parent);
+        Assert.Null(browserHost.Attribute("Grid.Row"));
 
         var topBarContainer = doc.Descendants(ns + "Grid")
             .Single(el => (string?)el.Attribute(x + "Name") == "TopBarContainer");
-        Assert.Equal("0", (string?)topBarContainer.Attribute("Grid.Row"));
-        Assert.Null(topBarContainer.Attribute("Grid.RowSpan"));
+        Assert.Equal(ns + "Popup", topBarContainer.Parent!.Name);
+        Assert.Same(browserLayer, topBarContainer.Parent.Parent);
+        Assert.Equal("False", (string?)topBarContainer.Parent.Attribute("IsLightDismissEnabled"));
+        Assert.Equal("False", (string?)topBarContainer.Parent.Attribute("ShouldConstrainToRootBounds"));
+        Assert.Contains("TopBarContainer.Width = e.NewSize.Width;", codeText, StringComparison.Ordinal);
+        Assert.Contains("TopBarContainer.MaxHeight = e.NewSize.Height;", codeText, StringComparison.Ordinal);
+        Assert.Contains("isExpanded && _pendingBrowserDialogs == 0", codeText, StringComparison.Ordinal);
         var toolbarBorder = topBarContainer.Elements(ns + "Border").Single();
         Assert.Equal("{ThemeResource SolidBackgroundFillColorBaseBrush}", (string?)toolbarBorder.Attribute("Background"));
+        var actions = toolbarBorder.Descendants(ns + "StackPanel")
+            .Single(el => (string?)el.Attribute(x + "Name") == "BrowserActions");
+        Assert.Equal(ns + "ScrollViewer", actions.Parent!.Name);
 
         var allNames = doc.Descendants()
             .Select(el => (string?)el.Attribute(x + "Name"))
             .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
         Assert.DoesNotContain("ForwardButton", allNames);
+        Assert.DoesNotContain("MoreButton", allNames);
         Assert.DoesNotContain("TopHotZone", allNames);
         Assert.DoesNotContain("HotZoneHint", allNames);
         Assert.DoesNotContain("TopHotZone", xamlText, StringComparison.Ordinal);
@@ -597,7 +704,7 @@ public sealed class SidebarBrowserLogicTests
             "private void PageNavigationButton_Click(",
             "private async Task OpenProjectPickerFromPageAsync(");
         var browserBranch = clickSection.IndexOf("if (_selectedTab == SidebarTab.Browser)", StringComparison.Ordinal);
-        var toolbarReveal = clickSection.IndexOf("RevealBrowserToolbarFromFallback();", StringComparison.Ordinal);
+        var toolbarReveal = clickSection.IndexOf("BrowserPageContent.ToggleToolbarFromHeader();", StringComparison.Ordinal);
         var projectMenu = clickSection.IndexOf("ShowProjectPicker()", StringComparison.Ordinal);
         Assert.True(browserBranch >= 0 && toolbarReveal > browserBranch && projectMenu > toolbarReveal);
         Assert.Contains("return;", clickSection[toolbarReveal..projectMenu], StringComparison.Ordinal);
@@ -612,6 +719,93 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);", browserCode, StringComparison.Ordinal);
         Assert.Contains("AddKeyboardAccelerator(VirtualKey.F, OpenFindBar);", browserCode, StringComparison.Ordinal);
         Assert.Contains("VirtualKey.Escape", browserCode, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0.0, false)]
+    [InlineData(-10.0, false)]
+    [InlineData(double.NaN, false)]
+    [InlineData(double.PositiveInfinity, false)]
+    [InlineData(200.0, false)]
+    [InlineData(267.9, false)]
+    [InlineData(SidebarBrowserToolbarState.InlineZoomLabelMinimumRowWidthDip, true)]
+    [InlineData(308.0, true)]
+    [InlineData(320.0, true)]
+    [InlineData(504.0, true)]
+    public void Inline_zoom_label_visibility_hides_label_when_toolbar_row_is_narrow(double widthDip, bool expectedVisible)
+        => Assert.Equal(expectedVisible, SidebarBrowserToolbarState.ShouldShowInlineZoomLabel(widthDip));
+
+    [Fact]
+    public void Browser_toolbar_inlines_equal_width_zoom_buttons_without_a_zoom_dropdown()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+
+        Assert.DoesNotContain("AddBrowserActionMenu(\"页面缩放\"", browserCode, StringComparison.Ordinal);
+
+        var initSection = ExtractSection(
+            browserCode,
+            "private void InitializeFlyouts()",
+            "private void AddKeyboardAccelerator(");
+        var openExternalIndex = initSection.IndexOf("AddBrowserAction(\"在默认浏览器打开\"", StringComparison.Ordinal);
+        var zoomCallIndex = initSection.IndexOf("AddBrowserZoomActions();", StringComparison.Ordinal);
+        var webViewMenuIndex = initSection.IndexOf("AddBrowserActionMenu(\"网页视图\"", StringComparison.Ordinal);
+        Assert.True(openExternalIndex >= 0 && zoomCallIndex > openExternalIndex && webViewMenuIndex > zoomCallIndex);
+
+        Assert.Contains("AddBrowserAction(\"新建标签页\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"将当前页设为默认主页\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"默认页设置…\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"复制当前网址\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"查找网页内容…\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"清除当前站点 Cookie 与缓存…\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddBrowserAction(\"打开开发者工具\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("AddProgressCheckActions();", initSection, StringComparison.Ordinal);
+        Assert.Contains("CreateMenuItem(\"桌面版\"", initSection, StringComparison.Ordinal);
+        Assert.Contains("CreateMenuItem(\"移动版\"", initSection, StringComparison.Ordinal);
+
+        var zoomSection = ExtractSection(
+            browserCode,
+            "private void AddBrowserZoomActions()",
+            "private static MenuFlyoutItem CreateMenuItem(");
+        Assert.Contains("new Button", zoomSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("DropDownButton", zoomSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("MenuFlyoutItem", zoomSection, StringComparison.Ordinal);
+
+        var zoomOutIndex = zoomSection.IndexOf("\"缩小\"", StringComparison.Ordinal);
+        var zoomResetIndex = zoomSection.IndexOf("\"100%\"", StringComparison.Ordinal);
+        var zoomInIndex = zoomSection.IndexOf("\"放大\"", StringComparison.Ordinal);
+        Assert.True(zoomOutIndex >= 0 && zoomResetIndex > zoomOutIndex && zoomInIndex > zoomResetIndex);
+
+        var zoomOutCall = zoomSection[zoomOutIndex..zoomResetIndex];
+        var zoomResetCall = zoomSection[zoomResetIndex..zoomInIndex];
+        var zoomInCall = zoomSection[zoomInIndex..];
+        Assert.Contains("ChangeZoom(-0.1)", zoomOutCall, StringComparison.Ordinal);
+        Assert.Contains("ResetZoom()", zoomResetCall, StringComparison.Ordinal);
+        Assert.Contains("ChangeZoom(0.1)", zoomInCall, StringComparison.Ordinal);
+
+        Assert.Contains("SidebarBrowserZoomRow", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserZoomOutButton", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserZoomResetButton", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserZoomInButton", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放\"", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放：缩小\"", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放：100%\"", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("\"页面缩放：放大\"", zoomSection, StringComparison.Ordinal);
+
+        Assert.Contains("for (var i = 0; i < 3; i++)", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("buttonsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("MinWidth = 0", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("IsTabStop = true", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("HorizontalAlignment = HorizontalAlignment.Stretch", zoomSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ShouldShowInlineZoomLabel", zoomSection, StringComparison.Ordinal);
+
+        Assert.Contains("private void ChangeZoom(double delta)", browserCode, StringComparison.Ordinal);
+        Assert.Contains("private void SetZoom(double zoom, bool saveDomain)", browserCode, StringComparison.Ordinal);
+        Assert.Contains("private void ResetZoom()", browserCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserSettings.MinimumZoomFactor", browserCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserSettings.MaximumZoomFactor", browserCode, StringComparison.Ordinal);
+        Assert.Contains("_settings.DomainZoomFactors", browserCode, StringComparison.Ordinal);
+        Assert.Contains("_settings.DefaultZoomFactor", browserCode, StringComparison.Ordinal);
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()

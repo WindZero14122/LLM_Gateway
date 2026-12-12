@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using LLMGateway.App;
 using LLMGateway.App.Controls;
@@ -7,7 +8,9 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
 using Windows.System;
 
 namespace LLMGateway.VideoSettingsSmoke;
@@ -143,7 +146,118 @@ public partial class App
             root.Children.Remove(targetButton);
             otherWindow.Close();
         }
+
+        await CheckWindowedPopupMarkerAsync(root, mainMarker);
+        await CheckNestedMenuMarkerAsync(root, mainMarker);
     }
+
+    private async Task CheckNestedMenuMarkerAsync(Grid root, ElementMarker marker)
+    {
+        var zoomActions = new[] { "缩小", "100%", "放大" }
+            .Select(text => new MenuFlyoutItem { Text = text })
+            .ToArray();
+        var zoomMenu = new MenuFlyout { Placement = FlyoutPlacementMode.Top };
+        var invocations = 0;
+        foreach (var item in zoomActions)
+        {
+            item.Click += (_, _) => invocations++;
+            zoomMenu.Items.Add(item);
+        }
+        var trigger = new DropDownButton { Content = "页面缩放", Flyout = zoomMenu, Width = 200 };
+        // Place a real control behind all three menu items, as on the browser toolbar.
+        var panel = new StackPanel
+        {
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Black),
+            Children = { new Button { Content = "Toolbar action behind menu", Height = 144, Width = 200 }, trigger }
+        };
+        var popup = new Popup
+        {
+            XamlRoot = root.XamlRoot,
+            ShouldConstrainToRootBounds = false,
+            Child = panel,
+            IsOpen = true
+        };
+        try
+        {
+            await UntilAsync(() => trigger.ActualWidth > 0, "Secondary menu's windowed parent loads");
+            zoomMenu.ShowAt(trigger);
+            foreach (var item in zoomActions)
+            {
+                await UntilAsync(() => item.IsLoaded && item.ActualHeight > 0, $"Zoom menu item {item.Text} is visible");
+                Check(marker.InvokeMarkShortcut(root), $"Marker starts while the zoom menu is open for {item.Text}");
+                var bounds = item.TransformToVisual(null).TransformBounds(new Rect(0, 0, item.ActualWidth, item.ActualHeight));
+                var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+                string? json = null;
+                Check(marker.TryPickPoint(center, result => json = result), $"Picker copies coordinates for zoom item {item.Text}");
+                using var copied = JsonDocument.Parse(json!);
+                var dip = copied.RootElement.GetProperty("windowDip");
+                Check(copied.RootElement.GetProperty("elementType").GetString() == "MenuFlyoutItem" &&
+                      dip.GetProperty("x").GetDouble() == bounds.X && dip.GetProperty("y").GetDouble() == bounds.Y &&
+                      invocations == 0 && zoomMenu.IsOpen, $"Picker selects zoom item {item.Text} above the toolbar without invoking it");
+            }
+        }
+        finally
+        {
+            marker.Cancel();
+            zoomMenu.Hide();
+            popup.IsOpen = false;
+        }
+    }
+
+    private async Task CheckWindowedPopupMarkerAsync(Grid root, ElementMarker marker)
+    {
+        var invoked = false;
+        var button = new Button { Content = "Popup marker target", Width = 152, Height = 36 };
+        button.Click += (_, _) => invoked = true;
+        var popup = new Popup
+        {
+            XamlRoot = root.XamlRoot,
+            ShouldConstrainToRootBounds = false,
+            HorizontalOffset = 48,
+            VerticalOffset = 76,
+            Child = new Border { Child = button },
+            IsOpen = true
+        };
+        try
+        {
+            await UntilAsync(() => button.ActualWidth > 0 && !popup.IsConstrainedToRootBounds,
+                "Native windowed popup loads above the main tree");
+            Check(marker.InvokeMarkShortcut(root) && marker.IsMarking, "Marker starts while a native popup is open");
+            var overlay = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
+                .Single(candidate => candidate.Child is Canvas);
+            Check(!overlay.IsConstrainedToRootBounds, "Marker places its input layer above the windowed popup");
+
+            var bounds = button.TransformToVisual(null).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+            var center = new Point(bounds.X + bounds.Width / 2, bounds.Y + bounds.Height / 2);
+            string? json = null;
+            Check(marker.TryPickPoint(center, result => json = result) && !marker.IsMarking && !invoked,
+                "Marker selects the native popup button without invoking it");
+            using var copy = JsonDocument.Parse(json!);
+            var dip = copy.RootElement.GetProperty("windowDip");
+            var pixels = copy.RootElement.GetProperty("screenPx");
+            var origin = new MarkerTestPoint();
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
+            var scale = root.XamlRoot.RasterizationScale;
+            Check(ClientToScreen(hwnd, ref origin), "Marker test resolves the owning window's screen origin");
+            Check(copy.RootElement.GetProperty("elementType").GetString() == "Button" &&
+                  dip.GetProperty("x").GetDouble() == bounds.X && dip.GetProperty("y").GetDouble() == bounds.Y &&
+                  Math.Abs(pixels.GetProperty("left").GetInt32() - (origin.X + bounds.Left * scale)) <= 1 &&
+                  Math.Abs(pixels.GetProperty("top").GetInt32() - (origin.Y + bounds.Top * scale)) <= 1,
+                "Native popup button exports owning-window DIP and physical screen coordinates");
+        }
+        finally
+        {
+            marker.Cancel();
+            popup.IsOpen = false;
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MarkerTestPoint { public int X; public int Y; }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr hwnd, ref MarkerTestPoint point);
 
     private static bool HasSingleTriggerAccelerator(UIElement scope, VirtualKey expectedKey, VirtualKey forbiddenKey)
     {

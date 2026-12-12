@@ -416,6 +416,7 @@ public sealed partial class InspirationWindow : Window
         var (isGatewayRunning, isMcpEnabled, hasEnabledLocalApiKey) = Application.Current is App app
             ? app.GetLiveGatewayMcpState()
             : (false, false, false);
+        var hasModalDialog = GatewayDialog.HasActiveDialog(PageContent.XamlRoot);
         return new SidebarWindowProgressState(
             IsOpen: !_windowClosed && !_allowClose,
             IsVisible: isVisible,
@@ -425,7 +426,8 @@ public sealed partial class InspirationWindow : Window
             IsProjectPickerOpen: ProjectPickerPopup.Visibility == Visibility.Visible,
             IsGatewayRunning: isGatewayRunning,
             IsMcpEnabled: isMcpEnabled,
-            HasEnabledLocalApiKey: hasEnabledLocalApiKey);
+            HasEnabledLocalApiKey: hasEnabledLocalApiKey,
+            IsModalDialogOpen: hasModalDialog);
     }
 
     private async Task RestoreWindowSettingsAsync()
@@ -941,7 +943,8 @@ public sealed partial class InspirationWindow : Window
     {
         if (_selectedTab == SidebarTab.Browser)
         {
-            RevealBrowserToolbarFromFallback();
+            HideProjectPicker();
+            BrowserPageContent.ToggleToolbarFromHeader();
             return;
         }
 
@@ -1115,7 +1118,7 @@ public sealed partial class InspirationWindow : Window
             label = "打开项目菜单";
             PageNavigationIcon.Glyph = "\uE700";
             isBrowserToolbar = _selectedTab == SidebarTab.Browser;
-            if (isBrowserToolbar) label = "显示浏览器工具栏";
+            if (isBrowserToolbar) label = "显示或隐藏浏览器工具栏";
         }
 
         AutomationProperties.SetName(PageNavigationButton, label);
