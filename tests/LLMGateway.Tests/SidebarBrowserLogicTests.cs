@@ -749,8 +749,8 @@ public sealed class SidebarBrowserLogicTests
             "private void AddKeyboardAccelerator(");
         var openExternalIndex = initSection.IndexOf("AddBrowserAction(\"在默认浏览器打开\"", StringComparison.Ordinal);
         var zoomCallIndex = initSection.IndexOf("AddBrowserZoomActions();", StringComparison.Ordinal);
-        var webViewMenuIndex = initSection.IndexOf("AddBrowserActionMenu(\"网页视图\"", StringComparison.Ordinal);
-        Assert.True(openExternalIndex >= 0 && zoomCallIndex > openExternalIndex && webViewMenuIndex > zoomCallIndex);
+        var viewModeCallIndex = initSection.IndexOf("AddBrowserViewActions();", StringComparison.Ordinal);
+        Assert.True(openExternalIndex >= 0 && zoomCallIndex > openExternalIndex && viewModeCallIndex > zoomCallIndex);
 
         Assert.Contains("AddBrowserAction(\"新建标签页\"", initSection, StringComparison.Ordinal);
         Assert.Contains("AddBrowserAction(\"将当前页设为默认主页\"", initSection, StringComparison.Ordinal);
@@ -760,13 +760,11 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("AddBrowserAction(\"清除当前站点 Cookie 与缓存…\"", initSection, StringComparison.Ordinal);
         Assert.Contains("AddBrowserAction(\"打开开发者工具\"", initSection, StringComparison.Ordinal);
         Assert.Contains("AddProgressCheckActions();", initSection, StringComparison.Ordinal);
-        Assert.Contains("CreateMenuItem(\"桌面版\"", initSection, StringComparison.Ordinal);
-        Assert.Contains("CreateMenuItem(\"移动版\"", initSection, StringComparison.Ordinal);
 
         var zoomSection = ExtractSection(
             browserCode,
             "private void AddBrowserZoomActions()",
-            "private static MenuFlyoutItem CreateMenuItem(");
+            "private void AddBrowserViewActions()");
         Assert.Contains("new Button", zoomSection, StringComparison.Ordinal);
         Assert.DoesNotContain("DropDownButton", zoomSection, StringComparison.Ordinal);
         Assert.DoesNotContain("MenuFlyoutItem", zoomSection, StringComparison.Ordinal);
@@ -806,6 +804,150 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("SidebarBrowserSettings.MaximumZoomFactor", browserCode, StringComparison.Ordinal);
         Assert.Contains("_settings.DomainZoomFactors", browserCode, StringComparison.Ordinal);
         Assert.Contains("_settings.DefaultZoomFactor", browserCode, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0.0, false)]
+    [InlineData(-10.0, false)]
+    [InlineData(double.NaN, false)]
+    [InlineData(double.PositiveInfinity, false)]
+    [InlineData(200.0, false)]
+    [InlineData(267.9, false)]
+    [InlineData(SidebarBrowserToolbarState.InlineViewModeLabelMinimumRowWidthDip, true)]
+    [InlineData(308.0, true)]
+    [InlineData(320.0, true)]
+    [InlineData(504.0, true)]
+    public void Inline_view_mode_label_visibility_hides_label_when_toolbar_row_is_narrow(double widthDip, bool expectedVisible)
+        => Assert.Equal(expectedVisible, SidebarBrowserToolbarState.ShouldShowInlineViewModeLabel(widthDip));
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    public void View_mode_checked_state_and_change_guard_keep_exactly_one_mode_active(
+        bool useMobileUserAgent,
+        bool expectedDesktopChecked,
+        bool expectedMobileChecked)
+    {
+        var state = SidebarBrowserToolbarState.GetViewModeCheckedStates(useMobileUserAgent);
+
+        Assert.Equal(expectedDesktopChecked, state.IsDesktopChecked);
+        Assert.Equal(expectedMobileChecked, state.IsMobileChecked);
+        Assert.False(SidebarBrowserToolbarState.ShouldApplyUserAgentChange(useMobileUserAgent, useMobileUserAgent));
+        Assert.True(SidebarBrowserToolbarState.ShouldApplyUserAgentChange(useMobileUserAgent, !useMobileUserAgent));
+    }
+
+    [Fact]
+    public void Resolve_user_agent_restores_captured_default_for_desktop_and_uses_mobile_override_for_mobile()
+    {
+        const string mobileUa = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) Mobile";
+        const string capturedDefault = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/159.0.0.0";
+
+        Assert.Equal(mobileUa, SidebarBrowserToolbarState.ResolveUserAgentToApply(true, mobileUa, capturedDefault));
+        Assert.Equal(capturedDefault, SidebarBrowserToolbarState.ResolveUserAgentToApply(false, mobileUa, capturedDefault));
+        Assert.Null(SidebarBrowserToolbarState.ResolveUserAgentToApply(false, mobileUa, null));
+        Assert.Null(SidebarBrowserToolbarState.ResolveUserAgentToApply(false, mobileUa, string.Empty));
+        Assert.Null(SidebarBrowserToolbarState.ResolveUserAgentToApply(false, mobileUa, "   "));
+    }
+
+    [Fact]
+    public void Browser_toolbar_inlines_side_by_side_view_mode_toggle_buttons_without_a_view_dropdown()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var settingsCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserSettings.cs"));
+
+        Assert.DoesNotContain("AddBrowserActionMenu(\"网页视图\"", browserCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("DesktopUserAgent = \"\"", browserCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("DefaultDesktopUserAgent", settingsCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("DesktopUserAgent", settingsCode, StringComparison.Ordinal);
+
+        var initSection = ExtractSection(
+            browserCode,
+            "private void InitializeFlyouts()",
+            "private void AddKeyboardAccelerator(");
+        var zoomCallIndex = initSection.IndexOf("AddBrowserZoomActions();", StringComparison.Ordinal);
+        var viewModeCallIndex = initSection.IndexOf("AddBrowserViewActions();", StringComparison.Ordinal);
+        var findCallIndex = initSection.IndexOf("AddBrowserAction(\"查找网页内容…\"", StringComparison.Ordinal);
+        Assert.True(zoomCallIndex >= 0 && viewModeCallIndex > zoomCallIndex && findCallIndex > viewModeCallIndex);
+
+        var viewSection = ExtractSection(
+            browserCode,
+            "private void AddBrowserViewActions()",
+            "private static MenuFlyoutItem CreateMenuItem(");
+        Assert.Contains("new ToggleButton", viewSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("DropDownButton", viewSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("MenuFlyoutItem", viewSection, StringComparison.Ordinal);
+
+        var desktopIndex = viewSection.IndexOf("\"桌面版\"", StringComparison.Ordinal);
+        var mobileIndex = viewSection.IndexOf("\"移动版\"", StringComparison.Ordinal);
+        Assert.True(desktopIndex >= 0 && mobileIndex > desktopIndex);
+
+        var desktopCall = viewSection[desktopIndex..mobileIndex];
+        var mobileCall = viewSection[mobileIndex..];
+        Assert.Contains("SetUserAgent(false)", desktopCall, StringComparison.Ordinal);
+        Assert.Contains("SetUserAgent(true)", mobileCall, StringComparison.Ordinal);
+
+        Assert.Contains("SidebarBrowserViewModeRow", viewSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserDesktopViewButton", viewSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserMobileViewButton", viewSection, StringComparison.Ordinal);
+        Assert.Contains("\"网页视图\"", viewSection, StringComparison.Ordinal);
+        Assert.Contains("\"网页视图：桌面版\"", viewSection, StringComparison.Ordinal);
+        Assert.Contains("\"网页视图：移动版\"", viewSection, StringComparison.Ordinal);
+
+        Assert.Contains("for (var i = 0; i < 2; i++)", viewSection, StringComparison.Ordinal);
+        Assert.Contains("ColumnSpacing = 4", viewSection, StringComparison.Ordinal);
+        Assert.Contains("buttonsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });", viewSection, StringComparison.Ordinal);
+        Assert.Contains("MinWidth = 0", viewSection, StringComparison.Ordinal);
+        Assert.Contains("MinHeight = 32", viewSection, StringComparison.Ordinal);
+        Assert.Contains("IsThreeState = false", viewSection, StringComparison.Ordinal);
+        Assert.Contains("IsTabStop = true", viewSection, StringComparison.Ordinal);
+        Assert.Contains("HorizontalAlignment = HorizontalAlignment.Stretch", viewSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ShouldShowInlineViewModeLabel", viewSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.GetViewModeCheckedStates(_settings.UseMobileUserAgent)", viewSection, StringComparison.Ordinal);
+        Assert.Contains("UpdateViewModeButtons();", viewSection, StringComparison.Ordinal);
+
+        var loadSettingsSection = ExtractSection(
+            browserCode,
+            "private async Task LoadSettingsAsync()",
+            "private void PersistSettings()");
+        Assert.Contains("UpdateViewModeButtons();", loadSettingsSection, StringComparison.Ordinal);
+
+        var setUserAgentSection = ExtractSection(
+            browserCode,
+            "private void SetUserAgent(bool mobile)",
+            "private static string CreateMobileUserAgent(");
+        Assert.Contains("SidebarBrowserToolbarState.ShouldApplyUserAgentChange(_settings.UseMobileUserAgent, mobile)", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("UpdateViewModeButtons();", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("_progressCheckCoordinator?.RequestStop(\"user_agent_changed\");", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("CreateMobileUserAgent", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ResolveUserAgentToApply", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("GetCapturedDefaultUserAgent(webView)", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("if (targetUserAgent is not null) core.Settings.UserAgent = targetUserAgent;", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("core.Reload();", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("PersistSettings();", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("已切换到移动版网页视图并刷新页面。", setUserAgentSection, StringComparison.Ordinal);
+        Assert.Contains("已切换到桌面版网页视图并刷新页面。", setUserAgentSection, StringComparison.Ordinal);
+
+        var createWebViewSection = ExtractSection(
+            browserCode,
+            "private async Task CreateWebViewAsync(",
+            "private Task<CoreWebView2Environment> GetEnvironmentAsync()");
+        var captureIndex = createWebViewSection.IndexOf("CaptureDefaultUserAgent(webView, core);", StringComparison.Ordinal);
+        var mobileApplyIndex = createWebViewSection.IndexOf("core.Settings.UserAgent = CreateMobileUserAgent(", StringComparison.Ordinal);
+        Assert.True(captureIndex >= 0 && mobileApplyIndex > captureIndex);
+
+        var releaseWebViewSection = ExtractSection(
+            browserCode,
+            "private void ReleaseWebView(WebView2 webView)",
+            "private void InitializeFlyouts()");
+        Assert.Contains("_webViewDefaultUserAgents.Remove(webView)", releaseWebViewSection, StringComparison.Ordinal);
+
+        var sizeChangedSection = ExtractSection(
+            browserCode,
+            "private void BrowserLayer_SizeChanged(",
+            "internal void Initialize(");
+        Assert.Contains("UpdateZoomLabelVisibility", sizeChangedSection, StringComparison.Ordinal);
+        Assert.Contains("UpdateViewModeLabelVisibility", sizeChangedSection, StringComparison.Ordinal);
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()
