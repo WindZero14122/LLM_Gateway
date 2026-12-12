@@ -63,8 +63,8 @@
                             <TranslateTransform x:Name="TopBarOverlayTransform" />
                         </Border.RenderTransform>
                         <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
-                            <Grid Grid.Row="0" ColumnDefinitions="Auto,Auto,Auto,Auto,*,Auto,Auto" ColumnSpacing="4" Margin="8,8,8,0">
-                                <Button x:Name="TabsButton" Content="1 ▾" Click="TabsButton_Click" MinWidth="40" Height="32" Padding="8,0"
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4" Margin="8,8,8,0">
+                                <Button x:Name="TabsButton" Content="1 ▾" Click="TabsButton_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="40" Height="32" Padding="8,0"
                                         AutomationProperties.AutomationId="SidebarBrowserTabsButton" AutomationProperties.Name="浏览器标签" />
                                 <Button x:Name="BackButton" Grid.Column="1" Click="Back_Click" IsEnabled="False" Width="32" Height="32" Padding="0"
                                         AutomationProperties.AutomationId="SidebarBrowserBackButton" AutomationProperties.Name="后退" ToolTipService.ToolTip="后退">
@@ -81,12 +81,12 @@
                                         AutomationProperties.AutomationId="SidebarBrowserHomeButton" AutomationProperties.Name="主页" ToolTipService.ToolTip="主页">
                                     <SymbolIcon Symbol="Home" />
                                 </Button>
-                                <ToggleButton x:Name="FavoriteButton" Grid.Column="5" Click="FavoriteButton_Click" Width="32" Height="32" Padding="0"
+                                <ToggleButton x:Name="FavoriteButton" Grid.Column="4" Click="FavoriteButton_Click" Width="32" Height="32" Padding="0"
                                               AutomationProperties.AutomationId="SidebarBrowserFavoriteButton" AutomationProperties.Name="收藏当前网页"
                                               ToolTipService.ToolTip="收藏当前网页">
                                     <SymbolIcon Symbol="Favorite" />
                                 </ToggleButton>
-                                <ToggleButton x:Name="PinButton" Grid.Column="6" Click="PinButton_Click" Width="32" Height="32" Padding="0"
+                                <ToggleButton x:Name="PinButton" Grid.Column="5" Click="PinButton_Click" Width="32" Height="32" Padding="0"
                                               AutomationProperties.AutomationId="SidebarBrowserPinButton" AutomationProperties.Name="固定工具栏"
                                               ToolTipService.ToolTip="固定工具栏">
                                     <SymbolIcon Symbol="Pin" />

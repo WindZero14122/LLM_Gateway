@@ -601,7 +601,8 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("if (e.Handled || e.Key != VirtualKey.Escape) return;", addressPreviewKeyDown, StringComparison.Ordinal);
         Assert.Contains("SidebarBrowserToolbarState.ResolveAddressEscapeAction(", addressPreviewKeyDown, StringComparison.Ordinal);
         Assert.Contains("AddressBox.IsSuggestionListOpen", addressPreviewKeyDown, StringComparison.Ordinal);
-        Assert.Contains("ToolbarPopup.IsOpen", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.Contains("IsToolbarLogicallyOpen", addressPreviewKeyDown, StringComparison.Ordinal);
+        Assert.DoesNotContain("ToolbarPopup.IsOpen", addressPreviewKeyDown, StringComparison.Ordinal);
         Assert.Contains("e.Handled = true;", addressPreviewKeyDown, StringComparison.Ordinal);
         Assert.Contains("AddressBox.IsSuggestionListOpen = false;", addressPreviewKeyDown, StringComparison.Ordinal);
         Assert.Contains("CollapseFromEscape();", addressPreviewKeyDown, StringComparison.Ordinal);
@@ -982,86 +983,235 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("UpdateViewModeLabelVisibility", sizeChangedSection, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Browser_top_row_stretches_tabs_button_into_free_space_without_narrow_overflow()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml");
+        var doc = XDocument.Load(xamlPath);
+        var ns = doc.Root!.Name.Namespace;
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+
+        var tabsButton = doc.Descendants(ns + "Button")
+            .Single(el => (string?)el.Attribute(x + "Name") == "TabsButton");
+        var topRow = tabsButton.Parent!;
+        Assert.Equal("0", (string?)topRow.Attribute("Grid.Row"));
+        Assert.Equal("*,Auto,Auto,Auto,Auto,Auto", (string?)topRow.Attribute("ColumnDefinitions"));
+        Assert.Equal("4", (string?)topRow.Attribute("ColumnSpacing"));
+        Assert.Equal("8,8,8,0", (string?)topRow.Attribute("Margin"));
+
+        Assert.True((string?)tabsButton.Attribute("Grid.Column") is null or "0");
+        Assert.Equal("Stretch", (string?)tabsButton.Attribute("HorizontalAlignment"));
+        Assert.Equal("Center", (string?)tabsButton.Attribute("HorizontalContentAlignment"));
+        Assert.Equal("40", (string?)tabsButton.Attribute("MinWidth"));
+        Assert.Equal("32", (string?)tabsButton.Attribute("Height"));
+        Assert.Equal("8,0", (string?)tabsButton.Attribute("Padding"));
+
+        var expectedCompactButtons = new[]
+        {
+            ("BackButton", "1"),
+            ("ReloadButton", "2"),
+            ("HomeButton", "3"),
+            ("FavoriteButton", "4"),
+            ("PinButton", "5")
+        };
+        var rowChildren = topRow.Elements().ToArray();
+        Assert.Equal(6, rowChildren.Length);
+        Assert.Same(tabsButton, rowChildren[0]);
+
+        for (var index = 0; index < expectedCompactButtons.Length; index++)
+        {
+            var (name, column) = expectedCompactButtons[index];
+            var button = rowChildren[index + 1];
+            Assert.Equal(name, (string?)button.Attribute(x + "Name"));
+            Assert.Equal(column, (string?)button.Attribute("Grid.Column"));
+            Assert.Equal("32", (string?)button.Attribute("Width"));
+            Assert.Equal("32", (string?)button.Attribute("Height"));
+        }
+
+        const double minimumTopRowWidthDip = 16.0 + 40.0 + (5 * 32.0) + (5 * 4.0);
+        Assert.True(minimumTopRowWidthDip <= SidebarWindowLayout.MinimumWidthDip);
+    }
+
     [Theory]
-    [InlineData(false, true, true, nameof(SidebarBrowserToolbarEntranceAction.AnimateOpen))]
-    [InlineData(false, true, false, nameof(SidebarBrowserToolbarEntranceAction.ShowImmediate))]
-    [InlineData(true, true, true, nameof(SidebarBrowserToolbarEntranceAction.None))]
-    [InlineData(true, true, false, nameof(SidebarBrowserToolbarEntranceAction.None))]
-    [InlineData(true, false, true, nameof(SidebarBrowserToolbarEntranceAction.ResetClosed))]
-    [InlineData(true, false, false, nameof(SidebarBrowserToolbarEntranceAction.ResetClosed))]
-    [InlineData(false, false, true, nameof(SidebarBrowserToolbarEntranceAction.None))]
-    [InlineData(false, false, false, nameof(SidebarBrowserToolbarEntranceAction.None))]
-    public void Toolbar_entrance_action_only_animates_genuine_closed_to_open_transitions(
-        bool wasOpen,
-        bool isOpen,
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closed), true, false, true, nameof(SidebarBrowserToolbarTransitionAction.AnimateOpen))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closed), true, false, false, nameof(SidebarBrowserToolbarTransitionAction.ShowImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closed), false, false, true, nameof(SidebarBrowserToolbarTransitionAction.None))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closed), true, true, true, nameof(SidebarBrowserToolbarTransitionAction.None))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Opening), true, false, true, nameof(SidebarBrowserToolbarTransitionAction.None))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Opening), true, false, false, nameof(SidebarBrowserToolbarTransitionAction.ShowImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Opening), false, false, true, nameof(SidebarBrowserToolbarTransitionAction.AnimateClose))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Opening), false, false, false, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Opening), true, true, true, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Open), true, false, true, nameof(SidebarBrowserToolbarTransitionAction.None))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Open), true, false, false, nameof(SidebarBrowserToolbarTransitionAction.None))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Open), false, false, true, nameof(SidebarBrowserToolbarTransitionAction.AnimateClose))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Open), false, false, false, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Open), true, true, true, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closing), false, false, true, nameof(SidebarBrowserToolbarTransitionAction.None))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closing), false, false, false, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closing), false, true, true, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closing), true, true, true, nameof(SidebarBrowserToolbarTransitionAction.HideImmediate))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closing), true, false, true, nameof(SidebarBrowserToolbarTransitionAction.AnimateOpen))]
+    [InlineData(nameof(SidebarBrowserToolbarVisualPhase.Closing), true, false, false, nameof(SidebarBrowserToolbarTransitionAction.ShowImmediate))]
+    public void Toolbar_transition_action_handles_open_exit_rapid_reopen_reduced_motion_and_immediate_hide(
+        string currentPhase,
+        bool shouldBeOpen,
+        bool hideImmediately,
         bool animationsEnabled,
         string expectedAction)
         => Assert.Equal(
-            Enum.Parse<SidebarBrowserToolbarEntranceAction>(expectedAction),
-            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen, isOpen, animationsEnabled));
+            Enum.Parse<SidebarBrowserToolbarTransitionAction>(expectedAction),
+            SidebarBrowserToolbarState.ResolveTransitionAction(
+                Enum.Parse<SidebarBrowserToolbarVisualPhase>(currentPhase),
+                shouldBeOpen,
+                hideImmediately,
+                animationsEnabled));
 
     [Fact]
-    public void Toolbar_entrance_policy_keeps_expected_duration_offset_and_rapid_reopen_sequence()
+    public void Toolbar_animation_frames_and_durations_support_smooth_entrance_reverse_exit_and_interruption()
     {
         Assert.Equal(TimeSpan.FromMilliseconds(150), SidebarBrowserToolbarState.EntranceDuration);
+        Assert.Equal(TimeSpan.FromMilliseconds(120), SidebarBrowserToolbarState.ExitDuration);
+        Assert.True(SidebarBrowserToolbarState.ExitGuardMargin > TimeSpan.Zero);
         Assert.InRange(SidebarBrowserToolbarState.EntranceStartOffsetYDip, -16.0, -2.0);
+        Assert.Equal(SidebarBrowserToolbarState.EntranceStartOffsetYDip, SidebarBrowserToolbarState.ExitEndOffsetYDip);
+
+        Assert.False(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Closed));
+        Assert.True(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Opening));
+        Assert.True(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Open));
+        Assert.False(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Closing));
 
         Assert.Equal(
-            SidebarBrowserToolbarEntranceAction.AnimateOpen,
-            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: false, isOpen: true, animationsEnabled: true));
+            new SidebarBrowserToolbarAnimationFrame(0.0, SidebarBrowserToolbarState.EntranceStartOffsetYDip),
+            SidebarBrowserToolbarState.ResolveEntranceStartFrame(SidebarBrowserToolbarVisualPhase.Closed, 0.5, -4.0));
         Assert.Equal(
-            SidebarBrowserToolbarEntranceAction.None,
-            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: true, isOpen: true, animationsEnabled: true));
+            new SidebarBrowserToolbarAnimationFrame(0.45, -3.5),
+            SidebarBrowserToolbarState.ResolveEntranceStartFrame(SidebarBrowserToolbarVisualPhase.Closing, 0.45, -3.5));
         Assert.Equal(
-            SidebarBrowserToolbarEntranceAction.ResetClosed,
-            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: true, isOpen: false, animationsEnabled: true));
+            new SidebarBrowserToolbarAnimationFrame(0.65, -2.5),
+            SidebarBrowserToolbarState.ResolveExitStartFrame(0.65, -2.5));
         Assert.Equal(
-            SidebarBrowserToolbarEntranceAction.AnimateOpen,
-            SidebarBrowserToolbarState.ResolveEntranceAction(wasOpen: false, isOpen: true, animationsEnabled: true));
+            new SidebarBrowserToolbarAnimationFrame(1.0, 0.0),
+            SidebarBrowserToolbarState.ResolveExitStartFrame(double.NaN, double.PositiveInfinity));
+        Assert.Equal(
+            new SidebarBrowserToolbarAnimationFrame(0.0, SidebarBrowserToolbarState.EntranceStartOffsetYDip),
+            SidebarBrowserToolbarState.ResolveExitStartFrame(-1.0, -32.0));
     }
 
     [Fact]
-    public void Toolbar_entrance_wiring_resets_cleanly_on_close_completion_and_shutdown()
+    public void Toolbar_animation_wiring_resets_cleanly_on_exit_reopen_modal_pane_switch_and_shutdown()
     {
         var repoRoot = FindRepositoryRoot();
         var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var progressBridge = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.ProgressChecks.cs"));
 
         var shutdownSection = ExtractSection(
             browserCode,
             "internal void Shutdown()",
             "private void ReleaseWebView(WebView2 webView)");
-        Assert.Contains("ToolbarPopup.IsOpen = false;", shutdownSection, StringComparison.Ordinal);
-        Assert.Contains("ResetToolbarEntrance();", shutdownSection, StringComparison.Ordinal);
+        Assert.Contains("_toolbarExitGuardTimer.Stop();", shutdownSection, StringComparison.Ordinal);
+        Assert.Contains("HideToolbarImmediate();", shutdownSection, StringComparison.Ordinal);
 
         var applySection = ExtractSection(
             browserCode,
             "private void ApplyToolbarVisibility(bool isExpanded)",
             "private bool AreSystemAnimationsEnabled()");
-        Assert.Contains("SidebarBrowserToolbarState.ResolveEntranceAction(", applySection, StringComparison.Ordinal);
+        Assert.Contains("var hideImmediately = _closed || !_isPaneActive || _pendingBrowserDialogs > 0 ||", applySection, StringComparison.Ordinal);
+        Assert.Contains("BrowserLayer.ActualWidth <= 0 || BrowserLayer.ActualHeight <= 0;", applySection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ResolveTransitionAction(", applySection, StringComparison.Ordinal);
         Assert.Contains("AreSystemAnimationsEnabled()", applySection, StringComparison.Ordinal);
-        Assert.Contains("PrepareToolbarEntranceAnimation();", applySection, StringComparison.Ordinal);
-        Assert.Contains("StartToolbarEntranceAnimation();", applySection, StringComparison.Ordinal);
-        Assert.Contains("ResetToolbarEntrance();", applySection, StringComparison.Ordinal);
+        Assert.Contains("StartToolbarEntranceAnimation(previousPhase);", applySection, StringComparison.Ordinal);
+        Assert.Contains("StartToolbarExitAnimation();", applySection, StringComparison.Ordinal);
+        Assert.Contains("ShowToolbarImmediate();", applySection, StringComparison.Ordinal);
+        Assert.Contains("HideToolbarImmediate();", applySection, StringComparison.Ordinal);
 
-        var startSection = ExtractSection(
+        var entranceSection = ExtractSection(
             browserCode,
-            "private void StartToolbarEntranceAnimation()",
-            "private void ToolbarEntranceStoryboard_Completed(");
-        Assert.Contains("\"Opacity\"", startSection, StringComparison.Ordinal);
-        Assert.Contains("EnableDependentAnimation = true", startSection, StringComparison.Ordinal);
-        Assert.Contains("Storyboard.SetTarget(slide, TopBarOverlayTransform);", startSection, StringComparison.Ordinal);
-        Assert.Contains("Storyboard.SetTargetProperty(slide, \"Y\");", startSection, StringComparison.Ordinal);
-        Assert.Contains("new CubicEase", startSection, StringComparison.Ordinal);
-        Assert.Contains("storyboard.Completed += ToolbarEntranceStoryboard_Completed;", startSection, StringComparison.Ordinal);
+            "private void StartToolbarEntranceAnimation(",
+            "private void StartToolbarExitAnimation()");
+        Assert.Contains("SidebarBrowserToolbarState.ResolveEntranceStartFrame(", entranceSection, StringComparison.Ordinal);
+        Assert.True(
+            entranceSection.IndexOf("TopBarOverlay.Opacity", StringComparison.Ordinal) <
+            entranceSection.IndexOf("StopToolbarAnimation()", StringComparison.Ordinal));
+        Assert.Contains("TopBarContainer.IsHitTestVisible = true;", entranceSection, StringComparison.Ordinal);
 
-        var resetSection = ExtractSection(
+        var exitSection = ExtractSection(
             browserCode,
-            "private void ResetToolbarEntrance()",
-            "private void StopToolbarEntranceStoryboard()");
-        var opacityIndex = resetSection.IndexOf("TopBarOverlay.Opacity = 1.0;", StringComparison.Ordinal);
-        var transformIndex = resetSection.IndexOf("TopBarOverlayTransform.Y = 0.0;", StringComparison.Ordinal);
-        var stopIndex = resetSection.IndexOf("StopToolbarEntranceStoryboard();", StringComparison.Ordinal);
-        Assert.True(opacityIndex >= 0 && transformIndex > opacityIndex && stopIndex > transformIndex);
+            "private void StartToolbarExitAnimation()",
+            "private void StartToolbarStoryboard(");
+        Assert.Contains("SidebarBrowserToolbarState.ResolveExitStartFrame(", exitSection, StringComparison.Ordinal);
+        Assert.True(
+            exitSection.IndexOf("TopBarOverlay.Opacity", StringComparison.Ordinal) <
+            exitSection.IndexOf("StopToolbarAnimation()", StringComparison.Ordinal));
+        Assert.Contains("TopBarContainer.IsHitTestVisible = false;", exitSection, StringComparison.Ordinal);
+        var clearInputIndex = exitSection.IndexOf("ClearClosingToolbarInputState();", StringComparison.Ordinal);
+        var generationGuardIndex = exitSection.IndexOf("generation != _toolbarAnimationGeneration", StringComparison.Ordinal);
+        var phaseGuardIndex = exitSection.IndexOf("_toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Closing", StringComparison.Ordinal);
+        var startStoryboardIndex = exitSection.IndexOf("StartToolbarStoryboard(", StringComparison.Ordinal);
+        Assert.True(
+            clearInputIndex >= 0 &&
+            generationGuardIndex > clearInputIndex &&
+            phaseGuardIndex > generationGuardIndex &&
+            startStoryboardIndex > phaseGuardIndex);
+        Assert.Contains("SidebarBrowserToolbarState.ExitEndOffsetYDip", exitSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarBrowserToolbarState.ExitDuration", exitSection, StringComparison.Ordinal);
+
+        var storyboardSection = ExtractSection(
+            browserCode,
+            "private void StartToolbarStoryboard(",
+            "private void CompleteToolbarAnimation(");
+        Assert.Contains("\"Opacity\"", storyboardSection, StringComparison.Ordinal);
+        Assert.Contains("EnableDependentAnimation = true", storyboardSection, StringComparison.Ordinal);
+        Assert.Contains("Storyboard.SetTarget(slide, TopBarOverlayTransform);", storyboardSection, StringComparison.Ordinal);
+        Assert.Contains("Storyboard.SetTargetProperty(slide, \"Y\");", storyboardSection, StringComparison.Ordinal);
+        Assert.Contains("new CubicEase", storyboardSection, StringComparison.Ordinal);
+        Assert.Contains("_toolbarExitGuardTimer.Start();", storyboardSection, StringComparison.Ordinal);
+
+        var completeSection = ExtractSection(
+            browserCode,
+            "private void CompleteToolbarAnimation(",
+            "private void ToolbarExitGuardTimer_Tick(");
+        Assert.Contains("generation != _toolbarAnimationGeneration", completeSection, StringComparison.Ordinal);
+        Assert.Contains("!ReferenceEquals(sender, _toolbarAnimationStoryboard)", completeSection, StringComparison.Ordinal);
+
+        var hideSection = ExtractSection(
+            browserCode,
+            "private void HideToolbarImmediate()",
+            "private void ResetToolbarVisuals()");
+        var popupHideIndex = hideSection.IndexOf("ToolbarPopup.IsOpen = false;", StringComparison.Ordinal);
+        var resetVisualsIndex = hideSection.IndexOf("ResetToolbarVisuals();", StringComparison.Ordinal);
+        var stopAnimIndex = hideSection.IndexOf("StopToolbarAnimation();", StringComparison.Ordinal);
+        Assert.True(popupHideIndex >= 0 && resetVisualsIndex > popupHideIndex && stopAnimIndex > resetVisualsIndex);
+
+        var toggleSection = ExtractSection(
+            browserCode,
+            "internal void ToggleToolbarFromHeader()",
+            "private void DismissToolbarInput()");
+        Assert.Contains("var expanded = !IsToolbarLogicallyOpen;", toggleSection, StringComparison.Ordinal);
+
+        var pointerEnterSection = ExtractSection(
+            browserCode,
+            "private void TopBarOverlay_PointerEntered(",
+            "private void TopBarOverlay_PointerExited(");
+        Assert.Contains("if (!IsToolbarLogicallyOpen) return;", pointerEnterSection, StringComparison.Ordinal);
+
+        var gotFocusSection = ExtractSection(
+            browserCode,
+            "private void AddressBox_GotFocus(",
+            "private static bool IsDescendantOf(");
+        Assert.Contains("if (!IsToolbarLogicallyOpen)", gotFocusSection, StringComparison.Ordinal);
+        Assert.Contains("MoveFocusOutOfToolbar();", gotFocusSection, StringComparison.Ordinal);
+
+        var escapeSection = ExtractSection(
+            browserCode,
+            "private void CollapseFromEscape()",
+            "private void UpdateHomeButtonForProject()");
+        Assert.Contains("if (IsToolbarLogicallyOpen)", escapeSection, StringComparison.Ordinal);
+
+        // Progress-check snapshot must keep reading physical ToolbarPopup.IsOpen to fail closed until hidden.
+        Assert.Contains("var toolbarPopupOpen = ToolbarPopup.IsOpen;", progressBridge, StringComparison.Ordinal);
+        Assert.DoesNotContain("IsToolbarLogicallyOpen", progressBridge, StringComparison.Ordinal);
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()
