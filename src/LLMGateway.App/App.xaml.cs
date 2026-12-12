@@ -22,7 +22,7 @@ namespace LLMGateway.App;
 /// </summary>
 public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGatewayServicesProvider, IProjectMemoryWindowHost
 {
-    private Window? _window;
+    private MainWindow? _window;
     private InspirationWindow? _inspirationWindow;
     private WebApplication? _gateway;
     private TrayIcon? _trayIcon;
@@ -38,6 +38,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     // Initialized only by the primary interactive application before constructing its windows.
     private IDataDirectoryProvider _dataDirectories = null!;
     private SqliteGatewayConfigurationRepository _configurationRepository = null!;
+    internal WebDavAutoSyncController? WebDavAutoSync { get; private set; }
     private CodexQuotaProtectionCoordinator _codexQuotaProtectionCoordinator = null!;
     private volatile bool _codexQuotaProtectionEnabled = true;
     private long _codexQuotaProtectionIntentRevision;
@@ -152,8 +153,22 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         InspirationReviewModelChanged?.Invoke();
     }
 
-    public App()
+    private readonly SilentSession? _session;
+    internal Task InitialGatewayTransition { get; private set; } = Task.CompletedTask;
+
+    public App() : this(null) { }
+
+    internal App(SilentSession? session)
     {
+        _session = session;
+        if (session?.Host is { } host)
+        {
+            _gateway = host;
+            _progressChecks = session.Checks;
+            GatewayPort = session.Port;
+            _gatewayPortLoaded = true;
+            GatewayRunning = true;
+        }
         InitializeComponent();
         UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, args) => WriteDiagnosticLog(GatewayLogEvent.UnhandledException, args.ExceptionObject as Exception);
@@ -173,7 +188,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
         // 防止重复启动：必须最先执行，任何窗口/网关创建之前。
         // 第二个实例只负责唤醒第一个实例的主窗口，然后立即退出本进程。
-        _singleInstance = new SingleInstanceGuard(exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception));
+        _singleInstance = _session?.Instance ?? new SingleInstanceGuard(exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception));
         if (!_singleInstance.IsFirstInstance)
         {
             var signaled = SingleInstanceGuard.SignalFirstInstance();
@@ -189,8 +204,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             return;
         }
 
-        _singleInstance.ActivateRequested += OnSecondInstanceActivation;
-        _singleInstance.InstallerExitRequested += OnInstallerExitRequested;
+        if (_session is null)
+        {
+            _singleInstance.ActivateRequested += OnSecondInstanceActivation;
+            _singleInstance.InstallerExitRequested += OnInstallerExitRequested;
+        }
 
         try
         {
@@ -241,12 +259,20 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         _mainWindowVisible = !isSilent;
         _ = UiAsyncEventGuard.RunSafeAsync(ElementMarkerPreferences.LoadAsync, "ElementMarkerSettings.Load");
         _window = new MainWindow();
+        WebDavAutoSync = new(_configurationRepository, _dataDirectories);
         var appWindow = _window.AppWindow;
         appWindow.Closing += OnAppWindowClosing;
         _window.Closed += OnWindowClosed;
 
+        // App owns startup. Opening a deferred page must never undo an explicit tray stop.
+        if (_session?.StopRequested == true)
+            InitialGatewayTransition = StopAndRefreshAsync();
+        else if (_gateway is null)
+            InitialGatewayTransition = StartGatewayAsync();
+
         if (!isSilent)
         {
+            _window.EnsureMainPage();
             _window.Activate();
         }
 
@@ -257,13 +283,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             ShowMainWindow();
         }
 
-        _ = StartGatewayAsync();
         CreateTrayIcon();
-
-        if (isSilent && !HideToTray())
-        {
-            ShowMainWindow();
-        }
+        _session?.Attach(OnSecondInstanceActivation, OnInstallerExitRequested);
+        UpdateTrayTip();
+        if (_session?.Sidebar == true) ShowInspirationWindow();
+        _ = InitializeWebDavAutoSyncAsync();
+        if (isSilent)
+            _ = CompleteSilentStartupAsync();
 
         // 安装器退出请求若早于窗口就绪到达，则在启动流程结束后立即执行有序退出。
         if (_pendingInstallerExit)
@@ -271,6 +297,45 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             _pendingInstallerExit = false;
             _window.DispatcherQueue.TryEnqueue(ExitForInstaller);
         }
+    }
+
+    private async Task InitializeWebDavAutoSyncAsync()
+    {
+        try
+        {
+            await _configurationRepository.InitializeAsync();
+            if (WebDavAutoSync is { } sync)
+                await sync.RefreshScheduleAsync();
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception);
+        }
+    }
+
+    private async Task CompleteSilentStartupAsync()
+    {
+        try
+        {
+            await _configurationRepository.InitializeAsync();
+            var closeToTray = await _configurationRepository.GetAppSettingAsync("CloseToTray");
+            CloseToTrayEnabled = !string.Equals(closeToTray, "false", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "SilentStartupSettings");
+        }
+
+        if (_isExiting || _mainWindowVisible)
+            return;
+
+        if (!CloseToTrayEnabled || _trayIcon?.IsAvailable != true || _mainWindowHandle == IntPtr.Zero)
+        {
+            ShowMainWindow();
+            return;
+        }
+
+        HideToTray();
     }
 
     private static void ReportDataDirectoryStartupFailure(Exception exception)
@@ -409,6 +474,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         if (mainWindow is null || _isExiting) return;
         mainWindow.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             if (_isExiting) return;
+            mainWindow.EnsureMainPage();
             if (_inspirationWindow is null)
             {
                 var window = new InspirationWindow();
@@ -562,6 +628,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         if (!window.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {
             try
             {
+                window.EnsureMainPage();
                 var page = window.CurrentPage;
                 if (page is null)
                 {
@@ -698,7 +765,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     }
 
 
-    private IntPtr ExtractAppIcon()
+    internal static IntPtr ExtractAppIcon()
     {
         var path = Environment.ProcessPath ?? string.Empty;
         ExtractIconEx(path, 0, out var large, out var small, 1);
@@ -718,8 +785,10 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         // This method is called by the Win32 tray callback, so marshal back to
         // the WinUI dispatcher before touching Window/WinRT objects. Win32
         // ShowWindow is kept as a best-effort reveal for a hidden HWND.
-        window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
+        window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () => UiAsyncEventGuard.RunSafe(() =>
         {
+            if (_isExiting) return;
+            window.EnsureMainPage();
             if (_mainWindowHandle != IntPtr.Zero)
             {
                 ShowWindow(_mainWindowHandle, 5 /*SW_SHOW*/);
@@ -732,9 +801,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             SetMainWindowVisibility(isVisible: true);
             // Activate again after the native reveal so WinUI reclaims focus
             // when the window was hidden rather than merely minimized.
-            window.DispatcherQueue.TryEnqueue(window.Activate);
+            window.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_isExiting && _mainWindowVisible)
+                    UiAsyncEventGuard.RunSafe(window.Activate, "MainWindow.Activate");
+            });
             GatewayStatusChanged?.Invoke();
-        });
+        }, "MainWindow.Show"));
     }
 
     private void SetMainWindowVisibility(bool isVisible)
@@ -815,6 +888,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         await StopProgressChecksAsync();
         try
         {
+            if (WebDavAutoSync is { } sync)
+                await sync.StopAsync();
             await StopGatewayAsync();
         }
         catch (Exception exception)
@@ -1013,6 +1088,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     {
         try
         {
+            if (WebDavAutoSync is { } sync)
+                await sync.StopAsync();
             await StopProgressChecksAsync();
             if (_inspirationWindow is { } inspirationWindow)
                 await inspirationWindow.CloseForApplicationExitAsync();
@@ -1059,7 +1136,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private static extern int ExtractIconEx(string fileName, int iconIndex, out IntPtr phiconLarge, out IntPtr phiconSmall, int nIcons);
 
     [DllImport("user32.dll")]
-    private static extern bool DestroyIcon(IntPtr icon);
+    internal static extern bool DestroyIcon(IntPtr icon);
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
