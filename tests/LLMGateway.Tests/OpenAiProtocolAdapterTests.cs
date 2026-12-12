@@ -33,6 +33,23 @@ public sealed class OpenAiProtocolAdapterTests
         Assert.False(result.RootElement.TryGetProperty("response_format", out _));
     }
 
+    [Fact]
+    public void Large_standalone_text_request_matches_the_standard_chat_serialization()
+    {
+        var input = new string('a', 1024 * 1024) + "\"\\\r\n雪😀";
+        var request = "{\"model\":\"public\",\"input\":" + JsonSerializer.Serialize(input) + ",\"stream\":true}";
+        var expected = JsonSerializer.Serialize(new
+        {
+            model = "upstream",
+            messages = new[] { new { role = "user", content = input } },
+            stream = true
+        }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        var converted = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(request, "upstream");
+
+        Assert.Equal(expected, converted);
+    }
+
     [Theory]
     [InlineData("{}")]
     [InlineData("{\"summary\":\"auto\"}")]

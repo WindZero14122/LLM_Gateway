@@ -1,10 +1,37 @@
+using System.Text;
 using System.Text.Json;
+using LLMGateway.Providers;
 using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Tests;
 
 public sealed class CodexResponsesRequestNormalizerTests
 {
+    [Theory]
+    [InlineData("""{"model":"public","stream":true,"input":"你好 <world>","prompt_cache_key":"stable","metadata":{"system":"keep"}}""")]
+    [InlineData("""{"model":"public","max_output_tokens":100,"input":[{"type":"message","role":"system","id":"original","content":"policy"},{"type":"function_call","id":"legacy","call_id":"call_1","arguments":"{}"},{"type":"reasoning","encrypted_content":"OPAQUE"}]}""")]
+    [InlineData("""{"Model":"untouched","model":"public","input":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,AA=="}]}]}""")]
+    public void Mapped_utf8_requests_match_the_existing_payload(string request)
+    {
+        const string upstreamModel = "codex-upstream";
+        var expected = CodexResponsesRequestNormalizer.Normalize(OpenAiRequestJson.ReplaceModelId(request, upstreamModel));
+        using var original = JsonDocument.Parse(request);
+        var actual = CodexResponsesRequestNormalizer.RewriteMappedRequest(original.RootElement, upstreamModel);
+        Assert.Equal(expected, Encoding.UTF8.GetString(actual.Span));
+    }
+
+    [Fact]
+    public void Mapped_fast_mode_matches_sequential_normalization()
+    {
+        const string input = """{"Service_Tier":"default","service_tier":"flex","model":"public","max_output_tokens":100,"input":[{"role":"system","content":"策略"}]}""";
+        const string model = "codex-upstream";
+        var expected = CodexResponsesRequestNormalizer.Normalize(
+            CodexFastModeRequest.Apply(OpenAiRequestJson.ReplaceModelId(input, model), true));
+        using var document = JsonDocument.Parse(input);
+        var actual = CodexResponsesRequestNormalizer.RewriteMappedRequest(document.RootElement, model, true);
+        Assert.Equal(expected, Encoding.UTF8.GetString(actual.Span));
+    }
+
     [Fact]
     public void Converts_only_system_messages_in_input_and_preserves_other_fields()
     {

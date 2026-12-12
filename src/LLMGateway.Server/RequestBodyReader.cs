@@ -55,7 +55,11 @@ internal static class RequestBodyReader
             ? encoded
             : decompressor(encoded);
 
-        await using var normalized = new MemoryStream();
+        // Avoid doubling the LOH buffer at each power-of-two boundary. Cap the
+        // reservation so an untrusted length alone cannot reserve the full limit.
+        var capacity = decompressor is null && request.ContentLength is > 0 and <= 2 * 1024 * 1024
+            ? (int)request.ContentLength.Value : 0;
+        await using var normalized = new MemoryStream(capacity);
         var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
         long total = 0;
         try

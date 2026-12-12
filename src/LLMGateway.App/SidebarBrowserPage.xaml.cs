@@ -614,9 +614,12 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         _progressCheckCoordinator?.OnTabActivated(tabId);
         foreach (var (id, webView) in _webViews)
+        {
             webView.Visibility = string.Equals(id, tabId, StringComparison.Ordinal)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            UpdateWebViewMemoryTarget(id, webView);
+        }
 
         var active = _tabs.ActiveTab;
         if (active is null) return;
@@ -842,6 +845,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             if (!_webViews.TryGetValue(tabId, out var current) || current != webView) return;
 
             var core = webView.CoreWebView2;
+            UpdateWebViewMemoryTarget(tabId, webView);
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -942,6 +946,24 @@ public sealed partial class SidebarBrowserPage : UserControl
             throw new InvalidOperationException("The browser profile path has not been initialized.");
         _environmentTask = CreateEnvironmentAsync();
         return _environmentTask;
+    }
+
+    private void UpdateWebViewMemoryTarget(string tabId, WebView2 webView)
+    {
+        try
+        {
+            if (webView.CoreWebView2 is { } core)
+            {
+                var active = _isPaneActive && string.Equals(tabId, _tabs.ActiveTabId, StringComparison.Ordinal);
+                core.MemoryUsageTargetLevel = active
+                    ? CoreWebView2MemoryUsageTargetLevel.Normal
+                    : CoreWebView2MemoryUsageTargetLevel.Low;
+            }
+        }
+        catch (Exception exception) when (exception is COMException or InvalidOperationException or NotImplementedException)
+        {
+            App.WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "SidebarBrowserPage.MemoryTarget");
+        }
     }
 
     private async Task<CoreWebView2Environment> CreateEnvironmentAsync()

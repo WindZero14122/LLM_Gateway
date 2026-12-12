@@ -36,7 +36,13 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
 
     internal void NotifyPaneActiveChanged(bool isBrowserPaneActive)
     {
+        var changed = _isPaneActive != isBrowserPaneActive;
         _isPaneActive = isBrowserPaneActive;
+        if (changed)
+        {
+            foreach (var (id, view) in _webViews)
+                UpdateWebViewMemoryTarget(id, view);
+        }
         if (!isBrowserPaneActive && ToolbarPopup.IsOpen)
         {
             _openActionFlyout?.Hide();

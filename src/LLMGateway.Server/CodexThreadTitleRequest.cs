@@ -12,24 +12,28 @@ internal static class CodexThreadTitleRequest
 
     internal static bool IsThreadTitleRequest(string rawJson, string? requestMetadata = null)
     {
-        string? bodySource = null;
         try
         {
             using var document = JsonDocument.Parse(rawJson);
-            if (document.RootElement.ValueKind == JsonValueKind.Object &&
-                document.RootElement.TryGetProperty("client_metadata", out var metadata) &&
-                metadata.ValueKind == JsonValueKind.Object &&
-                metadata.TryGetProperty(TurnMetadataKey, out var encodedMetadata) &&
-                encodedMetadata.ValueKind == JsonValueKind.String)
-            {
-                TryReadThreadSource(encodedMetadata.GetString(), out bodySource);
-            }
+            return IsThreadTitleRequest(document.RootElement, requestMetadata);
         }
         catch (JsonException)
         {
             return false;
         }
+    }
 
+    internal static bool IsThreadTitleRequest(JsonElement root, string? requestMetadata)
+    {
+        string? bodySource = null;
+        if (root.ValueKind == JsonValueKind.Object &&
+            root.TryGetProperty("client_metadata", out var metadata) &&
+            metadata.ValueKind == JsonValueKind.Object &&
+            metadata.TryGetProperty(TurnMetadataKey, out var encodedMetadata) &&
+            encodedMetadata.ValueKind == JsonValueKind.String)
+        {
+            TryReadThreadSource(encodedMetadata.GetString(), out bodySource);
+        }
         TryReadThreadSource(requestMetadata, out var headerSource);
 
         return string.Equals(bodySource, ThreadTitleSource, StringComparison.Ordinal) ||

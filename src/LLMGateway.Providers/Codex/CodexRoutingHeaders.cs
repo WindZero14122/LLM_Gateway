@@ -1,3 +1,4 @@
+using System.Text.Json;
 using LLMGateway.Core;
 
 namespace LLMGateway.Providers.Codex;
@@ -27,6 +28,13 @@ public static class CodexRoutingHeaders
         => IsValidValue(sessionId) && sessionId!.Trim().Length <= 512
             ? sessionId.Trim()
             : CodexSessionAffinity.Resolve(rawJson) is { } fromBody && IsValidValue(fromBody)
+                ? fromBody
+                : Guid.NewGuid().ToString("D");
+
+    public static string ResolveSessionId(JsonElement root, string? sessionId)
+        => IsValidValue(sessionId) && sessionId!.Trim().Length <= 512
+            ? sessionId.Trim()
+            : CodexSessionAffinity.Resolve(root) is { } fromBody && IsValidValue(fromBody)
                 ? fromBody
                 : Guid.NewGuid().ToString("D");
 

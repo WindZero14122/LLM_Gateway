@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -55,6 +57,14 @@ public sealed class ResponsesConversationReplayStore
     }
 
     private Func<DateTimeOffset> UtcNow { get; }
+
+    internal (int EntryCount, long SerializedBytes) GetUsageSnapshot()
+    {
+        lock (_gate)
+        {
+            return (_entries.Count, _currentBytes);
+        }
+    }
 
     internal bool HasNativeAgentHistory(string rawJson, string partition)
     {
@@ -249,7 +259,7 @@ public sealed class ResponsesConversationReplayStore
             }
 
             var configurationHistory = new JsonArray();
-            foreach (var item in history.SelectMany(static entry => entry.SemanticItems))
+            foreach (var item in history.SelectMany(static entry => entry.SemanticItems.GetItems()))
             {
                 if (item is JsonObject && item["type"]?.GetValue<string>() == "configuration_update")
                 {
@@ -274,7 +284,7 @@ public sealed class ResponsesConversationReplayStore
         foreach (var entry in history)
         {
             if (entry.PortabilityBlocker is { } blocker) throw blocker.ToException();
-            foreach (var item in entry.SemanticItems)
+            foreach (var item in entry.SemanticItems.GetItems())
             {
                 expandedInput.Add(item?.DeepClone() ?? throw PreviousResponseUnavailable());
             }
@@ -294,6 +304,28 @@ public sealed class ResponsesConversationReplayStore
             ? prepared
             : ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(prepared);
         return ResponsesToolRoundDisambiguator.DisambiguateRequestJson(projected);
+    }
+
+    internal static bool IsStandaloneTextInput(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object ||
+            !root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.String ||
+            root.TryGetProperty("previous_response_id", out _))
+        {
+            return false;
+        }
+
+        // These fields contain no history for the replay pipeline to validate or rewrite.
+        var propertyNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Name is not ("model" or "input" or "stream" or "instructions" or "max_output_tokens" or
+                "prompt_cache_key" or "temperature" or "top_p" or "store") || !propertyNames.Add(property.Name))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>Builds provider-neutral history and adds verified native reasoning only for its source route.</summary>
@@ -361,7 +393,7 @@ public sealed class ResponsesConversationReplayStore
                 if (blockers is null) throw blocker.ToException();
                 blockers.Add(blocker);
             }
-            foreach (var item in entry.SemanticItems)
+            foreach (var item in entry.SemanticItems.GetItems())
             {
                 expandedInput.Add(item?.DeepClone() ?? throw PreviousResponseUnavailable());
             }
@@ -569,6 +601,20 @@ public sealed class ResponsesConversationReplayStore
             providerCredentialId: providerCredentialId);
     }
 
+    internal bool TryStoreCompleted(
+        string requestJson,
+        ResponsesReplaySnapshot snapshot,
+        string routeKey,
+        string? conversationPartition = null,
+        bool allowNativeOnlyItems = false,
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
+        => TryStoreCompletedCore(requestJson, responsePayload: null, snapshot.Streaming, routeKey,
+            conversationPartition, captureNativeReasoning: false, allowNativeOnlyItems: allowNativeOnlyItems,
+            disablesNativeContinuation: disablesNativeContinuation, providerId: providerId,
+            providerCredentialId: providerCredentialId, snapshot: snapshot);
+
     /// <summary>Stores a portable snapshot and a bounded source-route-only tool reasoning sidecar.</summary>
     public bool TryStorePortableCompleted(
         string preparedPortableRequestJson,
@@ -593,6 +639,20 @@ public sealed class ResponsesConversationReplayStore
             providerCredentialId: providerCredentialId);
     }
 
+    internal bool TryStorePortableCompleted(
+        string preparedPortableRequestJson,
+        ResponsesReplaySnapshot snapshot,
+        string routeKey,
+        string? conversationPartition = null,
+        bool captureNativeToolReasoning = false,
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
+        => TryStoreCompletedCore(preparedPortableRequestJson, responsePayload: null, snapshot.Streaming, routeKey,
+            conversationPartition, captureNativeToolReasoning,
+            disablesNativeContinuation: disablesNativeContinuation, providerId: providerId,
+            providerCredentialId: providerCredentialId, snapshot: snapshot);
+
     /// <summary>Preserves an explicit portability barrier alongside a native response's bounded snapshot.</summary>
     public bool TryStorePortableCompleted(
         PreparedResponsesContext preparedContext,
@@ -612,9 +672,38 @@ public sealed class ResponsesConversationReplayStore
             preparedContext.PreviousResponseId, onRejected, isSyntheticCheckpoint, disablesNativeContinuation,
             providerId, providerCredentialId);
 
+    internal bool TryStorePortableCompleted(
+        PreparedResponsesContext preparedContext,
+        ResponsesReplaySnapshot snapshot,
+        string routeKey,
+        string? conversationPartition = null,
+        bool captureNativeToolReasoning = false,
+        Action<string, string?>? onRejected = null,
+        bool isSyntheticCheckpoint = false,
+        bool disablesNativeContinuation = false,
+        string? providerId = null,
+        string? providerCredentialId = null)
+        => TryStoreCompletedCore(
+            preparedContext.PortableRequestJson,
+            responsePayload: null,
+            snapshot.Streaming,
+            routeKey,
+            conversationPartition,
+            captureNativeToolReasoning,
+            preparedContext.AllowNativeOnlyItems,
+            preparedContext.PortabilityBlocker,
+            preparedContext.NativeItemIdentities,
+            preparedContext.PreviousResponseId,
+            onRejected,
+            isSyntheticCheckpoint,
+            disablesNativeContinuation,
+            providerId,
+            providerCredentialId,
+            snapshot);
+
     private bool TryStoreCompletedCore(
         string requestJson,
-        string responsePayload,
+        string? responsePayload,
         bool streaming,
         string routeKey,
         string? conversationPartition,
@@ -627,17 +716,23 @@ public sealed class ResponsesConversationReplayStore
         bool isSyntheticCheckpoint = false,
         bool disablesNativeContinuation = false,
         string? providerId = null,
-        string? providerCredentialId = null)
+        string? providerCredentialId = null,
+        ResponsesReplaySnapshot? snapshot = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(requestJson);
-        ArgumentException.ThrowIfNullOrWhiteSpace(responsePayload);
+        if (snapshot is null)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(responsePayload);
+        }
         ArgumentException.ThrowIfNullOrWhiteSpace(routeKey);
 
         try
         {
             using var requestDocument = ParseRequest(requestJson);
             var requestRoot = requestDocument.RootElement;
-            var response = ParseCompletedResponse(responsePayload, streaming);
+            var response = snapshot is null
+                ? ParseCompletedResponse(responsePayload!, streaming)
+                : ParseCompletedResponse(snapshot);
             if (response is null || ReadString(response.Value, "id") is not { Length: > 0 } responseId)
             {
                 onRejected?.Invoke("response_not_completed", "output");
@@ -691,7 +786,7 @@ public sealed class ResponsesConversationReplayStore
             if (foldHistory)
             {
                 var folded = new JsonArray();
-                foreach (var item in history!.SelectMany(static entry => entry.SemanticItems))
+                foreach (var item in history!.SelectMany(static entry => entry.SemanticItems.GetItems()))
                 {
                     folded.Add(item?.DeepClone() ?? throw PreviousResponseUnavailable());
                 }
@@ -729,21 +824,27 @@ public sealed class ResponsesConversationReplayStore
                     .Concat(foldHistory ? history!.SelectMany(static entry => entry.NativeItemIdentities) : [])
                     .Distinct().ToArray()
                 : [];
-            var serialized = JsonSerializer.Serialize(new
+            // Measure the envelope separately so a large transcript is encoded just once.
+            var serializedEntry = new
             {
-                SemanticItems = semanticItems,
+                SemanticItems = Array.Empty<object>(),
                 NativeReasoning = nativeReasoning,
                 OutputToolCalls = outputToolCalls,
                 PortabilityBlocker = portabilityBlocker,
                 NativeItemIdentities = nativeItemIdentities
-            });
-            var entryBytes = Encoding.UTF8.GetByteCount(serialized);
+            };
+            var envelopeBytes = CountSerializedEntryBytes(serializedEntry) - 2; // empty array
+            var encoded = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(encoded))
+                semanticItems.WriteTo(writer);
+            var entryBytes = checked((int)(envelopeBytes + encoded.WrittenCount));
             if (entryBytes <= 0 || entryBytes > _maxEntryBytes)
             {
                 onRejected?.Invoke("replay_limits_exceeded", "output");
                 return false;
             }
 
+            var storedSemanticItems = ReplayItems.Create(semanticItems, encoded.WrittenSpan);
             var responseKey = CreateEntryKey(partitionKey, responseId);
             lock (_gate)
             {
@@ -761,7 +862,7 @@ public sealed class ResponsesConversationReplayStore
                 }
 
                 var effectiveParentKey = parentId is null ? null : CreateEntryKey(partitionKey, parentId);
-                var entry = new Entry(responseKey, effectiveParentKey, routeKey, providerId, providerCredentialId, semanticItems, nativeReasoning, outputToolCalls,
+                var entry = new Entry(responseKey, effectiveParentKey, routeKey, providerId, providerCredentialId, storedSemanticItems, nativeReasoning, outputToolCalls,
                     portabilityBlocker, nativeItemIdentities, entryBytes, UtcNow(), isSyntheticCheckpoint,
                     disablesNativeContinuation || isSyntheticCheckpoint);
                 if (!EvictToBounds(entry))
@@ -782,6 +883,15 @@ public sealed class ResponsesConversationReplayStore
                 exception is ProtocolAdapterException detailed ? detailed.Parameter : "output");
             return false;
         }
+    }
+
+    internal static long CountSerializedEntryBytes<T>(T value)
+    {
+        var sizeCounter = new CountingBufferWriter();
+        using var writer = new Utf8JsonWriter(sizeCounter);
+        JsonSerializer.Serialize(writer, value);
+        writer.Flush();
+        return sizeCounter.BytesWritten;
     }
 
     private List<Entry> ReadHistory(string responseId, string partitionKey)
@@ -841,7 +951,7 @@ public sealed class ResponsesConversationReplayStore
     private static void RemoveInheritedSemanticPrefix(JsonArray current, IReadOnlyList<Entry> history)
     {
         var inheritedCount = 0;
-        foreach (var item in history.SelectMany(static entry => entry.SemanticItems))
+        foreach (var item in history.SelectMany(static entry => entry.SemanticItems.GetItems()))
         {
             if (inheritedCount >= current.Count || !JsonNode.DeepEquals(current[inheritedCount], item))
             {
@@ -1566,6 +1676,21 @@ public sealed class ResponsesConversationReplayStore
             : completed;
     }
 
+    private static JsonElement? ParseCompletedResponse(ResponsesReplaySnapshot snapshot)
+    {
+        var response = snapshot.CompletedResponse;
+        if (response.ValueKind != JsonValueKind.Object ||
+            ReadString(response, "status") != "completed" ||
+            (!snapshot.Streaming && ReadString(response, "object") != "response"))
+        {
+            return null;
+        }
+
+        return snapshot.Streaming && snapshot.StreamedOutputItems.Count > 0
+            ? MergeStreamedOutputItems(response, snapshot.StreamedOutputItems)
+            : response.Clone();
+    }
+
     private static JsonElement MergeStreamedOutputItems(
         JsonElement response,
         IReadOnlyList<JsonNode> streamedOutputItems)
@@ -1590,6 +1715,17 @@ public sealed class ResponsesConversationReplayStore
         responseNode["output"] = mergedOutput;
         using var document = JsonDocument.Parse(responseNode.ToJsonString());
         return document.RootElement.Clone();
+    }
+
+    private static JsonElement MergeStreamedOutputItems(
+        JsonElement response,
+        IReadOnlyList<JsonElement> streamedOutputItems)
+    {
+        var nodes = streamedOutputItems
+            .Select(static item => JsonNode.Parse(item.GetRawText()) ??
+                throw new ProtocolAdapterException("invalid_response_snapshot", "A streamed output item is invalid."))
+            .ToArray();
+        return MergeStreamedOutputItems(response, nodes);
     }
 
     private static void AddMissingOutputItems(JsonArray target, IEnumerable<JsonNode?> candidates)
@@ -1960,7 +2096,7 @@ public sealed class ResponsesConversationReplayStore
         string RouteKey,
         string? ProviderId,
         string? ProviderCredentialId,
-        JsonArray SemanticItems,
+        ReplayItems SemanticItems,
         IReadOnlyList<NativeReasoningAttachment> NativeReasoning,
         IReadOnlyList<OutputToolCallProvenance> OutputToolCalls,
         ResponsesReplayBlocker? PortabilityBlocker,
@@ -1969,6 +2105,71 @@ public sealed class ResponsesConversationReplayStore
         DateTimeOffset LastAccessedAt,
         bool IsSyntheticCheckpoint,
         bool DisablesNativeContinuation);
+
+    private sealed class ReplayItems
+    {
+        private const int CompressionThresholdBytes = 4096;
+        private readonly JsonArray? _items;
+        private readonly byte[]? _compressedJson;
+
+        private ReplayItems(JsonArray? items, byte[]? compressedJson)
+        {
+            _items = items;
+            _compressedJson = compressedJson;
+        }
+
+        internal static ReplayItems Create(JsonArray items, ReadOnlySpan<byte> json)
+        {
+            if (json.Length <= CompressionThresholdBytes)
+                return new ReplayItems(items, null);
+
+            using var buffer = new MemoryStream();
+            using (var compressor = new BrotliStream(buffer, CompressionLevel.Fastest, leaveOpen: true))
+                compressor.Write(json);
+            return new ReplayItems(null, buffer.ToArray());
+        }
+
+        internal JsonArray GetItems()
+        {
+            if (_items is not null) return _items;
+            using var compressed = new MemoryStream(_compressedJson!, writable: false);
+            using var decompressor = new BrotliStream(compressed, CompressionMode.Decompress);
+            return JsonNode.Parse(decompressor)?.AsArray()
+                ?? throw new JsonException("The cached Responses replay items are invalid.");
+        }
+    }
+
+    private sealed class CountingBufferWriter : IBufferWriter<byte>
+    {
+        private byte[] _buffer = new byte[4096];
+        internal long BytesWritten { get; private set; }
+
+        public void Advance(int count)
+        {
+            if (count < 0 || count > _buffer.Length) throw new ArgumentOutOfRangeException(nameof(count));
+            BytesWritten = checked(BytesWritten + count);
+        }
+
+        public Memory<byte> GetMemory(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        public Span<byte> GetSpan(int sizeHint = 0)
+        {
+            EnsureCapacity(sizeHint);
+            return _buffer;
+        }
+
+        private void EnsureCapacity(int sizeHint)
+        {
+            if (sizeHint < 0) throw new ArgumentOutOfRangeException(nameof(sizeHint));
+            var required = Math.Max(sizeHint, 1);
+            if (required <= _buffer.Length) return;
+            _buffer = new byte[Math.Max(required, checked(_buffer.Length * 2))];
+        }
+    }
 
     private sealed record NativeReasoningAttachment(IReadOnlyList<string> CallIds, JsonObject Item, string RouteKey);
     private sealed record OutputToolCallProvenance(string CallId, string RouteKey);

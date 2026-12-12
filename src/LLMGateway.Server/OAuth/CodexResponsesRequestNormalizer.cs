@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Providers.Protocols;
@@ -15,13 +16,21 @@ public static class CodexResponsesRequestNormalizer
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
 
         using var document = JsonDocument.Parse(rawJson);
-        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        var rewritten = Rewrite(document.RootElement, null, false);
+        return rewritten is { } utf8 ? Encoding.UTF8.GetString(utf8.Span) : rawJson;
+    }
+
+    internal static ReadOnlyMemory<byte> RewriteMappedRequest(JsonElement root, string upstreamModelId, bool useFastMode = false)
+        => Rewrite(root, upstreamModelId, useFastMode)!.Value;
+
+    private static ReadOnlyMemory<byte>? Rewrite(JsonElement root, string? upstreamModelId, bool useFastMode)
+    {
+        if (root.ValueKind != JsonValueKind.Object)
         {
             throw new JsonException("The Codex Responses request must be a JSON object.");
         }
 
-        var root = document.RootElement;
-        var hasChanges = root.EnumerateObject().Any(static property =>
+        var hasChanges = upstreamModelId is not null || root.EnumerateObject().Any(static property =>
             string.Equals(property.Name, "max_output_tokens", StringComparison.OrdinalIgnoreCase));
         if (!hasChanges)
         {
@@ -30,16 +39,34 @@ public static class CodexResponsesRequestNormalizer
                 property.Value.ValueKind == JsonValueKind.Array && InputNeedsNormalization(property.Value));
             if (!hasChanges)
             {
-                return rawJson;
+                return null;
             }
         }
 
-        using var buffer = new MemoryStream();
+        var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartObject();
+            var foundModel = false;
+            var propertyNames = useFastMode ? new HashSet<string>(StringComparer.Ordinal) : null;
             foreach (var property in root.EnumerateObject())
             {
+                if (propertyNames is not null)
+                {
+                    // Fast Mode's JsonObject-based path rejects duplicate property names.
+                    if (!propertyNames.Add(property.Name))
+                        throw new ArgumentException("Duplicate property names are not supported in a Codex Fast Mode request.");
+                    if (string.Equals(property.Name, "service_tier", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                }
+
+                if (upstreamModelId is not null && property.NameEquals("model"))
+                {
+                    writer.WriteString("model", upstreamModelId);
+                    foundModel = true;
+                    continue;
+                }
+
                 if (string.Equals(property.Name, "max_output_tokens", StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
@@ -56,10 +83,15 @@ public static class CodexResponsesRequestNormalizer
                 property.WriteTo(writer);
             }
 
+            if (upstreamModelId is not null && !foundModel)
+                throw new JsonException("The OpenAI-compatible request is missing its required 'model' property.");
+
+            if (useFastMode)
+                writer.WriteString("service_tier", CodexFastModeRequest.UpstreamServiceTier);
             writer.WriteEndObject();
         }
 
-        return Encoding.UTF8.GetString(buffer.ToArray());
+        return buffer.WrittenMemory;
     }
 
     private static bool InputNeedsNormalization(JsonElement input)

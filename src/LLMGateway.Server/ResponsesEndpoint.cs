@@ -125,10 +125,10 @@ public static class ResponsesEndpoint
         {
             maxRequestBodySizeFeature.MaxRequestBodySize = ResponsesRequestBodyBudget.CodexLimitBytes;
         }
-        string rawJson;
+        ReadOnlyMemory<byte> rawPayload;
         try
         {
-            rawJson = await RequestBodyReader.ReadUtf8Async(context.Request, ingressBodyLimit, context.RequestAborted).ConfigureAwait(false);
+            rawPayload = await RequestBodyReader.ReadUtf8PayloadAsync(context.Request, ingressBodyLimit, context.RequestAborted).ConfigureAwait(false);
         }
         catch (RequestBodyTooLargeException exception)
         {
@@ -155,12 +155,13 @@ public static class ResponsesEndpoint
             return;
         }
 
-        Diagnostics.DiagnosticSession.Current?.CaptureRequest(rawJson, "downstream");
         string modelId;
         var isThreadTitleRequest = false;
+        var standaloneTextInput = false;
         try
         {
-            using var document = JsonDocument.Parse(rawJson);
+            using var document = JsonDocument.Parse(rawPayload);
+            Diagnostics.DiagnosticSession.Current?.CaptureRequest(document.RootElement, "downstream", rawPayload.Length);
             if (document.RootElement.ValueKind != JsonValueKind.Object ||
                 !document.RootElement.TryGetProperty("model", out var modelElement) ||
                 modelElement.ValueKind != JsonValueKind.String)
@@ -169,10 +170,12 @@ public static class ResponsesEndpoint
             }
 
             modelId = modelElement.GetString() ?? string.Empty;
+            standaloneTextInput = !portableContextEnabled &&
+                ResponsesConversationReplayStore.IsStandaloneTextInput(document.RootElement);
             requestWasStreaming = document.RootElement.TryGetProperty("stream", out var streamElement) &&
                                   streamElement.ValueKind == JsonValueKind.True;
             isThreadTitleRequest = CodexThreadTitleRequest.IsThreadTitleRequest(
-                rawJson,
+                document.RootElement,
                 context.Request.Headers["x-codex-turn-metadata"].FirstOrDefault());
             Diagnostics.DiagnosticSession.Current?.Set(
                 "gateway.session_title_request_detected",
@@ -180,6 +183,7 @@ public static class ResponsesEndpoint
         }
         catch (JsonException)
         {
+            Diagnostics.DiagnosticSession.Current?.CaptureRequest(Encoding.UTF8.GetString(rawPayload.Span), "downstream");
             await WriteErrorAsync(context, StatusCodes.Status400BadRequest,
                 "Invalid JSON body.", "invalid_request").ConfigureAwait(false);
             return;
@@ -255,7 +259,7 @@ public static class ResponsesEndpoint
         // persisting the canonical exposed ID in the usage ledger.
         publicModelId = exposedModel.PublicModelId;
 
-        var rawBodyBytes = ResponsesRequestBodyBudget.GetUtf8ByteCount(rawJson);
+        var rawBodyBytes = rawPayload.Length;
         if (exposedModel.IsRace && rawBodyBytes > ResponsesRequestBodyBudget.OrdinaryLimitBytes)
         {
             await RejectRequestBodyTooLargeAsync(context,
@@ -267,8 +271,10 @@ public static class ResponsesEndpoint
 
         if (exposedModel.IsRace)
         {
+            var raceRequestJson = Encoding.UTF8.GetString(rawPayload.Span);
+            rawPayload = default;
             await context.RequestServices.GetRequiredService<RaceResponsesRelay>()
-                .ForwardAsync(context, exposedModel, rawJson, portableContextEnabled,
+                .ForwardAsync(context, exposedModel, raceRequestJson, portableContextEnabled,
                     storeCompletedReplay: !isThreadTitleRequest).ConfigureAwait(false);
             return;
         }
@@ -314,6 +320,8 @@ public static class ResponsesEndpoint
             return;
         }
 
+        var rawJson = Encoding.UTF8.GetString(rawPayload.Span);
+        if (!standaloneTextInput) rawPayload = default;
         Diagnostics.DiagnosticSession.Current?.Route(provider, providerModel, directMapping.ResolveModelId(providerModel));
         Diagnostics.DiagnosticSession.Current?.Set("gateway.portable_context_enabled", portableContextEnabled);
         string apiKey = string.Empty;
@@ -365,7 +373,8 @@ public static class ResponsesEndpoint
                 var callerPartition = ResponsesReplayStores.GetAuthenticatedPartition(context);
                 var managed = runtime.TryGetProviderCredentialStrategy(provider.Id, out var strategy) &&
                     strategy != ProviderCredentialStrategy.LegacySingle;
-                var requiredCredentialId = historyStore.GetRequiredProviderCredentialId(rawJson, callerPartition, provider.Id, managed);
+                var requiredCredentialId = standaloneTextInput ? null :
+                    historyStore.GetRequiredProviderCredentialId(rawJson, callerPartition, provider.Id, managed);
                 var selector = context.RequestServices.GetRequiredService<ProviderCredentialSelector>();
                 var resolvedCredential = selector.ResolveForExecution(
                     provider,
@@ -426,7 +435,7 @@ public static class ResponsesEndpoint
              provider.Kind != ProviderKind.SenseNovaResponsesApiKey && !CommandCodeProviderIdentity.IsCommandCode(provider));
         // A remote compaction turn needs the Gateway's own synthetic item, so it
         // is prepared against a summarizer request and its answer is rewritten.
-        var isCompactionTurn = (portableContextEnabled || provider.Kind != ProviderKind.CodexOAuth) && CodexCompaction.IsCompactionTurn(rawJson);
+        var isCompactionTurn = !standaloneTextInput && (portableContextEnabled || provider.Kind != ProviderKind.CodexOAuth) && CodexCompaction.IsCompactionTurn(rawJson);
         if (provider.Kind == ProviderKind.AcpAgent && isCompactionTurn)
         {
             await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity,
@@ -461,6 +470,10 @@ public static class ResponsesEndpoint
                     allowNativeOnlyItems: isFirstParty,
                     observeCheckpoint: observeCheckpoint);
                 preparedJson = portableRequest.UpstreamRequestJson;
+            }
+            else if (!isCompactionTurn && standaloneTextInput)
+            {
+                preparedJson = rawJson;
             }
             else
             {
@@ -516,7 +529,8 @@ public static class ResponsesEndpoint
         ResponsesContextBudgetAssessment? contextBudget = null;
         // Replay can add media from previous_response_id even when the new turn is text-only.
         // Inspect the prepared upstream input after validating history and credentials.
-        using (var preparedDocument = JsonDocument.Parse(preparedJson))
+        var unchangedText = standaloneTextInput && ReferenceEquals(preparedJson, rawJson);
+        using (var preparedDocument = unchangedText ? JsonDocument.Parse(rawPayload) : JsonDocument.Parse(preparedJson))
         {
             var preparedRoot = preparedDocument.RootElement;
             diagnosticSession?.CaptureRequest(preparedRoot, "replay_prepared", checked((int)preparedJsonBytes));
@@ -544,6 +558,8 @@ public static class ResponsesEndpoint
             }
         }
 
+        rawPayload = default;
+
         void SnapshotRejected(string code, string? parameter)
         {
             logger.LogWarning("Responses snapshot omitted request={RequestId} stage=store code={Code} parameter={Parameter} route={Route}",
@@ -561,10 +577,23 @@ public static class ResponsesEndpoint
             : replayStore.TryStoreCompleted(rawJson, payload, streaming, routeKey, conversationPartition,
                 allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth,
                 providerId: provider.Id, providerCredentialId: providerCredentialId);
+        if (provider.Kind == ProviderKind.CodexOAuth ||
+            upstreamProtocol is UpstreamProtocol.Responses or UpstreamProtocol.ChatCompletions or UpstreamProtocol.GoogleGemini)
+        {
+            usageCapture.StoreSseReplay = snapshot => portableRequest is not null
+                ? replayStore.TryStorePortableCompleted(portableRequest, snapshot, routeKey, conversationPartition,
+                    captureNativeToolReasoning: isFirstParty, onRejected: SnapshotRejected,
+                    providerId: provider.Id, providerCredentialId: providerCredentialId)
+                : replayStore.TryStoreCompleted(rawJson, snapshot, routeKey, conversationPartition,
+                    allowNativeOnlyItems: provider.Kind == ProviderKind.CodexOAuth,
+                    providerId: provider.Id, providerCredentialId: providerCredentialId);
+            usageCapture.ReportSseReplayRejection = code => SnapshotRejected(code, "output");
+        }
         if (isThreadTitleRequest || (provider.Kind == ProviderKind.AcpAgent && !AcpApiAdapter.ShouldStore(rawJson)))
         {
             // A title helper call is an isolated Codex task, not a conversation turn.
             usageCapture.StoreCompletedReplay = null;
+            usageCapture.StoreSseReplay = null;
             Diagnostics.DiagnosticSession.Current?.Set("gateway.session_title_replay_storage", "skipped");
         }
         // A compaction response must be stored only after the summarizer reply is
@@ -572,6 +601,7 @@ public static class ResponsesEndpoint
         if (isCompactionTurn)
         {
             usageCapture.StoreCompletedReplay = null;
+            usageCapture.StoreSseReplay = null;
             usageCapture.RequireFullResponsePayload = true;
         }
         
@@ -702,11 +732,12 @@ public static class ResponsesEndpoint
 
             if (provider.Kind == ProviderKind.CodexOAuth)
             {
-                var downstreamSessionId = ExtractDownstreamSessionId(context, rawJson);
+                var downstreamSessionId = CodexSessionAffinity.Resolve(rawJson,
+                    name => context.Request.Headers[name].FirstOrDefault());
                 await ForwardCodexAsync(context, provider, oauthAccountId!,
-                    compactionJson ?? ReplaceModelId(preparedJson, upstreamModelId), compactionUpstreamStreaming,
+                    compactionJson ?? preparedJson, compactionUpstreamStreaming,
                     codexResponsesExecutor, upstreamCancellationToken, usageCapture, providerModel.UseFastMode,
-                    codexExecutionCapture, downstreamSessionId).ConfigureAwait(false);
+                    codexExecutionCapture, downstreamSessionId, compactionJson is null ? upstreamModelId : null).ConfigureAwait(false);
             }
             else if (provider.Kind == ProviderKind.AntigravityOAuth)
             {
@@ -777,9 +808,14 @@ public static class ResponsesEndpoint
                     authenticationFailoverResolver,
                     attempts,
                     providerCredentialRevision,
-                    upstreamProtocol).ConfigureAwait(false);
+                    upstreamProtocol,
+                    captureReplaySnapshot: usageCapture.StoreSseReplay is not null && !isCompactionTurn,
+                    knownPlainText: unchangedText).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
                 usageCapture.ResponsePayload = adapted.Body;
+                if (adapted.IsSuccessStatusCode && adapted.ReplaySnapshot is { } replaySnapshot &&
+                    usageCapture.Delivery?.Failed != true && usageCapture.StoreSseReplay is { } store)
+                    usageCapture.ReplayStored = store(replaySnapshot);
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
                 if (isCompactionTurn)
                 {
@@ -1136,9 +1172,6 @@ public static class ResponsesEndpoint
         return resolution.Route;
     }
 
-    private static string? ExtractDownstreamSessionId(HttpContext context, string rawJson)
-        => CodexSessionAffinity.Resolve(rawJson, name => context.Request.Headers[name].FirstOrDefault());
-
     internal static IReadOnlyDictionary<string, string>? ReadCodexForwardedHeaders(IHeaderDictionary headers)
     {
         Dictionary<string, string>? forwarded = null;
@@ -1164,14 +1197,18 @@ public static class ResponsesEndpoint
         UsageCapture usageCapture,
         bool useFastMode,
         CodexExecutionCapture? executionCapture = null,
-        string? sessionId = null)
+        string? sessionId = null,
+        string? mappedModelId = null)
     {
         UpstreamResponse upstream;
         try
         {
-            upstream = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
-                allowTransportRetry: true, executionCapture, sessionId,
-                ReadCodexForwardedHeaders(context.Request.Headers), cancellationToken).ConfigureAwait(false);
+            var headers = ReadCodexForwardedHeaders(context.Request.Headers);
+            upstream = mappedModelId is null
+                ? await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
+                    allowTransportRetry: true, executionCapture, sessionId, headers, cancellationToken).ConfigureAwait(false)
+                : await executor.ExecuteMappedAsync(provider, accountId, upstreamJson, mappedModelId, streaming,
+                    useFastMode, executionCapture, sessionId, headers, cancellationToken).ConfigureAwait(false);
         }
         catch (OAuthTokenException exception) when (exception.Code == "oauth_account_changed")
         {
@@ -1321,9 +1358,12 @@ public static class ResponsesEndpoint
     internal static async Task CopyResponsesBodyAsync(HttpContext context, HttpContent content, bool streaming,
         CancellationToken cancellationToken, UsageCapture capture)
     {
-        capture.Delivery = new ResponsesDeliveryTracker(streaming);
+        var replay = streaming && !capture.RequireFullResponsePayload && capture.StoreSseReplay is not null
+            ? new ResponsesReplayAccumulator()
+            : null;
+        capture.Delivery = new ResponsesDeliveryTracker(streaming, replay is null ? null : replay.ObserveFrame);
         capture.ResponseStreaming = streaming;
-        await using var mirroredBody = new ResponsesCopyStream(context.Response.Body, capture, capture.Delivery, streaming);
+        await using var mirroredBody = new ResponsesCopyStream(context.Response.Body, capture, capture.Delivery, streaming, replay);
         var fullyCopied = false;
         try
         {
@@ -1341,13 +1381,16 @@ public static class ResponsesEndpoint
         }
     }
 
-    private sealed class ResponsesCopyStream(Stream inner, UsageCapture capture, ResponsesDeliveryTracker delivery, bool streaming) : Stream
+    private sealed class ResponsesCopyStream(
+        Stream inner, UsageCapture capture, ResponsesDeliveryTracker delivery, bool streaming, ResponsesReplayAccumulator? replay) : Stream
     {
         // UpstreamResponseReader limits the total bytes before they reach this stream.
-        private MemoryStream? _mirror = !streaming || capture.RequireFullResponsePayload || capture.StoreCompletedReplay is not null
+        private MemoryStream? _mirror = !streaming || capture.RequireFullResponsePayload ||
+                                        (replay is null && capture.StoreCompletedReplay is not null)
             ? new MemoryStream()
             : null;
         private string? _decodedPayload;
+        private bool _snapshotStoreAttempted;
 
         public override bool CanRead => inner.CanRead;
         public override bool CanSeek => false;
@@ -1398,11 +1441,15 @@ public static class ResponsesEndpoint
             {
                 if (!streaming) delivery.Finish(ReadPayload());
                 StoreCompletedReplay();
+                if (replay is not null && !_snapshotStoreAttempted && delivery.Completed && !delivery.Failed)
+                {
+                    capture.ReportSseReplayRejection?.Invoke("response_not_completed");
+                }
             }
 
             capture.Tokens = delivery.Tokens;
             if (capture.RequireFullResponsePayload ||
-                (fullyCopied && !capture.ReplayStored && capture.StoreCompletedReplay is not null))
+                (replay is null && fullyCopied && !capture.ReplayStored && capture.StoreCompletedReplay is not null))
             {
                 capture.ResponsePayload = ReadPayload();
             }
@@ -1418,6 +1465,28 @@ public static class ResponsesEndpoint
 
         private void StoreCompletedReplay()
         {
+            if (replay is not null)
+            {
+                if (!_snapshotStoreAttempted && delivery.Completed && !delivery.Failed)
+                {
+                    var rejection = delivery.ReplayPayloadInvalid ? "invalid_response_snapshot"
+                        : replay.RejectedForSize ? "replay_limits_exceeded" : null;
+                    var snapshot = rejection is null ? replay.SnapshotAtCompletion : null;
+                    if (snapshot is null && rejection is null) return;
+
+                    _snapshotStoreAttempted = true;
+                    try
+                    {
+                        if (snapshot is not null) capture.ReplayStored = capture.StoreSseReplay!(snapshot);
+                        else capture.ReportSseReplayRejection?.Invoke(rejection!);
+                    }
+                    finally
+                    {
+                        replay.Release();
+                    }
+                }
+                return;
+            }
             if (!capture.ReplayStored && delivery.Completed && !delivery.Failed && capture.StoreCompletedReplay is { } store)
             {
                 capture.ReplayStored = store(ReadPayload(), streaming);
@@ -1441,7 +1510,11 @@ public static class ResponsesEndpoint
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) ReleaseMirror();
+            if (disposing)
+            {
+                ReleaseMirror();
+                replay?.Release();
+            }
             base.Dispose(disposing);
         }
     }
@@ -1658,6 +1731,8 @@ public static class ResponsesEndpoint
     {
         internal ResponsesDeliveryTracker? Delivery { get; set; }
         internal Func<string, bool, bool>? StoreCompletedReplay { get; set; }
+        internal Func<ResponsesReplaySnapshot, bool>? StoreSseReplay { get; set; }
+        internal Action<string>? ReportSseReplayRejection { get; set; }
         internal bool RequireFullResponsePayload { get; set; }
         internal bool ReplayStored { get; set; }
         internal IReadOnlyList<UpstreamTransportAttempt>? Attempts { get; set; }

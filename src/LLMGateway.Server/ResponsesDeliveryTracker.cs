@@ -5,11 +5,12 @@ using LLMGateway.Core.Usage;
 namespace LLMGateway.Server;
 
 /// <summary>Observes only bytes successfully written downstream. Transport EOF is not a Responses completion signal.</summary>
-internal sealed class ResponsesDeliveryTracker(bool streaming)
+internal sealed class ResponsesDeliveryTracker(bool streaming, Action<JsonElement>? observeFrame = null)
 {
     private readonly Decoder _decoder = Encoding.UTF8.GetDecoder();
     private readonly StringBuilder _line = new();
     private readonly StringBuilder _data = new();
+    private int _dataLineCount;
     private string? _eventType;
     private bool _discardFrame;
     private const int MaximumFrameCharacters = 20 * 1024 * 1024;
@@ -18,6 +19,7 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
     internal bool Failed { get; private set; }
     internal bool MissingTerminalEvent => streaming && !Completed && !Failed;
     internal UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
+    internal bool ReplayPayloadInvalid { get; private set; }
 
     internal void Append(ReadOnlySpan<byte> bytes)
     {
@@ -88,7 +90,9 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
         if (line.IsEmpty)
         {
             if (!_discardFrame && _data.Length > 0) ObserveJson(_data.ToString(), _eventType);
+            if (_dataLineCount > 1) ReplayPayloadInvalid = true;
             _data.Clear();
+            _dataLineCount = 0;
             _eventType = null;
             _discardFrame = false;
             return;
@@ -99,11 +103,13 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
         if (!line.StartsWith("data:", StringComparison.Ordinal)) return;
         var value = line[5..];
         if (value.StartsWith(' ')) value = value[1..];
+        if (value.Trim().SequenceEqual("[DONE]")) return;
         if (_data.Length + value.Length + 1 > MaximumFrameCharacters)
         {
             _discardFrame = true;
             return;
         }
+        _dataLineCount++;
         if (_data.Length > 0) _data.Append('\n');
         _data.Append(value);
     }
@@ -114,15 +120,26 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
         {
             using var document = JsonDocument.Parse(json);
             var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                ReplayPayloadInvalid = true;
+                return;
+            }
             static string? ReadString(JsonElement value, string name)
                 => value.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
             static bool HasError(JsonElement value)
                 => value.TryGetProperty("error", out var error) && error.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined);
             var declaredType = ReadString(root, "type");
             var type = declaredType ?? eventType;
+            if (declaredType == "response.completed" &&
+                root.TryGetProperty("response", out var completedResponse) &&
+                completedResponse.ValueKind != JsonValueKind.Object)
+            {
+                ReplayPayloadInvalid = true;
+            }
             var response = root.TryGetProperty("response", out var nested) && nested.ValueKind == JsonValueKind.Object ? nested : root;
             var status = ReadString(response, "status");
+            observeFrame?.Invoke(root);
             Tokens = ResponsesEndpoint.ParseResponsesUsage(root) ?? Tokens;
             if (eventType is "error" or "response.failed" or "response.incomplete" ||
                 (eventType?.StartsWith("response.", StringComparison.Ordinal) == true && declaredType is not null && declaredType != eventType) ||
@@ -135,6 +152,7 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
         }
         catch (JsonException)
         {
+            ReplayPayloadInvalid = true;
             // Malformed data / [DONE] must not manufacture success.
         }
     }

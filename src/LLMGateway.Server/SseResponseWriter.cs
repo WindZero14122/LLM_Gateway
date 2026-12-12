@@ -30,9 +30,14 @@ internal static class SseResponseWriter
             await writer.WriteLineAsync($"id: {item.Id}".AsMemory(), cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var line in item.Data.Split('\n'))
+        var remaining = item.Data.AsMemory();
+        while (true)
         {
-            await writer.WriteLineAsync($"data: {line}".AsMemory(), cancellationToken).ConfigureAwait(false);
+            var newline = remaining.Span.IndexOf('\n');
+            await writer.WriteAsync("data: ".AsMemory(), cancellationToken).ConfigureAwait(false);
+            await writer.WriteLineAsync(newline < 0 ? remaining : remaining[..newline], cancellationToken).ConfigureAwait(false);
+            if (newline < 0) break;
+            remaining = remaining[(newline + 1)..];
         }
 
         await writer.WriteLineAsync(ReadOnlyMemory<char>.Empty, cancellationToken).ConfigureAwait(false);

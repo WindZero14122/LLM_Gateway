@@ -15,6 +15,24 @@ public sealed class RequestBodyReaderTests
     private const string Payload = "{\"model\":\"m\",\"input\":\"hello\"}";
 
     [Fact]
+    public async Task Plain_body_just_above_one_MiB_does_not_keep_a_doubled_buffer()
+    {
+        var bytes = new byte[1024 * 1024 + 100];
+        Array.Fill(bytes, (byte)'a');
+        var payload = await RequestBodyReader.ReadUtf8PayloadAsync(CreateRequest(bytes, null), bytes.Length);
+        Assert.True(System.Runtime.InteropServices.MemoryMarshal.TryGetArray(payload, out var segment));
+        Assert.Equal(bytes.Length, segment.Array!.Length);
+        Assert.True(payload.Span.SequenceEqual(bytes));
+    }
+
+    [Fact]
+    public async Task Reservation_never_replaces_the_actual_size_check()
+    {
+        var request = CreateRequest(new byte[65537], null, contentLength: 1);
+        await Assert.ThrowsAsync<RequestBodyTooLargeException>(() => RequestBodyReader.ReadUtf8PayloadAsync(request, 65536));
+    }
+
+    [Fact]
     public async Task Reads_an_uncompressed_body()
     {
         var request = CreateRequest(Encoding.UTF8.GetBytes(Payload), contentEncoding: null);

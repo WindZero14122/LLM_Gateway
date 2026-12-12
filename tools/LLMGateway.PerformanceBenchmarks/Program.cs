@@ -41,6 +41,8 @@ internal static class Program
             {
                 "--gateway-worker" => await RunGatewayWorkerAsync(args).ConfigureAwait(false),
                 "--upstream-worker" => await RunUpstreamWorkerAsync(args).ConfigureAwait(false),
+                "--desktop-memory" => await DesktopMemoryRunner.RunAsync(args[1..]).ConfigureAwait(false),
+                "--codex-rewrite" => CodexRewriteBenchmark.Run(),
                 _ => await RunParentAsync(args).ConfigureAwait(false)
             };
         }
@@ -80,7 +82,9 @@ internal static class Program
             var warmup = await SendOneAsync(gatewayClient, CreateRequestBody(64 * 1024, streaming: false), streaming: false).ConfigureAwait(false);
             var streamWarmup = await SendOneAsync(gatewayClient, CreateRequestBody(64 * 1024, streaming: true), streaming: true).ConfigureAwait(false);
             if (!warmup.Success || !streamWarmup.Success)
-                throw new InvalidOperationException("Synthetic upstream warm-up did not produce valid protocol responses.");
+                throw new InvalidOperationException(
+                    $"Synthetic upstream warm-up failed. Chat status={warmup.StatusCode}, valid={warmup.Success}; " +
+                    $"stream status={streamWarmup.StatusCode}, valid={streamWarmup.Success}.");
 
             var results = new List<ScenarioResult>();
             results.Add(await RunIdleScenarioAsync(gatewayClient, "idle_before_load", TimeSpan.FromSeconds(2)).ConfigureAwait(false));
@@ -628,17 +632,10 @@ internal static class Program
             durations[index] = clock.Elapsed.TotalMilliseconds;
         }
         wall.Stop();
-        var gate = typeof(ResponsesConversationReplayStore).GetField("_gate", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(store)!;
-        lock (gate)
-        {
-            var entriesField = typeof(ResponsesConversationReplayStore).GetField("_entries", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var bytesField = typeof(ResponsesConversationReplayStore).GetField("_currentBytes", BindingFlags.Instance | BindingFlags.NonPublic)!;
-            var count = ((System.Collections.IDictionary)entriesField.GetValue(store)!).Count;
-            var currentBytes = (long)bytesField.GetValue(store)!;
-            return new("responses_replay_cache_fill", entries, accepted, count, currentBytes,
-                512, 32L * 1024 * 1024, wall.Elapsed.TotalMilliseconds,
-                Percentile(durations, 0.50), Percentile(durations, 0.95), Percentile(durations, 0.99));
-        }
+        var (count, currentBytes) = store.GetUsageSnapshot();
+        return new("responses_replay_cache_fill", entries, accepted, count, currentBytes,
+            512, 32L * 1024 * 1024, wall.Elapsed.TotalMilliseconds,
+            Percentile(durations, 0.50), Percentile(durations, 0.95), Percentile(durations, 0.99));
     }
 
     private static double Percentile(IEnumerable<double> source, double percentile)
@@ -988,7 +985,7 @@ internal static class Program
 
     private sealed record ProcessMetrics(double CpuMilliseconds, long PrivateBytes, long WorkingSetBytes,
         long PeakWorkingSetBytes, long PeakPrivateBytes, long AllocatedBytes, long HeapBytes,
-        double GcPauseMilliseconds, int Gen0, int Gen1, int Gen2)
+        double GcPauseMilliseconds, int Gen0, int Gen1, int Gen2, long? PrivateWorkingSetBytes = null)
     {
         public static ProcessMetrics Capture(Process? process = null, long sampledWorkingSet = 0, long sampledPrivateBytes = 0)
         {
@@ -998,7 +995,8 @@ internal static class Program
                 process.WorkingSet64, sampledWorkingSet > 0 ? sampledWorkingSet : process.PeakWorkingSet64,
                 sampledPrivateBytes > 0 ? sampledPrivateBytes : process.PrivateMemorySize64, GC.GetTotalAllocatedBytes(precise: true),
                 GC.GetGCMemoryInfo().HeapSizeBytes, GC.GetTotalPauseDuration().TotalMilliseconds,
-                GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
+                GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
+                DesktopMemoryRunner.ReadPrivateWorkingSet(process));
         }
     }
 
@@ -1007,7 +1005,8 @@ internal static class Program
         long AllocatedBytes, double AllocatedBytesPerOperation, long HeapBytesDelta,
         double GcPauseMilliseconds, int Gen0Collections, int Gen1Collections, int Gen2Collections,
         long PrivateBytesBefore = 0, long PrivateBytesAfter = 0,
-        long WorkingSetBytesBefore = 0, long WorkingSetBytesAfter = 0)
+        long WorkingSetBytesBefore = 0, long WorkingSetBytesAfter = 0,
+        long? PrivateWorkingSetBytesBefore = null, long? PrivateWorkingSetBytesAfter = null)
     {
         public static ProcessDelta Between(ProcessMetrics before, ProcessMetrics after, TimeSpan elapsed, int operations = 1)
         {
@@ -1022,7 +1021,7 @@ internal static class Program
                 Math.Max(0, after.GcPauseMilliseconds - before.GcPauseMilliseconds),
                 Math.Max(0, after.Gen0 - before.Gen0), Math.Max(0, after.Gen1 - before.Gen1),
                 Math.Max(0, after.Gen2 - before.Gen2), before.PrivateBytes, after.PrivateBytes,
-                before.WorkingSetBytes, after.WorkingSetBytes);
+                before.WorkingSetBytes, after.WorkingSetBytes, before.PrivateWorkingSetBytes, after.PrivateWorkingSetBytes);
         }
     }
 

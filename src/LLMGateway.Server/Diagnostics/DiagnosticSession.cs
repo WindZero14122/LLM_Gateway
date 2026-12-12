@@ -282,8 +282,26 @@ public sealed partial class DiagnosticSession(HttpContext context, IDiagnosticSt
     }
 
     public Action<int, long, string?, string?>? BeginAttempt(string kind, string endpoint, string? model, string? protocol, string json)
+        => BeginAttempt(kind, endpoint, model, protocol, ProjectRequest(json));
+
+    public Action<int, long, string?, string?>? BeginAttempt(string kind, string endpoint, string? model, string? protocol, ReadOnlyMemory<byte> utf8Json)
     {
-        var configuration = ProjectRequest(json);
+        Dictionary<string, string> configuration;
+        try
+        {
+            using var document = JsonDocument.Parse(utf8Json);
+            configuration = ProjectRequest(document.RootElement, utf8Json.Length);
+        }
+        catch (JsonException)
+        {
+            configuration = ProjectRequest(Encoding.UTF8.GetString(utf8Json.Span));
+        }
+        return BeginAttempt(kind, endpoint, model, protocol, configuration);
+    }
+
+    private Action<int, long, string?, string?>? BeginAttempt(
+        string kind, string endpoint, string? model, string? protocol, Dictionary<string, string> configuration)
+    {
         configuration["kind"] = DiagnosticMetadata.ProviderKind(kind);
         configuration["endpoint"] = SafeEndpoint(endpoint);
         configuration["protocol"] = DiagnosticMetadata.Protocol(protocol);

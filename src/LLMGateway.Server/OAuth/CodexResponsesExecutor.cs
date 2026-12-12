@@ -84,6 +84,13 @@ public interface ICodexResponsesExecutor
         CancellationToken cancellationToken)
         => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry,
             executionCapture, sessionId, cancellationToken);
+
+    Task<UpstreamResponse> ExecuteMappedAsync(
+        Provider provider, string accountId, string preparedJson, string upstreamModelId,
+        bool streaming, bool useFastMode, CodexExecutionCapture? executionCapture, string? sessionId,
+        IReadOnlyDictionary<string, string>? forwardedHeaders, CancellationToken cancellationToken)
+        => ExecuteAsync(provider, accountId, OpenAiRequestJson.ReplaceModelId(preparedJson, upstreamModelId),
+            streaming, useFastMode, true, executionCapture, sessionId, forwardedHeaders, cancellationToken);
 }
 
 public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
@@ -157,7 +164,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         => ExecuteAsync(provider, accountId, rawJson, streaming, useFastMode, allowTransportRetry,
             executionCapture, sessionId, forwardedHeaders: null, cancellationToken);
 
-    public async Task<UpstreamResponse> ExecuteAsync(
+    public Task<UpstreamResponse> ExecuteAsync(
         Provider provider,
         string accountId,
         string rawJson,
@@ -168,6 +175,20 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         string? sessionId,
         IReadOnlyDictionary<string, string>? forwardedHeaders,
         CancellationToken cancellationToken)
+        => ExecuteCoreAsync(provider, accountId, rawJson, null, streaming, useFastMode, allowTransportRetry,
+            executionCapture, sessionId, forwardedHeaders, cancellationToken);
+
+    public Task<UpstreamResponse> ExecuteMappedAsync(
+        Provider provider, string accountId, string preparedJson, string upstreamModelId,
+        bool streaming, bool useFastMode, CodexExecutionCapture? executionCapture, string? sessionId,
+        IReadOnlyDictionary<string, string>? forwardedHeaders, CancellationToken cancellationToken)
+        => ExecuteCoreAsync(provider, accountId, preparedJson, upstreamModelId, streaming, useFastMode, true,
+            executionCapture, sessionId, forwardedHeaders, cancellationToken);
+
+    private async Task<UpstreamResponse> ExecuteCoreAsync(
+        Provider provider, string accountId, string rawJson, string? upstreamModelId,
+        bool streaming, bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture,
+        string? sessionId, IReadOnlyDictionary<string, string>? forwardedHeaders, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
@@ -177,10 +198,22 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             throw new InvalidOperationException("The Codex Responses executor requires a CodexOAuth provider.");
         }
 
-        var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
-        var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+        string? normalizedJson = null;
+        ReadOnlyMemory<byte> normalizedUtf8 = default;
+        string effectiveSessionId;
+        if (upstreamModelId is null)
+        {
+            normalizedJson = CodexResponsesRequestNormalizer.Normalize(CodexFastModeRequest.Apply(rawJson, useFastMode));
+            effectiveSessionId = CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId);
+        }
+        else
+        {
+            using var document = JsonDocument.Parse(rawJson);
+            normalizedUtf8 = CodexResponsesRequestNormalizer.RewriteMappedRequest(document.RootElement, upstreamModelId, useFastMode);
+            effectiveSessionId = CodexRoutingHeaders.ResolveSessionId(document.RootElement, sessionId);
+        }
         var maxNativeRequestBytes = executionCapture?.RequestBodyLimitBytes ?? ResponsesRequestBodyBudget.CodexLimitBytes;
-        var normalizedBytes = System.Text.Encoding.UTF8.GetByteCount(normalizedJson);
+        var normalizedBytes = normalizedJson is null ? normalizedUtf8.Length : System.Text.Encoding.UTF8.GetByteCount(normalizedJson);
         if (normalizedBytes > maxNativeRequestBytes)
         {
             const string code = "request_too_large";
@@ -210,7 +243,6 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             executionCapture.RawRequestJson = normalizedJson;
         }
         // Resolve and snapshot once so transport/auth retries share the same routing state.
-        var effectiveSessionId = CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId);
         var routingHeaders = CodexRoutingHeaders.Snapshot(forwardedHeaders);
 
         var quotaSettings = _runtimeConfiguration?.QuotaProtection ??
@@ -283,14 +315,11 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                 {
                     executionCapture.UpstreamRequestSent = true;
                 }
-                response = await _client.SendAsync(
-                    lease.AccessToken,
-                    normalizedJson,
-                    streaming,
-                    cancellationToken,
-                    lease.ChatGptAccountId,
-                    effectiveSessionId,
-                    routingHeaders).ConfigureAwait(false);
+                response = normalizedJson is null
+                    ? await _client.SendAsync(lease.AccessToken, normalizedUtf8, streaming, cancellationToken,
+                        lease.ChatGptAccountId, effectiveSessionId, routingHeaders).ConfigureAwait(false)
+                    : await _client.SendAsync(lease.AccessToken, normalizedJson, streaming, cancellationToken,
+                        lease.ChatGptAccountId, effectiveSessionId, routingHeaders).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {

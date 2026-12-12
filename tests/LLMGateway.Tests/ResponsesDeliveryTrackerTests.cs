@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using LLMGateway.Core.Usage;
 using LLMGateway.Server;
 using Microsoft.AspNetCore.Http;
@@ -23,6 +24,57 @@ public sealed class ResponsesDeliveryTrackerTests
         Assert.Equal(200, tracker.ResolveStatus(200, clientAborted: true, transportFailure: 504));
         Assert.Equal(107, tracker.Tokens.TotalTokens);
         Assert.Equal(80, tracker.Tokens.CachedReadTokens);
+    }
+
+    [Fact]
+    public void Observe_frame_receives_only_complete_parsed_sse_data_events()
+    {
+        var observedTypes = new List<string?>();
+        var tracker = new ResponsesDeliveryTracker(true, root =>
+        {
+            observedTypes.Add(root.TryGetProperty("type", out var type) ? type.GetString() : null);
+        });
+        const string stream =
+            "data: {\"type\":\"response.output_item.done\",\"item\":{}}\n\n" +
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n" +
+            "data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\"}}\n\n";
+
+        foreach (var chunk in Encoding.UTF8.GetBytes(stream).Chunk(3))
+        {
+            tracker.Append(chunk);
+        }
+
+        Assert.Equal(new string?[] { "response.output_item.done", "response.completed", "response.failed" }, observedTypes);
+        Assert.True(tracker.Completed);
+        Assert.True(tracker.Failed);
+    }
+
+    [Fact]
+    public void Replay_parse_failure_tracks_frames_rejected_by_the_legacy_replay_parser()
+    {
+        var tracker = new ResponsesDeliveryTracker(true);
+        tracker.Append(Encoding.UTF8.GetBytes(
+            "data: {\"type\":\"response.completed\",\n" +
+            "data: \"response\":{\"status\":\"completed\"}}\n\n"));
+
+        Assert.True(tracker.Completed);
+        Assert.True(tracker.ReplayPayloadInvalid);
+    }
+
+    [Fact]
+    public void Replay_accumulator_releases_a_completed_snapshot_and_stays_closed()
+    {
+        var accumulator = new ResponsesReplayAccumulator();
+        using var item = JsonDocument.Parse("""{"type":"message","id":"item"}""");
+        using var completed = JsonDocument.Parse("""{"type":"response.completed","response":{"status":"completed"}}""");
+        accumulator.ObserveFrame(item.RootElement);
+        accumulator.ObserveFrame(completed.RootElement);
+        Assert.NotNull(accumulator.SnapshotAtCompletion);
+
+        accumulator.Release();
+        accumulator.ObserveFrame(completed.RootElement);
+
+        Assert.Null(accumulator.SnapshotAtCompletion);
     }
 
     [Theory]

@@ -14,7 +14,10 @@ public sealed record ResponsesChatCompletionsResult(
     UsageTokens Tokens,
     long? TimeToFirstMeaningfulOutputMilliseconds,
     string? Body,
-    string? OAuthAccountScopeKey = null);
+    string? OAuthAccountScopeKey = null)
+{
+    internal ResponsesReplaySnapshot? ReplaySnapshot { get; init; }
+}
 
 /// <summary>
 /// Keeps the public Responses contract while calling an API-key provider that
@@ -38,7 +41,9 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         Func<IReadOnlySet<string>, UpstreamCredential?>? authenticationFailoverResolver = null,
         UpstreamAttemptCollector? attemptCollector = null,
         int? providerCredentialRevision = null,
-        UpstreamProtocol upstreamProtocol = UpstreamProtocol.ChatCompletions)
+        UpstreamProtocol upstreamProtocol = UpstreamProtocol.ChatCompletions,
+        bool captureReplaySnapshot = false,
+        bool knownPlainText = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(provider);
@@ -88,7 +93,8 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
                 provider,
                 downstreamModelId,
                 toolNames,
-                RequiresStructuredTextOutput(rawJson),
+                !knownPlainText && RequiresStructuredTextOutput(rawJson),
+                captureReplaySnapshot,
                 cancellationToken).ConfigureAwait(false)
             : await ForwardJsonAsync(context, response, provider, downstreamModelId, toolNames, cancellationToken).ConfigureAwait(false);
     }
@@ -122,6 +128,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         string downstreamModelId,
         ResponsesToolNameMap toolNames,
         bool promoteReasoningAsTextFallback,
+        bool captureReplaySnapshot,
         CancellationToken cancellationToken)
     {
         context.Response.StatusCode = response.StatusCode;
@@ -132,14 +139,29 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
         int? failureStatus = null;
-        var bodyLog = new StringBuilder(32 * 1024);
+        var replay = captureReplaySnapshot ? new ResponsesReplayAccumulator() : null;
+        var bodyLog = replay is null ? new StringBuilder(32 * 1024) : null;
         await using var upstreamStream = await response.OpenStreamAsync(cancellationToken).ConfigureAwait(false);
         await using var limitedStream = UpstreamResponseReader.Limit(upstreamStream);
         await using var writer = new StreamWriter(context.Response.Body, new UTF8Encoding(false), leaveOpen: true);
 
+        async Task WriteEventAsync(ServerSentEvent item, CancellationToken token)
+        {
+            await SseResponseWriter.WriteEventAsync(writer, item, bodyLog, token).ConfigureAwait(false);
+            // The local converter repeats its sole message verbatim in completed.
+            // Mixed tool streams still need the original done-event order.
+            if (item.Event == "response.output_item.done" && adapter.HasSingleMessageOutput) return;
+            if (replay is not null && item.Event is ("response.output_item.done" or "response.completed"))
+            {
+                // The adapter generates these JSON events and the writer has flushed them to the client.
+                using var json = JsonDocument.Parse(item.Data);
+                replay.ObserveFrame(json.RootElement);
+            }
+        }
+
         foreach (var @event in adapter.Start())
         {
-            await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+            await WriteEventAsync(@event, cancellationToken).ConfigureAwait(false);
         }
 
         try
@@ -157,7 +179,7 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
                         ttft = stopwatch.ElapsedMilliseconds;
                     }
 
-                    await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
+                    await WriteEventAsync(@event, cancellationToken).ConfigureAwait(false);
                 }
                 if (adapter.IsFinished) break;
             }
@@ -180,13 +202,13 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
                     : "The upstream Chat Completions connection closed before completing.",
                 timedOut ? "upstream_timeout" : "upstream_stream_incomplete"))
             {
-                await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
+                await WriteEventAsync(@event, context.RequestAborted).ConfigureAwait(false);
             }
         }
 
         foreach (var @event in adapter.Complete())
         {
-            await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, context.RequestAborted).ConfigureAwait(false);
+            await WriteEventAsync(@event, context.RequestAborted).ConfigureAwait(false);
         }
 
         return new ResponsesChatCompletionsResult(
@@ -194,7 +216,10 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
             !adapter.HasError,
             adapter.Tokens,
             ttft,
-            bodyLog.ToString());
+            bodyLog?.ToString())
+        {
+            ReplaySnapshot = adapter.HasError || failureStatus is not null ? null : replay?.SnapshotAtCompletion
+        };
     }
 
     private static string? ReadString(JsonElement root, string propertyName)

@@ -45,6 +45,8 @@
 - **即用模型目录与 MCP 端点**：通过 `/v1/models`、`/v1/models/codex` 与 Streamable HTTP `/mcp`（含 `/mcp/vision`、`/mcp/search`、`/mcp/inspiration`、`/mcp/project-memory`）对接各类 CLI 与 IDE；开箱模板位于 [`templates/harness-configs/`](templates/harness-configs/)。
 - **配置与技能统一管理**：支持 Codex 目录同步、模型顺序调整、子代理配置与 OAuth 额度保护开关，支持 DSH `cordis.patch.yml` 思考强度同步，以及跨 Codex、Antigravity 与 DSH 的用户级 Skills 集中开关与本机库迁移。
 
+静默启动时，已完成初始化且启用留在托盘的网关可以先运行本地服务，等第一次打开主窗口或侧边栏时再加载 WinUI。开启 WebDAV 自动同步时会提前加载桌面组件以维持定时同步。打开过界面后，收回托盘会保留编辑状态和已加载的界面组件。
+
 ### 桌面项目工作台与跨工具记忆
 - **项目与多目录记忆**：在主窗口「项目」页统一创建、编辑与归档项目并绑定多个本机目录；通过 SQLite 持久化工作流、文档索引、检查点与向量/关键词记忆，可签发隔离的 `sk-project-` 凭据并配合 [`tools/LLMGateway.ProjectContext.Cli/`](tools/LLMGateway.ProjectContext.Cli/) 使用（详见 [Project Context 规范](docs/project-context-spec.md)）。
 - **外置灵感侧边栏与可选加密同步**：提供独立可置顶侧边窗口，集成灵感卡片（优先级、剪贴板图片、AI 评审）、项目文件树、PowerShell 终端与 WebView2 浏览器；支持基于不可变对象与三方冲突保留的端到端加密 WebDAV 同步（不同步本机物理路径、OAuth 账号与设备 DPAPI 密钥）。

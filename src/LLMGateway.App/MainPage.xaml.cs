@@ -141,6 +141,7 @@ public sealed partial class MainPage : Page
     private bool _homeRefreshRunning;
     private bool _homeRefreshRequestedWhileRunning;
     private readonly DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+    private readonly DispatcherTimer _usagePageReleaseTimer = new() { Interval = TimeSpan.FromMinutes(2) };
     private readonly DispatcherTimer _gatewayInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer _asyncEventErrorInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(7) };
     // 限额参考：供应商详情页停留期间每分钟局部刷新一次；离开详情立即停止。
@@ -258,6 +259,7 @@ public sealed partial class MainPage : Page
         InitializeNavReorderMenus();
         _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
+        _usagePageReleaseTimer.Tick += UsagePageReleaseTimer_Tick;
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
         _asyncEventErrorInfoBarHideTimer.Tick += AsyncEventErrorInfoBarHideTimer_Tick;
         _quotaRefreshTimer.Tick += QuotaRefreshTimer_Tick;
@@ -470,6 +472,7 @@ public sealed partial class MainPage : Page
     private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         DeactivateUsagePage();
+        _usagePageReleaseTimer.Stop();
         CancelProviderReorder();
         _homeRefreshTimer.Stop();
         _gatewayInfoBarHideTimer.Stop();
@@ -483,7 +486,6 @@ public sealed partial class MainPage : Page
         _codexQuotaProtectionSaveTimer.Stop();
         _oauthQuotaLoadVersion++;
         _homeRefreshRequestedWhileRunning = false;
-        _webDavAutoSyncTimer.Stop();
         if (_startGatewayOnLoad)
             ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _sectionsReady = false;
@@ -578,12 +580,20 @@ public sealed partial class MainPage : Page
             _homeRefreshRequestedWhileRunning = false;
             _homeRefreshTimer.Stop();
             _quotaRefreshTimer.Stop();
+            DeactivateUsagePage();
+            UpdateUsagePageReleaseSchedule();
             return;
         }
 
         if (!_isLoaded || !_sectionsReady)
         {
             return;
+        }
+        UpdateUsagePageReleaseSchedule();
+        if (_currentSectionTag == "usage")
+        {
+            _ = UiAsyncEventGuard.RunSafeAsync(() => ActivateStatisticsSubviewAsync(tabChanged: false),
+                nameof(OnMainWindowVisibilityChanged), ShowAsyncEventFailure);
         }
 
         if (HomeSection.Visibility == Visibility.Visible)
@@ -1067,6 +1077,28 @@ private void UpdateGatewayStatus()
         }
     }
 
+    private void UpdateUsagePageReleaseSchedule()
+    {
+        _usagePageReleaseTimer.Stop();
+        if (_usagePage is not null && (!IsMainWindowVisible || _currentSectionTag != "usage" || IsRequestLogsVisible))
+            _usagePageReleaseTimer.Start();
+    }
+
+    private void UsagePageReleaseTimer_Tick(object? sender, object e)
+    {
+        _usagePageReleaseTimer.Stop();
+        if (IsMainWindowVisible && _currentSectionTag == "usage" && !IsRequestLogsVisible)
+            return;
+        if (!UsageSectionState.IsLoaded || UsageFrame?.Content is not UsagePage page)
+            return;
+
+        page.Deactivate();
+        UsageFrame.Content = null;
+        UsageFrame.BackStack.Clear();
+        UsageFrame.ForwardStack.Clear();
+        _usagePage = null;
+    }
+
     private bool IsRequestLogsVisible => _currentSectionTag == "usage" && _statisticsSubview == RequestLogsSubview;
 
     private void ApplyStatisticsSubviewVisibility(bool sectionVisible)
@@ -1099,6 +1131,7 @@ private void UpdateGatewayStatus()
 
         if (!sectionVisible || showLogs)
             DeactivateUsagePage();
+        UpdateUsagePageReleaseSchedule();
     }
 
     private void StatisticsTabs_Loaded(object sender, RoutedEventArgs e)
@@ -1637,7 +1670,6 @@ private void UpdateGatewayStatus()
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
             _snapshot = snapshot;
-            await InitializeWebDavAutoSyncAsync();
             var namesByProviderId = snapshot.Providers.ToDictionary(
                 static provider => provider.Id,
                 static provider => provider.Name,

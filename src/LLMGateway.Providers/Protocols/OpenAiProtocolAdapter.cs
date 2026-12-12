@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
@@ -117,9 +119,15 @@ public static class OpenAiProtocolAdapter
     public static string ResponsesRequestToChatCompletions(string rawJson, string upstreamModelId, out ResponsesToolNameMap toolNames)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
-        rawJson = ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(rawJson);
-        using var document = ParseObject(rawJson, "The Responses request must be a JSON object.");
+        using var document = ParseProjectedResponsesRequest(rawJson);
         var root = document.RootElement;
+
+        if (TryConvertSimpleTextRequest(root, upstreamModelId, out var simpleRequest))
+        {
+            toolNames = new ResponsesToolNameMap();
+            return simpleRequest;
+        }
+
         _ = RequiredString(root, "model");
         toolNames = new ResponsesToolNameMap();
         if (root.TryGetProperty("tools", out var declaredTools))
@@ -302,6 +310,60 @@ public static class OpenAiProtocolAdapter
 
         ValidateResponsesRequestUnsupported(root);
         return output.ToJsonString(JsonOptions);
+    }
+
+    private static JsonDocument ParseProjectedResponsesRequest(string rawJson)
+    {
+        var document = ParseObject(rawJson, "The Responses request must be a JSON object.");
+        if (document.RootElement.TryGetProperty("input", out var input) && input.ValueKind == JsonValueKind.String)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            if (document.RootElement.EnumerateObject().All(property => names.Add(property.Name)))
+                return document;
+        }
+
+        document.Dispose();
+        var projectedJson = ResponsesConfigurationUpdatePolicy.ProjectToRequestReasoning(rawJson);
+        return ParseObject(projectedJson, "The Responses request must be a JSON object.");
+    }
+
+    private static bool TryConvertSimpleTextRequest(JsonElement root, string upstreamModelId, out string converted)
+    {
+        converted = string.Empty;
+        if (!root.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Name is not ("model" or "input" or "stream"))
+            {
+                return false;
+            }
+        }
+
+        _ = RequiredString(root, "model");
+        var output = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(output))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("model", upstreamModelId);
+            writer.WritePropertyName("messages");
+            writer.WriteStartArray();
+            writer.WriteStartObject();
+            writer.WriteString("role", "user");
+            writer.WritePropertyName("content");
+            input.WriteTo(writer);
+            writer.WriteEndObject();
+            writer.WriteEndArray();
+            writer.WriteBoolean("stream", OptionalBoolean(root, "stream"));
+            writer.WriteEndObject();
+            writer.Flush();
+        }
+
+        converted = Encoding.UTF8.GetString(output.WrittenSpan);
+        return true;
     }
 
     /// <summary>Converts one Chat Completions JSON response to a Responses response.</summary>

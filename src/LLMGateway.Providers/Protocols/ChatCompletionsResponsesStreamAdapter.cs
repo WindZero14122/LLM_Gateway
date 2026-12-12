@@ -21,7 +21,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     private readonly Dictionary<int, string> _toolChatNames = [];
     private readonly Dictionary<int, int> _toolOutputIndices = [];
     private readonly HashSet<int> _toolCallIdsReceived = [];
-    private readonly JsonArray _textParts = [];
+    private readonly List<string> _textParts = [];
     private readonly System.Text.StringBuilder _reasoningText = new();
     private bool _started;
     private bool _finished;
@@ -43,6 +43,8 @@ public sealed class ChatCompletionsResponsesStreamAdapter
     }
 
     public UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
+
+    public bool HasSingleMessageOutput => _finished && _messageOutputIndex == 0 && _output.Count == 1;
 
     public bool HasError { get; private set; }
     public bool HasTrustedFinish => _hasTrustedFinish;
@@ -188,7 +190,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
             message["content"] = new JsonArray(new JsonObject
             {
                 ["type"] = "output_text",
-                ["text"] = string.Concat(_textParts.Select(static part => part?.GetValue<string>() ?? string.Empty)),
+                ["text"] = string.Concat(_textParts),
                 ["annotations"] = new JsonArray()
             });
             events.Add(new ServerSentEvent(new JsonObject
@@ -198,6 +200,7 @@ public sealed class ChatCompletionsResponsesStreamAdapter
                 ["output_index"] = messageOutputIndex,
                 ["item"] = message.DeepClone()
             }.ToJsonString(), "response.output_item.done"));
+            _textParts.Clear();
         }
 
         if (!isIncomplete)

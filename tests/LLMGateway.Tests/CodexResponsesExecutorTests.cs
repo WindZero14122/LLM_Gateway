@@ -495,6 +495,37 @@ public sealed class CodexResponsesExecutorTests
     }
 
     [Fact]
+    public async Task Mapped_utf8_request_keeps_the_same_payload_and_session_on_unauthorized_retry()
+    {
+        const string input = """{"model":"public","stream":true,"max_output_tokens":100,"input":"你好","prompt_cache_key":"session-fixture"}""";
+        var expected = CodexResponsesRequestNormalizer.Normalize(OpenAiRequestJson.ReplaceModelId(input, "upstream"));
+        var bodies = new List<byte[]>();
+        var sessions = new List<string>();
+        var tokens = new FakeTokens();
+        using var http = new HttpClient(new AsyncHandler(async (request, cancellationToken) =>
+        {
+            bodies.Add(await request.Content!.ReadAsByteArrayAsync(cancellationToken));
+            sessions.Add(request.Headers.GetValues("session-id").Single());
+            Assert.Equal("application/json; charset=utf-8", request.Content.Headers.ContentType!.ToString());
+            Assert.Equal("trusted-turn", request.Headers.GetValues("x-codex-turn-state").Single());
+            return new HttpResponseMessage(bodies.Count == 1 ? HttpStatusCode.Unauthorized : HttpStatusCode.OK);
+        }));
+        var client = new CodexResponsesClient(http,
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        ICodexResponsesExecutor executor = new CodexResponsesExecutor(tokens, client);
+        using var result = await executor.ExecuteMappedAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", input, "upstream",
+            streaming: true, useFastMode: false, new CodexExecutionCapture(), sessionId: null,
+            new Dictionary<string, string> { ["x-codex-turn-state"] = "trusted-turn" }, CancellationToken.None);
+
+        Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)result.StatusCode);
+        Assert.Equal(2, bodies.Count);
+        Assert.All(bodies, body => Assert.Equal(Encoding.UTF8.GetBytes(expected), body));
+        Assert.Equal(new[] { "session-fixture", "session-fixture" }, sessions);
+        Assert.Equal(1, tokens.InvalidateCount);
+    }
+
+    [Fact]
     public async Task Local_request_size_rejection_happens_before_token_acquisition_and_live_quota_lookup()
     {
         var tokens = new FakeTokens();

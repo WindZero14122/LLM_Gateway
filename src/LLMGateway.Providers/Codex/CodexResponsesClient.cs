@@ -21,7 +21,7 @@ public sealed class CodexResponsesClient
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
     }
 
-    public async Task<UpstreamResponse> SendAsync(
+    public Task<UpstreamResponse> SendAsync(
         string accessToken,
         string rawJson,
         bool streaming,
@@ -32,6 +32,39 @@ public sealed class CodexResponsesClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
+        return SendCoreAsync(accessToken, new StringContent(rawJson, Encoding.UTF8, "application/json"),
+            rawJson, default, streaming, cancellationToken, chatGptAccountId,
+            CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId), forwardedHeaders);
+    }
+
+    public Task<UpstreamResponse> SendAsync(
+        string accessToken,
+        ReadOnlyMemory<byte> utf8Json,
+        bool streaming,
+        CancellationToken cancellationToken,
+        string? chatGptAccountId,
+        string resolvedSessionId,
+        IReadOnlyDictionary<string, string>? forwardedHeaders)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
+        var content = new ReadOnlyMemoryContent(utf8Json);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+        return SendCoreAsync(accessToken, content, null, utf8Json,
+            streaming, cancellationToken, chatGptAccountId, resolvedSessionId, forwardedHeaders);
+    }
+
+    private async Task<UpstreamResponse> SendCoreAsync(
+        string accessToken,
+        HttpContent content,
+        string? diagnosticJson,
+        ReadOnlyMemory<byte> diagnosticUtf8,
+        bool streaming,
+        CancellationToken cancellationToken,
+        string? chatGptAccountId,
+        string resolvedSessionId,
+        IReadOnlyDictionary<string, string>? forwardedHeaders)
+    {
+        using var requestContent = content;
         var profile = _configuration.CompatibilityProfile;
         if (!profile.Enabled)
         {
@@ -40,14 +73,14 @@ public sealed class CodexResponsesClient
 
         using var request = new HttpRequestMessage(HttpMethod.Post, profile.ResponsesEndpoint)
         {
-            Content = new StringContent(rawJson, Encoding.UTF8, "application/json")
+            Content = requestContent
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         request.Headers.TryAddWithoutValidation("originator", profile.Originator);
         request.Headers.TryAddWithoutValidation("User-Agent", profile.UserAgent);
         request.Headers.TryAddWithoutValidation("Version", profile.ClientVersion);
         request.Headers.TryAddWithoutValidation("OpenAI-Beta", CodexOAuthDefaults.ResponsesBeta);
-        request.Headers.TryAddWithoutValidation("session-id", CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId));
+        request.Headers.TryAddWithoutValidation("session-id", resolvedSessionId);
         if (forwardedHeaders is not null)
         {
             foreach (var (name, value) in forwardedHeaders)
@@ -65,8 +98,10 @@ public sealed class CodexResponsesClient
             request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
         }
 
-        var observer = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current?.BeginAttempt(
-            "CodexOAuth", profile.ResponsesEndpoint.ToString(), null, "Responses", rawJson);
+        var diagnostics = LLMGateway.Core.Diagnostics.DiagnosticExecution.Current;
+        var observer = diagnosticJson is null
+            ? diagnostics?.BeginAttempt("CodexOAuth", profile.ResponsesEndpoint.ToString(), null, "Responses", diagnosticUtf8)
+            : diagnostics?.BeginAttempt("CodexOAuth", profile.ResponsesEndpoint.ToString(), null, "Responses", diagnosticJson);
         var stopwatch = System.Diagnostics.Stopwatch.StartNew();
         try
         {

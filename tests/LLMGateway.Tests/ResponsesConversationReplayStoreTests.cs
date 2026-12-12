@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text;
 using LLMGateway.Core;
 using LLMGateway.Providers.Protocols;
 using LLMGateway.Server;
@@ -8,6 +9,101 @@ namespace LLMGateway.Tests;
 
 public sealed class ResponsesConversationReplayStoreTests
 {
+    [Theory]
+    [InlineData("""{"model":"fixture","input":"hello","stream":true}""", true)]
+    [InlineData("""{"model":"fixture","input":"hello","previous_response_id":"resp_1"}""", false)]
+    [InlineData("""{"model":"fixture","input":"hello","input":"duplicate"}""", false)]
+    [InlineData("""{"model":"fixture","input":[{"type":"reasoning","encrypted_content":"opaque"}]}""", false)]
+    public void Standalone_text_shortcut_excludes_history_and_ambiguous_requests(string request, bool expected)
+    {
+        using var document = JsonDocument.Parse(request);
+        Assert.Equal(expected, ResponsesConversationReplayStore.IsStandaloneTextInput(document.RootElement));
+        if (expected)
+        {
+            Assert.Equal(request, CreateStore().PrepareRequest(request, "fixture", statelessUpstream: true));
+        }
+    }
+
+    [Fact]
+    public void Serialized_entry_size_counter_matches_legacy_unicode_and_escaping()
+    {
+        var payload = new
+        {
+            SemanticItems = new object[]
+            {
+                new { type = "message", text = "你好 😀 \u0000 & < \"quoted\"" },
+                new { type = "function_call", arguments = "{\\\"path\\\":\\\"a\\nb\\\"}" }
+            },
+            NativeReasoning = new[]
+            {
+                new { CallIds = new[] { "call-1" }, Item = JsonNode.Parse("""{"type":"reasoning","encrypted_content":" opaque 😀 "}""") }
+            },
+            OutputToolCalls = new[] { new { CallId = "call-1", RouteKey = "route/α" } },
+            PortabilityBlocker = (string?)null,
+            NativeItemIdentities = new[] { new { RouteKey = "route/α", Hash = "hash-1" } }
+        };
+        var legacyJson = JsonSerializer.Serialize(payload);
+
+        Assert.Equal(
+            Encoding.UTF8.GetByteCount(legacyJson),
+            ResponsesConversationReplayStore.CountSerializedEntryBytes(payload));
+    }
+
+    [Fact]
+    public void Usage_snapshot_reports_entry_count_and_serialized_budget()
+    {
+        var store = CreateStore();
+        var initial = store.GetUsageSnapshot();
+        Assert.Equal((0, 0L), initial);
+
+        Assert.True(store.TryStoreCompleted(
+            """{"model":"m","input":"hello"}""",
+            Response("resp_usage", "answer"),
+            streaming: false,
+            "provider/model"));
+
+        var usage = store.GetUsageSnapshot();
+        Assert.Equal(1, usage.EntryCount);
+        Assert.True(usage.SerializedBytes > 0);
+    }
+
+    [Fact]
+    public void Compressed_replay_keeps_the_uncompressed_limit_and_caller_partition()
+    {
+        const string request = """{"model":"m","input":"hello"}""";
+        const string next = """{"model":"m","previous_response_id":"resp_zip","input":"next"}""";
+        var response = Response("resp_zip", new string('a', 65536));
+        var store = CreateStore();
+        Assert.True(store.TryStoreCompleted(request, response, false, "route", "first"));
+        var bytes = checked((int)store.GetUsageSnapshot().SerializedBytes);
+        Assert.True(bytes > 65536);
+        Assert.Throws<ProtocolAdapterException>(() => store.PrepareRequest(next, "route", true, "second"));
+        var smaller = new ResponsesConversationReplayStore(16, 1024 * 1024, bytes - 1, 16,
+            TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);
+        Assert.False(smaller.TryStoreCompleted(request, response, false, "route", "first"));
+        Assert.Equal((0, 0L), smaller.GetUsageSnapshot());
+    }
+
+    [Fact]
+    public void Large_semantic_replay_items_round_trip_from_compact_storage()
+    {
+        var store = CreateStore();
+        var largeAnswer = new string('x', 64 * 1024);
+        Assert.True(store.TryStoreCompleted(
+            """{"model":"m","input":"hello"}""",
+            Response("resp_compact", largeAnswer),
+            streaming: false,
+            "provider/model"));
+
+        var continuation = store.PrepareRequest(
+            """{"model":"m","previous_response_id":"resp_compact","input":"next"}""",
+            "other/model",
+            statelessUpstream: true);
+
+        Assert.Contains(largeAnswer, continuation);
+        Assert.Contains("\"input\":[", continuation);
+    }
+
     [Fact]
     public void Native_responses_continuation_resolves_the_original_provider_credential()
     {
@@ -1023,6 +1119,43 @@ public sealed class ResponsesConversationReplayStoreTests
             "Bearer local-key",
             includeNativeToolReasoning: true);
 
+        using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
+        var input = upstream.RootElement.GetProperty("input");
+        Assert.Equal("reasoning", input[1].GetProperty("type").GetString());
+        Assert.Equal("stream-private-state", input[1].GetProperty("encrypted_content").GetString());
+        Assert.Equal("function_call", input[2].GetProperty("type").GetString());
+        Assert.Equal("call_stream", input[2].GetProperty("call_id").GetString());
+        Assert.Equal("function_call_output", input[3].GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public void Stores_observed_stream_snapshot_with_the_same_output_items_as_the_raw_stream()
+    {
+        const string request = """{"model":"m","input":"find it"}""";
+        const string streamedReasoning = """{"type":"reasoning","id":"rs_stream","encrypted_content":"stream-private-state"}""";
+        const string streamedCall = """{"type":"function_call","id":"fc_stream","call_id":"call_stream","name":"lookup","arguments":"{}"}""";
+        const string completedResponse = """{"id":"resp_snapshot","object":"response","status":"completed","output":[{"type":"function_call","id":"fc_stream","call_id":"call_stream","name":"lookup","arguments":"{}"}]}""";
+        using var reasoningDocument = JsonDocument.Parse(streamedReasoning);
+        using var callDocument = JsonDocument.Parse(streamedCall);
+        using var responseDocument = JsonDocument.Parse(completedResponse);
+        var snapshot = new ResponsesReplaySnapshot(
+            responseDocument.RootElement.Clone(),
+            [reasoningDocument.RootElement.Clone(), callDocument.RootElement.Clone()],
+            Streaming: true);
+        var store = CreateStore();
+
+        Assert.True(store.TryStorePortableCompleted(
+            request,
+            snapshot,
+            "codex/model",
+            "Bearer local-key",
+            captureNativeToolReasoning: true));
+
+        var prepared = store.PreparePortableRequest(
+            """{"model":"m","previous_response_id":"resp_snapshot","input":[{"type":"function_call_output","call_id":"call_stream","output":"result"}]}""",
+            "codex/model",
+            "Bearer local-key",
+            includeNativeToolReasoning: true);
         using var upstream = JsonDocument.Parse(prepared.UpstreamRequestJson);
         var input = upstream.RootElement.GetProperty("input");
         Assert.Equal("reasoning", input[1].GetProperty("type").GetString());
