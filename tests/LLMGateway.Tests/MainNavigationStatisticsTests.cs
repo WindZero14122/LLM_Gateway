@@ -9,6 +9,63 @@ public sealed class MainNavigationStatisticsTests
     private static readonly string[] DefaultTags =
         ["home", "racepools", "connections", "providers", "project-memory", "skills", "search", "keys", "usage", "settings", "about"];
 
+    [Fact]
+    public void Deferred_page_load_observes_startup_without_undoing_a_tray_stop()
+    {
+        var app = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "LLMGateway.App", "App.xaml.cs"));
+        var page = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var loaded = page[page.IndexOf("private void Page_Loaded", StringComparison.Ordinal)..page.IndexOf("private void Page_Unloaded", StringComparison.Ordinal)];
+        Assert.Contains("_session?.StopRequested == true", app);
+        Assert.Contains("InitialGatewayTransition = StopAndRefreshAsync();", app);
+        Assert.Contains("InitialGatewayTransition = StartGatewayAsync();", app);
+        Assert.Contains(".GatewayStatusChanged += OnGatewayStatusChanged", loaded);
+        Assert.Contains("await ((App)Application.Current).InitialGatewayTransition;", loaded);
+        Assert.DoesNotContain("StartGatewayAsync(", loaded);
+        Assert.Contains("await RestoreNavOrderAsync();", loaded);
+        Assert.Contains("startGateway: StartGatewayAsync", app);
+    }
+
+    [Fact]
+    public void Silent_launch_hands_off_the_existing_host_and_instance_without_restarting_them()
+    {
+        var root = Path.Combine(RepositoryRoot(), "src", "LLMGateway.App");
+        var program = File.ReadAllText(Path.Combine(root, "Program.cs"));
+        var app = File.ReadAllText(Path.Combine(root, "App.xaml.cs"));
+        Assert.Contains("!AutoStartManager.IsSilentLaunch(args)", program);
+        Assert.Contains("/installer-shutdown", program);
+        Assert.Contains("Instance.ActivateRequested += Open;", program);
+        Assert.Contains("Instance.InstallerExitRequested += Quit;", program);
+        Assert.Contains("if (session.Run()) StartXaml(session);", program);
+        Assert.Contains("if (session?.Host is { } host)", app);
+        Assert.Contains("_gateway = host;", app[..app.IndexOf("protected override void OnLaunched", StringComparison.Ordinal)]);
+        Assert.Contains("_progressChecks = session.Checks;", app);
+        Assert.Contains("_singleInstance = _session?.Instance ??", app);
+        Assert.Contains("else if (_gateway is null)", app);
+        Assert.Contains("_session?.Attach(OnSecondInstanceActivation, OnInstallerExitRequested);", app);
+        Assert.Contains("mainWindow.EnsureMainPage();", app);
+        Assert.Contains("_window.EnsureMainPage();", app);
+    }
+
+    [Fact]
+    public void Automatic_webdav_sync_is_scheduled_and_stopped_by_the_app_not_the_deferred_page()
+    {
+        var root = Path.Combine(RepositoryRoot(), "src", "LLMGateway.App");
+        var program = File.ReadAllText(Path.Combine(root, "Program.cs"));
+        var app = File.ReadAllText(Path.Combine(root, "App.xaml.cs"));
+        var page = File.ReadAllText(Path.Combine(root, "MainPage.xaml.cs"));
+        var settings = File.ReadAllText(Path.Combine(root, "MainPage.Sync.cs"));
+        var controller = File.ReadAllText(Path.Combine(root, "WebDavAutoSyncController.cs"));
+        Assert.Contains("WebDavSyncPanel.AutoSyncEnabledSettingKey", program);
+        Assert.Contains("_ = InitializeWebDavAutoSyncAsync();", app);
+        Assert.Contains("await sync.StopAsync();", app);
+        Assert.DoesNotContain("_webDavAutoSyncTimer", page);
+        Assert.Contains("autoSync?.Coordinator", settings);
+        Assert.Contains("await autoSync.RefreshScheduleAsync();", settings);
+        Assert.Contains("if (!_stopping && _running.IsCompleted)", controller);
+        Assert.Contains("_shutdown.Cancel();", controller);
+        Assert.Contains("await _running;", controller);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

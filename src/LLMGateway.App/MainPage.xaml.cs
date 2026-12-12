@@ -436,7 +436,7 @@ public sealed partial class MainPage : Page
         ((App)Application.Current).GatewayStatusChanged += OnGatewayStatusChanged;
         try
         {
-            await ((App)Application.Current).StartGatewayAsync();
+            await ((App)Application.Current).InitialGatewayTransition;
         }
         catch (Exception exception)
         {
@@ -483,7 +483,6 @@ public sealed partial class MainPage : Page
         _codexQuotaProtectionSaveTimer.Stop();
         _oauthQuotaLoadVersion++;
         _homeRefreshRequestedWhileRunning = false;
-        _webDavAutoSyncTimer.Stop();
         if (_startGatewayOnLoad)
             ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _sectionsReady = false;
@@ -1637,7 +1636,6 @@ private void UpdateGatewayStatus()
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
             _snapshot = snapshot;
-            await InitializeWebDavAutoSyncAsync();
             var namesByProviderId = snapshot.Providers.ToDictionary(
                 static provider => provider.Id,
                 static provider => provider.Name,
