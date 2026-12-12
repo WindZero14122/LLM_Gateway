@@ -1,0 +1,603 @@
+using System.Buffers.Binary;
+using LLMGateway.App;
+using LLMGateway.Core.Sync;
+
+namespace LLMGateway.Tests;
+
+public sealed class MainWindowBackgroundTests : IDisposable
+{
+    private readonly string _tempRoot = Path.Combine(
+        Path.GetTempPath(),
+        "llmgw-bg-tests-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(_tempRoot))
+                Directory.Delete(_tempRoot, recursive: true);
+        }
+        catch (Exception)
+        {
+            // Best-effort temp cleanup.
+        }
+    }
+
+    [Theory]
+    [InlineData(null, "Default")]
+    [InlineData("", "Default")]
+    [InlineData("default", "Default")]
+    [InlineData("DEFAULT", "Default")]
+    [InlineData("liquid-rainbow", "LiquidRainbow")]
+    [InlineData("  Liquid-Rainbow  ", "LiquidRainbow")]
+    [InlineData("local-image", "LocalImage")]
+    [InlineData("unknown-mode", "Default")]
+    public void Parses_and_serializes_background_modes_safely(string? raw, string expectedModeName)
+    {
+        var expected = Enum.Parse<MainWindowBackgroundMode>(expectedModeName);
+        var parsed = MainWindowBackgroundPolicy.ParseMode(raw);
+        Assert.Equal(expected, parsed);
+
+        var serialized = MainWindowBackgroundPolicy.SerializeMode(parsed);
+        Assert.Equal(parsed, MainWindowBackgroundPolicy.ParseMode(serialized));
+    }
+
+    [Fact]
+    public void Policy_resolves_default_liquid_rainbow_and_local_image_scrim_and_motion()
+    {
+        var defaultState = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.Default,
+            HasUsableLocalImage: true,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, defaultState.EffectiveMode);
+        Assert.False(defaultState.ShowCustomSurface);
+        Assert.False(defaultState.ShowContrastScrim);
+        Assert.False(defaultState.ShouldAnimateLiquidRainbow);
+
+        var rainbowDark = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.LiquidRainbow, rainbowDark.EffectiveMode);
+        Assert.True(rainbowDark.ShowLiquidRainbow);
+        Assert.True(rainbowDark.ShowContrastScrim);
+        Assert.Equal(0.50, rainbowDark.ContrastScrimOpacity);
+        Assert.True(rainbowDark.ShouldAnimateLiquidRainbow);
+
+        var rainbowLightState = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: true,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+        Assert.Equal(0.56, rainbowLightState.ContrastScrimOpacity);
+
+        var localLight = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LocalImage,
+            HasUsableLocalImage: true,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: true,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.LocalImage, localLight.EffectiveMode);
+        Assert.True(localLight.ShowLocalImage);
+        Assert.True(localLight.ShowContrastScrim);
+        Assert.Equal(0.68, localLight.ContrastScrimOpacity);
+        Assert.False(localLight.ShouldAnimateLiquidRainbow);
+    }
+
+    [Theory]
+    [InlineData("LiquidRainbow")]
+    [InlineData("LocalImage")]
+    public void Policy_falls_back_to_default_in_high_contrast(string modeName)
+    {
+        var mode = Enum.Parse<MainWindowBackgroundMode>(modeName);
+        var state = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            mode,
+            HasUsableLocalImage: true,
+            ImageLoadFailed: false,
+            IsHighContrast: true,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, state.EffectiveMode);
+        Assert.Equal(MainWindowBackgroundFallbackReason.HighContrast, state.FallbackReason);
+        Assert.False(state.ShowCustomSurface);
+        Assert.False(state.ShowLiquidRainbow);
+        Assert.False(state.ShowLocalImage);
+        Assert.False(state.ShowContrastScrim);
+        Assert.False(state.ShouldAnimateLiquidRainbow);
+    }
+
+    [Theory]
+    [InlineData(false, true, false, false, true, true)]   // Reduced motion
+    [InlineData(true, false, false, false, true, true)]   // Hidden to tray / invisible
+    [InlineData(true, true, true, false, true, true)]     // Minimized
+    [InlineData(true, true, false, true, true, true)]     // Offscreen
+    [InlineData(true, true, false, false, false, true)]   // Unloaded
+    [InlineData(true, true, false, false, true, false)]   // Zero bounds
+    public void Policy_pauses_liquid_rainbow_when_reduced_motion_or_offscreen(
+        bool animationsEnabled,
+        bool hostVisible,
+        bool minimized,
+        bool offscreen,
+        bool surfaceLoaded,
+        bool nonZeroBounds)
+    {
+        var state = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: animationsEnabled,
+            IsHostVisible: hostVisible,
+            IsWindowMinimized: minimized,
+            IsWindowOffscreen: offscreen,
+            IsSurfaceLoaded: surfaceLoaded,
+            HasNonZeroBounds: nonZeroBounds));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.LiquidRainbow, state.EffectiveMode);
+        Assert.True(state.ShowLiquidRainbow);
+        Assert.True(state.ShowContrastScrim);
+        Assert.False(state.ShouldAnimateLiquidRainbow);
+    }
+
+    [Fact]
+    public void Policy_falls_back_safely_when_local_image_is_missing_or_unreadable()
+    {
+        var missing = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LocalImage,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, missing.EffectiveMode);
+        Assert.Equal(MainWindowBackgroundFallbackReason.MissingImage, missing.FallbackReason);
+        Assert.False(missing.ShowLocalImage);
+
+        var failed = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LocalImage,
+            HasUsableLocalImage: true,
+            ImageLoadFailed: true,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, failed.EffectiveMode);
+        Assert.Equal(MainWindowBackgroundFallbackReason.ImageLoadFailed, failed.FallbackReason);
+        Assert.False(failed.ShowLocalImage);
+    }
+
+    [Fact]
+    public void ImageStore_parses_png_jpeg_webp_and_bmp_headers()
+    {
+        var png = BuildMinimalPngHeader(1280, 720);
+        var pngHeader = MainWindowBackgroundImageStore.InspectImageHeader(png);
+        Assert.True(pngHeader.IsValid);
+        Assert.Equal(1280, pngHeader.Width);
+        Assert.Equal(720, pngHeader.Height);
+        Assert.Equal(".png", pngHeader.CanonicalExtension);
+
+        var jpg = BuildMinimalJpegHeader(1920, 1080);
+        var jpgHeader = MainWindowBackgroundImageStore.InspectImageHeader(jpg);
+        Assert.True(jpgHeader.IsValid);
+        Assert.Equal(1920, jpgHeader.Width);
+        Assert.Equal(1080, jpgHeader.Height);
+        Assert.Equal(".jpg", jpgHeader.CanonicalExtension);
+
+        var webpVp8l = BuildMinimalWebpVp8lHeader(800, 600);
+        var webpLHeader = MainWindowBackgroundImageStore.InspectImageHeader(webpVp8l);
+        Assert.True(webpLHeader.IsValid);
+        Assert.Equal(800, webpLHeader.Width);
+        Assert.Equal(600, webpLHeader.Height);
+        Assert.Equal(".webp", webpLHeader.CanonicalExtension);
+
+        var webpVp8x = BuildMinimalWebpVp8xHeader(2560, 1440);
+        var webpXHeader = MainWindowBackgroundImageStore.InspectImageHeader(webpVp8x);
+        Assert.True(webpXHeader.IsValid);
+        Assert.Equal(2560, webpXHeader.Width);
+        Assert.Equal(1440, webpXHeader.Height);
+        Assert.Equal(".webp", webpXHeader.CanonicalExtension);
+
+        var bmp = BuildMinimalBmpHeader(640, 480);
+        var bmpHeader = MainWindowBackgroundImageStore.InspectImageHeader(bmp);
+        Assert.True(bmpHeader.IsValid);
+        Assert.Equal(640, bmpHeader.Width);
+        Assert.Equal(480, bmpHeader.Height);
+        Assert.Equal(".bmp", bmpHeader.CanonicalExtension);
+    }
+
+    [Fact]
+    public async Task ImageStore_rejects_empty_oversize_spoofed_and_dimension_bomb_images()
+    {
+        Directory.CreateDirectory(_tempRoot);
+        var store = new MainWindowBackgroundImageStore(Path.Combine(_tempRoot, "appearance"));
+
+        var emptyPath = Path.Combine(_tempRoot, "empty.png");
+        await File.WriteAllBytesAsync(emptyPath, []);
+        var emptyResult = await store.ImportAsync(emptyPath);
+        Assert.False(emptyResult.Succeeded);
+        Assert.Equal(MainWindowBackgroundImageError.EmptyFile, emptyResult.Error);
+
+        var spoofedPath = Path.Combine(_tempRoot, "not-an-image.png");
+        await File.WriteAllTextAsync(spoofedPath, "<html>not a png</html>");
+        var spoofedResult = await store.ImportAsync(spoofedPath);
+        Assert.False(spoofedResult.Succeeded);
+        Assert.Equal(MainWindowBackgroundImageError.UnsupportedFormat, spoofedResult.Error);
+
+        var dimensionBomb = BuildMinimalPngHeader(9000, 100);
+        var bombPath = Path.Combine(_tempRoot, "too-wide.png");
+        await File.WriteAllBytesAsync(bombPath, dimensionBomb);
+        var bombResult = await store.ImportAsync(bombPath);
+        Assert.False(bombResult.Succeeded);
+        Assert.Equal(MainWindowBackgroundImageError.DimensionsOutOfRange, bombResult.Error);
+
+        var pixelBomb = BuildMinimalPngHeader(7000, 7000); // 49 MP > 36 MP limit
+        var pixelPath = Path.Combine(_tempRoot, "too-many-pixels.png");
+        await File.WriteAllBytesAsync(pixelPath, pixelBomb);
+        var pixelResult = await store.ImportAsync(pixelPath);
+        Assert.False(pixelResult.Succeeded);
+        Assert.Equal(MainWindowBackgroundImageError.DimensionsOutOfRange, pixelResult.Error);
+
+        var oversizePath = Path.Combine(_tempRoot, "oversize.png");
+        await using (var fs = File.Create(oversizePath))
+        {
+            var header = BuildMinimalPngHeader(100, 100);
+            await fs.WriteAsync(header);
+            fs.SetLength(MainWindowBackgroundImageStore.MaxImageBytes + 1);
+        }
+        var oversizeResult = await store.ImportAsync(oversizePath);
+        Assert.False(oversizeResult.Succeeded);
+        Assert.Equal(MainWindowBackgroundImageError.FileTooLarge, oversizeResult.Error);
+    }
+
+    [Fact]
+    public async Task ImageStore_imports_sanitizes_resolves_and_rejects_traversal()
+    {
+        Directory.CreateDirectory(_tempRoot);
+        var appearanceDir = Path.Combine(_tempRoot, "appearance");
+        var store = new MainWindowBackgroundImageStore(appearanceDir);
+
+        var sourceDir = Path.Combine(_tempRoot, "user-pictures", "nested");
+        Directory.CreateDirectory(sourceDir);
+        var sourceFile = Path.Combine(sourceDir, "my-wallpaper.png");
+        await File.WriteAllBytesAsync(sourceFile, BuildMinimalPngHeader(128, 128));
+
+        var imported = await store.ImportAsync(sourceFile);
+        Assert.True(imported.Succeeded);
+        Assert.NotNull(imported.FileName);
+        Assert.StartsWith(MainWindowBackgroundImageStore.ManagedFilePrefix, imported.FileName!, StringComparison.Ordinal);
+        Assert.Equal("my-wallpaper.png", imported.DisplayName);
+        Assert.DoesNotContain(sourceDir, imported.DisplayName!, StringComparison.OrdinalIgnoreCase);
+
+        var resolved = store.TryResolveStoredImagePath(imported.FileName);
+        Assert.NotNull(resolved);
+        Assert.True(File.Exists(resolved));
+
+        var readBytes = await store.TryReadValidatedStoredImageBytesAsync(imported.FileName);
+        Assert.NotNull(readBytes);
+
+        // Path traversal / unsafe names must always fail closed.
+        Assert.Null(store.TryResolveStoredImagePath("../other.png"));
+        Assert.Null(store.TryResolveStoredImagePath("..\\other.png"));
+        Assert.Null(store.TryResolveStoredImagePath("C:\\Windows\\win.ini"));
+        Assert.Null(store.TryResolveStoredImagePath("sub/bg.png"));
+        Assert.Null(store.TryResolveStoredImagePath("background-invalid.exe"));
+
+        var secondFile = Path.Combine(sourceDir, "second.png");
+        await File.WriteAllBytesAsync(secondFile, BuildMinimalPngHeader(256, 256));
+        var secondImported = await store.ImportAsync(secondFile);
+        Assert.True(secondImported.Succeeded);
+
+        var unrelated = Path.Combine(store.AppearanceDirectory, "background-personal.png");
+        await File.WriteAllBytesAsync(unrelated, BuildMinimalPngHeader(128, 128));
+        store.CleanupUnusedFiles(secondImported.FileName);
+        Assert.True(File.Exists(unrelated));
+        Assert.Null(store.TryResolveStoredImagePath(imported.FileName));
+        Assert.NotNull(store.TryResolveStoredImagePath(secondImported.FileName));
+    }
+
+    [Fact]
+    public async Task Settings_loads_persists_keeps_device_local_and_rolls_back_on_failure()
+    {
+        foreach (var key in MainWindowBackgroundPolicy.AllSettingKeys)
+            Assert.False(SyncScopePolicy.IsAllowedSetting(key));
+
+        Directory.CreateDirectory(_tempRoot);
+        var store = new MainWindowBackgroundImageStore(Path.Combine(_tempRoot, "appearance"));
+
+        var sourceImage = Path.Combine(_tempRoot, "sample.png");
+        await File.WriteAllBytesAsync(sourceImage, BuildMinimalPngHeader(320, 200));
+
+        var db = new Dictionary<string, string>(StringComparer.Ordinal);
+        var failWrites = false;
+        var errors = new List<Exception>();
+
+        var settings = new MainWindowBackgroundSettings(
+            keys => Task.FromResult<IReadOnlyDictionary<string, string?>>(
+                keys.ToDictionary(k => k, k => db.TryGetValue(k, out var v) ? v : null, StringComparer.Ordinal)),
+            values =>
+            {
+                if (failWrites)
+                    return Task.FromException(new IOException("db write failed"));
+                foreach (var (k, v) in values)
+                    db[k] = v;
+                return Task.CompletedTask;
+            },
+            store,
+            errors.Add);
+
+        Assert.False(settings.IsLoaded);
+        Assert.Equal(MainWindowBackgroundMode.Default, settings.Mode);
+
+        await settings.LoadAsync();
+        Assert.True(settings.IsLoaded);
+        Assert.Equal(MainWindowBackgroundMode.Default, settings.Mode);
+
+        // Switch to LiquidRainbow and persist.
+        Assert.True(await settings.SetModeAsync(MainWindowBackgroundMode.LiquidRainbow));
+        Assert.Equal(MainWindowBackgroundMode.LiquidRainbow, settings.Mode);
+        Assert.Equal(MainWindowBackgroundPolicy.LiquidRainbowModeToken, db[MainWindowBackgroundPolicy.ModeSettingKey]);
+
+        // Choose invalid image: previous state remains intact.
+        var badPath = Path.Combine(_tempRoot, "bad.png");
+        await File.WriteAllTextAsync(badPath, "bad");
+        Assert.False(await settings.ChooseLocalImageAsync(badPath));
+        Assert.Equal(MainWindowBackgroundMode.LiquidRainbow, settings.Mode);
+        Assert.False(settings.HasStoredImage);
+        Assert.False(string.IsNullOrWhiteSpace(settings.StatusMessage));
+
+        // Choose valid image: updates mode, file, display name.
+        Assert.True(await settings.ChooseLocalImageAsync(sourceImage));
+        Assert.Equal(MainWindowBackgroundMode.LocalImage, settings.Mode);
+        Assert.True(settings.HasStoredImage);
+        Assert.Equal("sample.png", settings.ImageDisplayName);
+        var savedFile = settings.ImageFileName!;
+        Assert.NotNull(store.TryResolveStoredImagePath(savedFile));
+
+        // Simulate DB write failure on mode switch -> rolls back cleanly.
+        failWrites = true;
+        Assert.False(await settings.SetModeAsync(MainWindowBackgroundMode.Default));
+        Assert.Equal(MainWindowBackgroundMode.LocalImage, settings.Mode);
+        Assert.True(settings.SaveFailed);
+        Assert.Single(errors);
+
+        // Simulate DB write failure on choosing a new image -> rolls back and cleans up orphan file.
+        var secondImage = Path.Combine(_tempRoot, "second.png");
+        await File.WriteAllBytesAsync(secondImage, BuildMinimalPngHeader(400, 300));
+        Assert.False(await settings.ChooseLocalImageAsync(secondImage));
+        Assert.Equal(savedFile, settings.ImageFileName);
+        Assert.Equal("sample.png", settings.ImageDisplayName);
+        var filesInAppearance = Directory.GetFiles(store.AppearanceDirectory);
+        Assert.Single(filesInAppearance);
+        Assert.Equal(savedFile, Path.GetFileName(filesInAppearance[0]));
+
+        // Reload in a fresh instance to verify persistence.
+        failWrites = false;
+        var reloaded = new MainWindowBackgroundSettings(
+            keys => Task.FromResult<IReadOnlyDictionary<string, string?>>(
+                keys.ToDictionary(k => k, k => db.TryGetValue(k, out var v) ? v : null, StringComparer.Ordinal)),
+            values => Task.CompletedTask,
+            store);
+        await reloaded.LoadAsync();
+        Assert.Equal(MainWindowBackgroundMode.LocalImage, reloaded.Mode);
+        Assert.True(reloaded.HasStoredImage);
+        Assert.Equal(savedFile, reloaded.ImageFileName);
+        Assert.Equal("sample.png", reloaded.ImageDisplayName);
+
+        // Clear local image resets to Default and removes stored file.
+        Assert.True(await settings.ClearLocalImageAsync());
+        Assert.Equal(MainWindowBackgroundMode.Default, settings.Mode);
+        Assert.False(settings.HasStoredImage);
+        Assert.Null(store.TryResolveStoredImagePath(savedFile));
+    }
+
+    [Fact]
+    public async Task Settings_load_failure_can_be_retried_and_missing_disk_image_falls_back()
+    {
+        Directory.CreateDirectory(_tempRoot);
+        var store = new MainWindowBackgroundImageStore(Path.Combine(_tempRoot, "appearance"));
+        var reads = 0;
+
+        var settings = new MainWindowBackgroundSettings(
+            _ =>
+            {
+                reads++;
+                if (reads == 1)
+                    return Task.FromException<IReadOnlyDictionary<string, string?>>(new IOException("transient"));
+
+                return Task.FromResult<IReadOnlyDictionary<string, string?>>(new Dictionary<string, string?>
+                {
+                    [MainWindowBackgroundPolicy.ModeSettingKey] = MainWindowBackgroundPolicy.LocalImageModeToken,
+                    [MainWindowBackgroundPolicy.ImageFileSettingKey] = "background-deleted1234.png",
+                    [MainWindowBackgroundPolicy.ImageDisplayNameSettingKey] = "deleted.png"
+                });
+            },
+            _ => Task.CompletedTask,
+            store);
+
+        await settings.LoadAsync();
+        Assert.True(settings.LoadFailed);
+        Assert.False(settings.IsLoaded);
+
+        await settings.LoadAsync();
+        Assert.False(settings.LoadFailed);
+        Assert.True(settings.IsLoaded);
+        Assert.Equal(MainWindowBackgroundMode.LocalImage, settings.Mode);
+        Assert.False(settings.HasStoredImage);
+
+        var resolved = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            settings.Mode,
+            HasUsableLocalImage: settings.HasStoredImage,
+            ImageLoadFailed: settings.RuntimeImageLoadFailed,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, resolved.EffectiveMode);
+        Assert.Equal(MainWindowBackgroundFallbackReason.MissingImage, resolved.FallbackReason);
+    }
+
+    [Fact]
+    public void MainWindow_and_MainPage_wire_background_surface_and_keep_mica_and_icon_intact()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var mainWindowXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainWindow.xaml"));
+        var mainWindowCs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainWindow.xaml.cs"));
+        var mainPageXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var appCs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "App.xaml.cs"));
+
+        Assert.Contains("<MicaBackdrop />", mainWindowXaml, StringComparison.Ordinal);
+        Assert.Contains("Assets/AppIcon.ico", mainWindowXaml, StringComparison.Ordinal);
+        Assert.Contains("MainWindowBackgroundSurface", mainWindowXaml, StringComparison.Ordinal);
+        Assert.Contains("IsHitTestVisible=\"False\"", mainWindowXaml, StringComparison.Ordinal);
+
+        Assert.Contains("BackgroundSurface.Attach", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("BackgroundSurface.Detach", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("BackgroundSurface.SetHostState", mainWindowCs, StringComparison.Ordinal);
+
+        Assert.Contains("AppearanceSettingsControl", mainPageXaml, StringComparison.Ordinal);
+        Assert.Contains("AppearanceSettingsCard", mainPageXaml, StringComparison.Ordinal);
+
+        Assert.Contains("MainWindowBackgroundPreferences", appCs, StringComparison.Ordinal);
+        Assert.Contains("MainWindowBackgroundImageStore", appCs, StringComparison.Ordinal);
+    }
+
+    private static byte[] BuildMinimalPngHeader(int width, int height)
+    {
+        var bytes = new byte[24];
+        byte[] sig = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+        sig.CopyTo(bytes, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(8, 4), 13);
+        bytes[12] = (byte)'I';
+        bytes[13] = (byte)'H';
+        bytes[14] = (byte)'D';
+        bytes[15] = (byte)'R';
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(16, 4), (uint)width);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(20, 4), (uint)height);
+        return bytes;
+    }
+
+    private static byte[] BuildMinimalJpegHeader(int width, int height)
+    {
+        var bytes = new byte[11];
+        bytes[0] = 0xFF;
+        bytes[1] = 0xD8;
+        bytes[2] = 0xFF;
+        bytes[3] = 0xC0;
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(4, 2), 7);
+        bytes[6] = 8;
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(7, 2), (ushort)height);
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(9, 2), (ushort)width);
+        return bytes;
+    }
+
+    private static byte[] BuildMinimalWebpVp8lHeader(int width, int height)
+    {
+        var bytes = new byte[25];
+        "RIFF"u8.CopyTo(bytes.AsSpan(0, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4, 4), 17);
+        "WEBP"u8.CopyTo(bytes.AsSpan(8, 4));
+        "VP8L"u8.CopyTo(bytes.AsSpan(12, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16, 4), 5);
+        bytes[20] = 0x2F;
+        uint packed = (uint)(width - 1) | ((uint)(height - 1) << 14);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(21, 4), packed);
+        return bytes;
+    }
+
+    private static byte[] BuildMinimalWebpVp8xHeader(int width, int height)
+    {
+        var bytes = new byte[30];
+        "RIFF"u8.CopyTo(bytes.AsSpan(0, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(4, 4), 22);
+        "WEBP"u8.CopyTo(bytes.AsSpan(8, 4));
+        "VP8X"u8.CopyTo(bytes.AsSpan(12, 4));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16, 4), 10);
+        uint wm1 = (uint)(width - 1);
+        uint hm1 = (uint)(height - 1);
+        bytes[24] = (byte)(wm1 & 0xFF);
+        bytes[25] = (byte)((wm1 >> 8) & 0xFF);
+        bytes[26] = (byte)((wm1 >> 16) & 0xFF);
+        bytes[27] = (byte)(hm1 & 0xFF);
+        bytes[28] = (byte)((hm1 >> 8) & 0xFF);
+        bytes[29] = (byte)((hm1 >> 16) & 0xFF);
+        return bytes;
+    }
+
+    private static byte[] BuildMinimalBmpHeader(int width, int height)
+    {
+        var bytes = new byte[26];
+        bytes[0] = (byte)'B';
+        bytes[1] = (byte)'M';
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(2, 4), 26);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(14, 4), 40);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(18, 4), width);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(22, 4), height);
+        return bytes;
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var current = AppContext.BaseDirectory; !string.IsNullOrEmpty(current); current = Directory.GetParent(current)?.FullName)
+        {
+            if (File.Exists(Path.Combine(current, "LLMGateway.slnx")))
+                return current;
+        }
+
+        throw new DirectoryNotFoundException("Could not locate the LLM Gateway repository root.");
+    }
+}

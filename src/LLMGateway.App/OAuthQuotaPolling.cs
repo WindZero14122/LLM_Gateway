@@ -112,7 +112,7 @@ internal sealed class OAuthQuotaCoordinator(
             {
                 if (entry.Failures > 0 && (!manual || entry.RetryAfter > now()))
                     throw new OAuthQuotaRateLimitException(entry.Next);
-                if (!manual && entry.Last is not null) return entry.Last;
+                if (!manual && entry.Last is not null) return entry.Last with { IsCached = true };
             }
             flight = entry.Pending ??= new();
             flight.Waiters++;
@@ -149,7 +149,7 @@ internal sealed class OAuthQuotaCoordinator(
             {
                 if (entry.Pending != flight) return;
                 if (entry.Last is { } last && Timestamp(last) >= Timestamp(snapshot))
-                    snapshot = last;
+                    snapshot = last with { IsCached = true };
                 entry.Next = at + OAuthQuotaPolling.Interval(snapshot, at);
                 entry.Failures = 0;
                 entry.RetryAfter = default;

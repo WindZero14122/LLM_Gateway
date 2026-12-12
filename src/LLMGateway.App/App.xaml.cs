@@ -84,6 +84,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     internal bool IsMainWindowVisible => _mainWindowVisible;
 
     internal ElementMarkerSettings ElementMarkerPreferences { get; private set; } = null!;
+    internal MainWindowBackgroundImageStore MainWindowBackgroundImageStore { get; private set; } = null!;
+    internal MainWindowBackgroundSettings MainWindowBackgroundPreferences { get; private set; } = null!;
 
     internal ProgressCheckController ProgressChecks => _progressChecks;
 
@@ -225,6 +227,16 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 }),
                 (key, value) => _configurationRepository.SetAppSettingAsync(key, value),
                 exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "ElementMarkerSettings"));
+            MainWindowBackgroundImageStore = new MainWindowBackgroundImageStore(_dataDirectories);
+            MainWindowBackgroundPreferences = new MainWindowBackgroundSettings(
+                keys => Task.Run(async () =>
+                {
+                    await _configurationRepository.InitializeAsync();
+                    return await _configurationRepository.GetAppSettingsAsync(keys);
+                }),
+                values => _configurationRepository.SetAppSettingsAsync(values),
+                MainWindowBackgroundImageStore,
+                exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "MainWindowBackgroundSettings"));
             MicrosoftToDoAccount = new MicrosoftToDoAccountService(
                 _configurationRepository,
                 new WindowsDpapiSecretProtector(),
@@ -261,7 +273,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
         _mainWindowVisible = !isSilent;
         _ = UiAsyncEventGuard.RunSafeAsync(ElementMarkerPreferences.LoadAsync, "ElementMarkerSettings.Load");
+        _ = UiAsyncEventGuard.RunSafeAsync(MainWindowBackgroundPreferences.LoadAsync, "MainWindowBackgroundSettings.Load");
         _window = new MainWindow();
+        _window.SetHostVisible(_mainWindowVisible);
         WebDavAutoSync = new(_configurationRepository, _dataDirectories);
         var appWindow = _window.AppWindow;
         appWindow.Closing += OnAppWindowClosing;
@@ -841,6 +855,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
         void NotifyMainPage(bool windowIsVisible)
         {
+            mainWindow.SetHostVisible(windowIsVisible);
             if (mainWindow.CurrentPage is { } mainPage)
             {
                 mainPage.OnMainWindowVisibilityChanged(windowIsVisible);

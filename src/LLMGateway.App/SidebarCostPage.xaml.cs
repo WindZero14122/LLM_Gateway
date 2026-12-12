@@ -137,6 +137,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _active = true;
         _generation++;
         _lifetime = new CancellationTokenSource();
+        var enteredAt = _now();
+        foreach (var card in _quotaCards.Values) card.NotifyPageEntered(enteredAt);
         UpdateClock();
         _statsTimer.Start();
         _quotaTimer.Start();
@@ -153,6 +155,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         if (!_active && _lifetime is null) return;
         _active = false;
         _generation++;
+        var leftAt = _now();
+        foreach (var card in _quotaCards.Values) card.NotifyPageLeft(leftAt);
         CancelQuotaRefresh();
         var lifetime = _lifetime;
         _lifetime = null;
@@ -270,6 +274,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                     _quotaCards.Add(provider.Key, card);
                 }
                 card.SetProvider(provider);
+                if (!card.HasSnapshot) card.NotifyPageEntered(_now());
                 card.SetCodexQuickControlState(_codexConnectionState, _codexQuotaProtectionEnabled);
                 card.SetCodexQuotaProtectionState(_codexQuotaProtectionEnabled, _codexQuotaProtectionBusy);
                 if (card.HasSnapshot) continue;
@@ -277,7 +282,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 {
                     var saved = await _source.ReadSavedQuotaAsync(provider, token);
                     if (!IsCurrent(generation, token)) return;
-                    if (saved is not null) card.ApplySnapshot(saved, _now());
+                    if (saved is not null) card.ApplySnapshot(saved, _now(), isCached: true);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { return; }
                 catch { /* Cache is optional; a fresh read can still succeed. */ }
@@ -306,7 +311,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                     if (!IsCurrent(generation, token)) return;
                     if (providerToken.IsCancellationRequested) continue;
                     if (_quotaCards.TryGetValue(provider.Key, out var currentCard))
-                        currentCard.ApplySnapshot(quota, _now());
+                        currentCard.ApplySnapshot(quota, _now(), isCached: quota.IsCached);
                 }
                 catch (OperationCanceledException) when (providerToken.IsCancellationRequested)
                 {

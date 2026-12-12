@@ -34,7 +34,10 @@ public partial class App : Application
             : _report;
         try
         {
+            var animationsEnabled = true;
             var view = new OAuthQuotaReferenceView();
+            view.SetAnimationsEnabledOverride(() => animationsEnabled);
+
             var root = new ScrollViewer
             {
                 Content = view,
@@ -50,8 +53,12 @@ public partial class App : Application
             _window.Activate();
             await UntilAsync(() => view.IsLoaded && view.XamlRoot is not null, "真实额度组件载入");
 
-            var fetchedAt = new DateTimeOffset(2026, 11, 24, 8, 0, 0, TimeSpan.FromHours(8));
-            var now = fetchedAt.AddMinutes(2);
+            var cachedFetchedAt = new DateTimeOffset(2026, 11, 24, 7, 45, 0, TimeSpan.FromHours(8));
+            var now = cachedFetchedAt.AddMinutes(15);
+            var reset1 = now.AddHours(2);
+            var reset2 = reset1.AddHours(5);
+            var reset3 = reset2.AddHours(5);
+
             var metadata = new OAuthQuotaEstimateMetadata(
                 QuotaEstimateQuality.Conservative,
                 IsHistorical: true,
@@ -61,51 +68,70 @@ public partial class App : Application
                 PartiallyPricedAttemptCount: 1,
                 UnpricedAttemptCount: 2,
                 UnattributedAttemptCount: 1,
-                ObservedFromUtc: fetchedAt.AddHours(-2),
-                ObservedToUtc: fetchedAt,
+                ObservedFromUtc: cachedFetchedAt.AddHours(-2),
+                ObservedToUtc: cachedFetchedAt,
                 Warnings: ["quota_observation_older_than_5_minutes"])
             { Confidence = "低" };
-            var presentation = new OAuthQuotaReferencePresentation(
-                "Antigravity",
-                fetchedAt,
-                "账号 verified@example.test",
-                [
-                    new OAuthQuotaReferenceGroup(
-                        "Gemini 模型",
-                        "组内模型：gemini-2.5-pro",
-                        [
-                            new OAuthQuotaReferenceWindow(
-                                "5 小时限额",
-                                25m,
-                                75m,
-                                fetchedAt.AddHours(1),
-                                null,
-                                0.75d,
-                                QuotaRingState.Green,
-                                23.46m,
-                                null,
-                                "低置信度参考",
-                                metadata),
-                            new OAuthQuotaReferenceWindow(
-                                "周限额",
-                                null,
-                                null,
-                                null,
-                                "等待上游刷新",
-                                null,
-                                QuotaRingState.Unknown,
-                                null,
-                                "存在无法归类到额度分组的网关调用",
-                                null,
-                                null)
-                        ])
-                ]);
-            view.Apply(presentation, now, showHeader: true, showGroupDescription: false);
+
+            OAuthQuotaReferencePresentation BuildPresentation(
+                DateTimeOffset fetchedAt,
+                decimal remainingPct,
+                DateTimeOffset? resetAt)
+            {
+                var usedPct = 100m - remainingPct;
+                var state = remainingPct > 50m
+                    ? QuotaRingState.Green
+                    : remainingPct > 20m
+                        ? QuotaRingState.Yellow
+                        : QuotaRingState.Red;
+                return new OAuthQuotaReferencePresentation(
+                    "Antigravity",
+                    fetchedAt,
+                    "账号 verified@example.test",
+                    [
+                        new OAuthQuotaReferenceGroup(
+                            "Gemini 模型",
+                            "组内模型：gemini-2.5-pro",
+                            [
+                                new OAuthQuotaReferenceWindow(
+                                    "5 小时限额",
+                                    usedPct,
+                                    remainingPct,
+                                    resetAt,
+                                    null,
+                                    (double)(remainingPct / 100m),
+                                    state,
+                                    23.46m,
+                                    null,
+                                    "低置信度参考",
+                                    metadata,
+                                    Key: "5h"),
+                                new OAuthQuotaReferenceWindow(
+                                    "周限额",
+                                    null,
+                                    null,
+                                    null,
+                                    "等待上游刷新",
+                                    null,
+                                    QuotaRingState.Unknown,
+                                    null,
+                                    "存在无法归类到额度分组的网关调用",
+                                    null,
+                                    null,
+                                    Key: "weekly")
+                            ],
+                            Key: "gemini")
+                    ]);
+            }
+
+            // 1. Initial cached render (15 min old): shows cached timestamp, no charging animation
+            view.Apply(BuildPresentation(cachedFetchedAt, 75m, reset1), now, showHeader: true, showGroupDescription: false, isCached: true);
             await UntilAsync(() => view.ActualHeight > 100 && view.ActualWidth > 300, "额度卡片完成布局");
             root.UpdateLayout();
 
             var textBlocks = Descendants<TextBlock>(view).ToArray();
             var texts = textBlocks.Select(text => text.Text).Where(text => !string.IsNullOrWhiteSpace(text)).ToArray();
+            Check(texts.Any(text => text.Contains("（缓存于 ", StringComparison.Ordinal)), "初次进入旧缓存显示缓存时间");
             Check(texts.Any(text => text.Contains("≈¥23.46", StringComparison.Ordinal)), "金额实际渲染");
             Check(texts.Any(text => text.Contains("保守·历史", StringComparison.Ordinal)), "保守与历史标签实际渲染");
             Check(texts.Any(text => text.Contains("已用 25.0%", StringComparison.Ordinal)), "已用百分比实际渲染");
@@ -120,6 +146,64 @@ public partial class App : Application
             Check(tooltip?.Contains("部分计价: 1", StringComparison.Ordinal) == true, "部分计价计数显示");
             Check(tooltip?.Contains("未计价: 2", StringComparison.Ordinal) == true, "未计价计数显示");
             Check(tooltip?.Contains("未归属: 1", StringComparison.Ordinal) == true, "未归属计数显示");
+
+            var primaryRing = Descendants<QuotaRing>(view).First();
+            Check(primaryRing.ChargingAnimationCount == 0, "初始缓存渲染不触发回充动画");
+
+            // 2. Countdown tick preserves ring instance and does not re-show refresh age
+            view.UpdateCountdowns(now.AddSeconds(30));
+            var ringAfterCountdown = Descendants<QuotaRing>(view).First();
+            Check(ReferenceEquals(primaryRing, ringAfterCountdown), "倒计时刷新不重建圆环实例");
+
+            // 3. First live refresh with normal fluctuation (75% -> 78%, same period): hides cached timestamp, no animation
+            var liveAt1 = now.AddSeconds(35);
+            view.Apply(BuildPresentation(liveAt1, 78m, reset1), liveAt1, showHeader: true, showGroupDescription: false, isCached: false);
+            root.UpdateLayout();
+            var headerText = Descendants<TextBlock>(view).First();
+            Check(!headerText.Text.Contains("缓存于", StringComparison.Ordinal) &&
+                  !headerText.Text.Contains("更新于", StringComparison.Ordinal), "首次实时刷新后隐藏缓存和更新耗时");
+            Check(ReferenceEquals(primaryRing, Descendants<QuotaRing>(view).First()), "实时刷新复用同一圆环实例");
+            Check(primaryRing.ChargingAnimationCount == 0, "同周期正常波动不触发回充动画");
+
+            // Continuous color check across 90% / 60% / 35% / 10%
+            var probeRing = new QuotaRing { Width = 76, Height = 76 };
+            probeRing.Update(0.90d, QuotaRingState.Green, "90.0%", continuousColor: true);
+            var color90 = probeRing.CurrentProgressColor;
+            probeRing.Update(0.60d, QuotaRingState.Green, "60.0%", continuousColor: true);
+            var color60 = probeRing.CurrentProgressColor;
+            probeRing.Update(0.35d, QuotaRingState.Yellow, "35.0%", continuousColor: true);
+            var color35 = probeRing.CurrentProgressColor;
+            probeRing.Update(0.10d, QuotaRingState.Red, "10.0%", continuousColor: true);
+            var color10 = probeRing.CurrentProgressColor;
+            Check(color90 != color60 && color60 != color35 && color35 != color10, "连续色标随剩余额度平滑变化");
+
+            // 4. Confirmed period rollover (+5h, 78% -> 100%): triggers charging animation once
+            var liveAt2 = reset1.AddMinutes(1);
+            view.Apply(BuildPresentation(liveAt2, 100m, reset2), liveAt2, showHeader: true, showGroupDescription: false, isCached: false);
+            Check(primaryRing.ChargingAnimationCount == 1, "确认跨周期重置触发一次回充动画");
+            await UntilAsync(() => !primaryRing.IsChargingAnimationActive, "回充动画完成");
+            Check(Math.Abs(primaryRing.DisplayedFraction - 1.0d) < 0.001d, "回充动画最终停在目标满圈比例");
+
+            // 5. Duplicate poll in the same rolled-over period does not re-trigger
+            view.Apply(BuildPresentation(liveAt2.AddMinutes(1), 100m, reset2), liveAt2.AddMinutes(1), showHeader: true, showGroupDescription: false, isCached: false);
+            Check(primaryRing.ChargingAnimationCount == 1, "同周期重复刷新不重复触发回充动画");
+
+            // 6. Reduced motion skips animation even on confirmed rollover
+            var liveAt3 = liveAt2.AddHours(3);
+            view.Apply(BuildPresentation(liveAt3, 30m, reset2), liveAt3, showHeader: true, showGroupDescription: false, isCached: false);
+            animationsEnabled = false;
+            var liveAt4 = reset2.AddMinutes(1);
+            view.Apply(BuildPresentation(liveAt4, 100m, reset3), liveAt4, showHeader: true, showGroupDescription: false, isCached: false);
+            Check(primaryRing.ChargingAnimationCount == 1 && !primaryRing.IsChargingAnimationActive, "减弱动态关闭时跳过回充动画");
+            Check(Math.Abs(primaryRing.DisplayedFraction - 1.0d) < 0.001d, "减弱动态下直接更新到目标比例");
+
+            // 7. Leave + 5 min absence + re-entry shows old cached timestamp until next live refresh
+            view.NotifyPageLeft(liveAt4.AddMinutes(1));
+            var reenteredAt = liveAt4.AddMinutes(6);
+            view.NotifyPageEntered(reenteredAt);
+            Check(Descendants<TextBlock>(view).First().Text.Contains("（缓存于 ", StringComparison.Ordinal), "离开较久重新进入时重新显示旧缓存时间");
+            view.Apply(BuildPresentation(reenteredAt.AddSeconds(2), 99m, reset3), reenteredAt.AddSeconds(2), showHeader: true, showGroupDescription: false, isCached: false);
+            Check(!Descendants<TextBlock>(view).First().Text.Contains("缓存于", StringComparison.Ordinal), "重新进入后首次刷新立即隐藏缓存时间");
 
             await CaptureAsync(root, "oauth-quota-reference");
             Finish(null);
@@ -191,7 +275,7 @@ public partial class App : Application
             Checks = _checks,
             Error = error?.ToString(),
             Screenshots = _screenshots,
-            Scope = "Real OAuthQuotaReferenceView and presentation contract; no gateway, database, account, or upstream request."
+            Scope = "Real OAuthQuotaReferenceView, QuotaRing, and presentation policy; no gateway, database, account, or upstream request."
         }, new JsonSerializerOptions { WriteIndented = true }));
         Environment.Exit(error is null ? 0 : 1);
     }

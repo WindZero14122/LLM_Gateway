@@ -35,6 +35,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             _snapshot = null;
             _presentation = null;
             _actionStatusMessage = null;
+            QuotaReference.ResetTracking();
         }
 
         _provider = provider;
@@ -77,7 +78,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         ApplyQuickControlState();
     }
 
-    internal void ApplySnapshot(SidebarQuotaSnapshot snapshot, DateTimeOffset now)
+    internal void ApplySnapshot(SidebarQuotaSnapshot snapshot, DateTimeOffset now, bool isCached = false)
     {
         if (_snapshot?.FetchedAtUtc >= snapshot.FetchedAtUtc) return;
         _snapshot = snapshot;
@@ -87,20 +88,32 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             { Antigravity: { } antigravity } => OAuthQuotaReferencePresentation.FromAntigravity(_provider?.Name ?? "Google OAuth", antigravity),
             _ => OAuthQuotaReferencePresentation.Empty(_provider?.Name ?? "额度", "尚未获取额度")
         };
-        QuotaReference.Apply(_presentation, now, showGroupDescription: false);
+        QuotaReference.Apply(_presentation, now, showGroupDescription: false, isCached: isCached);
     }
 
     internal void UpdateCountdowns(DateTimeOffset now)
         => QuotaReference.UpdateCountdowns(now);
 
+    internal void NotifyPageEntered(DateTimeOffset now)
+        => QuotaReference.NotifyPageEntered(now);
+
+    internal void NotifyPageLeft(DateTimeOffset now)
+        => QuotaReference.NotifyPageLeft(now);
+
     internal void ShowRefreshFailure(DateTimeOffset attemptedAt)
     {
         var title = _provider?.Name ?? "OpenAI";
         var status = "刷新失败（" + attemptedAt.ToLocalTime().ToString("HH:mm:ss") + "）";
-        _presentation = _presentation is { } presentation
-            ? presentation with { Status = status }
-            : OAuthQuotaReferencePresentation.Empty(title, status);
-        QuotaReference.Apply(_presentation, attemptedAt, showGroupDescription: false);
+        if (_presentation is { } presentation)
+        {
+            _presentation = presentation with { Status = status };
+            QuotaReference.UpdateStatusOnly(status);
+        }
+        else
+        {
+            _presentation = OAuthQuotaReferencePresentation.Empty(title, status);
+            QuotaReference.Apply(_presentation, attemptedAt, showGroupDescription: false, isCached: true);
+        }
     }
 
     private void CodexConnectionSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

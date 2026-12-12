@@ -26,7 +26,7 @@ internal sealed record SidebarQuotaProvider(
     internal string Key => $"{Kind}/{ProviderId}/{AccountId}/{AccountScopeKey}";
 }
 
-internal sealed record SidebarQuotaSnapshot(CodexOAuthUsageSnapshot? Codex, AntigravityQuotaSnapshot? Antigravity)
+internal sealed record SidebarQuotaSnapshot(CodexOAuthUsageSnapshot? Codex, AntigravityQuotaSnapshot? Antigravity, bool IsCached = false)
 {
     internal DateTimeOffset? FetchedAtUtc => Codex?.FetchedAtUtc ?? Antigravity?.FetchedAtUtc;
     internal static SidebarQuotaSnapshot FromCodex(CodexOAuthUsageSnapshot snapshot) => new(snapshot, null);

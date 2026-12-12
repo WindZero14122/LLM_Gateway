@@ -17,14 +17,14 @@ internal sealed record OAuthQuotaReferencePresentation(
         string? status = null)
     {
         var windows = new List<OAuthQuotaReferenceWindow>();
-        AddCodexWindow(windows, "5 小时限额", snapshot.Primary);
-        AddCodexWindow(windows, "周限额", snapshot.Secondary);
+        AddCodexWindow(windows, "5 小时限额", snapshot.Primary, "primary");
+        AddCodexWindow(windows, "周限额", snapshot.Secondary, "secondary");
         var credits = snapshot.Credits is { } value
             ? ProviderQuotaText.Credits(value.Unlimited, value.HasCredits, value.Balance)
             : null;
         return new(title, snapshot.FetchedAtUtc,
             ProviderQuotaText.AccountInfo(snapshot.PlanType, null, credits),
-            [new OAuthQuotaReferenceGroup(string.Empty, null, windows)], status);
+            [new OAuthQuotaReferenceGroup(string.Empty, null, windows, Key: "codex")], status);
     }
 
     internal static OAuthQuotaReferencePresentation FromAntigravity(
@@ -60,24 +60,28 @@ internal sealed record OAuthQuotaReferencePresentation(
                             : $"{estimateReference} ({warningDetail})";
                     }
 
+                    var windowKey = !string.IsNullOrWhiteSpace(bucket.BucketId) ? bucket.BucketId : bucket.DisplayName;
                     return new OAuthQuotaReferenceWindow(
                         GetAntigravityWindowDisplayName(bucket, item.Kind),
                         used,
                         remaining,
                         bucket.ResetsAtUtc,
                         bucket.ResetDescription,
-                        remaining is { } known ? (double?)(known / 100m) : null,
+                        bucket.GetRemainingSweepFraction(),
                         state,
                         bucket.EstimatedAmountCny,
                         estimateStatus,
                         estimateReference,
-                        bucket.EstimateMetadata);
+                        bucket.EstimateMetadata,
+                        windowKey);
                 }).ToArray();
 
+            var groupKey = !string.IsNullOrWhiteSpace(group.Id) ? group.Id : group.DisplayName;
             return new OAuthQuotaReferenceGroup(
                 GetAntigravityGroupDisplayName(group.DisplayName),
                 LocalizeAntigravityGroupDescription(group.Description),
-                windows);
+                windows,
+                groupKey);
         }).ToArray();
 
         var accountName = string.IsNullOrWhiteSpace(snapshot.AccountDisplayName)
@@ -96,13 +100,14 @@ internal sealed record OAuthQuotaReferencePresentation(
     private static void AddCodexWindow(
         ICollection<OAuthQuotaReferenceWindow> windows,
         string label,
-        CodexOAuthUsageWindow? window)
+        CodexOAuthUsageWindow? window,
+        string key)
     {
         if (window is null) return;
         var remaining = window.RemainingPercent;
         var state = ProviderQuotaUsageCalculator.GetRemainingRingState(window.UsedPercent, 100m);
         windows.Add(new(label, window.UsedPercent, remaining, window.ResetsAtUtc, null,
-            ProviderQuotaUsageCalculator.GetRemainingSweepFraction(window.UsedPercent, 100m), state));
+            ProviderQuotaUsageCalculator.GetRemainingSweepFraction(window.UsedPercent, 100m), state, Key: key));
     }
 
     private static AntigravityQuotaWindowKind GetAntigravityWindowKind(AntigravityQuotaBucket bucket)
@@ -156,7 +161,8 @@ internal sealed record OAuthQuotaReferencePresentation(
 internal sealed record OAuthQuotaReferenceGroup(
     string DisplayName,
     string? Description,
-    IReadOnlyList<OAuthQuotaReferenceWindow> Windows);
+    IReadOnlyList<OAuthQuotaReferenceWindow> Windows,
+    string? Key = null);
 
 internal sealed record OAuthQuotaReferenceWindow(
     string DisplayName,
@@ -169,6 +175,7 @@ internal sealed record OAuthQuotaReferenceWindow(
     decimal? EstimateValue = null,
     string? EstimateStatus = null,
     string? EstimateReference = null,
-    LLMGateway.Core.OAuth.OAuthQuotaEstimateMetadata? EstimateMetadata = null);
+    LLMGateway.Core.OAuth.OAuthQuotaEstimateMetadata? EstimateMetadata = null,
+    string? Key = null);
 
 

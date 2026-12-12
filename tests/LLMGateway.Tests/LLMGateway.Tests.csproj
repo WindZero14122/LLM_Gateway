@@ -74,6 +74,7 @@
     <Compile Include="..\..\src\LLMGateway.App\ProjectMemorySearchDebouncer.cs" Link="ProjectContext\ProjectMemorySearchDebouncer.cs" />
     <Compile Include="..\..\src\LLMGateway.App\QuotaReferenceAutoSave.cs" Link="Providers\QuotaReferenceAutoSave.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaReferencePresentation.cs" Link="Sidebar\OAuthQuotaReferencePresentation.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaPresentationPolicy.cs" Link="Sidebar\OAuthQuotaPresentationPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaEstimateResponseParser.cs" Link="Sidebar\OAuthQuotaEstimateResponseParser.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaPolling.cs" Link="Sidebar\OAuthQuotaPolling.cs" />
@@ -101,6 +102,9 @@
     <Compile Include="../../src/LLMGateway.App/ElementMarkerCoordinates.cs" Link="Marker/ElementMarkerCoordinates.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerInteraction.cs" Link="Marker/ElementMarkerInteraction.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerSettings.cs" Link="Marker/ElementMarkerSettings.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\MainWindowBackgroundPolicy.cs" Link="Appearance\MainWindowBackgroundPolicy.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\MainWindowBackgroundImageStore.cs" Link="Appearance\MainWindowBackgroundImageStore.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\MainWindowBackgroundSettings.cs" Link="Appearance\MainWindowBackgroundSettings.cs" />
   </ItemGroup>
 
   <ItemGroup><ProjectReference Include="../../tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" ReferenceOutputAssembly="false" /></ItemGroup>

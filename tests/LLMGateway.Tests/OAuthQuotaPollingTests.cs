@@ -92,7 +92,10 @@ public sealed class OAuthQuotaPollingTests
         Assert.Equal(3, count);
         Assert.Equal(270, polls.Delay(other).TotalSeconds);
         now = Start.AddSeconds(29);
-        Assert.Same(fresh, await polls.ReadAsync(Provider, true, default));
+        Assert.False(fresh.IsCached);
+        var retained = await polls.ReadAsync(Provider, true, default);
+        Assert.True(retained.IsCached);
+        Assert.Same(fresh.Codex, retained.Codex);
         Assert.Equal(4, count);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             polls.ReadAsync(Provider with { AccountScopeKey = null }, false, default));
@@ -115,7 +118,9 @@ public sealed class OAuthQuotaPollingTests
         Assert.Same(newer, polls.Observe(Provider, newer));
         Assert.Equal(30, polls.Delay(Provider).TotalSeconds);
         now += polls.Delay(Provider);
-        Assert.Same(newer, await polls.ReadAsync(Provider, false, default));
+        var retained = await polls.ReadAsync(Provider, false, default);
+        Assert.True(retained.IsCached);
+        Assert.Same(newer.Codex, retained.Codex);
         Assert.Equal(2, calls);
     }
 

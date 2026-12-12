@@ -1,4 +1,7 @@
+using System.Runtime.InteropServices;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using WinRT.Interop;
 
 // To learn more about WinUI, the WinUI project structure,
 // and more about our project templates, see: http://aka.ms/winui-project-info.
@@ -13,13 +16,17 @@ namespace LLMGateway.App;
 public sealed partial class MainWindow : Window
 {
     private bool _mainPageCreated;
+    private bool _isHostVisible = true;
+    private bool _isClosed;
 
     public MainPage? CurrentPage => RootFrame.Content as MainPage;
 
     public MainWindow()
     {
         InitializeComponent();
-        ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        var app = (App)Application.Current;
+        ElementMarker.Attach(this, app.ElementMarkerPreferences);
+        BackgroundSurface.Attach(app.MainWindowBackgroundPreferences, app.MainWindowBackgroundImageStore, isPreviewMode: false);
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
@@ -37,6 +44,52 @@ public sealed partial class MainWindow : Window
             // A missing/locked icon must not prevent the gateway UI from opening.
         }
 
+        AppWindow.Changed += OnAppWindowChanged;
+        VisibilityChanged += OnWindowVisibilityChanged;
+        Closed += OnMainWindowClosed;
+        UpdateBackgroundHostState();
+    }
+
+    internal void SetHostVisible(bool isVisible)
+    {
+        _isHostVisible = isVisible;
+        UpdateBackgroundHostState();
+    }
+
+    private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange || args.DidVisibilityChange)
+            UpdateBackgroundHostState();
+    }
+
+    private void OnWindowVisibilityChanged(object sender, WindowVisibilityChangedEventArgs args)
+    {
+        UpdateBackgroundHostState();
+    }
+
+    private void OnMainWindowClosed(object sender, WindowEventArgs args)
+    {
+        _isClosed = true;
+        AppWindow.Changed -= OnAppWindowChanged;
+        VisibilityChanged -= OnWindowVisibilityChanged;
+        Closed -= OnMainWindowClosed;
+        BackgroundSurface.Detach();
+    }
+
+    private void UpdateBackgroundHostState()
+    {
+        if (_isClosed)
+            return;
+
+        var hwnd = WindowNative.GetWindowHandle(this);
+        var isMinimized =
+            (AppWindow.Presenter is OverlappedPresenter presenter &&
+             presenter.State == OverlappedPresenterState.Minimized) ||
+            (hwnd != IntPtr.Zero && IsIconic(hwnd));
+        var isOffscreen = hwnd != IntPtr.Zero && MonitorFromWindow(hwnd, MonitorDefaultToNull) == IntPtr.Zero;
+        var isVisible = _isHostVisible && Visible && AppWindow.IsVisible;
+
+        BackgroundSurface.SetHostState(isVisible, isMinimized, isOffscreen);
     }
 
     public void EnsureMainPage()
@@ -56,4 +109,13 @@ public sealed partial class MainWindow : Window
             throw;
         }
     }
+
+    private const uint MonitorDefaultToNull = 0;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hWnd, uint dwFlags);
 }
