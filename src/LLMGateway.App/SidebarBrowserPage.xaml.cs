@@ -30,6 +30,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private readonly Dictionary<WebView2, string> _webViewDefaultUserAgents = new();
     private readonly HashSet<string> _loadingTabs = new(StringComparer.Ordinal);
     private readonly DispatcherQueueTimer _toolbarTransitionTimer;
+    private readonly DispatcherQueueTimer _toolbarExitGuardTimer;
     private readonly DispatcherQueueTimer _statusDismissTimer;
     private readonly CoreWebView2EnvironmentOptions _environmentOptions = new();
     private MenuFlyout _tabsFlyout = new();
@@ -61,8 +62,15 @@ public sealed partial class SidebarBrowserPage : UserControl
     private int _pendingBrowserDialogs;
     private readonly SidebarBrowserHoverTracker _hoverTracker = new();
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
-    private Storyboard? _toolbarEntranceStoryboard;
+    private Storyboard? _toolbarAnimationStoryboard;
+    private EventHandler<object>? _toolbarAnimationCompletedHandler;
+    private SidebarBrowserToolbarVisualPhase _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    private long _toolbarAnimationGeneration;
     private bool _statusIsError;
+
+    private bool IsToolbarLogicallyOpen =>
+        ToolbarPopup.IsOpen &&
+        SidebarBrowserToolbarState.IsLogicallyOpen(_toolbarVisualPhase);
 
     public SidebarBrowserPage()
     {
@@ -73,6 +81,10 @@ public sealed partial class SidebarBrowserPage : UserControl
         _toolbarTransitionTimer.Interval = TimeSpan.FromMilliseconds(25);
         _toolbarTransitionTimer.IsRepeating = true;
         _toolbarTransitionTimer.Tick += ToolbarTransitionTimer_Tick;
+        _toolbarExitGuardTimer = DispatcherQueue.CreateTimer();
+        _toolbarExitGuardTimer.Interval = SidebarBrowserToolbarState.ExitDuration + SidebarBrowserToolbarState.ExitGuardMargin;
+        _toolbarExitGuardTimer.IsRepeating = false;
+        _toolbarExitGuardTimer.Tick += ToolbarExitGuardTimer_Tick;
         _statusDismissTimer = DispatcherQueue.CreateTimer();
         _statusDismissTimer.Interval = TimeSpan.FromSeconds(4);
         _statusDismissTimer.IsRepeating = false;
@@ -179,10 +191,11 @@ public sealed partial class SidebarBrowserPage : UserControl
         ShutdownProgressChecks();
         _toolbarTransitionTimer.Stop();
         _toolbarTransitionTimer.Tick -= ToolbarTransitionTimer_Tick;
+        _toolbarExitGuardTimer.Stop();
+        _toolbarExitGuardTimer.Tick -= ToolbarExitGuardTimer_Tick;
         _statusDismissTimer.Stop();
         _statusDismissTimer.Tick -= StatusDismissTimer_Tick;
-        ToolbarPopup.IsOpen = false;
-        ResetToolbarEntrance();
+        HideToolbarImmediate();
         _openActionFlyout?.Hide();
         _tabsFlyout.Hide();
 
@@ -547,7 +560,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         // Only reconcile transit into an already open toolbar; opening remains event-driven.
         if (_hoverTracker.IsPointerOnTrigger && !ContainsPointer(_toolbarTrigger, pointer))
             _hoverTracker.ExitTrigger();
-        if (canKeepToolbarOpen && ToolbarPopup.IsOpen && ContainsPointer(TopBarContainer, pointer))
+        if (canKeepToolbarOpen && IsToolbarLogicallyOpen && ContainsPointer(TopBarContainer, pointer))
             _hoverTracker.EnterToolbar();
         else
             _hoverTracker.ExitToolbar();
@@ -585,32 +598,45 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void ApplyToolbarVisibility(bool isExpanded)
     {
+        if (!ToolbarPopup.IsOpen && _toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Closed)
+        {
+            StopToolbarAnimation();
+            ResetToolbarVisuals();
+            _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+        }
+
         // The windowed popup receives input before the WebView's native surface.
         var visible = !_closed && _isPaneActive && isExpanded && _pendingBrowserDialogs == 0 &&
                       BrowserLayer.ActualWidth > 0 && BrowserLayer.ActualHeight > 0;
-        var wasOpen = ToolbarPopup.IsOpen;
-        var entranceAction = SidebarBrowserToolbarState.ResolveEntranceAction(
-            wasOpen,
-            visible,
-            visible && !wasOpen && AreSystemAnimationsEnabled());
+        var hideImmediately = _closed || !_isPaneActive || _pendingBrowserDialogs > 0 ||
+                              BrowserLayer.ActualWidth <= 0 || BrowserLayer.ActualHeight <= 0;
+        var previousPhase = _toolbarVisualPhase;
+        var needsAnimationCheck = !hideImmediately &&
+                                  !(previousPhase == SidebarBrowserToolbarVisualPhase.Open && visible) &&
+                                  !(previousPhase == SidebarBrowserToolbarVisualPhase.Closed && !visible);
+        var animationsEnabled = needsAnimationCheck && AreSystemAnimationsEnabled();
 
-        switch (entranceAction)
+        switch (SidebarBrowserToolbarState.ResolveTransitionAction(
+                    previousPhase,
+                    visible,
+                    hideImmediately,
+                    animationsEnabled))
         {
-            case SidebarBrowserToolbarEntranceAction.AnimateOpen:
-                PrepareToolbarEntranceAnimation();
-                ToolbarPopup.IsOpen = true;
-                StartToolbarEntranceAnimation();
+            case SidebarBrowserToolbarTransitionAction.AnimateOpen:
+                StartToolbarEntranceAnimation(previousPhase);
                 break;
-            case SidebarBrowserToolbarEntranceAction.ShowImmediate:
-                ResetToolbarEntrance();
-                ToolbarPopup.IsOpen = true;
+            case SidebarBrowserToolbarTransitionAction.ShowImmediate:
+                ShowToolbarImmediate();
                 break;
-            case SidebarBrowserToolbarEntranceAction.ResetClosed:
-                ToolbarPopup.IsOpen = false;
-                ResetToolbarEntrance();
+            case SidebarBrowserToolbarTransitionAction.AnimateClose:
+                StartToolbarExitAnimation();
+                break;
+            case SidebarBrowserToolbarTransitionAction.HideImmediate:
+                HideToolbarImmediate();
                 break;
             default:
-                if (wasOpen != visible) ToolbarPopup.IsOpen = visible;
+                if (!visible && previousPhase == SidebarBrowserToolbarVisualPhase.Closed && ToolbarPopup.IsOpen)
+                    HideToolbarImmediate();
                 break;
         }
     }
@@ -627,34 +653,92 @@ public sealed partial class SidebarBrowserPage : UserControl
         }
     }
 
-    private void PrepareToolbarEntranceAnimation()
+    private void StartToolbarEntranceAnimation(SidebarBrowserToolbarVisualPhase previousPhase)
     {
-        StopToolbarEntranceStoryboard();
-        TopBarOverlay.Opacity = 0.0;
-        TopBarOverlayTransform.Y = SidebarBrowserToolbarState.EntranceStartOffsetYDip;
+        // Capture live animated properties before Stop() reverts them to local values.
+        var start = SidebarBrowserToolbarState.ResolveEntranceStartFrame(
+            previousPhase,
+            TopBarOverlay.Opacity,
+            TopBarOverlayTransform.Y);
+        var generation = StopToolbarAnimation();
+
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
+        TopBarContainer.IsHitTestVisible = true;
+        TopBarOverlay.Opacity = start.Opacity;
+        TopBarOverlayTransform.Y = start.OffsetYDip;
+        if (!ToolbarPopup.IsOpen) ToolbarPopup.IsOpen = true;
+
+        StartToolbarStoryboard(
+            start.Opacity,
+            1.0,
+            start.OffsetYDip,
+            0.0,
+            SidebarBrowserToolbarState.EntranceDuration,
+            EasingMode.EaseOut,
+            generation,
+            isClosing: false);
     }
 
-    private void StartToolbarEntranceAnimation()
+    private void StartToolbarExitAnimation()
     {
-        var duration = new Duration(SidebarBrowserToolbarState.EntranceDuration);
+        // Capture live animated properties before Stop() reverts them to local values.
+        var start = SidebarBrowserToolbarState.ResolveExitStartFrame(
+            TopBarOverlay.Opacity,
+            TopBarOverlayTransform.Y);
+        var generation = StopToolbarAnimation();
+
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closing;
+        TopBarContainer.IsHitTestVisible = false;
+        ClearClosingToolbarInputState();
+        if (_closed ||
+            generation != _toolbarAnimationGeneration ||
+            _toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Closing)
+        {
+            return;
+        }
+        TopBarOverlay.Opacity = start.Opacity;
+        TopBarOverlayTransform.Y = start.OffsetYDip;
+
+        StartToolbarStoryboard(
+            start.Opacity,
+            0.0,
+            start.OffsetYDip,
+            SidebarBrowserToolbarState.ExitEndOffsetYDip,
+            SidebarBrowserToolbarState.ExitDuration,
+            EasingMode.EaseIn,
+            generation,
+            isClosing: true);
+    }
+
+    private void StartToolbarStoryboard(
+        double fromOpacity,
+        double toOpacity,
+        double fromOffsetY,
+        double toOffsetY,
+        TimeSpan durationSpan,
+        EasingMode easingMode,
+        long generation,
+        bool isClosing)
+    {
+        var duration = new Duration(durationSpan);
 
         var fade = new DoubleAnimation
         {
-            From = 0.0,
-            To = 1.0,
+            From = fromOpacity,
+            To = toOpacity,
             Duration = duration,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            EasingFunction = new CubicEase { EasingMode = easingMode }
         };
         Storyboard.SetTarget(fade, TopBarOverlay);
         Storyboard.SetTargetProperty(fade, "Opacity");
 
         var slide = new DoubleAnimation
         {
-            From = SidebarBrowserToolbarState.EntranceStartOffsetYDip,
-            To = 0.0,
+            From = fromOffsetY,
+            To = toOffsetY,
             Duration = duration,
             EnableDependentAnimation = true,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            EasingFunction = new CubicEase { EasingMode = easingMode }
         };
         Storyboard.SetTarget(slide, TopBarOverlayTransform);
         Storyboard.SetTargetProperty(slide, "Y");
@@ -662,30 +746,89 @@ public sealed partial class SidebarBrowserPage : UserControl
         var storyboard = new Storyboard();
         storyboard.Children.Add(fade);
         storyboard.Children.Add(slide);
-        storyboard.Completed += ToolbarEntranceStoryboard_Completed;
-        _toolbarEntranceStoryboard = storyboard;
-        storyboard.Begin();
+
+        EventHandler<object> completed = (sender, _) => CompleteToolbarAnimation(sender, generation, isClosing);
+        storyboard.Completed += completed;
+        _toolbarAnimationStoryboard = storyboard;
+        _toolbarAnimationCompletedHandler = completed;
+
+        try
+        {
+            storyboard.Begin();
+            if (isClosing) _toolbarExitGuardTimer.Start();
+        }
+        catch (Exception)
+        {
+            if (isClosing) HideToolbarImmediate();
+            else ShowToolbarImmediate();
+        }
     }
 
-    private void ToolbarEntranceStoryboard_Completed(object? sender, object e)
+    private void CompleteToolbarAnimation(object? sender, long generation, bool isClosing)
     {
-        if (_closed || !ReferenceEquals(sender, _toolbarEntranceStoryboard)) return;
-        ResetToolbarEntrance();
+        if (_closed ||
+            generation != _toolbarAnimationGeneration ||
+            !ReferenceEquals(sender, _toolbarAnimationStoryboard))
+        {
+            return;
+        }
+
+        if (isClosing)
+        {
+            if (_toolbarVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                HideToolbarImmediate();
+            return;
+        }
+
+        if (_toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Opening) return;
+        ResetToolbarVisuals();
+        StopToolbarAnimation();
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
     }
 
-    private void ResetToolbarEntrance()
+    private void ToolbarExitGuardTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
+    {
+        sender.Stop();
+        if (!_closed && _toolbarVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+            HideToolbarImmediate();
+    }, nameof(ToolbarExitGuardTimer_Tick));
+
+    private void ShowToolbarImmediate()
+    {
+        ResetToolbarVisuals();
+        StopToolbarAnimation();
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+        if (!ToolbarPopup.IsOpen) ToolbarPopup.IsOpen = true;
+    }
+
+    private void HideToolbarImmediate()
+    {
+        ToolbarPopup.IsOpen = false;
+        ResetToolbarVisuals();
+        StopToolbarAnimation();
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    }
+
+    private void ResetToolbarVisuals()
     {
         TopBarOverlay.Opacity = 1.0;
         TopBarOverlayTransform.Y = 0.0;
-        StopToolbarEntranceStoryboard();
+        TopBarContainer.IsHitTestVisible = true;
     }
 
-    private void StopToolbarEntranceStoryboard()
+    private long StopToolbarAnimation()
     {
-        if (_toolbarEntranceStoryboard is not { } storyboard) return;
-        _toolbarEntranceStoryboard = null;
-        storyboard.Completed -= ToolbarEntranceStoryboard_Completed;
+        var generation = ++_toolbarAnimationGeneration;
+        _toolbarExitGuardTimer.Stop();
+        if (_toolbarAnimationStoryboard is not { } storyboard) return generation;
+        _toolbarAnimationStoryboard = null;
+        if (_toolbarAnimationCompletedHandler is { } handler)
+        {
+            storyboard.Completed -= handler;
+            _toolbarAnimationCompletedHandler = null;
+        }
         storyboard.Stop();
+        return generation;
     }
 
     private async Task<ContentDialogResult> ShowBrowserDialogAsync(ContentDialog dialog)
@@ -732,7 +875,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     internal void ToggleToolbarFromHeader()
     {
         if (_closed) return;
-        var expanded = !ToolbarPopup.IsOpen;
+        var expanded = !IsToolbarLogicallyOpen;
         _toolbarState.SetManualVisibility(expanded);
         if (!expanded) DismissToolbarInput();
         UpdateToolbarState();
@@ -741,14 +884,35 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void DismissToolbarInput()
     {
         if (FindBar.Visibility == Visibility.Visible) CloseFindBar();
-        if (_toolbarTrigger is not null) _toolbarTrigger.Focus(FocusState.Programmatic);
-        else RootGrid.Focus(FocusState.Programmatic);
+        MoveFocusOutOfToolbar();
         AddressBox.IsSuggestionListOpen = false;
         _addressBoxFocused = false;
         _toolbarFocused = false;
         _hoverTracker.ExitToolbar();
         _openActionFlyout?.Hide();
         _tabsFlyout.Hide();
+    }
+
+    private void ClearClosingToolbarInputState()
+    {
+        _hoverTracker.ExitToolbar();
+        _addressBoxFocused = false;
+        _toolbarFocused = false;
+        AddressBox.IsSuggestionListOpen = false;
+        _openActionFlyout?.Hide();
+        _tabsFlyout.Hide();
+        if (XamlRoot is not null &&
+            FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+            IsDescendantOf(focused, TopBarContainer))
+        {
+            MoveFocusOutOfToolbar();
+        }
+    }
+
+    private void MoveFocusOutOfToolbar()
+    {
+        if (_toolbarTrigger is null || !_toolbarTrigger.Focus(FocusState.Programmatic))
+            RootGrid.Focus(FocusState.Programmatic);
     }
 
     internal void RevealToolbarForInput(bool focusAddressBox = false)
@@ -773,12 +937,14 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
+        if (!IsToolbarLogicallyOpen) return;
         _hoverTracker.EnterToolbar();
         UpdateToolbarState();
     }
 
     private void TopBarOverlay_PointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (!IsToolbarLogicallyOpen) return;
         if (_toolbarState.IsExpanded && !_hoverTracker.IsPointerInToolbar)
         {
             _hoverTracker.EnterToolbar();
@@ -800,6 +966,11 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void AddressBox_GotFocus(object sender, RoutedEventArgs e)
     {
+        if (!IsToolbarLogicallyOpen)
+        {
+            MoveFocusOutOfToolbar();
+            return;
+        }
         _addressBoxFocused = true;
         UpdateToolbarState();
     }
@@ -812,6 +983,11 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void TopBarContainer_GotFocus(object sender, RoutedEventArgs e)
     {
+        if (!IsToolbarLogicallyOpen)
+        {
+            MoveFocusOutOfToolbar();
+            return;
+        }
         _toolbarFocused = true;
         UpdateToolbarState();
     }
@@ -822,7 +998,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         DispatcherQueue.TryEnqueue(() =>
         {
             if (_closed) return;
-            if (XamlRoot is not null &&
+            if (IsToolbarLogicallyOpen &&
+                XamlRoot is not null &&
                 FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
                 IsDescendantOf(focused, TopBarContainer))
             {
@@ -1459,7 +1636,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         {
             switch (SidebarBrowserToolbarState.ResolveAddressEscapeAction(
                         AddressBox.IsSuggestionListOpen,
-                        ToolbarPopup.IsOpen))
+                        IsToolbarLogicallyOpen))
             {
                 case SidebarBrowserAddressEscapeAction.CloseSuggestionList:
                     e.Handled = true;
@@ -2159,7 +2336,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             return;
         }
 
-        if (ToolbarPopup.IsOpen)
+        if (IsToolbarLogicallyOpen)
         {
             _toolbarState.SetManualVisibility(false);
             DismissToolbarInput();
@@ -2171,7 +2348,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (e.Key == VirtualKey.Escape)
         {
-            if (ToolbarPopup.IsOpen)
+            if (IsToolbarLogicallyOpen)
             {
                 e.Handled = true;
                 CollapseFromEscape();

@@ -7,13 +7,26 @@ internal enum SidebarBrowserAddressEscapeAction
     CollapseToolbar = 2
 }
 
-internal enum SidebarBrowserToolbarEntranceAction
+internal enum SidebarBrowserToolbarVisualPhase
+{
+    Closed = 0,
+    Opening = 1,
+    Open = 2,
+    Closing = 3
+}
+
+internal enum SidebarBrowserToolbarTransitionAction
 {
     None = 0,
     AnimateOpen = 1,
     ShowImmediate = 2,
-    ResetClosed = 3
+    AnimateClose = 3,
+    HideImmediate = 4
 }
+
+internal readonly record struct SidebarBrowserToolbarAnimationFrame(
+    double Opacity,
+    double OffsetYDip);
 
 internal readonly record struct SidebarBrowserViewModeCheckedState(
     bool IsDesktopChecked,
@@ -38,29 +51,71 @@ internal sealed class SidebarBrowserToolbarState
     public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
     public const double InlineViewModeLabelMinimumRowWidthDip = InlineZoomLabelMinimumRowWidthDip;
     public const double EntranceStartOffsetYDip = -8.0;
+    public const double ExitEndOffsetYDip = EntranceStartOffsetYDip;
     public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
     public static readonly TimeSpan EntranceDuration = TimeSpan.FromMilliseconds(150);
+    public static readonly TimeSpan ExitDuration = TimeSpan.FromMilliseconds(120);
+    public static readonly TimeSpan ExitGuardMargin = TimeSpan.FromMilliseconds(150);
 
-    public static SidebarBrowserToolbarEntranceAction ResolveEntranceAction(
-        bool wasOpen,
-        bool isOpen,
+    public static bool IsLogicallyOpen(SidebarBrowserToolbarVisualPhase phase)
+        => phase is SidebarBrowserToolbarVisualPhase.Opening or SidebarBrowserToolbarVisualPhase.Open;
+
+    public static SidebarBrowserToolbarTransitionAction ResolveTransitionAction(
+        SidebarBrowserToolbarVisualPhase currentPhase,
+        bool shouldBeOpen,
+        bool hideImmediately,
         bool animationsEnabled)
     {
-        if (!isOpen)
+        if (hideImmediately) shouldBeOpen = false;
+
+        if (shouldBeOpen)
         {
-            return wasOpen
-                ? SidebarBrowserToolbarEntranceAction.ResetClosed
-                : SidebarBrowserToolbarEntranceAction.None;
+            return currentPhase switch
+            {
+                SidebarBrowserToolbarVisualPhase.Closed or SidebarBrowserToolbarVisualPhase.Closing =>
+                    animationsEnabled
+                        ? SidebarBrowserToolbarTransitionAction.AnimateOpen
+                        : SidebarBrowserToolbarTransitionAction.ShowImmediate,
+                SidebarBrowserToolbarVisualPhase.Opening =>
+                    animationsEnabled
+                        ? SidebarBrowserToolbarTransitionAction.None
+                        : SidebarBrowserToolbarTransitionAction.ShowImmediate,
+                _ => SidebarBrowserToolbarTransitionAction.None
+            };
         }
 
-        if (wasOpen)
-            return SidebarBrowserToolbarEntranceAction.None;
-
-        return animationsEnabled
-            ? SidebarBrowserToolbarEntranceAction.AnimateOpen
-            : SidebarBrowserToolbarEntranceAction.ShowImmediate;
+        return currentPhase switch
+        {
+            SidebarBrowserToolbarVisualPhase.Closed => SidebarBrowserToolbarTransitionAction.None,
+            SidebarBrowserToolbarVisualPhase.Closing =>
+                hideImmediately || !animationsEnabled
+                    ? SidebarBrowserToolbarTransitionAction.HideImmediate
+                    : SidebarBrowserToolbarTransitionAction.None,
+            _ => hideImmediately || !animationsEnabled
+                ? SidebarBrowserToolbarTransitionAction.HideImmediate
+                : SidebarBrowserToolbarTransitionAction.AnimateClose
+        };
     }
+
+    public static SidebarBrowserToolbarAnimationFrame ResolveEntranceStartFrame(
+        SidebarBrowserToolbarVisualPhase previousPhase,
+        double currentOpacity,
+        double currentOffsetYDip)
+        => previousPhase == SidebarBrowserToolbarVisualPhase.Closing
+            ? new SidebarBrowserToolbarAnimationFrame(ClampOpacity(currentOpacity), ClampOffsetY(currentOffsetYDip))
+            : new SidebarBrowserToolbarAnimationFrame(0.0, EntranceStartOffsetYDip);
+
+    public static SidebarBrowserToolbarAnimationFrame ResolveExitStartFrame(
+        double currentOpacity,
+        double currentOffsetYDip)
+        => new(ClampOpacity(currentOpacity), ClampOffsetY(currentOffsetYDip));
+
+    private static double ClampOpacity(double value)
+        => double.IsFinite(value) ? Math.Clamp(value, 0.0, 1.0) : 1.0;
+
+    private static double ClampOffsetY(double value)
+        => double.IsFinite(value) ? Math.Clamp(value, EntranceStartOffsetYDip, 0.0) : 0.0;
 
     public static bool ShouldShowInlineZoomLabel(double availableRowWidthDip)
         => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineZoomLabelMinimumRowWidthDip;
