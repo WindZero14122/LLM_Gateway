@@ -12,6 +12,8 @@ namespace LLMGateway.App;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    private bool _mainPageCreated;
+
     public MainPage? CurrentPage => RootFrame.Content as MainPage;
 
     public MainWindow()
@@ -35,7 +37,23 @@ public sealed partial class MainWindow : Window
             // A missing/locked icon must not prevent the gateway UI from opening.
         }
 
-        // Navigate the root frame to the main page on startup.
-        RootFrame.Navigate(typeof(MainPage));
+    }
+
+    public void EnsureMainPage()
+    {
+        if (_mainPageCreated)
+            return;
+
+        _mainPageCreated = true;
+        try
+        {
+            if (!RootFrame.Navigate(typeof(MainPage)))
+                _mainPageCreated = false;
+        }
+        catch
+        {
+            _mainPageCreated = CurrentPage is not null;
+            throw;
+        }
     }
 }
