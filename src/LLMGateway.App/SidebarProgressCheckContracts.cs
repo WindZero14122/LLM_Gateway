@@ -103,7 +103,8 @@ internal sealed record SidebarWindowProgressState(
     bool IsProjectPickerOpen,
     bool IsGatewayRunning,
     bool IsMcpEnabled,
-    bool HasEnabledLocalApiKey);
+    bool HasEnabledLocalApiKey,
+    bool IsModalDialogOpen = false);
 
 internal sealed record SidebarBrowserTargetSnapshot(
     bool IsSidebarOpen,
@@ -121,7 +122,9 @@ internal sealed record SidebarBrowserTargetSnapshot(
     bool IsActiveTabLoading,
     object? WebViewToken,
     object? CoreWebViewToken,
-    long DocumentGeneration);
+    long DocumentGeneration,
+    bool IsToolbarPopupOpen = false,
+    bool IsActiveModalOpen = false);
 
 internal sealed record ParsedDotChatRoute(
     string Origin,

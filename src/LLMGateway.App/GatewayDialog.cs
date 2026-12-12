@@ -33,6 +33,9 @@ internal static class GatewayDialog
 
     internal static Func<ContentDialog, XamlRoot?, IDisposable?>? AttachElementMarker { get; set; }
 
+    internal static bool HasActiveDialog(XamlRoot? xamlRoot)
+        => xamlRoot is not null && _showGate.HasActive(xamlRoot);
+
     internal static Task<ContentDialogResult> ShowAsync(ContentDialog dialog)
     {
         ArgumentNullException.ThrowIfNull(dialog);

@@ -1,5 +1,12 @@
 namespace LLMGateway.App;
 
+internal enum SidebarBrowserAddressEscapeAction
+{
+    None = 0,
+    CloseSuggestionList = 1,
+    CollapseToolbar = 2
+}
+
 internal readonly record struct SidebarBrowserToolbarSignals(
     bool IsPinned,
     bool HasActivePage,
@@ -16,14 +23,38 @@ internal readonly record struct SidebarBrowserToolbarSignals(
 
 internal sealed class SidebarBrowserToolbarState
 {
+    public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
     public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
 
+    public static bool ShouldShowInlineZoomLabel(double availableRowWidthDip)
+        => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineZoomLabelMinimumRowWidthDip;
+
+    public static SidebarBrowserAddressEscapeAction ResolveAddressEscapeAction(
+        bool isSuggestionListOpen,
+        bool isToolbarOpen)
+    {
+        if (isSuggestionListOpen) return SidebarBrowserAddressEscapeAction.CloseSuggestionList;
+        return isToolbarOpen
+            ? SidebarBrowserAddressEscapeAction.CollapseToolbar
+            : SidebarBrowserAddressEscapeAction.None;
+    }
+
     private TimeSpan? _dwellDeadline;
     private TimeSpan? _collapseDeadline;
+    private bool? _manualVisibility;
 
     public bool IsExpanded { get; private set; } = true;
     public bool IsDwellPending => _dwellDeadline.HasValue;
+
+    public void SetManualVisibility(bool visible) => _manualVisibility = visible;
+
+    public void ClearManualDismissal()
+    {
+        if (_manualVisibility == false) _manualVisibility = null;
+    }
+
+    public void ResetManualVisibility() => _manualVisibility = null;
 
     public TimeSpan? GetRemainingDwellDelay(TimeSpan now)
     {
@@ -41,6 +72,13 @@ internal sealed class SidebarBrowserToolbarState
 
     public bool Update(SidebarBrowserToolbarSignals signals, TimeSpan now, bool collapseImmediately = false)
     {
+        if (_manualVisibility is bool visible)
+        {
+            _dwellDeadline = null;
+            _collapseDeadline = null;
+            return IsExpanded = visible;
+        }
+
         if (signals.RequiresExpandedToolbar)
         {
             _dwellDeadline = null;
@@ -110,10 +148,4 @@ internal sealed class SidebarBrowserHoverTracker
         IsPointerOnTrigger = false;
         IsPointerInToolbar = false;
     }
-}
-
-internal static class SidebarBrowserViewportLayout
-{
-    public static bool IsToolbarVisible(bool isPinned, bool hasActivePage, bool isExpanded)
-        => isPinned || !hasActivePage || isExpanded;
 }

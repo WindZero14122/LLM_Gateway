@@ -62,7 +62,13 @@ internal sealed class SidebarProgressCheckCoordinator
     public async Task<SidebarProgressCheckPreflightResult> PreflightAsync(CancellationToken cancellationToken = default)
     {
         var snapshot = await _host.RunOnUiThreadAsync(() => _host.CaptureSnapshot(), cancellationToken);
-        if (!TryValidateDesktopSnapshot(snapshot, requireFocusAndForeground: false, out var desktopCode, out var desktopReason, out var route))
+        if (!TryValidateDesktopSnapshot(
+                snapshot,
+                requireFocusAndForeground: false,
+                requireLiveOverlayClear: false,
+                out var desktopCode,
+                out var desktopReason,
+                out var route))
         {
             return new SidebarProgressCheckPreflightResult(
                 CanArm: false,
@@ -698,6 +704,7 @@ internal sealed class SidebarProgressCheckCoordinator
     private static bool TryValidateDesktopSnapshot(
         SidebarBrowserTargetSnapshot snapshot,
         bool requireFocusAndForeground,
+        bool requireLiveOverlayClear,
         out string code,
         out string reason,
         out ParsedDotChatRoute? route)
@@ -759,6 +766,20 @@ internal sealed class SidebarProgressCheckCoordinator
             return false;
         }
 
+        if (requireLiveOverlayClear && snapshot.IsActiveModalOpen)
+        {
+            code = "modal_overlay_open";
+            reason = "\u5e94\u7528\u5185\u5bf9\u8bdd\u6846\u5904\u4e8e\u6253\u5f00\u72b6\u6001\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002";
+            return false;
+        }
+
+        if (requireLiveOverlayClear && snapshot.IsToolbarPopupOpen)
+        {
+            code = "toolbar_overlay_open";
+            reason = "\u6d4f\u89c8\u5668\u5de5\u5177\u680f\u5904\u4e8e\u5c55\u5f00\u72b6\u6001\uff0c\u5df2\u8df3\u8fc7\u672c\u8f6e\u3002";
+            return false;
+        }
+
         if (snapshot.IsActiveTabLoading)
         {
             code = "tab_loading";
@@ -780,6 +801,23 @@ internal sealed class SidebarProgressCheckCoordinator
     private static bool EvaluateAttemptSnapshot(
         SidebarBrowserTargetSnapshot snapshot,
         PinnedSidebarProgressTarget pinned,
+        out string code,
+        out string reason,
+        out bool hardInvalidation)
+        => EvaluateTargetSnapshot(
+            snapshot,
+            pinned,
+            requireFocusAndForeground: true,
+            requireLiveOverlayClear: true,
+            out code,
+            out reason,
+            out hardInvalidation);
+
+    private static bool EvaluateTargetSnapshot(
+        SidebarBrowserTargetSnapshot snapshot,
+        PinnedSidebarProgressTarget pinned,
+        bool requireFocusAndForeground,
+        bool requireLiveOverlayClear,
         out string code,
         out string reason,
         out bool hardInvalidation)
@@ -851,7 +889,13 @@ internal sealed class SidebarProgressCheckCoordinator
         }
 
         hardInvalidation = false;
-        return TryValidateDesktopSnapshot(snapshot, requireFocusAndForeground: true, out code, out reason, out _);
+        return TryValidateDesktopSnapshot(
+            snapshot,
+            requireFocusAndForeground,
+            requireLiveOverlayClear,
+            out code,
+            out reason,
+            out _);
     }
 
     private static bool SnapshotsMatchForPin(SidebarBrowserTargetSnapshot a, SidebarBrowserTargetSnapshot b)
@@ -865,7 +909,14 @@ internal sealed class SidebarProgressCheckCoordinator
            a.HasEnabledLocalApiKey == b.HasEnabledLocalApiKey;
 
     private static bool MatchesPinnedTarget(SidebarBrowserTargetSnapshot snapshot, PinnedSidebarProgressTarget target)
-        => EvaluateAttemptSnapshot(snapshot with { IsSidebarForeground = true }, target, out _, out _, out _);
+        => EvaluateTargetSnapshot(
+            snapshot,
+            target,
+            requireFocusAndForeground: false,
+            requireLiveOverlayClear: false,
+            out _,
+            out _,
+            out _);
 
     private void PublishStatus(string code, string message, SidebarProgressCheckState? observedState = null)
     {
