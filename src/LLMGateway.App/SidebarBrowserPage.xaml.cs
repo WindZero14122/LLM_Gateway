@@ -8,6 +8,8 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.Web.WebView2.Core;
 using LLMGateway.Server.Logging;
 using Windows.System;
@@ -58,6 +60,8 @@ public sealed partial class SidebarBrowserPage : UserControl
     private bool _isPaneActive;
     private int _pendingBrowserDialogs;
     private readonly SidebarBrowserHoverTracker _hoverTracker = new();
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
+    private Storyboard? _toolbarEntranceStoryboard;
     private bool _statusIsError;
 
     public SidebarBrowserPage()
@@ -178,6 +182,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         _statusDismissTimer.Stop();
         _statusDismissTimer.Tick -= StatusDismissTimer_Tick;
         ToolbarPopup.IsOpen = false;
+        ResetToolbarEntrance();
         _openActionFlyout?.Hide();
         _tabsFlyout.Hide();
 
@@ -583,7 +588,104 @@ public sealed partial class SidebarBrowserPage : UserControl
         // The windowed popup receives input before the WebView's native surface.
         var visible = !_closed && _isPaneActive && isExpanded && _pendingBrowserDialogs == 0 &&
                       BrowserLayer.ActualWidth > 0 && BrowserLayer.ActualHeight > 0;
-        if (ToolbarPopup.IsOpen != visible) ToolbarPopup.IsOpen = visible;
+        var wasOpen = ToolbarPopup.IsOpen;
+        var entranceAction = SidebarBrowserToolbarState.ResolveEntranceAction(
+            wasOpen,
+            visible,
+            visible && !wasOpen && AreSystemAnimationsEnabled());
+
+        switch (entranceAction)
+        {
+            case SidebarBrowserToolbarEntranceAction.AnimateOpen:
+                PrepareToolbarEntranceAnimation();
+                ToolbarPopup.IsOpen = true;
+                StartToolbarEntranceAnimation();
+                break;
+            case SidebarBrowserToolbarEntranceAction.ShowImmediate:
+                ResetToolbarEntrance();
+                ToolbarPopup.IsOpen = true;
+                break;
+            case SidebarBrowserToolbarEntranceAction.ResetClosed:
+                ToolbarPopup.IsOpen = false;
+                ResetToolbarEntrance();
+                break;
+            default:
+                if (wasOpen != visible) ToolbarPopup.IsOpen = visible;
+                break;
+        }
+    }
+
+    private bool AreSystemAnimationsEnabled()
+    {
+        try
+        {
+            return _uiSettings.AnimationsEnabled;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void PrepareToolbarEntranceAnimation()
+    {
+        StopToolbarEntranceStoryboard();
+        TopBarOverlay.Opacity = 0.0;
+        TopBarOverlayTransform.Y = SidebarBrowserToolbarState.EntranceStartOffsetYDip;
+    }
+
+    private void StartToolbarEntranceAnimation()
+    {
+        var duration = new Duration(SidebarBrowserToolbarState.EntranceDuration);
+
+        var fade = new DoubleAnimation
+        {
+            From = 0.0,
+            To = 1.0,
+            Duration = duration,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(fade, TopBarOverlay);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+
+        var slide = new DoubleAnimation
+        {
+            From = SidebarBrowserToolbarState.EntranceStartOffsetYDip,
+            To = 0.0,
+            Duration = duration,
+            EnableDependentAnimation = true,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(slide, TopBarOverlayTransform);
+        Storyboard.SetTargetProperty(slide, "Y");
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(fade);
+        storyboard.Children.Add(slide);
+        storyboard.Completed += ToolbarEntranceStoryboard_Completed;
+        _toolbarEntranceStoryboard = storyboard;
+        storyboard.Begin();
+    }
+
+    private void ToolbarEntranceStoryboard_Completed(object? sender, object e)
+    {
+        if (_closed || !ReferenceEquals(sender, _toolbarEntranceStoryboard)) return;
+        ResetToolbarEntrance();
+    }
+
+    private void ResetToolbarEntrance()
+    {
+        TopBarOverlay.Opacity = 1.0;
+        TopBarOverlayTransform.Y = 0.0;
+        StopToolbarEntranceStoryboard();
+    }
+
+    private void StopToolbarEntranceStoryboard()
+    {
+        if (_toolbarEntranceStoryboard is not { } storyboard) return;
+        _toolbarEntranceStoryboard = null;
+        storyboard.Completed -= ToolbarEntranceStoryboard_Completed;
+        storyboard.Stop();
     }
 
     private async Task<ContentDialogResult> ShowBrowserDialogAsync(ContentDialog dialog)

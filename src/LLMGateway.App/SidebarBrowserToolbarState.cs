@@ -7,6 +7,14 @@ internal enum SidebarBrowserAddressEscapeAction
     CollapseToolbar = 2
 }
 
+internal enum SidebarBrowserToolbarEntranceAction
+{
+    None = 0,
+    AnimateOpen = 1,
+    ShowImmediate = 2,
+    ResetClosed = 3
+}
+
 internal readonly record struct SidebarBrowserViewModeCheckedState(
     bool IsDesktopChecked,
     bool IsMobileChecked);
@@ -29,8 +37,30 @@ internal sealed class SidebarBrowserToolbarState
 {
     public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
     public const double InlineViewModeLabelMinimumRowWidthDip = InlineZoomLabelMinimumRowWidthDip;
+    public const double EntranceStartOffsetYDip = -8.0;
     public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
+    public static readonly TimeSpan EntranceDuration = TimeSpan.FromMilliseconds(150);
+
+    public static SidebarBrowserToolbarEntranceAction ResolveEntranceAction(
+        bool wasOpen,
+        bool isOpen,
+        bool animationsEnabled)
+    {
+        if (!isOpen)
+        {
+            return wasOpen
+                ? SidebarBrowserToolbarEntranceAction.ResetClosed
+                : SidebarBrowserToolbarEntranceAction.None;
+        }
+
+        if (wasOpen)
+            return SidebarBrowserToolbarEntranceAction.None;
+
+        return animationsEnabled
+            ? SidebarBrowserToolbarEntranceAction.AnimateOpen
+            : SidebarBrowserToolbarEntranceAction.ShowImmediate;
+    }
 
     public static bool ShouldShowInlineZoomLabel(double availableRowWidthDip)
         => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineZoomLabelMinimumRowWidthDip;
