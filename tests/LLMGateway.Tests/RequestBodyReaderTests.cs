@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.InteropServices;
 using System.Text;
 using LLMGateway.Server;
 using Microsoft.AspNetCore.Http;
@@ -13,6 +14,76 @@ namespace LLMGateway.Tests;
 public sealed class RequestBodyReaderTests
 {
     private const string Payload = "{\"model\":\"m\",\"input\":\"hello\"}";
+
+    [Theory]
+    [InlineData(64 * 1024 + 100, null)]
+    [InlineData(1024 * 1024 + 100, "identity")]
+    [InlineData(2 * 1024 * 1024, null)]
+    public async Task Known_plain_body_keeps_only_the_declared_capacity(int length, string? encoding)
+    {
+        var bytes = new byte[length];
+        Array.Fill(bytes, (byte)'a');
+        var payload = await RequestBodyReader.ReadUtf8PayloadAsync(CreateRequest(bytes, encoding), length);
+
+        Assert.True(payload.Span.SequenceEqual(bytes));
+        Assert.True(MemoryMarshal.TryGetArray(payload, out var segment));
+        Assert.Equal(length, segment.Array!.Length);
+    }
+
+    [Theory]
+    [InlineData(0, 2 * 1024 * 1024)]
+    [InlineData(1, 2 * 1024 * 1024)]
+    [InlineData(65536, 131073)]
+    [InlineData(1024 * 1024 + 1, 2 * 1024 * 1024 + 1)]
+    public async Task Reservation_requires_half_the_bytes_and_a_bounded_hint(int received, int declared)
+    {
+        var bytes = new byte[received];
+        var payload = await RequestBodyReader.ReadUtf8PayloadAsync(
+            CreateRequest(bytes, null, declared), declared);
+
+        Assert.Equal(received, payload.Length);
+        Assert.True(MemoryMarshal.TryGetArray(payload, out var segment));
+        Assert.True(segment.Array!.Length < declared);
+    }
+
+    [Fact]
+    public async Task Understated_length_neither_truncates_nor_bypasses_the_wire_limit()
+    {
+        var bytes = new byte[65537];
+        bytes[^1] = (byte)'z';
+        var payload = await RequestBodyReader.ReadUtf8PayloadAsync(CreateRequest(bytes, null, 1), bytes.Length);
+        Assert.True(payload.Span.SequenceEqual(bytes));
+
+        var error = await Assert.ThrowsAsync<RequestBodyTooLargeException>(() =>
+            RequestBodyReader.ReadUtf8PayloadAsync(CreateRequest(bytes, null, 1), bytes.Length - 1));
+        Assert.Equal(RequestBodyTooLargeFailurePhase.RequestBody, error.FailurePhase);
+        Assert.Equal(bytes.Length, error.ObservedBytesLowerBound);
+    }
+
+    [Fact]
+    public async Task Unknown_length_and_chunked_reads_ignore_capacity_hints()
+    {
+        var bytes = new byte[65536];
+        var unknown = CreateRequest(bytes, null);
+        unknown.ContentLength = null;
+        var chunked = CreateRequest(bytes, null, 100000, chunked: true);
+        foreach (var request in new[] { unknown, chunked })
+        {
+            var payload = await RequestBodyReader.ReadUtf8PayloadAsync(request, 100000);
+            Assert.True(payload.Span.SequenceEqual(bytes));
+            Assert.True(MemoryMarshal.TryGetArray(payload, out var segment));
+            Assert.True(segment.Array!.Length < 100000);
+        }
+    }
+
+    [Fact]
+    public async Task Known_length_does_not_skip_utf8_validation_or_cancellation()
+    {
+        await Assert.ThrowsAsync<DecoderFallbackException>(() =>
+            RequestBodyReader.ReadUtf8PayloadAsync(CreateRequest([0xff], null), 1024));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            RequestBodyReader.ReadUtf8PayloadAsync(CreateRequest([1], null), 1024, new CancellationToken(true)));
+    }
 
     [Fact]
     public async Task Reads_an_uncompressed_body()

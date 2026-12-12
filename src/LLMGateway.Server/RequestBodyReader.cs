@@ -14,6 +14,8 @@ namespace LLMGateway.Server;
 /// </summary>
 internal static class RequestBodyReader
 {
+    private const int MaxReservationBytes = 2 * 1024 * 1024;
+
     public static async Task<string> ReadUtf8Async(
         HttpRequest request,
         long maxBytes,
@@ -38,7 +40,8 @@ internal static class RequestBodyReader
         }
         var isChunked = IsChunked(request);
 
-        if (request.ContentLength is { } contentLength && contentLength > maxBytes)
+        var declaredLength = request.ContentLength;
+        if (declaredLength is { } contentLength && contentLength > maxBytes)
         {
             throw new RequestBodyTooLargeException(
                 maxBytes,
@@ -49,6 +52,9 @@ internal static class RequestBodyReader
         }
 
         var decompressor = ResolveDecompression(request);
+        var capacityHint = !isChunked && decompressor is null && declaredLength is > 0 and <= MaxReservationBytes
+            ? (int)declaredLength.Value
+            : 0;
 
         await using var encoded = new RequestBodyLimitStream(request.Body, maxBytes, contentEncoding, isChunked);
         await using var content = decompressor is null
@@ -78,6 +84,13 @@ internal static class RequestBodyReader
                         RequestBodyTooLargeFailurePhase.DecompressedBody,
                         contentEncoding,
                         isChunked);
+                }
+
+                // Only reserve on growth once at least half the declared bytes have arrived.
+                // The header is a hint, never the read limit or evidence of a complete body.
+                if (total <= capacityHint && total * 2 >= capacityHint && total > normalized.Capacity)
+                {
+                    normalized.Capacity = capacityHint;
                 }
 
                 await normalized.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
