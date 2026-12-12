@@ -88,14 +88,18 @@ public sealed class SidebarProgressCheckTests
         Assert.Contains("CalpicoMessage", contracts, StringComparison.Ordinal);
 
         var progressBridge = File.ReadAllText(Path.Combine(appDir, "SidebarBrowserPage.ProgressChecks.cs"));
-        Assert.Contains("(_, _) => OpenProgressCheckDialogAfterMoreFlyout()", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("flyout.Closed += OnClosed;", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("flyout.Closed -= OnClosed;", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("flyout.Hide();", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("(_, _) => _ = OpenProgressCheckDialogAsync()", progressBridge, StringComparison.Ordinal);
         Assert.Contains("code is \"tab_loading\"", progressBridge, StringComparison.Ordinal);
         Assert.Contains("dialog.Opened += OnOpened;", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("result = await ShowBrowserDialogAsync(dialog);", progressBridge, StringComparison.Ordinal);
         Assert.Contains("refreshLifetime.Cancel();", progressBridge, StringComparison.Ordinal);
-        Assert.Contains("_moreFlyout.IsOpen", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("_openActionFlyout is not null", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("ToolbarPopup.IsOpen", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("_pendingBrowserDialogs > 0", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("GatewayDialog.HasActiveDialog", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("HasOpenModalDialogPopup", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("IsToolbarPopupOpen: toolbarPopupOpen", progressBridge, StringComparison.Ordinal);
+        Assert.Contains("IsActiveModalOpen: activeModalOpen", progressBridge, StringComparison.Ordinal);
         Assert.Contains("VerifiedLiveDotRoomAdapter.Instance", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckState.Stopping", progressBridge, StringComparison.Ordinal);
         Assert.Contains("SidebarProgressCheckCoordinator.FormatStopMessage", progressBridge, StringComparison.Ordinal);
@@ -123,6 +127,8 @@ public sealed class SidebarProgressCheckTests
         Assert.Contains("StopProgressChecksForMcpUnavailableAsync()", mainPageSource, StringComparison.Ordinal);
 
         var windowSource = File.ReadAllText(Path.Combine(appDir, "InspirationWindow.xaml.cs"));
+        Assert.Contains("GatewayDialog.HasActiveDialog(PageContent.XamlRoot)", windowSource, StringComparison.Ordinal);
+        Assert.Contains("IsModalDialogOpen: hasModalDialog", windowSource, StringComparison.Ordinal);
         Assert.Contains("NotifySidebarHidden(\"sidebar_closing\")", windowSource, StringComparison.Ordinal);
         Assert.Contains("NotifySidebarHidden(\"app_exiting\")", windowSource, StringComparison.Ordinal);
         Assert.Equal(1, CountOccurrences(windowSource, "private const uint GaRoot = 2;"));
@@ -504,6 +510,130 @@ public sealed class SidebarProgressCheckTests
         Assert.Equal(0, controller.TryBeginCalls);
         Assert.Equal("blocking_overlay_open", coordinator.Status.LastCode);
 
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with { IsToolbarPopupOpen = true };
+        await controller.TriggerSingleAttemptAsync();
+        Assert.Equal(0, controller.TryBeginCalls);
+        Assert.Equal("toolbar_overlay_open", coordinator.Status.LastCode);
+
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with { IsActiveModalOpen = true };
+        await controller.TriggerSingleAttemptAsync();
+        Assert.Equal(0, controller.TryBeginCalls);
+        Assert.Equal("modal_overlay_open", coordinator.Status.LastCode);
+
+        Assert.Equal(SidebarProgressCheckState.Armed, controller.State);
+    }
+
+    [Fact]
+    public async Task Toolbar_and_modal_overlays_allow_preflight_and_arm_from_toolbar_but_block_live_injection_until_closed()
+    {
+        var dom = SyntheticDomState.CreateReady();
+        var controller = new FakeProgressCheckController();
+        var host = new FakeSidebarProgressHost(CreateReadySnapshot(ValidDotUrl), dom);
+        var coordinator = new SidebarProgressCheckCoordinator(controller, host, VerifiedLiveDotRoomAdapter.Instance);
+
+        // 1. Opening the dialog from the browser toolbar leaves ToolbarPopup open and modal active during preflight/retry.
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsToolbarPopupOpen = true,
+            IsActiveModalOpen = true
+        };
+        var preflightWithModal = await coordinator.PreflightAsync();
+        Assert.True(preflightWithModal.CanArm);
+        Assert.NotNull(preflightWithModal.CandidateTarget);
+
+        // 2. TryArm from the toolbar while ToolbarPopup is still open must succeed once route/gateway/MCP/key are valid.
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsToolbarPopupOpen = true,
+            IsActiveModalOpen = false
+        };
+        var armResult = await coordinator.TryArmAsync(10, preflightWithModal.CandidateTarget!);
+        Assert.True(armResult.Armed);
+        Assert.Equal("armed", armResult.Code);
+
+        // 3. Exact route / preflight safety checks still fail closed even when overlays are open.
+        host.Snapshot = CreateReadySnapshot("https://example.com/not-dots", host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsToolbarPopupOpen = true,
+            IsActiveModalOpen = true
+        };
+        var invalidRouteArm = await coordinator.TryArmAsync(10, preflightWithModal.CandidateTarget!);
+        Assert.False(invalidRouteArm.Armed);
+        Assert.Equal("target_changed", invalidRouteArm.Code);
+
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsToolbarPopupOpen = true,
+            IsBlockingOverlayOpen = true
+        };
+        var findBarPreflight = await coordinator.PreflightAsync();
+        Assert.False(findBarPreflight.CanArm);
+        Assert.Equal("blocking_overlay_open", findBarPreflight.Code);
+
+        // 4. While armed, live timer ticks skip without touching DOM when ToolbarPopup or an in-app modal is open.
+        var launchesBefore = host.LaunchedScripts.Count;
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsToolbarPopupOpen = true
+        };
+        await controller.TriggerSingleAttemptAsync();
+        Assert.Equal(0, controller.TryBeginCalls);
+        Assert.Equal(launchesBefore, host.LaunchedScripts.Count);
+        Assert.Equal("toolbar_overlay_open", coordinator.Status.LastCode);
+        Assert.Equal(SidebarProgressCheckState.Armed, controller.State);
+
+        host.Snapshot = CreateReadySnapshot(ValidDotUrl, host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsActiveModalOpen = true
+        };
+        await controller.TriggerSingleAttemptAsync();
+        Assert.Equal(0, controller.TryBeginCalls);
+        Assert.Equal(launchesBefore, host.LaunchedScripts.Count);
+        Assert.Equal("modal_overlay_open", coordinator.Status.LastCode);
+        Assert.Equal(SidebarProgressCheckState.Armed, controller.State);
+
+        // 5. Hard invalidation (e.g. route change) still stops even if an overlay is open.
+        host.Snapshot = CreateReadySnapshot("https://chatgpt.com/dots/other-dot", host.DefaultWebViewToken, host.DefaultCoreWebViewToken) with
+        {
+            IsToolbarPopupOpen = true
+        };
+        await controller.TriggerSingleAttemptAsync();
+        await controller.WaitUntilStoppedAsync();
+        Assert.Equal(SidebarProgressCheckState.Stopped, controller.State);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Deferred_send_aborts_cleanly_if_toolbar_or_modal_overlay_opens_before_finish(
+        bool toolbarOpens,
+        bool modalOpens)
+    {
+        var dom = SyntheticDomState.CreateReady() with
+        {
+            KeepSubmitDisabledAfterInput = true,
+            EnableSubmitAfterBrowserTurn = true
+        };
+        var controller = new FakeProgressCheckController();
+        var host = new FakeSidebarProgressHost(CreateReadySnapshot(ValidDotUrl), dom);
+        host.AfterFirstScriptLaunch = () =>
+        {
+            host.Snapshot = host.Snapshot with
+            {
+                IsToolbarPopupOpen = toolbarOpens,
+                IsActiveModalOpen = modalOpens
+            };
+        };
+        var coordinator = new SidebarProgressCheckCoordinator(controller, host, VerifiedLiveDotRoomAdapter.Instance);
+        Assert.True((await coordinator.TryArmAsync(10, CreatePinnedTarget(host, dom))).Armed);
+
+        await controller.TriggerSingleAttemptAsync();
+
+        Assert.Equal(2, host.LaunchedScripts.Count);
+        Assert.Equal(1, dom.ExecCommandCount);
+        Assert.Equal(1, dom.UndoCommandCount);
+        Assert.Equal(0, dom.SubmitClickCount);
+        Assert.Equal(string.Empty, dom.EditorText);
         Assert.Equal(SidebarProgressCheckState.Armed, controller.State);
     }
 
@@ -1282,6 +1412,8 @@ public sealed class SidebarProgressCheckTests
 
         public Task<string>? PendingExecuteScriptTask { get; set; }
 
+        public Action? AfterFirstScriptLaunch { get; set; }
+
         public void ResetScriptLaunchedSignal()
             => _scriptLaunched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -1324,7 +1456,10 @@ public sealed class SidebarProgressCheckTests
             var seed = _dom with { };
             var output = NodeSyntheticDomRunner.Execute(_dom, script);
             if (SidebarProgressCheckScript.ParseScriptResult(output).Code == "send_pending")
+            {
                 _pendingDom = (seed, script);
+                AfterFirstScriptLaunch?.Invoke();
+            }
             return Task.FromResult(output);
         }
 

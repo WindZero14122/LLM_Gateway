@@ -163,6 +163,53 @@ public sealed class DialogSerialGateTests
         Assert.Equal(42, result);
     }
 
+    [Fact]
+    public async Task HasActiveTracksActiveOperationPerKeyAndClearsAfterCompletionOrFailure()
+    {
+        var coordinator = new DialogSerialGateCoordinator();
+        var keyA = new object();
+        var keyB = new object();
+        var started = NewSignal();
+        var release = NewSignal();
+
+        Assert.False(coordinator.HasActive(keyA));
+        Assert.False(coordinator.HasActive(keyB));
+
+        var running = coordinator.RunAsync(keyA, async () =>
+        {
+            started.SetResult(true);
+            await release.Task;
+            return 1;
+        });
+
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(coordinator.HasActive(keyA));
+        Assert.False(coordinator.HasActive(keyB));
+
+        release.SetResult(true);
+        Assert.Equal(1, await running.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(coordinator.HasActive(keyA));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.RunAsync<int>(keyA, () => Task.FromException<int>(new InvalidOperationException("boom"))));
+        Assert.False(coordinator.HasActive(keyA));
+
+        using var cts = new CancellationTokenSource();
+        var cancelStarted = NewSignal();
+        var canceled = coordinator.RunAsync<int>(keyA, async () =>
+        {
+            cancelStarted.SetResult(true);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cts.Token);
+            return 2;
+        }, cts.Token);
+
+        await cancelStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(coordinator.HasActive(keyA));
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+        Assert.False(coordinator.HasActive(keyA));
+    }
+
     private static TaskCompletionSource<bool> NewSignal()
         => new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
