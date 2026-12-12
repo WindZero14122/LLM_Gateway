@@ -395,7 +395,10 @@ public sealed class SidebarCostPresentationTests
             Assert.Equal(["codex", "google"], providers.Select(provider => provider.ProviderId));
             var codex = Assert.Single(providers, provider => provider.Kind == SidebarQuotaProviderKind.Codex);
             var google = Assert.Single(providers, provider => provider.Kind == SidebarQuotaProviderKind.Antigravity);
+            Assert.Equal(codexScope, codex.AccountScopeKey);
             Assert.NotNull(await source.ReadSavedQuotaAsync(codex, CancellationToken.None));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                source.ReadSavedQuotaAsync(codex with { AccountScopeKey = "previous" }, CancellationToken.None));
             Assert.NotNull(await source.ReadSavedQuotaAsync(google, CancellationToken.None));
         }
         finally

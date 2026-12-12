@@ -44,6 +44,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private long _codexQuotaProtectionIntentRevision;
     private int _codexQuotaProtectionWritesInFlight;
     private FreshInstallLocalKeyBootstrap? _freshInstallLocalKey;
+    private SidebarCostDataSource? _quotaSource;
+    internal SidebarCostDataSource QuotaSource => _quotaSource ??=
+        new SidebarCostDataSource(_dataDirectories, () => (GatewayRunning, GatewayPort));
     private bool _gatewayPortLoaded;
 
     /// <summary>True once the in-process Kestrel gateway is listening.</summary>
@@ -81,6 +84,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     internal bool IsMainWindowVisible => _mainWindowVisible;
 
     internal ElementMarkerSettings ElementMarkerPreferences { get; private set; } = null!;
+    internal MainWindowBackgroundImageStore MainWindowBackgroundImageStore { get; private set; } = null!;
+    internal MainWindowBackgroundSettings MainWindowBackgroundPreferences { get; private set; } = null!;
 
     internal ProgressCheckController ProgressChecks => _progressChecks;
 
@@ -222,6 +227,16 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 }),
                 (key, value) => _configurationRepository.SetAppSettingAsync(key, value),
                 exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "ElementMarkerSettings"));
+            MainWindowBackgroundImageStore = new MainWindowBackgroundImageStore(_dataDirectories);
+            MainWindowBackgroundPreferences = new MainWindowBackgroundSettings(
+                keys => Task.Run(async () =>
+                {
+                    await _configurationRepository.InitializeAsync();
+                    return await _configurationRepository.GetAppSettingsAsync(keys);
+                }),
+                values => _configurationRepository.SetAppSettingsAsync(values),
+                MainWindowBackgroundImageStore,
+                exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "MainWindowBackgroundSettings"));
             MicrosoftToDoAccount = new MicrosoftToDoAccountService(
                 _configurationRepository,
                 new WindowsDpapiSecretProtector(),
@@ -258,10 +273,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
         _mainWindowVisible = !isSilent;
         _ = UiAsyncEventGuard.RunSafeAsync(ElementMarkerPreferences.LoadAsync, "ElementMarkerSettings.Load");
+        _ = UiAsyncEventGuard.RunSafeAsync(MainWindowBackgroundPreferences.LoadAsync, "MainWindowBackgroundSettings.Load");
         _window = new MainWindow();
+        _window.SetHostVisible(_mainWindowVisible);
         WebDavAutoSync = new(_configurationRepository, _dataDirectories);
         var appWindow = _window.AppWindow;
         appWindow.Closing += OnAppWindowClosing;
+        appWindow.Changed += OnMainPresenterChanged;
         _window.Closed += OnWindowClosed;
 
         // App owns startup. Opening a deferred page must never undo an explicit tray stop.
@@ -810,6 +828,18 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }, "MainWindow.Show"));
     }
 
+    private void OnMainPresenterChanged(AppWindow sender, AppWindowChangedEventArgs args)
+    {
+        // A minimized HWND still counts as visible for tray ownership, but not for polling.
+        if (_isExiting || !_mainWindowVisible || _window?.CurrentPage is not { } page) return;
+        var minimized = sender.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized } ||
+                        (_mainWindowHandle != IntPtr.Zero && IsIconic(_mainWindowHandle));
+        page.OnMainWindowVisibilityChanged(!minimized);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
     private void SetMainWindowVisibility(bool isVisible)
     {
         if (_mainWindowVisible == isVisible)
@@ -825,6 +855,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
         void NotifyMainPage(bool windowIsVisible)
         {
+            mainWindow.SetHostVisible(windowIsVisible);
             if (mainWindow.CurrentPage is { } mainPage)
             {
                 mainPage.OnMainWindowVisibilityChanged(windowIsVisible);
@@ -1101,6 +1132,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         finally
         {
             _inspirationWindow = null;
+            _quotaSource?.Dispose();
             DisposeTrayIcon();
             _singleInstance?.Dispose();
             _singleInstance = null;

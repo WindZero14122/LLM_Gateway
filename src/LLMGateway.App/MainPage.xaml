@@ -942,6 +942,9 @@
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" x:Load="{x:Bind SettingsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SettingsSectionState.SectionVisibility, Mode=OneWay}">
                         <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="AppearanceSettingsCard">
+                            <controls:AppearanceSettingsControl x:Name="AppearanceSettingsPanel" Loaded="AppearanceSettingsControl_Loaded" />
+                        </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
                             <StackPanel Spacing="10">
                                 <Grid ColumnSpacing="8">

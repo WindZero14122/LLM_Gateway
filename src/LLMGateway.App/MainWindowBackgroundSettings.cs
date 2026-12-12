@@ -1,0 +1,333 @@
+namespace LLMGateway.App;
+
+/// <summary>Device-local appearance preference coordinator for the main window background.</summary>
+internal sealed class MainWindowBackgroundSettings(
+    Func<IReadOnlyList<string>, Task<IReadOnlyDictionary<string, string?>>> readSettings,
+    Func<IReadOnlyDictionary<string, string>, Task> writeSettings,
+    MainWindowBackgroundImageStore imageStore,
+    Action<Exception>? reportError = null)
+{
+    private readonly Func<IReadOnlyList<string>, Task<IReadOnlyDictionary<string, string?>>> _readSettings =
+        readSettings ?? throw new ArgumentNullException(nameof(readSettings));
+    private readonly Func<IReadOnlyDictionary<string, string>, Task> _writeSettings =
+        writeSettings ?? throw new ArgumentNullException(nameof(writeSettings));
+    private readonly MainWindowBackgroundImageStore _imageStore =
+        imageStore ?? throw new ArgumentNullException(nameof(imageStore));
+
+    private bool _loading;
+
+    internal MainWindowBackgroundMode Mode { get; private set; } = MainWindowBackgroundMode.Default;
+    internal string? ImageFileName { get; private set; }
+    internal string? ImageDisplayName { get; private set; }
+    internal bool HasStoredImage { get; private set; }
+    internal bool IsLoaded { get; private set; }
+    internal bool IsSaving { get; private set; }
+    internal bool LoadFailed { get; private set; }
+    internal bool SaveFailed { get; private set; }
+    internal bool RuntimeImageLoadFailed { get; private set; }
+    internal string? StatusMessage { get; private set; }
+    internal bool IsStatusError { get; private set; }
+    internal long ImageRevision { get; private set; }
+
+    internal event Action? Changed;
+
+    internal async Task LoadAsync()
+    {
+        if (_loading || IsLoaded)
+            return;
+
+        _loading = true;
+        LoadFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        Changed?.Invoke();
+
+        try
+        {
+            var values = await _readSettings(MainWindowBackgroundPolicy.AllSettingKeys);
+            values.TryGetValue(MainWindowBackgroundPolicy.ModeSettingKey, out var rawMode);
+            values.TryGetValue(MainWindowBackgroundPolicy.ImageFileSettingKey, out var rawFile);
+            values.TryGetValue(MainWindowBackgroundPolicy.ImageDisplayNameSettingKey, out var rawDisplayName);
+
+            Mode = MainWindowBackgroundPolicy.ParseMode(rawMode);
+
+            var trimmedFile = string.IsNullOrWhiteSpace(rawFile) ? null : rawFile.Trim();
+            var resolvedPath = _imageStore.TryResolveStoredImagePath(trimmedFile);
+            if (resolvedPath is not null)
+            {
+                ImageFileName = trimmedFile;
+                ImageDisplayName = string.IsNullOrWhiteSpace(rawDisplayName)
+                    ? MainWindowBackgroundImageStore.SanitizeDisplayName(trimmedFile)
+                    : MainWindowBackgroundImageStore.SanitizeDisplayName(rawDisplayName);
+                HasStoredImage = true;
+            }
+            else
+            {
+                ImageFileName = null;
+                ImageDisplayName = null;
+                HasStoredImage = false;
+            }
+
+            RuntimeImageLoadFailed = false;
+            ImageRevision++;
+            IsLoaded = true;
+        }
+        catch (Exception exception)
+        {
+            Mode = MainWindowBackgroundMode.Default;
+            ImageFileName = null;
+            ImageDisplayName = null;
+            HasStoredImage = false;
+            RuntimeImageLoadFailed = false;
+            LoadFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.LoadFailedNotice;
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+        }
+        finally
+        {
+            _loading = false;
+            Changed?.Invoke();
+        }
+    }
+
+    internal async Task<bool> SetModeAsync(MainWindowBackgroundMode mode)
+    {
+        if (!IsLoaded || IsSaving)
+            return false;
+
+        if (mode == MainWindowBackgroundMode.LocalImage && !HasStoredImage)
+            return false;
+
+        if (Mode == mode && !SaveFailed && !IsStatusError)
+            return true;
+
+        var previousMode = Mode;
+        var previousStatus = StatusMessage;
+        var previousStatusError = IsStatusError;
+
+        IsSaving = true;
+        SaveFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        Mode = mode;
+        Changed?.Invoke();
+
+        try
+        {
+            await _writeSettings(BuildSnapshot(mode, ImageFileName, ImageDisplayName));
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Mode = previousMode;
+            SaveFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            if (!SaveFailed && previousStatus is not null && previousStatusError && StatusMessage is null)
+            {
+                // Cleared transient validation error once mode switch succeeded.
+            }
+            Changed?.Invoke();
+        }
+    }
+
+    internal async Task<bool> ChooseLocalImageAsync(string sourcePath, CancellationToken cancellationToken = default)
+    {
+        if (!IsLoaded || IsSaving)
+            return false;
+
+        IsSaving = true;
+        SaveFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        Changed?.Invoke();
+
+        MainWindowBackgroundImageImportResult imported;
+        try
+        {
+            imported = await _imageStore.ImportAsync(sourcePath, cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            IsSaving = false;
+            Changed?.Invoke();
+            return false;
+        }
+        catch (Exception exception)
+        {
+            IsSaving = false;
+            StatusMessage = MainWindowBackgroundImageStore.FormatErrorMessage(MainWindowBackgroundImageError.CorruptOrUnreadableImage);
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+            Changed?.Invoke();
+            return false;
+        }
+
+        if (!imported.Succeeded || string.IsNullOrEmpty(imported.FileName))
+        {
+            IsSaving = false;
+            StatusMessage = imported.ErrorMessage ?? MainWindowBackgroundImageStore.FormatErrorMessage(imported.Error);
+            IsStatusError = true;
+            Changed?.Invoke();
+            return false;
+        }
+
+        var previousMode = Mode;
+        var previousFileName = ImageFileName;
+        var previousDisplayName = ImageDisplayName;
+        var previousHasStoredImage = HasStoredImage;
+        var previousRuntimeFailed = RuntimeImageLoadFailed;
+
+        Mode = MainWindowBackgroundMode.LocalImage;
+        ImageFileName = imported.FileName;
+        ImageDisplayName = imported.DisplayName;
+        HasStoredImage = true;
+        RuntimeImageLoadFailed = false;
+        ImageRevision++;
+        Changed?.Invoke();
+
+        try
+        {
+            await _writeSettings(BuildSnapshot(Mode, ImageFileName, ImageDisplayName));
+            try
+            {
+                await Task.Run(() => _imageStore.CleanupUnusedFiles(imported.FileName), CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // Best-effort cleanup; ignore non-fatal cleanup errors.
+            }
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Mode = previousMode;
+            ImageFileName = previousFileName;
+            ImageDisplayName = previousDisplayName;
+            HasStoredImage = previousHasStoredImage;
+            RuntimeImageLoadFailed = previousRuntimeFailed;
+            ImageRevision++;
+            SaveFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
+            IsStatusError = true;
+            _imageStore.DeleteStoredFileBestEffort(imported.FileName);
+            reportError?.Invoke(exception);
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            Changed?.Invoke();
+        }
+    }
+
+    internal async Task<bool> ClearLocalImageAsync()
+    {
+        if (!IsLoaded || IsSaving)
+            return false;
+
+        var previousMode = Mode;
+        var previousFileName = ImageFileName;
+        var previousDisplayName = ImageDisplayName;
+        var previousHasStoredImage = HasStoredImage;
+        var previousRuntimeFailed = RuntimeImageLoadFailed;
+
+        IsSaving = true;
+        SaveFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        Mode = MainWindowBackgroundMode.Default;
+        ImageFileName = null;
+        ImageDisplayName = null;
+        HasStoredImage = false;
+        RuntimeImageLoadFailed = false;
+        ImageRevision++;
+        Changed?.Invoke();
+
+        try
+        {
+            await _writeSettings(BuildSnapshot(MainWindowBackgroundMode.Default, null, null));
+            try
+            {
+                await Task.Run(() => _imageStore.CleanupUnusedFiles(null), CancellationToken.None);
+            }
+            catch (Exception)
+            {
+                // Best-effort cleanup.
+            }
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Mode = previousMode;
+            ImageFileName = previousFileName;
+            ImageDisplayName = previousDisplayName;
+            HasStoredImage = previousHasStoredImage;
+            RuntimeImageLoadFailed = previousRuntimeFailed;
+            ImageRevision++;
+            SaveFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            Changed?.Invoke();
+        }
+    }
+
+    internal void ReportRuntimeImageLoadResult(long revision, bool succeeded)
+    {
+        if (revision != ImageRevision)
+            return;
+
+        var nextFailed = !succeeded;
+        if (RuntimeImageLoadFailed == nextFailed)
+            return;
+
+        RuntimeImageLoadFailed = nextFailed;
+        Changed?.Invoke();
+    }
+
+    internal void RefreshStoredImageAvailability()
+    {
+        if (!IsLoaded || IsSaving)
+            return;
+
+        var available = _imageStore.TryResolveStoredImagePath(ImageFileName) is not null;
+        if (HasStoredImage == available)
+            return;
+
+        HasStoredImage = available;
+        if (!available)
+        {
+            ImageFileName = null;
+            ImageDisplayName = null;
+            ImageRevision++;
+        }
+
+        Changed?.Invoke();
+    }
+
+    private static IReadOnlyDictionary<string, string> BuildSnapshot(
+        MainWindowBackgroundMode mode,
+        string? imageFileName,
+        string? imageDisplayName)
+    {
+        return new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [MainWindowBackgroundPolicy.ModeSettingKey] = MainWindowBackgroundPolicy.SerializeMode(mode),
+            [MainWindowBackgroundPolicy.ImageFileSettingKey] = imageFileName ?? string.Empty,
+            [MainWindowBackgroundPolicy.ImageDisplayNameSettingKey] = imageDisplayName ?? string.Empty
+        };
+    }
+}

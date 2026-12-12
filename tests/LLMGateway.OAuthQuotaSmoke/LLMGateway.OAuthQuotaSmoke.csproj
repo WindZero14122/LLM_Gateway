@@ -20,6 +20,7 @@
     <Page Include="../../src/LLMGateway.App/OAuthQuotaReferenceView.xaml" Link="Controls/OAuthQuotaReferenceView.xaml" />
     <Compile Include="../../src/LLMGateway.App/OAuthQuotaReferenceView.xaml.cs" Link="Controls/OAuthQuotaReferenceView.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/OAuthQuotaReferencePresentation.cs" Link="Controls/OAuthQuotaReferencePresentation.cs" />
+    <Compile Include="../../src/LLMGateway.App/OAuthQuotaPresentationPolicy.cs" Link="Controls/OAuthQuotaPresentationPolicy.cs" />
     <Compile Include="../../src/LLMGateway.App/ProviderQuotaText.cs" Link="Controls/ProviderQuotaText.cs" />
     <Compile Include="../../src/LLMGateway.App/QuotaRing.cs" Link="Controls/QuotaRing.cs" />
   </ItemGroup>
