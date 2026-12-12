@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -8,6 +9,7 @@ using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.System;
+using Windows.UI.Core;
 
 namespace LLMGateway.App;
 
@@ -17,12 +19,15 @@ internal sealed class ElementMarker
     private static readonly ConditionalWeakTable<XamlRoot, ElementMarker> Markers = new();
     internal const VirtualKey TriggerKey = VirtualKey.Z;
     internal const VirtualKeyModifiers TriggerModifiers = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift;
+    private const long DialogCloseSuppressionMilliseconds = 350;
 
     private readonly Window _window;
     private readonly FrameworkElement _root;
     private readonly ElementMarkerSettings _settings;
     private readonly ElementMarkerSessionState _session = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
+    private readonly List<ContentDialog> _activeDialogs = new();
+    private readonly List<Action> _temporaryPopupKeyDetachers = new();
     private XamlRoot? _xamlRoot;
     private Popup? _overlay;
     private Canvas? _overlayCanvas;
@@ -30,6 +35,17 @@ internal sealed class ElementMarker
     private TextBlock? _hint;
     private UIElement? _targetScope;
     private uint? _pressedPointerId;
+    private PressedTargetSnapshot? _pressedTarget;
+    private long _suppressDialogCloseUntilTicks;
+    private bool _isMarkingState;
+
+    private readonly record struct PressedTargetSnapshot(
+        FrameworkElement Element,
+        Rect Bounds,
+        NativePoint Origin,
+        bool IsFromPopup);
+
+    internal event Action<bool>? ActiveChanged;
 
     private ElementMarker(Window window, FrameworkElement root, ElementMarkerSettings settings)
     {
@@ -40,7 +56,7 @@ internal sealed class ElementMarker
         _timer = window.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(40);
         _timer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(UpdatePreview, "ElementMarker.Preview", _ => Stop());
-        var rootKeys = AddKeys(root);
+        var rootKeys = AddKeys(root, isDialog: false);
         if (root.XamlRoot is not null) RegisterRoot();
         else root.Loaded += RootLoaded;
         window.Activated += (_, args) =>
@@ -92,10 +108,99 @@ internal sealed class ElementMarker
     {
         if (root is null || !Markers.TryGetValue(root, out var marker)) return null;
         marker.Stop();
-        return marker.AddKeys(dialog);
+        marker._activeDialogs.Add(dialog);
+        var keySubscription = marker.AddKeys(dialog, isDialog: true);
+        TypedEventHandler<ContentDialog, ContentDialogClosingEventArgs> closingHandler = (_, args) =>
+        {
+            if (marker.IsMarking || Environment.TickCount64 <= marker._suppressDialogCloseUntilTicks)
+                args.Cancel = true;
+        };
+        dialog.Closing += closingHandler;
+
+        var comboDetachers = new List<Action>();
+        var dialogScopedPopupDetachers = new List<Action>();
+
+        void ClearDialogScopedPopups()
+        {
+            foreach (var detach in dialogScopedPopupDetachers)
+                detach();
+            dialogScopedPopupDetachers.Clear();
+        }
+
+        void RefreshDialogScopedPopups()
+        {
+            ClearDialogScopedPopups();
+            if (marker._xamlRoot is null) return;
+            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(marker._xamlRoot))
+            {
+                if (ReferenceEquals(popup, marker._overlay) || !popup.IsOpen || popup.Child is not UIElement popupChild)
+                    continue;
+                if (ReferenceEquals(popupChild, dialog))
+                    continue;
+
+                var child = popupChild;
+                KeyEventHandler handler = (_, args) =>
+                {
+                    if (marker.TryHandlePreviewKeyDown(args.Key, dialog))
+                        args.Handled = true;
+                };
+                child.AddHandler(UIElement.PreviewKeyDownEvent, handler, handledEventsToo: true);
+                dialogScopedPopupDetachers.Add(() => child.RemoveHandler(UIElement.PreviewKeyDownEvent, handler));
+            }
+        }
+
+        void HookComboBoxes()
+        {
+            foreach (var detach in comboDetachers)
+                detach();
+            comboDetachers.Clear();
+            foreach (var combo in FindComboBoxDescendants(dialog))
+            {
+                var c = combo;
+                EventHandler<object> opened = (_, _) =>
+                    marker._window.DispatcherQueue.TryEnqueue(RefreshDialogScopedPopups);
+                EventHandler<object> closed = (_, _) => ClearDialogScopedPopups();
+                c.DropDownOpened += opened;
+                c.DropDownClosed += closed;
+                comboDetachers.Add(() =>
+                {
+                    c.DropDownOpened -= opened;
+                    c.DropDownClosed -= closed;
+                });
+            }
+        }
+
+        TypedEventHandler<ContentDialog, ContentDialogOpenedEventArgs> openedHandler = (_, _) => HookComboBoxes();
+        dialog.Opened += openedHandler;
+        HookComboBoxes();
+
+        return new Subscription(() =>
+        {
+            dialog.Opened -= openedHandler;
+            foreach (var detach in comboDetachers)
+                detach();
+            comboDetachers.Clear();
+            ClearDialogScopedPopups();
+            dialog.Closing -= closingHandler;
+            marker._activeDialogs.Remove(dialog);
+            keySubscription.Dispose();
+        });
     }
 
-    private IDisposable AddKeys(UIElement scope)
+    private static IEnumerable<ComboBox> FindComboBoxDescendants(DependencyObject root)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is ComboBox combo)
+                yield return combo;
+            foreach (var nested in FindComboBoxDescendants(child))
+                yield return nested;
+        }
+    }
+
+    private IDisposable AddKeys(UIElement scope, bool isDialog)
     {
         var mark = new KeyboardAccelerator { Key = TriggerKey, Modifiers = TriggerModifiers };
         mark.Invoked += (_, args) =>
@@ -114,33 +219,86 @@ internal sealed class ElementMarker
         scope.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         scope.KeyboardAccelerators.Add(mark);
         scope.KeyboardAccelerators.Add(cancel);
+
+        // TextBox/NumberBox inside ContentDialog can consume Ctrl+Shift+Z (Redo) and Escape before accelerators run.
+        KeyEventHandler previewKeyDown = (_, args) =>
+        {
+            if (TryHandlePreviewKeyDown(args.Key, scope))
+                args.Handled = true;
+        };
+        scope.AddHandler(UIElement.PreviewKeyDownEvent, previewKeyDown, handledEventsToo: true);
+
         return new Subscription(() =>
         {
+            scope.RemoveHandler(UIElement.PreviewKeyDownEvent, previewKeyDown);
             scope.KeyboardAccelerators.Remove(mark);
             if (priorPlacement == DependencyProperty.UnsetValue)
                 scope.ClearValue(UIElement.KeyboardAcceleratorPlacementModeProperty);
             else
                 scope.SetValue(UIElement.KeyboardAcceleratorPlacementModeProperty, priorPlacement);
             scope.KeyboardAccelerators.Remove(cancel);
-            if (ReferenceEquals(_targetScope, scope)) Stop();
+            if (isDialog && ReferenceEquals(_targetScope, scope)) Stop();
+            else if (!isDialog && ReferenceEquals(_targetScope, scope)) Stop();
         });
     }
 
-    internal bool IsMarking => _overlay?.IsOpen == true && _session.IsActive;
+    internal bool IsMarking => _isMarkingState && _session.IsActive;
+
+    internal bool HandlePreviewKeyDownForTest(VirtualKey key, bool controlDown, bool shiftDown, bool altDown, UIElement? scope = null)
+    {
+        var effectiveScope = scope ?? (_activeDialogs.Count > 0 ? _activeDialogs[^1] : _root);
+        if (key == VirtualKey.Escape && IsMarking)
+        {
+            _suppressDialogCloseUntilTicks = Environment.TickCount64 + DialogCloseSuppressionMilliseconds;
+            Cancel();
+            return true;
+        }
+
+        if (ElementMarkerInteraction.IsLaunchShortcut((int)key, controlDown, shiftDown, altDown))
+            return InvokeMarkShortcut(effectiveScope);
+
+        return false;
+    }
+
+    private bool TryHandlePreviewKeyDown(VirtualKey key, UIElement scope)
+    {
+        if (key == VirtualKey.Escape && IsMarking)
+        {
+            _suppressDialogCloseUntilTicks = Environment.TickCount64 + DialogCloseSuppressionMilliseconds;
+            Cancel();
+            return true;
+        }
+
+        var controlDown = IsKeyDown(VirtualKey.Control);
+        var shiftDown = IsKeyDown(VirtualKey.Shift);
+        var altDown = IsKeyDown((VirtualKey)0x12 /* VK_MENU / Alt */);
+        if (ElementMarkerInteraction.IsLaunchShortcut((int)key, controlDown, shiftDown, altDown))
+        {
+            return InvokeMarkShortcut(scope);
+        }
+
+        return false;
+    }
+
+    private static bool IsKeyDown(VirtualKey key)
+        => (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
 
     internal bool InvokeMarkShortcut(UIElement scope)
     {
+        var effectiveScope = _activeDialogs.Count > 0 ? _activeDialogs[^1] : scope;
         var decision = _session.OnLaunchShortcut(_settings.IsEnabled);
         if (!decision.Handled) return false;
         if (decision.Started)
-            UiAsyncEventGuard.RunSafe(() => Start(scope), "ElementMarker.Start", _ => Stop());
+            UiAsyncEventGuard.RunSafe(() => Start(effectiveScope), "ElementMarker.Start", _ => Stop());
         else if (_targetScope is not null)
-            _targetScope = scope;
+            _targetScope = effectiveScope;
         return true;
     }
 
     internal bool Cancel()
     {
+        if (IsMarking)
+            _suppressDialogCloseUntilTicks = Environment.TickCount64 + DialogCloseSuppressionMilliseconds;
         var cancelled = _session.OnEscape();
         Stop();
         return cancelled;
@@ -157,8 +315,9 @@ internal sealed class ElementMarker
             return;
         }
 
-        _targetScope = scope;
+        _targetScope = _activeDialogs.Count > 0 ? _activeDialogs[^1] : scope;
         _pressedPointerId = null;
+        _pressedTarget = null;
         var canvas = new Canvas
         {
             IsHitTestVisible = true,
@@ -205,26 +364,74 @@ internal sealed class ElementMarker
         canvas.RightTapped += OverlayCanvas_RightTapped;
 
         _overlayCanvas = canvas;
+
+        // Attach temporary PreviewKeyDown interceptors to any already-open non-overlay popups (e.g., ComboBox dropdowns)
+        // so Escape and Ctrl+Shift+Z keep working without stealing focus and triggering light-dismiss.
+        AttachOpenPopupKeyInterceptors();
+
         // An in-tree overlay renders below native popup windows and cannot intercept their clicks.
         var hasWindowedPopup = VisualTreeHelper.GetOpenPopupsForXamlRoot(_xamlRoot)
             .Any(popup => popup.IsOpen && !popup.IsConstrainedToRootBounds);
         _overlay = new Popup
         {
             XamlRoot = _xamlRoot,
+            IsLightDismissEnabled = false,
+            HorizontalOffset = 0,
+            VerticalOffset = 0,
             ShouldConstrainToRootBounds = !hasWindowedPopup,
             IsHitTestVisible = true,
             Child = canvas
         };
-        _overlay.IsOpen = true;
-        _timer.Start();
-        UpdatePreview();
+        var wasMarking = _isMarkingState;
+        _isMarkingState = true;
+        if (!wasMarking)
+            ActiveChanged?.Invoke(true);
+        try
+        {
+            _overlay.IsOpen = true;
+            _timer.Start();
+            UpdatePreview();
+        }
+        catch
+        {
+            Stop();
+            throw;
+        }
+    }
+
+    private void AttachOpenPopupKeyInterceptors()
+    {
+        DetachOpenPopupKeyInterceptors();
+        if (_xamlRoot is null) return;
+
+        foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(_xamlRoot))
+        {
+            if (ReferenceEquals(popup, _overlay) || !popup.IsOpen || popup.Child is not UIElement popupChild)
+                continue;
+
+            var child = popupChild;
+            KeyEventHandler handler = (_, args) =>
+            {
+                if (TryHandlePreviewKeyDown(args.Key, _targetScope ?? _root))
+                    args.Handled = true;
+            };
+            child.AddHandler(UIElement.PreviewKeyDownEvent, handler, handledEventsToo: true);
+            _temporaryPopupKeyDetachers.Add(() => child.RemoveHandler(UIElement.PreviewKeyDownEvent, handler));
+        }
+    }
+
+    private void DetachOpenPopupKeyInterceptors()
+    {
+        foreach (var detach in _temporaryPopupKeyDetachers)
+            detach();
+        _temporaryPopupKeyDetachers.Clear();
     }
 
     private void OverlayCanvas_PointerMoved(object sender, PointerRoutedEventArgs e)
         => UiAsyncEventGuard.RunSafe(() =>
         {
-            if (!IsMarking) return;
-            UpdatePreview(e.GetCurrentPoint(null).Position);
+            if (!IsMarking || sender is not Canvas canvas) return;
+            UpdatePreview(ResolveHostPointer(canvas, e));
         }, "ElementMarker.PointerMoved", _ => Stop());
 
     private void OverlayCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
@@ -237,11 +444,15 @@ internal sealed class ElementMarker
             if (properties.IsRightButtonPressed || properties.IsMiddleButtonPressed)
                 return;
 
+            var hostPointer = ResolveHostPointer(canvas, e);
+            _pressedTarget = TryFindTargetWithSource(hostPointer, out var hit, out var origin, out var isFromPopup)
+                ? new PressedTargetSnapshot(hit.Element, hit.Bounds, origin, isFromPopup)
+                : null;
             _pressedPointerId = e.Pointer.PointerId;
             if (!canvas.CapturePointer(e.Pointer))
             {
                 _pressedPointerId = null;
-                HandleClickAt(e.GetCurrentPoint(null).Position);
+                CommitClickAt(hostPointer, _pressedTarget, clipboardWriter: null);
             }
         }, "ElementMarker.PointerPressed", _ => Stop());
 
@@ -251,32 +462,78 @@ internal sealed class ElementMarker
             if (!IsMarking || sender is not Canvas canvas) return;
             e.Handled = true;
             var wasPressed = _pressedPointerId == e.Pointer.PointerId;
+            var pressedTarget = _pressedTarget;
             _pressedPointerId = null;
+            _pressedTarget = null;
             canvas.ReleasePointerCapture(e.Pointer);
             if (wasPressed)
-                HandleClickAt(e.GetCurrentPoint(null).Position);
+                CommitClickAt(ResolveHostPointer(canvas, e), pressedTarget, clipboardWriter: null);
         }, "ElementMarker.PointerReleased", _ => Stop());
 
     private void OverlayCanvas_PointerCanceled(object sender, PointerRoutedEventArgs e)
     {
         if (_pressedPointerId == e.Pointer.PointerId)
+        {
             _pressedPointerId = null;
+            _pressedTarget = null;
+        }
         e.Handled = true;
     }
 
     private void OverlayCanvas_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
     {
         if (_pressedPointerId == e.Pointer.PointerId)
+        {
             _pressedPointerId = null;
+            _pressedTarget = null;
+        }
     }
 
     private static void OverlayCanvas_RightTapped(object sender, RightTappedRoutedEventArgs e)
         => e.Handled = true;
 
+    private Point ResolveHostPointer(Canvas canvas, PointerRoutedEventArgs e)
+    {
+        var canvasPoint = e.GetCurrentPoint(canvas).Position;
+        if (_xamlRoot is { RasterizationScale: > 0 })
+        {
+            try
+            {
+                var transformed = canvas.TransformToVisual(null).TransformPoint(canvasPoint);
+                if (double.IsFinite(transformed.X) && double.IsFinite(transformed.Y))
+                    return transformed;
+            }
+            catch
+            {
+                // Fallback below when canvas is detached or between visual commits.
+            }
+        }
+
+        if (TryGetCursorPointer(out var cursorPointer, out _))
+            return cursorPointer;
+
+        return e.GetCurrentPoint(null).Position;
+    }
+
     private bool HandleClickAt(Point pointer, Action<string>? clipboardWriter = null)
+        => CommitClickAt(pointer, pressedTarget: null, clipboardWriter);
+
+    private bool CommitClickAt(
+        Point pointer,
+        PressedTargetSnapshot? pressedTarget,
+        Action<string>? clipboardWriter)
     {
         if (!IsMarking || _xamlRoot is null) return false;
-        var hasTarget = TryFindTarget(pointer, out var hit, out var origin);
+
+        var hasTarget = TryFindTargetWithSource(pointer, out var hit, out var origin, out var isFromPopup);
+        if (pressedTarget is { } captured &&
+            (!hasTarget || (captured.IsFromPopup && !isFromPopup && captured.Bounds.Contains(pointer))))
+        {
+            hit = (captured.Element, captured.Bounds);
+            origin = captured.Origin;
+            hasTarget = true;
+        }
+
         var outcome = _session.OnPrimaryClick(hasTarget, () =>
         {
             var b = hit.Bounds;
@@ -369,9 +626,17 @@ internal sealed class ElementMarker
     }
 
     private bool TryFindTarget(Point pointer, out (FrameworkElement Element, Rect Bounds) hit, out NativePoint origin)
+        => TryFindTargetWithSource(pointer, out hit, out origin, out _);
+
+    private bool TryFindTargetWithSource(
+        Point pointer,
+        out (FrameworkElement Element, Rect Bounds) hit,
+        out NativePoint origin,
+        out bool isFromPopup)
     {
         hit = default;
         origin = default;
+        isFromPopup = false;
         if (_xamlRoot is not { RasterizationScale: > 0 } root || _targetScope is null)
             return false;
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(_window);
@@ -379,14 +644,22 @@ internal sealed class ElementMarker
         if (pointer.X < 0 || pointer.Y < 0 || pointer.X >= root.Size.Width || pointer.Y >= root.Size.Height)
             return false;
 
-        var scope = _targetScope;
-        // WinUI lists the topmost popups first. A menu can overlap the popup that opened it.
+        var scope = _activeDialogs.Count > 0 ? _activeDialogs[^1] : _targetScope;
+
+        // WinUI lists the topmost popups first. A dropdown menu can overlap the ContentDialog that opened it.
         foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
         {
-            if (ReferenceEquals(popup, _overlay) || popup.Child is not UIElement child) continue;
-            if (TryHit(pointer, child, out hit))
+            if (ReferenceEquals(popup, _overlay) || !popup.IsOpen || popup.Child is not UIElement child)
+                continue;
+            if (ReferenceEquals(child, scope))
+                continue;
+            if (TryHit(pointer, child, out hit) || TryHitPopupVisualTreeFallback(pointer, child, out hit))
+            {
+                isFromPopup = true;
                 return true;
+            }
         }
+
         return TryHit(pointer, scope, out hit);
     }
 
@@ -396,19 +669,62 @@ internal sealed class ElementMarker
         foreach (var visual in VisualTreeHelper.FindElementsInHostCoordinates(pointer, scope))
         {
             if (visual is not FrameworkElement leaf || ReferenceEquals(leaf, scope)) continue;
-            FrameworkElement? control = null;
+            if (IsModalSmokeLayer(leaf, scope)) continue;
+
+            FrameworkElement? innerControl = null;
+            FrameworkElement? compositeControl = null;
+            FrameworkElement? backgroundSurface = null;
             DependencyObject? current = leaf;
+
             // Hit testing can also return overlapping visuals outside the requested subtree.
             while (current is not null && !ReferenceEquals(current, scope))
             {
-                if (current is ButtonBase or MenuFlyoutItemBase or ToggleSwitch or TextBox or PasswordBox or ComboBox or Slider or Expander)
-                    control ??= (FrameworkElement)current;
+                if (current is ComboBox or NumberBox or AutoSuggestBox or DatePicker or TimePicker)
+                {
+                    compositeControl ??= (FrameworkElement)current;
+                }
+                else if (current is SelectorItem or MenuFlyoutItemBase or ButtonBase or ToggleSwitch or TextBox or PasswordBox or Slider or Expander)
+                {
+                    innerControl ??= (FrameworkElement)current;
+                }
+                else if (scope is ContentDialog &&
+                         current is Border { Name: "BackgroundElement" } dialogCard)
+                {
+                    backgroundSurface ??= dialogCard;
+                }
+
                 current = VisualTreeHelper.GetParent(current);
             }
+
             if (current is null) continue;
-            var element = control ?? leaf;
+
+            FrameworkElement element;
+            if (compositeControl is not null)
+            {
+                element = compositeControl;
+            }
+            else if (innerControl is not null)
+            {
+                element = innerControl;
+            }
+            else if (scope is ContentDialog dialog && backgroundSurface is not null)
+            {
+                // When clicking empty padding/chrome on the modal card, select the ContentDialog with card bounds.
+                var bgBounds = GetElementHostBounds(backgroundSurface);
+                if (bgBounds.Width > 0 && bgBounds.Height > 0 && bgBounds.Contains(pointer))
+                {
+                    hit = (dialog, bgBounds);
+                    return true;
+                }
+                element = leaf;
+            }
+            else
+            {
+                element = leaf;
+            }
+
             if (element.ActualWidth <= 0 || element.ActualHeight <= 0) continue;
-            var bounds = element.TransformToVisual(null).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+            var bounds = GetElementHostBounds(element);
             if (bounds.Width > 0 && bounds.Height > 0 &&
                 pointer.X >= bounds.Left && pointer.X <= bounds.Right && pointer.Y >= bounds.Top && pointer.Y <= bounds.Bottom)
             {
@@ -419,11 +735,115 @@ internal sealed class ElementMarker
         return false;
     }
 
+    private static bool TryHitPopupVisualTreeFallback(
+        Point pointer,
+        UIElement popupRoot,
+        out (FrameworkElement Element, Rect Bounds) hit)
+    {
+        hit = default;
+        var match = FindDeepestMatchingElement(pointer, popupRoot, isPopupChild: true);
+        if (match is null)
+            return false;
+
+        var bounds = GetElementHostBounds(match.Value.Element);
+        if (bounds.Width <= 0 || bounds.Height <= 0)
+            return false;
+
+        hit = (match.Value.Element, bounds);
+        return true;
+    }
+
+    private static (FrameworkElement Element, int Depth)? FindDeepestMatchingElement(
+        Point pointer,
+        DependencyObject node,
+        bool isPopupChild,
+        int depth = 0,
+        FrameworkElement? enclosingComposite = null,
+        FrameworkElement? enclosingInner = null)
+    {
+        if (node is UIElement ui && ui.Visibility != Visibility.Visible)
+            return null;
+
+        if (node is FrameworkElement fe)
+        {
+            if (fe is ComboBox or NumberBox or AutoSuggestBox or DatePicker or TimePicker)
+                enclosingComposite = fe;
+            else if (fe is SelectorItem or MenuFlyoutItemBase or ButtonBase or ToggleSwitch or TextBox or PasswordBox or Slider)
+                enclosingInner ??= fe;
+        }
+
+        (FrameworkElement Element, int Depth)? best = null;
+        var count = VisualTreeHelper.GetChildrenCount(node);
+        for (var index = count - 1; index >= 0; index--)
+        {
+            var child = VisualTreeHelper.GetChild(node, index);
+            var candidate = FindDeepestMatchingElement(
+                pointer,
+                child,
+                isPopupChild,
+                depth + 1,
+                enclosingComposite,
+                enclosingInner);
+            if (candidate is not null)
+                return candidate;
+        }
+
+        if (node is FrameworkElement currentFe &&
+            currentFe.ActualWidth > 0 &&
+            currentFe.ActualHeight > 0 &&
+            currentFe.IsHitTestVisible)
+        {
+            var bounds = GetElementHostBounds(currentFe);
+            if (bounds.Width > 0 && bounds.Height > 0 && bounds.Contains(pointer))
+            {
+                var target = enclosingComposite ?? enclosingInner ?? (isPopupChild ? currentFe : null);
+                if (target is not null && target.ActualWidth > 0 && target.ActualHeight > 0)
+                    best = (target, depth);
+            }
+        }
+
+        return best;
+    }
+
+    private static bool IsModalSmokeLayer(FrameworkElement leaf, UIElement scope)
+    {
+        if (scope is not ContentDialog)
+            return false;
+
+        if (string.Equals(leaf.Name, "SmokeLayerBorder", StringComparison.Ordinal))
+            return true;
+
+        DependencyObject? current = leaf;
+        while (current is not null && !ReferenceEquals(current, scope))
+        {
+            if (current is FrameworkElement fe && string.Equals(fe.Name, "SmokeLayerBorder", StringComparison.Ordinal))
+                return true;
+            current = VisualTreeHelper.GetParent(current);
+        }
+
+        return false;
+    }
+
+    private static Rect GetElementHostBounds(FrameworkElement element)
+    {
+        try
+        {
+            return element.TransformToVisual(null)
+                .TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+        }
+        catch
+        {
+            return Rect.Empty;
+        }
+    }
+
     private void Stop()
     {
         _session.Cancel();
         _pressedPointerId = null;
+        _pressedTarget = null;
         _timer.Stop();
+        DetachOpenPopupKeyInterceptors();
         if (_overlayCanvas is not null)
         {
             _overlayCanvas.PointerMoved -= OverlayCanvas_PointerMoved;
@@ -439,6 +859,11 @@ internal sealed class ElementMarker
         _outline = null;
         _hint = null;
         _targetScope = null;
+        if (_isMarkingState)
+        {
+            _isMarkingState = false;
+            ActiveChanged?.Invoke(false);
+        }
     }
 
     private sealed class Subscription(Action detach) : IDisposable

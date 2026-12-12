@@ -304,7 +304,6 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                     continue;
                 if (!TryBeginProviderRefresh(provider.Key, token, out var providerToken)) continue;
                 var canceledByVisibility = false;
-                var providerTokenCanceled = false;
                 try
                 {
                     var quota = await _source.RefreshQuotaAsync(provider, providerToken);
@@ -315,10 +314,9 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 }
                 catch (OperationCanceledException) when (providerToken.IsCancellationRequested)
                 {
-                    providerTokenCanceled = true;
                     canceledByVisibility = _quotaRefreshesCanceledByVisibility.Remove(provider.Key);
                 }
-                catch (InvalidOperationException error) when (error.Message == "oauth_account_changed")
+                catch (InvalidOperationException error) when (OAuthQuotaFreshnessState.IsAccountUnavailable(error))
                 {
                     if (!IsCurrent(generation, providerToken)) continue;
                     _quotaCards.Remove(provider.Key);
@@ -328,9 +326,9 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 {
                     if (!SidebarQuotaRefreshRules.ShouldShowProviderFailure(
                             IsCurrent(generation, token),
-                            providerTokenCanceled,
-                            lifetimeCanceled))
-                        return;
+                            providerToken.IsCancellationRequested,
+                            lifetimeToken.IsCancellationRequested))
+                        continue;
                     if (_quotaCards.TryGetValue(provider.Key, out var currentCard))
                         currentCard.ShowRefreshFailure(_now());
                 }

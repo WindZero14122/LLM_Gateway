@@ -15,6 +15,7 @@ public sealed partial class MainPage
     private ProviderSortSession? _providerSort;
     private bool _providerSortSaving;
     private bool _providerReleasingCapture;
+    private long _lastModelCardDragCompletedTick;
 
     private void ApplyProviderCardOrder(string? serialized)
     {
@@ -294,6 +295,10 @@ public sealed partial class MainPage
         var sourceIndex = session.List.Items.IndexOf(session.Item);
         var target = session.TargetIndex;
         var shouldSave = session.Dragging && target is not null && sourceIndex >= 0 && sourceIndex != target;
+        if (session.Dragging && session.Item is ProviderModelCard)
+        {
+            _lastModelCardDragCompletedTick = Environment.TickCount64;
+        }
         TraceProviderSort($"released source={sourceIndex} target={target} save={shouldSave}");
         CancelProviderReorder();
         if (session.Dragging) e.Handled = true;
@@ -377,6 +382,10 @@ public sealed partial class MainPage
     {
         var session = _providerSort;
         if (session is null) return;
+        if (session.Dragging && session.Item is ProviderModelCard)
+        {
+            _lastModelCardDragCompletedTick = Environment.TickCount64;
+        }
         _providerSort = null;
         _providerSortScroll.Stop();
         session.Preview.Restore();

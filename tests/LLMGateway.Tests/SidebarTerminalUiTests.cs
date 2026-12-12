@@ -124,6 +124,8 @@ public sealed class SidebarTerminalUiTests
         var rawXaml = File.ReadAllText(xamlPath);
         Assert.Contains("Cascadia Mono", rawXaml, StringComparison.Ordinal);
         Assert.Contains("HighContrast", rawXaml, StringComparison.Ordinal);
+        Assert.Contains("TerminalRootGrid", rawXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("#FF0C0C0C", rawXaml, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("启动后，在提示符后输入命令", rawXaml, StringComparison.Ordinal);
 
         var cs = File.ReadAllText(csPath);
@@ -136,6 +138,75 @@ public sealed class SidebarTerminalUiTests
         Assert.DoesNotContain("SidebarPowerShellSession.Start", setProjectBody, StringComparison.Ordinal);
         Assert.Contains("GetPrimaryFolderPath", setProjectBody, StringComparison.Ordinal);
         Assert.Contains("TryStartSession();", cs[onActivatedStart..], StringComparison.Ordinal);
+        Assert.Contains("ApplyAppearanceState(", cs, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(nameof(WindowMaterialStyle.Mica), nameof(MainWindowBackgroundMode.Default), false)]
+    [InlineData(nameof(WindowMaterialStyle.FrostedGlass), nameof(MainWindowBackgroundMode.LiquidRainbow), true)]
+    [InlineData(nameof(WindowMaterialStyle.LiquidGlass), nameof(MainWindowBackgroundMode.LiquidRainbow), false)]
+    [InlineData(nameof(WindowMaterialStyle.LiquidGlass), nameof(MainWindowBackgroundMode.LocalImage), true)]
+    public void Terminal_appearance_policy_keeps_high_contrast_readability_over_all_styles(
+        string styleName,
+        string modeName,
+        bool isLightTheme)
+    {
+        var style = Enum.Parse<WindowMaterialStyle>(styleName);
+        var mode = Enum.Parse<MainWindowBackgroundMode>(modeName);
+        var state = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            RequestedMode: mode,
+            HasUsableLocalImage: mode == MainWindowBackgroundMode.LocalImage,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: isLightTheme,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: style));
+
+        var spec = SidebarTerminalAppearancePolicy.Resolve(state, isLightTheme, systemTransparencyEnabled: true);
+        Assert.False(spec.UseHighContrastSystemColors);
+        Assert.InRange(spec.ScrimA, 140, 235);
+        Assert.True(SidebarTerminalAppearancePolicy.ComputeContrastRatioAgainstDefaultForeground(spec, isLightTheme) >= 7.0);
+    }
+
+    [Fact]
+    public void Terminal_appearance_policy_falls_back_on_high_contrast_and_transparency_off()
+    {
+        var hcState = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            RequestedMode: MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: true,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: WindowMaterialStyle.LiquidGlass));
+        Assert.True(SidebarTerminalAppearancePolicy.Resolve(hcState, false, true).UseHighContrastSystemColors);
+
+        var normalState = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            RequestedMode: MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: true,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: WindowMaterialStyle.LiquidGlass));
+        var solid = SidebarTerminalAppearancePolicy.Resolve(normalState, true, systemTransparencyEnabled: false);
+        Assert.False(solid.UseHighContrastSystemColors);
+        Assert.Equal((byte)255, solid.ScrimA);
     }
 
     private static string FindRepositoryRoot()

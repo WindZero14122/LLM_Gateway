@@ -1,0 +1,359 @@
+using System.Text.Json.Nodes;
+using LLMGateway.App;
+using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.Basalt;
+
+namespace LLMGateway.Tests;
+
+public sealed class BasaltDeploymentCoordinatorTests
+{
+    private readonly List<string> _events = [];
+    private BasaltManagedConfiguration _saved = new(
+        Path.GetFullPath("basalt.exe"),
+        new JsonObject
+        {
+            ["version"] = 2,
+            ["engine"] = new JsonObject { ["max-context"] = 32768 },
+            ["models"] = new JsonArray(new JsonObject
+            {
+                ["alias"] = "model",
+                ["model"] = Path.GetFullPath("test.basalt"),
+                ["max-context"] = 262144
+            })
+        }.ToJsonString(), "model", false);
+    private int? _input = 131072;
+    private bool _dirty = true;
+    private bool _writable = true;
+    private bool _validFiles = true;
+    private Func<Task>? _delayWrite;
+    private readonly BasaltDeploymentCoordinator _flow;
+
+    public BasaltDeploymentCoordinatorTests()
+    {
+        _flow = new(() => _saved, () => _dirty,
+            () =>
+            {
+                _events.Add("stage");
+                return _input is int context ? new JsonObject { ["max-context"] = context } : null;
+            },
+            () => { _dirty = false; _events.Add("mark"); },
+            async candidate =>
+            {
+                _events.Add("persist");
+                if (_delayWrite is not null) await _delayWrite();
+                if (!_writable) return false;
+                _saved = candidate;
+                return true;
+            },
+            _ => _events.Add("invalid"));
+    }
+
+    private Task ToggleAsync(bool running = false) => _flow.ToggleAsync(running,
+        () => { _events.Add("stop"); return Task.CompletedTask; },
+        () => { _events.Add("preflight"); return Task.FromResult(_validFiles); },
+        setup =>
+        {
+            Assert.Same(_saved, setup);
+            Assert.Equal("model", setup.ActiveModelAlias);
+            var launch = setup.CreateLaunchConfiguration(18082, checkFiles: false);
+            _events.Add("start:" + (setup.UseModelConfiguration == true
+                ? launch["models"]![0]!["max-context"]!.GetValue<int>()
+                : launch["engine"]!["max-context"]!.GetValue<int>()));
+            return Task.CompletedTask;
+        });
+
+    [Fact]
+    public async Task DirtySupplierPersistsBeforeStart()
+    {
+        await ToggleAsync();
+        Assert.Equal(["preflight", "stage", "persist", "mark", "start:131072"], _events);
+        Assert.False(_flow.HasPendingChanges);
+    }
+
+    [Fact]
+    public async Task CleanSupplierPersistsResolvedSourceAndAlias()
+    {
+        _dirty = false;
+        await ToggleAsync();
+        Assert.Equal(["preflight", "persist", "start:32768"], _events);
+    }
+
+    [Fact]
+    public async Task ModelUsesSavedProfileAndNeverStagesSupplier()
+    {
+        _saved = _saved with { UseModelConfiguration = true };
+        _input = null;
+        await ToggleAsync();
+        Assert.Equal(["preflight", "persist", "start:262144"], _events);
+        Assert.True(_flow.HasPendingChanges);
+    }
+
+    [Fact]
+    public async Task RunningInstanceOnlyStops()
+    {
+        await ToggleAsync(running: true);
+        Assert.Equal(["stop"], _events);
+        Assert.True(_flow.HasPendingChanges);
+    }
+
+    [Fact]
+    public async Task InvalidOrFailedSaveNeverStartsAndCanRetry()
+    {
+        _validFiles = false;
+        await ToggleAsync();
+        Assert.Equal(["preflight"], _events);
+        _validFiles = true;
+        _events.Clear();
+        _input = null;
+        await ToggleAsync();
+        Assert.Equal(["preflight", "stage"], _events);
+        _events.Clear();
+        _input = 65536;
+        _writable = false;
+        await ToggleAsync();
+        Assert.Equal(["preflight", "stage", "persist"], _events);
+        Assert.True(_flow.HasPendingChanges);
+        _writable = true;
+        Assert.True(await _flow.FlushAsync());
+        Assert.False(_flow.HasPendingChanges);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedLeaveFlushCannotBeRetriedByPendingTimerBeforeDiscard(bool timerAlreadyQueued)
+    {
+        var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timerObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _delayWrite = () => write.Task;
+        _writable = false;
+        var pending = _flow.AfterEditAsync(() => { timerObserved.TrySetResult(); return true; }, () => timer.Task);
+        var leaving = _flow.FlushAsync();
+        if (timerAlreadyQueued)
+        {
+            timer.SetResult();
+            await timerObserved.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        write.SetResult();
+        Assert.False(await leaving);
+        _writable = true;
+        timer.TrySetResult();
+        await pending;
+        Assert.Equal(["stage", "persist"], _events);
+        Assert.True(_flow.HasPendingChanges);
+        _flow.DiscardPendingChanges(json =>
+        {
+            _input = JsonNode.Parse(json)!["engine"]!["max-context"]!.GetValue<int>();
+            _dirty = false;
+        });
+        Assert.Equal(32768, _input);
+        Assert.False(_flow.HasPendingChanges);
+        Assert.Equal(32768, SavedSupplierContext());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExplicitDeployOrNewRevisionCanRetryFailedSave(bool deploy)
+    {
+        _writable = false;
+        await _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+        Assert.True(_flow.HasPendingChanges);
+        _writable = true;
+        _events.Clear();
+        if (deploy)
+        {
+            await ToggleAsync();
+            Assert.Equal(["preflight", "stage", "persist", "mark", "start:131072"], _events);
+        }
+        else
+        {
+            _input = 65536;
+            await _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+            Assert.Equal(["stage", "persist", "mark"], _events);
+            Assert.Equal(65536, SavedSupplierContext());
+        }
+        Assert.False(_flow.HasPendingChanges);
+    }
+
+    [Fact]
+    public async Task LateTimerCannotDuplicateLeavePageFlush()
+    {
+        var delay = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = _flow.AfterEditAsync(() => true, () => delay.Task);
+        _input = 65536;
+        var second = _flow.AfterEditAsync(() => true, () => delay.Task);
+        Assert.True(await _flow.FlushAsync());
+        delay.SetResult();
+        await Task.WhenAll(first, second);
+        Assert.Equal(["stage", "persist", "mark"], _events);
+        Assert.Equal(65536, SavedSupplierContext());
+    }
+
+    [Theory]
+    [InlineData(65536)]
+    [InlineData(32768)]
+    public async Task EditsDuringSlowWriteAreSavedInOrderWithoutMarkingStaleForm(int latest)
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _delayWrite = () => gate.Task;
+        var first = _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+        Assert.Equal(["stage", "persist"], _events);
+        _input = latest;
+        _dirty = latest != 32768;
+        var second = _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+        var leave = _flow.FlushAsync();
+        Assert.False(leave.IsCompleted);
+        gate.SetResult();
+        await Task.WhenAll(first, second, leave);
+        Assert.True(await leave);
+        Assert.Equal(["stage", "persist", "stage", "persist", "mark"], _events);
+        Assert.Equal(latest, SavedSupplierContext());
+        Assert.False(_flow.HasPendingChanges);
+    }
+
+    [Fact]
+    public async Task DeferredEditNeverStartsOrRestartsAndKeepsIndependentModel()
+    {
+        _saved = _saved with { UseModelConfiguration = true };
+        await _flow.AfterEditAsync(() => false, () => Task.CompletedTask);
+        Assert.Empty(_events);
+        Assert.True(_flow.HasPendingChanges);
+        Assert.True(await _flow.FlushAsync());
+        Assert.Equal(["stage", "persist", "mark"], _events);
+        Assert.Equal(131072, SavedSupplierContext());
+        _events.Clear();
+        await ToggleAsync();
+        Assert.Equal(["preflight", "persist", "start:262144"], _events);
+    }
+
+    [Fact]
+    public async Task InvalidLastEditDuringSaveCannotStartOlderSupplierConfig()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _delayWrite = () => gate.Task;
+        var first = _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+        _input = null;
+        await _flow.AfterEditAsync(() => false, () => Task.CompletedTask);
+        gate.SetResult();
+        await first;
+        Assert.True(_flow.HasPendingChanges);
+        Assert.Equal(["stage", "persist", "stage"], _events);
+        _events.Clear();
+        await ToggleAsync();
+        Assert.Equal(["preflight", "stage"], _events);
+        Assert.True(_flow.HasPendingChanges);
+    }
+
+    [Fact]
+    public async Task DiscardAfterInvalidFollowupShowsAndLaunchesLastPersistedRevision()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _delayWrite = () => gate.Task;
+        var first = _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+        _input = null;
+        await _flow.AfterEditAsync(() => false, () => Task.CompletedTask);
+        gate.SetResult();
+        await first;
+        Assert.True(_flow.HasPendingChanges);
+        Assert.False(await _flow.FlushAsync());
+        _flow.DiscardPendingChanges(json =>
+        {
+            _input = JsonNode.Parse(json)!["engine"]!["max-context"]!.GetValue<int>();
+            _dirty = false;
+        });
+        Assert.Equal(131072, _input);
+        Assert.False(_flow.HasPendingChanges);
+        _events.Clear();
+        await ToggleAsync();
+        Assert.Equal(["preflight", "persist", "start:131072"], _events);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task BusyActionDoesNotFlushSupplierOnUnloadOrModelDeploy(bool unloading)
+    {
+        _saved = _saved with { UseModelConfiguration = true };
+        var actionGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var count = 0;
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pending = _flow.AfterEditAsync(() => { observed.TrySetResult(); return true; }, () =>
+        {
+            if (++count == 1) return timer.Task;
+            retryStarted.TrySetResult();
+            return retryGate.Task;
+        });
+        var action = _flow.RunEditorActionAsync(() => _flow.ToggleAsync(unloading,
+            () => actionGate.Task, () => Task.FromResult(true), _ => actionGate.Task));
+        timer.SetResult();
+        await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        actionGate.SetException(new InvalidOperationException("action failed"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => action);
+        await retryStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(unloading ? Array.Empty<string>() : ["persist"], _events);
+        Assert.True(_flow.HasPendingChanges);
+        _events.Clear();
+        retryGate.SetResult();
+        await pending;
+        Assert.Equal(["stage", "persist", "mark"], _events);
+    }
+
+    [Fact]
+    public async Task ExpiredUnloadIntentIsNotConvertedToStartAfterWaitingForSave()
+    {
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _delayWrite = () => gate.Task;
+        var pending = _flow.AfterEditAsync(() => true, () => Task.CompletedTask);
+        var running = true;
+        var unloadRequested = running;
+        var operation = _flow.RunEditorActionAsync(() => _flow.ToggleAsync(unloadRequested,
+            () => throw new InvalidOperationException("already stopped"),
+            () => throw new InvalidOperationException("unexpected deployment"),
+            _ => throw new InvalidOperationException("unexpected start"), () => running));
+        running = false;
+        gate.SetResult();
+        await Task.WhenAll(pending, operation);
+        Assert.Equal(["stage", "persist", "mark"], _events);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SelectionHoldsEditorAndRestoresDatabaseOnFailure(bool failDatabase)
+    {
+        StoredProviderModel[] rows = [
+            new("a", "p", "A", "A", "{}", true, 1),
+            new("b", "p", "B", "B", "{}", false, 2)
+        ];
+        var db = rows.ToDictionary(row => row.Id);
+        var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var action = _flow.RunEditorActionAsync(async () =>
+        {
+            var saved = await BasaltDeploymentCoordinator.TrySaveSelectionAsync(rows,
+                async row =>
+                {
+                    await gate.Task;
+                    if (failDatabase && row.Id == "b" && row.Enabled) throw new IOException();
+                    db[row.Id] = row;
+                }, () => Task.FromResult(false));
+            Assert.False(saved);
+        });
+        await _flow.RunEditorActionAsync(() => ToggleAsync());
+        Assert.Empty(_events);
+        gate.SetResult();
+        if (failDatabase)
+            await Assert.ThrowsAsync<IOException>(() => action);
+        else
+            await action;
+        Assert.Equal(rows[0], db["a"]);
+        Assert.Equal(rows[1], db["b"]);
+    }
+
+    private int SavedSupplierContext() =>
+        JsonNode.Parse(_saved.ConfigurationJson)!["engine"]!["max-context"]!.GetValue<int>();
+}

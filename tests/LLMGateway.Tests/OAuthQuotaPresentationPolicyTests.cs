@@ -155,6 +155,136 @@ public sealed class OAuthQuotaPresentationPolicyTests
     }
 
     [Fact]
+    public void Only_a_newer_live_refresh_clears_a_refresh_warning()
+    {
+        var state = new OAuthQuotaFreshnessState();
+        var now = DateTimeOffset.UtcNow;
+        state.OnEntered(now);
+        state.RecordLiveSnapshot(now);
+        var tooltip = state.FormatHeaderTooltip();
+        state.RecordWarning(OAuthQuotaWarning.RefreshFailed);
+        const string expected = "（刷新失败，显示上次额度）";
+        Assert.Equal(expected, state.FormatHeaderSuffix(now));
+        Assert.Equal(tooltip, state.FormatHeaderTooltip());
+        state.OnLeft(now);
+        state.OnEntered(now.AddMinutes(5));
+        state.RecordCachedSnapshot(now);
+        state.RecordWarning(OAuthQuotaWarning.EstimateFailed);
+        state.RecordEstimateSuccess();
+        state.RecordLiveSnapshot(now.AddSeconds(-1));
+        state.RecordLiveSnapshot(now);
+        Assert.Equal(expected, state.FormatHeaderSuffix(now.AddMinutes(5)));
+        state.RecordLiveSnapshot(now.AddMinutes(6));
+        Assert.Empty(state.FormatHeaderSuffix(now.AddMinutes(6)));
+    }
+
+    [Fact]
+    public void Warning_without_snapshot_does_not_imply_an_observation_or_leak_across_accounts()
+    {
+        var state = new OAuthQuotaFreshnessState();
+        var now = DateTimeOffset.UtcNow;
+        state.OnEntered(now);
+        state.RecordWarning(OAuthQuotaWarning.RefreshFailed);
+        Assert.Equal("（刷新失败）", state.FormatHeaderSuffix(now));
+        Assert.Null(state.FormatHeaderTooltip());
+        state.RecordCachedSnapshot(now.AddHours(-1));
+        Assert.Equal("（刷新失败，显示上次额度）", state.FormatHeaderSuffix(now));
+        state.ClearSnapshot();
+        state.RecordWarning(OAuthQuotaWarning.AccountUnavailable);
+        Assert.Equal("（账号不可用）", state.FormatHeaderSuffix(now));
+        Assert.Null(state.FormatHeaderTooltip());
+        state.Reset();
+        Assert.Empty(state.FormatHeaderSuffix(now));
+        state.RecordWarning(OAuthQuotaWarning.EstimateFailed);
+        Assert.Equal("（推算失败）", state.FormatHeaderSuffix(now));
+        state.RecordEstimateSuccess();
+        Assert.Empty(state.FormatHeaderSuffix(now));
+    }
+
+    [Fact]
+    public void Identity_errors_are_matched_exactly_and_unknown_warnings_use_fixed_copy()
+    {
+        Assert.True(OAuthQuotaFreshnessState.IsAccountUnavailable(new InvalidOperationException("oauth_account_changed")));
+        Assert.True(OAuthQuotaFreshnessState.IsAccountUnavailable(new InvalidOperationException("antigravity_account_identity_missing")));
+        Assert.False(OAuthQuotaFreshnessState.IsAccountUnavailable(new InvalidOperationException("oauth_account_changed SECRET")));
+        var state = new OAuthQuotaFreshnessState();
+        state.RecordWarning((OAuthQuotaWarning)999);
+        Assert.Equal("（额度异常）", state.FormatHeaderSuffix(DateTimeOffset.UtcNow));
+    }
+
+    [Theory]
+    [InlineData("pricing_missing", "Codex/p/a/s", false)]
+    [InlineData("pricing_missing", "Codex/p/b/s", true)]
+    [InlineData("oauth_account_missing", "Codex/p/a/s", true)]
+    [InlineData("oauth_account_identity_missing", "Codex/p/a/s", true)]
+    [InlineData("transport", "Codex/p/a/s", false)]
+    [InlineData("transport", "Codex/p/a/new", true)]
+    [InlineData("transport", null, true)]
+    [InlineData("success", "Codex/p/b/s", true)]
+    public async Task Estimate_rechecks_account_even_after_http_or_transport_failure(
+        string response, string? currentKey, bool unavailable)
+    {
+        const string requested = "Codex/p/a/s";
+        var reads = 0;
+        var result = await OAuthQuotaEstimateGuard.RunAsync<string>(requested, () => true,
+            () => Task.FromResult(++reads == 1 ? requested : currentKey ?? throw new InvalidOperationException()),
+            () => response switch
+            {
+                "transport" => throw new HttpRequestException("SECRET"),
+                "success" => Task.FromResult<(string?, string?)>(("amount", null)),
+                _ => Task.FromResult<(string?, string?)>((null, response))
+            }, CancellationToken.None);
+
+        Assert.Equal(2, reads);
+        Assert.True(result.HasValue);
+        Assert.Null(result.Value.Estimate);
+        Assert.Equal(unavailable ? OAuthQuotaWarning.AccountUnavailable : OAuthQuotaWarning.EstimateFailed,
+            result.Value.Warning);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Canceled_or_superseded_estimate_ignores_late_account_recheck(bool cancel)
+    {
+        using var lifetime = new CancellationTokenSource();
+        var current = true;
+        var reads = 0;
+        var result = await OAuthQuotaEstimateGuard.RunAsync<string>("Codex/p/a/s", () => current,
+            async () =>
+            {
+                if (++reads == 1) return "Codex/p/a/s";
+                await Task.Yield();
+                if (cancel) lifetime.Cancel();
+                else current = false;
+                return "Codex/p/b/s";
+            },
+            () => throw new HttpRequestException(), lifetime.Token);
+
+        Assert.Equal(2, reads);
+        Assert.Null(result);
+    }
+
+    [Fact]
+    public void Leaving_or_hiding_clears_only_the_active_estimate_placeholder_and_resume_accepts_new_work()
+    {
+        var activity = new OAuthQuotaEstimateActivity();
+        var old = activity.Begin();
+        Assert.True(activity.Invalidate());
+        Assert.False(activity.IsCurrent(old));
+        Assert.False(activity.Invalidate());
+
+        var resumed = activity.Begin();
+        activity.Finish(old);
+        Assert.True(activity.IsCurrent(resumed));
+        Assert.True(activity.Invalidate());
+
+        var complete = activity.Begin();
+        activity.Finish(complete);
+        Assert.False(activity.Invalidate());
+    }
+
+    [Fact]
     public void Cached_timestamp_formats_compactly_by_local_calendar_distance()
     {
         var nowLocal = new DateTimeOffset(2026, 12, 12, 18, 30, 0, TimeSpan.FromHours(8));

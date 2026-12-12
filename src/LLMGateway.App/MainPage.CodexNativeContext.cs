@@ -19,11 +19,11 @@ public sealed partial class MainPage
             ApplyCodexNativeContextSelection(values.ModelContextWindow);
             CodexNativeContextStatusText.Text = values.IsManaged
                 ? values.ModelContextWindow is not null || values.AutoCompactTokenLimit is not null
-                    ? "检测到旧版上下文设置。请同步模型目录并重启 Codex，断开连接后会自动还原。"
-                    : "连接期间由网关管理上下文长度；恢复原配置后可在此修改。"
+                    ? "检测到旧版上下文设置；请同步模型目录并重启 Codex，恢复原配置后会自动还原。"
+                    : "已由网关统一管理上下文；点击「恢复原配置」后可单独修改此项。"
                 : values.ModelContextWindow is null
-                    ? "当前使用 Codex 默认上下文长度，未单独设置。"
-                    : "已启用自定义上下文长度，实际不超过模型自身上限。";
+                    ? "未单独设置，使用 Codex 模型默认上下文。"
+                    : "已写入自定义上下文长度（受模型自身上限约束），重启 Codex 生效。";
             CodexNativeContextRemoveButton.IsEnabled = !values.IsManaged && values.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
@@ -119,14 +119,14 @@ public sealed partial class MainPage
                 _loadingCodexNativeContext = false;
             }
             CodexNativeContextStatusText.Text = remove
-                ? "已移除自定义上下文长度，重启 Codex 后恢复模型默认设置。"
-                : "已保存上下文长度，重启 Codex 后生效（实际不超过模型上限）。";
+                ? "已移除自定义上下文长度，重启 Codex 后生效。"
+                : "已写入自定义上下文长度（不超过模型上限），重启 Codex 后生效。";
             CodexNativeContextRemoveButton.IsEnabled = result.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {
             await LoadCodexNativeContextAsync();
-            CodexNativeContextStatusText.Text = "未能保存上下文设置，config.toml 未修改。请重试。";
+            CodexNativeContextStatusText.Text = "保存失败，config.toml 未改动，请重试。";
             await ShowMessageAsync("未能保存上下文设置", CodexNativeContextStatusText.Text, exception);
         }
         finally

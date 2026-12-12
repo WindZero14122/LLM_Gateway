@@ -136,6 +136,8 @@ public sealed partial class MainPage : Page
     private const string RequestLogsSubview = "logs";
     private string _statisticsSubview = "overview";
     private bool _synchronizingStatisticsTabs;
+    private string _connectionsSubview = ConnectionsNavigationState.McpTab;
+    private bool _synchronizingConnectionsTabs;
     private int _logsLoadVersion;
     private int _homeLoadVersion;
     private bool _homeRefreshRunning;
@@ -149,7 +151,7 @@ public sealed partial class MainPage : Page
     private readonly SqliteAntigravityOAuthQuotaHistoryStore _antigravityOAuthQuotaHistoryStore;
     private int _quotaLoadVersion;
     private int _oauthQuotaLoadVersion;
-    private int _oauthQuotaEstimateLoadVersion;
+    private readonly OAuthQuotaEstimateActivity _oauthQuotaEstimateActivity = new();
     private int _providerBalanceLoadVersion;
     private bool _oauthQuotaHasDisplayedSnapshot;
     private AntigravityQuotaSnapshot? _antigravityOAuthQuotaSnapshot;
@@ -252,6 +254,10 @@ public sealed partial class MainPage : Page
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        if (HomeFloatingActionBar?.Shadow is ThemeShadow homeBarShadow && HomeScrollViewer is not null)
+        {
+            homeBarShadow.Receivers.Add(HomeScrollViewer);
+        }
         _recentRequests.CollectionChanged += (_, _) => UpdateRecentRequestsVisibility();
         InitializeNavReorderMenus();
         _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
@@ -283,6 +289,78 @@ public sealed partial class MainPage : Page
         ProjectMemorySection.Padding = e.NewSize.Width >= WidePageMarginThreshold
             ? new Thickness(28, 20, 28, 20)
             : new Thickness(16, 14, 16, 16);
+    }
+
+    private void HomeSection_SizeChanged(object sender, SizeChangedEventArgs e)
+        => UpdateHomeFloatingActionBarLayout();
+
+    private void HomeFloatingActionBar_SizeChanged(object sender, SizeChangedEventArgs e)
+        => UpdateHomeFloatingActionBarLayout();
+
+    private void UpdateHomeFloatingActionBarLayout()
+    {
+        if (HomeSection is null || HomeContentStackPanel is null || HomeFloatingActionBar is null ||
+            HomeHeaderActions is null || HomeBaseUrlActionGroup is null || HomePrimaryActionGroup is null)
+        {
+            return;
+        }
+
+        var availableWidth = HomeSection.ActualWidth > 0 ? HomeSection.ActualWidth : ActualWidth;
+        var compact = HomeFloatingBarLayoutRules.ShouldUseCompactFloatingBar(availableWidth);
+        var stackGroups = HomeFloatingBarLayoutRules.ShouldStackFloatingBarGroups(availableWidth);
+        var ultraCompact = availableWidth > 0 && availableWidth < 260.0;
+
+        var horizontalMargin = _responsiveWideMargin ? 36.0 : 16.0;
+        var topMargin = _responsiveWideMargin ? 28.0 : 20.0;
+        var baseBottomMargin = _responsiveWideMargin ? 48.0 : 32.0;
+
+        var barLeftMargin = ultraCompact ? 8.0 : 12.0;
+        var barRightMargin = ultraCompact ? 12.0 : compact ? 18.0 : 24.0;
+        var barBottomMargin = ultraCompact ? 12.0 : compact ? 14.0 : 20.0;
+        HomeFloatingActionBar.Margin = new Thickness(barLeftMargin, 0, barRightMargin, barBottomMargin);
+        HomeFloatingActionBar.Padding = ultraCompact ? new Thickness(4) : compact ? new Thickness(6) : new Thickness(8);
+        if (availableWidth > 0)
+        {
+            HomeFloatingActionBar.MaxWidth = Math.Max(120.0, availableWidth - barLeftMargin - barRightMargin);
+        }
+
+        HomeHeaderActions.ColumnSpacing = ultraCompact ? 6 : compact ? 6 : 10;
+        HomeHeaderActions.RowSpacing = ultraCompact ? 6 : 8;
+        HomePrimaryActionGroup.Spacing = ultraCompact ? 6 : compact ? 8 : 10;
+
+        if (CopyApiBaseUrlButton is not null)
+        {
+            CopyApiBaseUrlButton.Padding = ultraCompact ? new Thickness(8, 5, 8, 5) : new Thickness(12, 7, 12, 7);
+            CopyApiBaseUrlButton.FontSize = ultraCompact ? 12 : 14;
+        }
+        if (ChangeGatewayPortButton is not null)
+        {
+            ChangeGatewayPortButton.Padding = ultraCompact ? new Thickness(8, 5, 8, 5) : new Thickness(10, 7, 10, 7);
+        }
+        if (OpenExternalSidebarButton is not null)
+        {
+            OpenExternalSidebarButton.Height = ultraCompact ? 42 : compact ? 48 : 56;
+            OpenExternalSidebarButton.Padding = ultraCompact ? new Thickness(10, 0, 10, 0) : new Thickness(14, 0, 14, 0);
+        }
+        if (GatewayStartStopButton is not null)
+        {
+            var size = ultraCompact ? 42.0 : compact ? 48.0 : 56.0;
+            GatewayStartStopButton.Width = size;
+            GatewayStartStopButton.Height = size;
+            GatewayStartStopButton.MinWidth = size;
+        }
+
+        Grid.SetColumnSpan(HomeBaseUrlActionGroup, stackGroups ? 2 : 1);
+        HomeBaseUrlActionGroup.HorizontalAlignment = stackGroups ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+        Grid.SetRow(HomePrimaryActionGroup, stackGroups ? 1 : 0);
+        Grid.SetColumn(HomePrimaryActionGroup, stackGroups ? 0 : 1);
+        Grid.SetColumnSpan(HomePrimaryActionGroup, stackGroups ? 2 : 1);
+
+        var clearanceBottom = HomeFloatingBarLayoutRules.ComputeBottomClearance(
+            baseBottomMargin,
+            HomeFloatingActionBar.ActualHeight,
+            barBottomMargin);
+        HomeContentStackPanel.Margin = new Thickness(horizontalMargin, topMargin, horizontalMargin, clearanceBottom);
     }
 
     private void ProviderDetailGrid_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -354,6 +432,7 @@ public sealed partial class MainPage : Page
             MainContentStackPanel.Margin = _responsiveWideMargin
                 ? new Thickness(36, 28, 36, 48)
                 : new Thickness(16, 20, 16, 32);
+            UpdateHomeFloatingActionBarLayout();
             if (ProvidersSectionState.IsLoaded)
             {
                 ProvidersSection.Margin = MainContentStackPanel.Margin;
@@ -399,6 +478,18 @@ public sealed partial class MainPage : Page
                     : new Thickness(16, 14, 16, 16);
             }
 
+            if (SettingsSectionState.IsLoaded)
+            {
+                if (SidebarPresetsPanel is not null)
+                {
+                    SidebarPresetsPanel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+                }
+                if (SidebarDimensionsPanel is not null)
+                {
+                    SidebarDimensionsPanel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
+                }
+            }
+
             _responsiveAppliedNarrow = narrow;
             _responsiveAppliedCompact = compact;
             _responsiveAppliedWideMargin = _responsiveWideMargin;
@@ -422,6 +513,10 @@ public sealed partial class MainPage : Page
         }
 
         _isLoaded = true;
+        if (_latestWindowAppearanceState is { } pendingAppearanceState)
+        {
+            ApplyWindowAppearanceState(pendingAppearanceState);
+        }
         if (!_startGatewayOnLoad)
         {
             await ReloadAsync();
@@ -468,6 +563,7 @@ public sealed partial class MainPage : Page
     private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         DeactivateUsagePage();
+        DetachStatisticsScrollViewers();
         CancelProviderReorder();
         _homeRefreshTimer.Stop();
         _gatewayInfoBarHideTimer.Stop();
@@ -506,6 +602,9 @@ public sealed partial class MainPage : Page
         if (_quotaLifetime is not null)
         {
             _oauthQuotaLoadVersion++;
+            if (_oauthQuotaEstimateActivity.Invalidate() &&
+                QuotaOAuthEstimateText.Text == OAuthQuotaEstimateActivity.PendingText)
+                QuotaOAuthEstimateText.Text = string.Empty;
             if (_currentProvider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth)
             {
                 QuotaRefreshButton.IsEnabled = true;
@@ -1039,23 +1138,29 @@ private void UpdateGatewayStatus()
         }
         var sectionChanged = !string.Equals(_currentSectionTag, selectedTag, StringComparison.Ordinal);
         _currentSectionTag = selectedTag;
+        var isHome = selectedTag == "home";
         var isSkills = selectedTag == "skills";
         var isProjectMemory = selectedTag == "project-memory";
         var isProviders = selectedTag == "providers";
         if (!isProviders && _quotaLifetime is not null) StopQuotaPolling();
         var isStatistics = selectedTag == "usage";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
-        MainScrollViewer.Visibility = isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
+        MainScrollViewer.Visibility = isHome || isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
         ProvidersSectionState.SetVisible(isProviders);
-        HomeSection.Visibility = selectedTag == "home" ? Visibility.Visible : Visibility.Collapsed;
+        HomeSection.Visibility = isHome ? Visibility.Visible : Visibility.Collapsed;
         ModelSelectorSectionState.SetVisible(selectedTag == "racepools");
         ApplyStatisticsSubviewVisibility(isStatistics);
         KeysSectionState.SetVisible(selectedTag == "keys");
         SearchSectionState.SetVisible(selectedTag == "search");
         ConnectionsSectionState.SetVisible(selectedTag == "connections");
+        ApplyConnectionsSubviewVisibility(selectedTag == "connections");
         SkillsSectionState.SetVisible(isSkills);
         ProjectMemorySectionState.SetVisible(isProjectMemory);
         SettingsSectionState.SetVisible(selectedTag == "settings");
+        if (selectedTag == "settings" && SettingsSectionState.IsLoaded)
+        {
+            ApplySettingsCategoryVisibility();
+        }
         UpdateAppearancePreviewHostVisibility();
         AboutSectionState.SetVisible(selectedTag == "about");
 
@@ -1070,7 +1175,12 @@ private void UpdateGatewayStatus()
                 }
 
                 MainScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-                if (isProviders)
+                if (isHome)
+                {
+                    HomeScrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
+                    UpdateHomeFloatingActionBarLayout();
+                }
+                else if (isProviders)
                 {
                     ProviderEditScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
                     if (ProviderListPanel.Visibility == Visibility.Visible && Providers.Count > 0)
@@ -1082,9 +1192,10 @@ private void UpdateGatewayStatus()
                         ProviderModelList.ScrollIntoView(ProviderModels[0], ScrollIntoViewAlignment.Leading);
                     }
                 }
-                else if (isStatistics && StatisticsUsageScrollViewer is { } statisticsScroll)
+                else if (isStatistics)
                 {
-                    statisticsScroll.ChangeView(null, 0, null, disableAnimation: true);
+                    var switchVersion = ++_statisticsTabSwitchVersion;
+                    RestoreStatisticsTabScrollOffsetAsync(_statisticsSubview, switchVersion);
                 }
             });
         }
@@ -1143,6 +1254,11 @@ private void UpdateGatewayStatus()
             _synchronizingStatisticsTabs = wasSynchronizing;
         }
 
+        if (sectionVisible)
+        {
+            SyncStatisticsHeaderStateFromActiveScrollHost();
+        }
+
         if (!sectionVisible || showLogs)
             DeactivateUsagePage();
     }
@@ -1157,13 +1273,94 @@ private void UpdateGatewayStatus()
                 sender.SelectedItem?.Tag is not string tab || tab == _statisticsSubview)
                 return;
 
-            _statisticsSubview = tab;
-            ApplyStatisticsSubviewVisibility(sectionVisible: true);
-            StatisticsUsageScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-            await Task.Yield();
-            if (_currentSectionTag == "usage" && _statisticsSubview == tab)
-                await ActivateStatisticsSubviewAsync(tabChanged: true);
+            SaveCurrentStatisticsTabScrollOffset(_statisticsSubview);
+            var switchVersion = ++_statisticsTabSwitchVersion;
+            _isStatisticsTabTransitioning = true;
+            try
+            {
+                _statisticsSubview = tab;
+                ApplyStatisticsSubviewVisibility(sectionVisible: true);
+                await Task.Yield();
+                if (_currentSectionTag == "usage" && _statisticsSubview == tab && switchVersion == _statisticsTabSwitchVersion)
+                {
+                    await ActivateStatisticsSubviewAsync(tabChanged: true);
+                    if (_currentSectionTag == "usage" && _statisticsSubview == tab && switchVersion == _statisticsTabSwitchVersion)
+                    {
+                        RestoreStatisticsTabScrollOffsetAsync(tab, switchVersion);
+                    }
+                }
+            }
+            finally
+            {
+                if (switchVersion == _statisticsTabSwitchVersion)
+                {
+                    _isStatisticsTabTransitioning = false;
+                }
+            }
         }, nameof(StatisticsTabs_SelectionChanged), ShowAsyncEventFailure);
+
+    internal void SelectConnectionsSubview(string tag)
+    {
+        _connectionsSubview = ConnectionsNavigationState.NormalizeTab(tag);
+        ApplyConnectionsSubviewVisibility(_currentSectionTag == "connections");
+    }
+
+    private void ApplyConnectionsSubviewVisibility(bool sectionVisible)
+    {
+        if (!ConnectionsSectionState.IsLoaded || ConnectionsTabs is not { } tabs ||
+            ConnectionsMcpGroup is null || ConnectionsCodexGroup is null ||
+            ConnectionsDshGroup is null || ConnectionsTodoGroup is null)
+        {
+            return;
+        }
+
+        var wasSynchronizing = _synchronizingConnectionsTabs;
+        _synchronizingConnectionsTabs = true;
+        try
+        {
+            var normalized = ConnectionsNavigationState.NormalizeTab(_connectionsSubview);
+            _connectionsSubview = normalized;
+            ConnectionsMcpGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.McpTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            ConnectionsCodexGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.CodexTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            ConnectionsDshGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.DshTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            ConnectionsTodoGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.TodoTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+
+            var selection = tabs.Items.FirstOrDefault(item => Equals(item.Tag, normalized));
+            if (selection is not null && !ReferenceEquals(tabs.SelectedItem, selection))
+                tabs.SelectedItem = selection;
+        }
+        finally
+        {
+            _synchronizingConnectionsTabs = wasSynchronizing;
+        }
+    }
+
+    private void ConnectionsTabs_Loaded(object sender, RoutedEventArgs e)
+        => ApplyConnectionsSubviewVisibility(_currentSectionTag == "connections");
+
+    private void ConnectionsTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (_synchronizingConnectionsTabs || !_sectionsReady || _currentSectionTag != "connections" ||
+            sender.SelectedItem?.Tag is not string rawTag)
+        {
+            return;
+        }
+
+        var normalized = ConnectionsNavigationState.NormalizeTab(rawTag);
+        if (string.Equals(normalized, _connectionsSubview, StringComparison.Ordinal))
+            return;
+
+        _connectionsSubview = normalized;
+        ApplyConnectionsSubviewVisibility(sectionVisible: true);
+    }
 
     private void OpenRequestLogs_Click(object sender, RoutedEventArgs e)
     {
@@ -4591,7 +4788,7 @@ private void UpdateGatewayStatus()
         _providerAutoSaveBlocked = false;
         StopQuotaPolling();
         _oauthQuotaLoadVersion++;
-        _oauthQuotaEstimateLoadVersion++;
+        _oauthQuotaEstimateActivity.Invalidate();
         _oauthQuotaHasDisplayedSnapshot = false;
         _antigravityOAuthQuotaSnapshot = null;
         _antigravityOAuthQuotaScopeKey = null;
@@ -7127,8 +7324,11 @@ private void UpdateGatewayStatus()
 
         // Refresh once before reading history so the estimate can use the
         // latest account observation without requiring a separate click.
+        var lifetime = _quotaLifetime;
         await RefreshCodexOAuthQuotaAsync(provider, manual: true);
-        await RefreshCodexOAuthQuotaEstimateAsync(provider);
+        if (lifetime is not null && lifetime == _quotaLifetime && _currentProvider?.Id == provider.Id &&
+            _displayedOAuthQuotaIdentity is not null)
+            await RefreshCodexOAuthQuotaEstimateAsync(provider);
     }, nameof(QuotaOAuthEstimateButton_Click), ShowAsyncEventFailure);
 
     private async Task<SidebarQuotaProvider> ResolveCodexQuotaProviderAsync(StoredProvider provider, CancellationToken token)
@@ -7166,24 +7366,11 @@ private void UpdateGatewayStatus()
                 ApplyOAuthQuotaSnapshot(ToOAuthQuotaSnapshotView(result.Codex!), isCached: result.IsCached);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (OperationCanceledException)
+        catch (Exception error)
         {
-            ApplyOAuthQuotaError(version, provider, "oauth_usage_timeout");
-        }
-        catch (HttpRequestException)
-        {
-            ApplyOAuthQuotaError(version, provider, "oauth_usage_unreachable");
-        }
-        catch (JsonException)
-        {
-            ApplyOAuthQuotaError(version, provider, "oauth_usage_response_invalid");
-        }
-        catch (InvalidOperationException exception)
-        {
-            if (IsCurrentOAuthQuotaRequest(version, provider) &&
-                exception.Message is "oauth_account_changed" or "oauth_account_identity_missing")
-                ResetOAuthQuotaDisplay();
-            ApplyOAuthQuotaError(version, provider, exception.Message);
+            if (IsCurrentOAuthQuotaRequest(version, provider))
+                ApplyOAuthQuotaError(provider, OAuthQuotaFreshnessState.IsAccountUnavailable(error)
+                    ? OAuthQuotaWarning.AccountUnavailable : OAuthQuotaWarning.RefreshFailed);
         }
         finally
         {
@@ -7282,21 +7469,11 @@ private void UpdateGatewayStatus()
                 ApplyAntigravityOAuthQuotaSnapshot(snapshot, isCached: quota.IsCached);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (OperationCanceledException)
+        catch (Exception error)
         {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_timeout");
-        }
-        catch (HttpRequestException)
-        {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_unreachable");
-        }
-        catch (JsonException)
-        {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_response_invalid");
-        }
-        catch (InvalidOperationException exception)
-        {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, exception.Message);
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey,
+                OAuthQuotaFreshnessState.IsAccountUnavailable(error)
+                    ? OAuthQuotaWarning.AccountUnavailable : OAuthQuotaWarning.RefreshFailed);
         }
         finally
         {
@@ -7323,12 +7500,13 @@ private void UpdateGatewayStatus()
             var account = await ResolveAntigravityOAuthAccountAsync(provider);
             expectedScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(account.SubjectId);
             if (expectedScopeKey is null) throw new InvalidOperationException("antigravity_account_identity_missing");
-            var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(
-                provider, account, expectedScopeKey, "/admin/oauth/antigravity/quota-estimate");
             if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
             var identity = new SidebarQuotaProvider(provider.Id, account.Id, provider.Name,
                 SidebarQuotaProviderKind.Antigravity, expectedScopeKey);
             PrepareOAuthQuotaIdentity(identity);
+            var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(
+                provider, account, expectedScopeKey, "/admin/oauth/antigravity/quota-estimate");
+            if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
             // Historical estimates may enrich the display, but must not enter the live poll cache.
             if (_antigravityOAuthQuotaSnapshot?.FetchedAtUtc > snapshot.FetchedAtUtc)
             {
@@ -7336,23 +7514,14 @@ private void UpdateGatewayStatus()
                 return;
             }
             _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+            GetOAuthQuotaFreshness(provider.Id).RecordEstimateSuccess();
             ApplyAntigravityOAuthQuotaSnapshot(snapshot, isCached: true);
         }
-        catch (OperationCanceledException)
+        catch (Exception error)
         {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_estimate_timeout");
-        }
-        catch (HttpRequestException)
-        {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_estimate_unreachable");
-        }
-        catch (JsonException)
-        {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_estimate_response_invalid");
-        }
-        catch (InvalidOperationException exception)
-        {
-            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, exception.Message);
+            await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey,
+                OAuthQuotaFreshnessState.IsAccountUnavailable(error)
+                    ? OAuthQuotaWarning.AccountUnavailable : OAuthQuotaWarning.EstimateFailed);
         }
         finally
         {
@@ -7477,133 +7646,121 @@ private void UpdateGatewayStatus()
         int version,
         StoredProvider provider,
         string? expectedScopeKey,
-        string code)
+        OAuthQuotaWarning warning)
     {
         if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
-        var currentScopeVerified = false;
-        if (expectedScopeKey is not null)
+        if (warning != OAuthQuotaWarning.AccountUnavailable && expectedScopeKey is not null)
         {
             try
             {
-                var currentAccount = await ResolveAntigravityOAuthAccountAsync(provider);
-                currentScopeVerified = OAuthAccountScopeKey.FromAntigravitySubject(currentAccount.SubjectId) == expectedScopeKey;
-                if (!currentScopeVerified)
-                    code = "antigravity_account_changed";
-            }
-            catch (InvalidOperationException exception)
-            {
-                code = exception.Message;
+                var account = await ResolveAntigravityOAuthAccountAsync(provider);
+                var current = new SidebarQuotaProvider(provider.Id, account.Id, provider.Name,
+                    SidebarQuotaProviderKind.Antigravity, OAuthAccountScopeKey.FromAntigravitySubject(account.SubjectId));
+                if (current.AccountScopeKey != expectedScopeKey || current.Key != _displayedOAuthQuotaIdentity)
+                    warning = OAuthQuotaWarning.AccountUnavailable;
             }
             catch
             {
-                code = "antigravity_account_identity_unavailable";
+                warning = OAuthQuotaWarning.AccountUnavailable;
             }
         }
         if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
-        if (!currentScopeVerified || expectedScopeKey is null || _antigravityOAuthQuotaScopeKey != expectedScopeKey)
+        var now = DateTimeOffset.UtcNow;
+        var freshness = GetOAuthQuotaFreshness(provider.Id);
+        if (warning == OAuthQuotaWarning.AccountUnavailable || expectedScopeKey is null ||
+            _antigravityOAuthQuotaScopeKey != expectedScopeKey)
         {
+            warning = OAuthQuotaWarning.AccountUnavailable;
             _antigravityOAuthQuotaSnapshot = null;
-            _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+            _antigravityOAuthQuotaScopeKey = null;
             _displayedOAuthQuotaIdentity = null;
             _displayQuotaProvider = null;
             AntigravityQuotaReferenceView.ResetTracking();
-            AntigravityQuotaReferenceView.Apply(
-                OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
-            GetOAuthQuotaFreshness(provider.Id).ClearSnapshot();
-            UpdateOAuthQuotaReferenceHeader(provider.Id, DateTimeOffset.UtcNow);
-            SetQuotaStatus("无法获取 Antigravity 额度（" + code + "）");
-            return;
+            freshness.ClearSnapshot();
         }
+        if (_antigravityOAuthQuotaSnapshot is null)
+            AntigravityQuotaReferenceView.Apply(
+                OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), now, showHeader: false);
 
-        if (_antigravityOAuthQuotaSnapshot is not null)
-            SetQuotaStatus("刷新失败，仍显示上次记录（" + code + "）");
-        else
+        freshness.RecordWarning(warning);
+        UpdateOAuthQuotaReferenceHeader(provider.Id, now);
+        SetQuotaStatus(warning switch
         {
-            AntigravityQuotaReferenceView.Apply(
-                OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
-            SetQuotaStatus("无法获取 Antigravity 额度（" + code + "）");
-        }
+            OAuthQuotaWarning.AccountUnavailable => "请检查账号登录状态。",
+            OAuthQuotaWarning.EstimateFailed => "暂时无法推算额度，请稍后重试。",
+            _ => "暂时无法获取最新额度，请稍后重试。"
+        });
     }
 
     private async Task RefreshCodexOAuthQuotaEstimateAsync(StoredProvider? provider)
     {
-        if (provider is null || provider.Kind != ProviderKind.CodexOAuth)
+        if (provider is null || provider.Kind != ProviderKind.CodexOAuth || _quotaLifetime is null)
         {
             return;
         }
 
-        var version = ++_oauthQuotaEstimateLoadVersion;
+        var token = _quotaLifetime.Token;
+        var version = _oauthQuotaEstimateActivity.Begin();
         QuotaOAuthEstimateButton.IsEnabled = false;
         ClearOAuthQuotaEstimateTitles();
-        QuotaOAuthEstimateText.Text = "正在推算套餐额度…";
+        QuotaOAuthEstimateText.Text = OAuthQuotaEstimateActivity.PendingText;
+        var requestedIdentity = _displayedOAuthQuotaIdentity;
+        bool Current() => !token.IsCancellationRequested && IsCurrentOAuthQuotaEstimateRequest(version, provider);
         try
         {
-            var app = (App)Application.Current;
-            if (!app.GatewayRunning)
+            var result = await OAuthQuotaEstimateGuard.RunAsync<OAuthQuotaEstimateView>(
+                requestedIdentity, Current, async () => (await ResolveCodexQuotaProviderAsync(provider, token)).Key,
+                FetchAsync, token);
+            if (!Current() || result is not { } outcome) return;
+
+            if (outcome.Warning == OAuthQuotaWarning.AccountUnavailable || requestedIdentity != _displayedOAuthQuotaIdentity)
             {
-                ApplyOAuthQuotaEstimateError(version, provider, "网关未运行");
+                ApplyOAuthQuotaError(provider, OAuthQuotaWarning.AccountUnavailable);
+                return;
+            }
+            if (outcome.Estimate is not { } estimate)
+            {
+                ApplyOAuthQuotaEstimateError(version, provider);
                 return;
             }
 
+            GetOAuthQuotaFreshness(provider.Id).RecordEstimateSuccess();
+            UpdateOAuthQuotaReferenceHeader(provider.Id, DateTimeOffset.UtcNow);
+            ApplyOAuthQuotaEstimate(estimate);
+        }
+        finally
+        {
+            _oauthQuotaEstimateActivity.Finish(version);
+            if (Current()) QuotaOAuthEstimateButton.IsEnabled = true;
+        }
+
+        async Task<(OAuthQuotaEstimateView? Estimate, string? ErrorCode)> FetchAsync()
+        {
+            var app = (App)Application.Current;
+            if (!app.GatewayRunning) return (null, null);
             var localApiKey = ResolveLocalApiKeyForDisplay();
-            if (string.IsNullOrWhiteSpace(localApiKey))
-            {
-                ApplyOAuthQuotaEstimateError(version, provider, "没有可用的 Local API Key");
-                return;
-            }
+            if (string.IsNullOrWhiteSpace(localApiKey)) return (null, null);
 
             var estimateUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
                               "/admin/oauth/codex/quota-estimate?providerId=" +
                               Uri.EscapeDataString(provider.Id) + "&lookbackDays=7";
             using var request = new HttpRequestMessage(HttpMethod.Get, estimateUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
-            using var response = await SharedHttpClient.SendAsync(request);
-            var body = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode)
-            {
-                ApplyOAuthQuotaEstimateError(version, provider, ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}");
-                return;
-            }
-
-            if (!TryParseOAuthQuotaEstimate(body, out var estimate) || !IsCurrentOAuthQuotaEstimateRequest(version, provider))
-            {
-                if (IsCurrentOAuthQuotaEstimateRequest(version, provider))
-                {
-                    ApplyOAuthQuotaEstimateError(version, provider, "oauth_quota_estimate_response_invalid");
-                }
-
-                return;
-            }
-
-            ApplyOAuthQuotaEstimate(estimate);
-        }
-        catch (HttpRequestException)
-        {
-            ApplyOAuthQuotaEstimateError(version, provider, "oauth_quota_estimate_unreachable");
-        }
-        catch (JsonException)
-        {
-            ApplyOAuthQuotaEstimateError(version, provider, "oauth_quota_estimate_response_invalid");
-        }
-        catch (InvalidOperationException exception)
-        {
-            ApplyOAuthQuotaEstimateError(version, provider, exception.Message);
-        }
-        finally
-        {
-            if (IsCurrentOAuthQuotaEstimateRequest(version, provider))
-            {
-                QuotaOAuthEstimateButton.IsEnabled = true;
-            }
+            using var response = await SharedHttpClient.SendAsync(request, token);
+            if (!Current()) return (null, null);
+            var body = await response.Content.ReadAsStringAsync(token);
+            if (!Current()) return (null, null);
+            if (!response.IsSuccessStatusCode) return (null, ReadOAuthErrorCode(body));
+            return (TryParseOAuthQuotaEstimate(body, out var estimate) ? estimate : null, null);
         }
     }
 
     private bool IsCurrentOAuthQuotaEstimateRequest(int version, StoredProvider provider)
-        => version == _oauthQuotaEstimateLoadVersion &&
+        => _oauthQuotaEstimateActivity.IsCurrent(version) &&
            _currentProvider?.Id == provider.Id &&
            _currentProvider.Kind == ProviderKind.CodexOAuth;
 
-    private void ApplyOAuthQuotaEstimateError(int version, StoredProvider provider, string code)
+    private void ApplyOAuthQuotaEstimateError(int version, StoredProvider provider)
     {
         if (!IsCurrentOAuthQuotaEstimateRequest(version, provider))
         {
@@ -7611,7 +7768,9 @@ private void UpdateGatewayStatus()
         }
 
         ClearOAuthQuotaEstimateTitles();
-        QuotaOAuthEstimateText.Text = "暂时无法推算额度（" + code + "）";
+        GetOAuthQuotaFreshness(provider.Id).RecordWarning(OAuthQuotaWarning.EstimateFailed);
+        UpdateOAuthQuotaReferenceHeader(provider.Id, DateTimeOffset.UtcNow);
+        QuotaOAuthEstimateText.Text = "暂时无法推算额度，请稍后重试。";
     }
 
     private void ApplyOAuthQuotaEstimate(OAuthQuotaEstimateView estimate)
@@ -7727,23 +7886,25 @@ private void UpdateGatewayStatus()
            _currentProvider?.Id == provider.Id &&
            _currentProvider.Kind == ProviderKind.CodexOAuth;
 
-    private void ApplyOAuthQuotaError(int version, StoredProvider provider, string code)
+    // Both refresh and estimate paths check their own request version before updating the shared display.
+    private void ApplyOAuthQuotaError(StoredProvider provider, OAuthQuotaWarning warning)
     {
-        if (!IsCurrentOAuthQuotaRequest(version, provider))
+        var freshness = GetOAuthQuotaFreshness(provider.Id);
+        if (warning == OAuthQuotaWarning.AccountUnavailable)
         {
-            return;
+            ResetOAuthQuotaDisplay();
+            _displayQuotaProvider = null;
+            freshness.ClearSnapshot();
         }
-
-        if (_oauthQuotaHasDisplayedSnapshot)
-        {
-            SetQuotaStatus("实时刷新失败，保留上次额度：" + code);
-            return;
-        }
+        freshness.RecordWarning(warning);
+        UpdateOAuthQuotaReferenceHeader(provider.Id, DateTimeOffset.UtcNow);
+        SetQuotaStatus(warning == OAuthQuotaWarning.AccountUnavailable
+            ? "请检查账号登录状态。" : "暂时无法获取最新额度，请稍后重试。");
+        if (_oauthQuotaHasDisplayedSnapshot) return;
 
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "暂不可用");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "暂不可用");
         QuotaOAuthMetaText.Text = string.Empty;
-        SetQuotaStatus("账号额度暂时无法获取：" + code);
     }
 
     private static bool TryParseOAuthQuotaSnapshot(string body, out OAuthQuotaSnapshotView snapshot)
@@ -7932,6 +8093,7 @@ private void UpdateGatewayStatus()
 
     private void ResetOAuthQuotaDisplay()
     {
+        _oauthQuotaEstimateActivity.Invalidate();
         _oauthQuotaHasDisplayedSnapshot = false;
         _displayedOAuthQuotaIdentity = null;
         _displayedCodexQuotaPeriods = null;
@@ -8391,7 +8553,7 @@ private void UpdateGatewayStatus()
 
     private void LoadQuotaEditor(StoredProvider provider)
     {
-        _oauthQuotaEstimateLoadVersion++;
+        _oauthQuotaEstimateActivity.Invalidate();
         _antigravityOAuthQuotaSnapshot = null;
         _antigravityOAuthQuotaScopeKey = null;
         LoadProviderBalancePanel(provider);
@@ -9986,20 +10148,100 @@ private void UpdateGatewayStatus()
             return;
         }
 
-        var source = e.OriginalSource as DependencyObject;
-        while (source is not null && !ReferenceEquals(source, cardBorder))
+        if (ShouldBlockModelCardActivation(e.OriginalSource as DependencyObject, cardBorder))
         {
-            if (source is Button or ToggleSwitch)
-            {
-                return;
-            }
-
-            source = VisualTreeHelper.GetParent(source);
+            return;
         }
 
         e.Handled = true;
         await EditProviderModelAsync(card.Source);
     }, nameof(ProviderModelCard_Tapped), ShowAsyncEventFailure);
+
+    private void ProviderModelCard_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (e.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space))
+        {
+            return;
+        }
+
+        if (sender is not ContentControl host || host.DataContext is not ProviderModelCard card)
+        {
+            return;
+        }
+
+        if (ShouldBlockModelCardActivation(e.OriginalSource as DependencyObject, host))
+        {
+            return;
+        }
+
+        e.Handled = true;
+        await EditProviderModelAsync(card.Source);
+    }, nameof(ProviderModelCard_KeyDown), ShowAsyncEventFailure);
+
+    private bool ShouldBlockModelCardActivation(DependencyObject? origin, DependencyObject boundary)
+    {
+        var ancestorTypes = new List<string?>();
+        var hasTextSelection = false;
+        var isToggleContainerHit = false;
+
+        for (var node = origin; node is not null && !ReferenceEquals(node, boundary); node = VisualTreeHelper.GetParent(node))
+        {
+            ancestorTypes.Add(node.GetType().Name);
+            if (node is FrameworkElement { Name: "ProviderModelToggleContainer" })
+            {
+                isToggleContainerHit = true;
+            }
+
+            if (node is TextBlock textBlock && !string.IsNullOrEmpty(textBlock.SelectedText))
+            {
+                hasTextSelection = true;
+            }
+            else if (node is RichTextBlock richTextBlock && !string.IsNullOrEmpty(richTextBlock.SelectedText))
+            {
+                hasTextSelection = true;
+            }
+        }
+
+        return ModelCardInteractionRules.ShouldBlockCardActivation(
+            ancestorTypes,
+            hasTextSelection,
+            isToggleContainerHit,
+            _providerSort is { Dragging: true },
+            Environment.TickCount64,
+            _lastModelCardDragCompletedTick);
+    }
+
+    private void ProviderModelActionRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is not Grid grid)
+        {
+            return;
+        }
+
+        var buttons = grid.FindName("ProviderModelActionButtons") as FrameworkElement;
+        var toggle = grid.FindName("ProviderModelToggleContainer") as FrameworkElement;
+        if (buttons is null || toggle is null)
+        {
+            return;
+        }
+
+        var stacked = ModelCardInteractionRules.ShouldStackCardActionRow(e.NewSize.Width);
+        var targetToggleRow = stacked ? 1 : 0;
+        var targetToggleCol = stacked ? 0 : 1;
+        var targetToggleSpan = stacked ? 2 : 1;
+        var targetButtonsSpan = stacked ? 2 : 1;
+
+        if (Grid.GetRow(toggle) != targetToggleRow ||
+            Grid.GetColumn(toggle) != targetToggleCol ||
+            Grid.GetColumnSpan(toggle) != targetToggleSpan ||
+            Grid.GetColumnSpan(buttons) != targetButtonsSpan)
+        {
+            Grid.SetColumnSpan(buttons, targetButtonsSpan);
+            Grid.SetRow(toggle, targetToggleRow);
+            Grid.SetColumn(toggle, targetToggleCol);
+            Grid.SetColumnSpan(toggle, targetToggleSpan);
+        }
+    }
 
     private async Task EditProviderModelAsync(StoredProviderModel taggedModel)
     {
@@ -10301,14 +10543,6 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private void ProviderModelEdit_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        if (sender is Button { Tag: StoredProviderModel model })
-        {
-            await EditProviderModelAsync(model);
-        }
-    }, nameof(ProviderModelEdit_Click), ShowAsyncEventFailure);
-
     private void ProviderModelToggleContainer_Tapped(object sender, TappedRoutedEventArgs e)
     {
         e.Handled = true;
@@ -10368,23 +10602,19 @@ private void UpdateGatewayStatus()
             {
                 // 同供应商开关：只写库 + 同步快照 + 更新卡片视觉 + 热重载信号，
                 // 不在 Toggled 处理期间全量重建集合。
-                if (isBasalt && enabled && _snapshot is not null)
+                if (isBasalt)
                 {
-                    var othersToDisable = _snapshot.ProviderModels
-                        .Where(item => item.ProviderId == model.ProviderId && item.Id != model.Id && item.Enabled)
-                        .ToArray();
-                    foreach (var other in othersToDisable)
+                    // Reserve the editor before any database write. A busy or failed selection
+                    // restores the switch without ever publishing a partial model list.
+                    var saved = _basaltOnActiveModelChanged is { } select && await select(model, enabled);
+                    if (toggle.Tag is StoredProviderModel current && current.Id == model.Id)
                     {
-                        var disabledOther = other with { Enabled = false };
-                        await _repository.UpsertProviderModelAsync(disabledOther);
-                        _snapshot = _snapshot with
-                        {
-                            ProviderModels = _snapshot.ProviderModels
-                                .Select(item => item.Id == other.Id ? disabledOther : item)
-                                .ToArray()
-                        };
-                        ProviderModels.FirstOrDefault(card => card.Source.Id == other.Id)?.ApplyEnabled(false);
+                        var selected = saved ? model with { Enabled = enabled } : GetLatestProviderModel(model);
+                        toggle.Tag = null;
+                        toggle.IsOn = selected.Enabled;
+                        toggle.Tag = selected;
                     }
+                    return;
                 }
 
                 var updatedModel = model with { Enabled = enabled };
@@ -10401,10 +10631,6 @@ private void UpdateGatewayStatus()
 
                 ProviderModels.FirstOrDefault(card => card.Source.Id == model.Id)?.ApplyEnabled(enabled);
                 toggle.Tag = updatedModel;
-                if (isBasalt && _basaltOnActiveModelChanged is not null)
-                {
-                    await _basaltOnActiveModelChanged(enabled ? updatedModel.UpstreamModelId : null);
-                }
             }
             catch (Exception exception)
             {
@@ -11541,8 +11767,8 @@ private void UpdateGatewayStatus()
             return detail;
         }
 
-        return prefix + "OpenAI/Codex 浏览器登录、账号识别和 Responses 均已就绪" +
-               (deviceConfigured ? "，已启用备用设备码" : "，未配置备用设备码") +
+        return prefix + "浏览器登录、账号识别与 Responses 均已就绪" +
+               (deviceConfigured ? "，备用设备码已启用" : "，未配置备用设备码") +
                (clientSecretConfigured ? "（client_secret 已加密保存）。" : "。");
     }
 
@@ -11749,15 +11975,66 @@ private void UpdateGatewayStatus()
         if (sender is AppearanceSettingsControl control && Application.Current is App app)
         {
             control.Connect(app.MainWindowBackgroundPreferences, app.MainWindowBackgroundImageStore);
-            control.SetHostVisible(_mainWindowVisible && _currentSectionTag == "settings");
+            control.SetHostVisible(SettingsCategoryRules.IsAppearancePreviewVisible(_mainWindowVisible, _currentSectionTag, _settingsCategory));
         }
+    }
+
+    private MainWindowBackgroundRenderState? _latestWindowAppearanceState;
+
+    internal void ApplyWindowAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        _latestWindowAppearanceState = state;
+        if (RootNavView is null)
+            return;
+
+        if (state.UseTransparentContentBackdrop)
+        {
+            RootNavView.Resources["NavigationViewContentBackground"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            if (FindVisualDescendantByName(RootNavView, "ContentGrid") is Grid contentGrid)
+            {
+                contentGrid.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            }
+        }
+        else
+        {
+            RootNavView.Resources.Remove("NavigationViewContentBackground");
+            if (FindVisualDescendantByName(RootNavView, "ContentGrid") is Grid contentGrid)
+            {
+                if (Application.Current?.Resources.TryGetValue("NavigationViewContentBackground", out var raw) == true &&
+                    raw is Brush themeBrush)
+                {
+                    contentGrid.Background = themeBrush;
+                }
+                else
+                {
+                    contentGrid.ClearValue(Panel.BackgroundProperty);
+                }
+            }
+        }
+    }
+
+    private static FrameworkElement? FindVisualDescendantByName(DependencyObject root, string name)
+    {
+        var count = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is FrameworkElement element && string.Equals(element.Name, name, StringComparison.Ordinal))
+                return element;
+
+            var nested = FindVisualDescendantByName(child, name);
+            if (nested is not null)
+                return nested;
+        }
+
+        return null;
     }
 
     private void UpdateAppearancePreviewHostVisibility()
     {
         if (SettingsSectionState.IsLoaded && AppearanceSettingsPanel is not null)
         {
-            AppearanceSettingsPanel.SetHostVisible(_mainWindowVisible && _currentSectionTag == "settings");
+            AppearanceSettingsPanel.SetHostVisible(SettingsCategoryRules.IsAppearancePreviewVisible(_mainWindowVisible, _currentSectionTag, _settingsCategory));
         }
     }
 
@@ -12035,9 +12312,9 @@ private void UpdateGatewayStatus()
                 var hasCustomClientId = !string.IsNullOrWhiteSpace(MicrosoftToDoCustomClientIdBox.Text);
                 MicrosoftToDoStatusText.Text = string.IsNullOrWhiteSpace(app.MicrosoftToDoAccount.DefaultClientId)
                     ? hasCustomClientId
-                        ? "当前版本没有通用登录入口。你已填写自己的应用 ID，可以点击“用这个 ID 登录”。"
-                        : "当前版本还没有通用登录入口。若你有自己创建的 Microsoft 应用，请展开“自己配置登录”，粘贴应用 ID 后登录；否则请等后续版本。"
-                    : "还没登录。点击“连接 Microsoft To Do”，在浏览器登录并同意授权；回来后刷新清单，再选择导出目标。";
+                        ? "已填写自定义应用 ID，点击「使用自定义 ID 登录」即可授权。"
+                        : "未内置默认应用 ID。请展开「自定义 Microsoft 应用（可选）」，填入自有应用 ID 后登录。"
+                    : "未登录。点击「连接 Microsoft To Do」在浏览器完成授权，返回后刷新清单并选择导出目标。";
             }
 
             MicrosoftToDoListCombo.Items.Clear();
@@ -12071,7 +12348,7 @@ private void UpdateGatewayStatus()
         var customClientId = MicrosoftToDoCustomClientIdBox.Text.Trim();
         if (useCustomClient && customClientId.Length == 0)
         {
-            MicrosoftToDoStatusText.Text = "请先粘贴你自己创建的 Microsoft 应用 ID。没有自己的应用 ID 时，目前还不能使用这个登录方式。";
+            MicrosoftToDoStatusText.Text = "请先填写自有 Microsoft 应用 ID 再登录。";
             MicrosoftToDoCustomClientIdBox.Focus(FocusState.Programmatic);
             return;
         }
@@ -13679,6 +13956,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         }
     }
     public string ToggleText => _source.Enabled ? "停用" : "启用";
+    public string CardAccessibleName => ModelCardInteractionRules.BuildCardAccessibleName(DisplayName, StateText);
     public string StateControlName => $"{DisplayName} 启用状态";
     public string FastModeControlName => $"{DisplayName} Fast 模式";
     public string TestSummaryText
@@ -13697,6 +13975,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Source)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabledOn)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardAccessibleName)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ToggleText)));
     }
 
@@ -13716,6 +13995,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         _isSelectedForEdit = isSelectedForEdit;
 
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardAccessibleName)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ContextText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(BasaltDetailText)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(BasaltDetailVisibility)));

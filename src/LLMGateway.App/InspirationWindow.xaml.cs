@@ -8,6 +8,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using System.Collections.ObjectModel;
 using System.Runtime.InteropServices;
 using Windows.Graphics;
@@ -31,7 +34,23 @@ public sealed partial class InspirationWindow : Window
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
     private DispatcherQueueTimer? _projectPickerCloseTimer;
+    private readonly DispatcherQueueTimer _projectPickerExitGuardTimer;
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
+    private readonly ElementMarker? _elementMarker;
+    private SidebarProjectPickerVisualPhase _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Closed;
+    private Storyboard? _projectPickerAnimationStoryboard;
+    private EventHandler<object>? _projectPickerAnimationCompletedHandler;
+    private long _projectPickerAnimationGeneration;
+    private readonly PointerEventHandler _projectPickerOutsidePointerHandler;
+    private readonly KeyEventHandler _projectPickerKeyDownHandler;
     private readonly MenuFlyout _browserToolbarContextFlyout;
+    private readonly MenuFlyout _filesToolbarContextFlyout;
+    private readonly PointerEventHandler _pageNavigationPointerPressedHandler;
+    private readonly PointerEventHandler _pageNavigationPointerReleasedHandler;
+    private readonly PointerEventHandler _pageNavigationPointerCanceledHandler;
+    private readonly KeyEventHandler _pageNavigationKeyDownHandler;
+    private SidebarHeaderActivationSource _pendingPageNavigationActivation = SidebarHeaderActivationSource.KeyboardOrAssistive;
+    private long _pageNavigationActivationVersion;
     private bool _pointerOverProjectMenuButton;
     private bool _pointerOverProjectMenu;
     private bool _allowClose;
@@ -40,6 +59,7 @@ public sealed partial class InspirationWindow : Window
     private bool _projectChangeInFlight;
     private Task _initializationTask = Task.CompletedTask;
     private long _projectMenuRequestVersion;
+    private bool _isSidebarHostVisible = true;
     private bool _windowClosed;
     private XamlRoot? _dpiRoot;
     private double _preferredMinimumScale;
@@ -67,8 +87,29 @@ public sealed partial class InspirationWindow : Window
     public InspirationWindow()
     {
         InitializeComponent();
-        ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        _elementMarker = ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        if (_elementMarker is not null)
+            _elementMarker.ActiveChanged += OnElementMarkerActiveChanged;
+        _projectPickerOutsidePointerHandler = WindowRoot_ProjectPickerPointerPressed;
+        _projectPickerKeyDownHandler = WindowRoot_ProjectPickerKeyDown;
+        WindowRoot.AddHandler(UIElement.PointerPressedEvent, _projectPickerOutsidePointerHandler, true);
+        WindowRoot.AddHandler(UIElement.KeyDownEvent, _projectPickerKeyDownHandler, true);
+        _pageNavigationPointerPressedHandler = PageNavigationButton_PointerPressed;
+        _pageNavigationPointerReleasedHandler = PageNavigationButton_PointerReleased;
+        _pageNavigationPointerCanceledHandler = PageNavigationButton_PointerCanceled;
+        _pageNavigationKeyDownHandler = PageNavigationButton_KeyDown;
+        PageNavigationButton.AddHandler(UIElement.PointerPressedEvent, _pageNavigationPointerPressedHandler, true);
+        PageNavigationButton.AddHandler(UIElement.PointerReleasedEvent, _pageNavigationPointerReleasedHandler, true);
+        PageNavigationButton.AddHandler(UIElement.PointerCanceledEvent, _pageNavigationPointerCanceledHandler, true);
+        PageNavigationButton.AddHandler(UIElement.KeyDownEvent, _pageNavigationKeyDownHandler, true);
+        if (Application.Current is App appearanceApp)
+        {
+            BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
+            BackgroundSurface.Attach(appearanceApp.MainWindowBackgroundPreferences, appearanceApp.MainWindowBackgroundImageStore, isPreviewMode: false);
+            OnBackgroundRenderStateChanged(BackgroundSurface.CurrentRenderState);
+        }
         _browserToolbarContextFlyout = CreateBrowserToolbarContextFlyout();
+        _filesToolbarContextFlyout = CreateFilesToolbarContextFlyout();
         InitializeTabStrip();
         _navigationPage = PageContent;
         _projectScopePage = PageContent;
@@ -86,10 +127,7 @@ public sealed partial class InspirationWindow : Window
         {
             if (_selectedTab == SidebarTab.Files) OnPageLevelChanged(level);
         };
-        FilesPageContent.ProjectMenuRequested += () =>
-        {
-            if (HeaderAction == SidebarHeaderAction.ProjectMenu) _ = OpenProjectPickerFromPageAsync();
-        };
+        FilesPageContent.OpenMainWindowRequested += OpenMainWindow;
         OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(WindowTitleBar);
@@ -98,6 +136,7 @@ public sealed partial class InspirationWindow : Window
         presenter.IsResizable = true;
         presenter.IsAlwaysOnTop = false;
         AppWindow.SetPresenter(presenter);
+        GatewayWindowIcon.Attach(this);
         _nonClientPointerSource = InputNonClientPointerSource.GetForWindowId(AppWindow.Id);
         _nonClientPointerSource.WindowRectChanging += NonClientPointerSource_WindowRectChanging;
         _geometryGuard = new SidebarWindowGeometryGuard(
@@ -110,10 +149,19 @@ public sealed partial class InspirationWindow : Window
         _projectPickerCloseTimer.IsRepeating = false;
         _projectPickerCloseTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {
             _projectPickerCloseTimer.Stop();
-            if (!_pointerOverProjectMenuButton && !_pointerOverProjectMenu && ProjectPickerPopup.Visibility == Visibility.Visible)
+            if (!IsElementSelectionActive &&
+                !_pointerOverProjectMenuButton &&
+                !_pointerOverProjectMenu &&
+                IsProjectPickerLogicallyOpen)
+            {
                 HideProjectPicker();
+            }
 
         }, "InspirationWindow.ProjectPickerCloseTimer");
+        _projectPickerExitGuardTimer = DispatcherQueue.CreateTimer();
+        _projectPickerExitGuardTimer.Interval = SidebarProjectPickerState.ExitDuration + SidebarProjectPickerState.ExitGuardMargin;
+        _projectPickerExitGuardTimer.IsRepeating = false;
+        _projectPickerExitGuardTimer.Tick += ProjectPickerExitGuardTimer_Tick;
         AppWindow.Resize(new SizeInt32(520, 760));
         AppWindow.Closing += OnClosing;
 
@@ -132,7 +180,11 @@ public sealed partial class InspirationWindow : Window
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
-        FilesPageContent.Initialize(new LocalProjectFileSource(), new ProjectFileShellService());
+        FilesPageContent.Initialize(
+            new LocalProjectFileSource(),
+            new ProjectFileShellService(),
+            PageNavigationButton,
+            WinRT.Interop.WindowNative.GetWindowHandle(this));
         if (Application.Current is App gatewayApp)
             CostPageContent.Initialize(gatewayApp.QuotaSource, ownsSource: false);
         else
@@ -143,6 +195,9 @@ public sealed partial class InspirationWindow : Window
             {
                 CancelTabDrag();
                 BrowserPageContent.NotifyHamburgerPointerExited();
+                FilesPageContent.NotifyHamburgerPointerExited();
+                if (!IsElementSelectionActive)
+                    HideProjectPickerImmediate();
             }
             UpdatePageActivation();
         };
@@ -156,14 +211,30 @@ public sealed partial class InspirationWindow : Window
 
         }, "InspirationWindow.BoundsDebounceTimer");
         AppWindow.Changed += OnAppWindowChanged;
+        VisibilityChanged += OnSidebarVisibilityChanged;
         Closed += (_, _) =>
         {
             _windowClosed = true;
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
+            _projectPickerExitGuardTimer.Stop();
+            _projectPickerExitGuardTimer.Tick -= ProjectPickerExitGuardTimer_Tick;
+            HideProjectPickerImmediate();
+            if (_elementMarker is not null)
+                _elementMarker.ActiveChanged -= OnElementMarkerActiveChanged;
+            WindowRoot.RemoveHandler(UIElement.PointerPressedEvent, _projectPickerOutsidePointerHandler);
+            WindowRoot.RemoveHandler(UIElement.KeyDownEvent, _projectPickerKeyDownHandler);
+            PageNavigationButton.RemoveHandler(UIElement.PointerPressedEvent, _pageNavigationPointerPressedHandler);
+            PageNavigationButton.RemoveHandler(UIElement.PointerReleasedEvent, _pageNavigationPointerReleasedHandler);
+            PageNavigationButton.RemoveHandler(UIElement.PointerCanceledEvent, _pageNavigationPointerCanceledHandler);
+            PageNavigationButton.RemoveHandler(UIElement.KeyDownEvent, _pageNavigationKeyDownHandler);
             _browserToolbarContextFlyout.Hide();
+            _filesToolbarContextFlyout.Hide();
             AppWindow.Changed -= OnAppWindowChanged;
+            VisibilityChanged -= OnSidebarVisibilityChanged;
             AppWindow.Closing -= OnClosing;
+            BackgroundSurface.RenderStateChanged -= OnBackgroundRenderStateChanged;
+            BackgroundSurface.Detach();
             PageContent.Loaded -= OnPageLoadedForDpi;
             if (_dpiRoot is not null) _dpiRoot.Changed -= OnSidebarXamlRootChanged;
             _dpiRoot = null;
@@ -221,6 +292,8 @@ public sealed partial class InspirationWindow : Window
             }
 
             ShowWindow(handle, wasMinimized ? SwRestore : SwShow);
+            _isSidebarHostVisible = true;
+            UpdateBackgroundHostState();
             Activate();
             try
             {
@@ -257,6 +330,8 @@ public sealed partial class InspirationWindow : Window
         {
             App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
             ShowWindow(handle, wasMinimized ? SwRestore : SwShow);
+            _isSidebarHostVisible = true;
+            UpdateBackgroundHostState();
             Activate();
         }
         finally
@@ -326,7 +401,54 @@ public sealed partial class InspirationWindow : Window
         args.Cancel = true;
         var snapshot = CaptureCurrentBoundsSnapshot();
         _ = PersistWindowSettingsAsync(snapshot);
+        _isSidebarHostVisible = false;
+        UpdateBackgroundHostState();
         ShowWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), SwHide);
+    }
+
+    private void OnSidebarVisibilityChanged(object sender, WindowVisibilityChangedEventArgs args)
+    {
+        UpdateBackgroundHostState();
+    }
+
+    private void OnBackgroundRenderStateChanged(MainWindowBackgroundRenderState state)
+    {
+        if (_windowClosed)
+            return;
+
+        WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
+        BrowserPageContent.ApplyAppearanceState(state);
+        TerminalPageContent.ApplyAppearanceState(state);
+
+        if (state.UseTransparentContentBackdrop)
+        {
+            TabHeader.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+        else if (Application.Current?.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var raw) == true &&
+                 raw is Microsoft.UI.Xaml.Media.Brush brush)
+        {
+            TabHeader.Background = brush;
+        }
+        else
+        {
+            TabHeader.ClearValue(Panel.BackgroundProperty);
+        }
+    }
+
+    private void UpdateBackgroundHostState()
+    {
+        if (_windowClosed)
+            return;
+
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        var isMinimized =
+            (AppWindow.Presenter is OverlappedPresenter presenter &&
+             presenter.State == OverlappedPresenterState.Minimized) ||
+            (hwnd != IntPtr.Zero && IsIconic(hwnd));
+        var isOffscreen = hwnd != IntPtr.Zero && MonitorFromWindow(hwnd, 0) == IntPtr.Zero;
+        var isVisible = _isSidebarHostVisible && Visible && AppWindow.IsVisible;
+
+        BackgroundSurface.SetHostState(isVisible, isMinimized, isOffscreen);
     }
 
     private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Inspiration);
@@ -337,9 +459,11 @@ public sealed partial class InspirationWindow : Window
 
     private void SelectTab(SidebarTab tab)
     {
-        HideProjectPicker();
+        HideProjectPickerImmediate();
         if (tab != SidebarTab.Browser)
             BrowserPageContent.ClearHoverState();
+        if (tab != SidebarTab.Files)
+            FilesPageContent.ClearHoverState();
         _selectedTab = tab;
         SyncTabCheckedStates();
         GetTabButton(tab).StartBringIntoView();
@@ -940,12 +1064,113 @@ public sealed partial class InspirationWindow : Window
         BrowserPageContent.RevealToolbarForInput();
     }
 
+    private MenuFlyout CreateFilesToolbarContextFlyout()
+    {
+        var flyout = new MenuFlyout();
+        var item = new MenuFlyoutItem { Text = "显示文件工具栏" };
+        AutomationProperties.SetAutomationId(item, "SidebarFilesRevealToolbarMenuItem");
+        item.Click += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (flyout.IsOpen)
+            {
+                void OnClosed(object? _, object __)
+                {
+                    flyout.Closed -= OnClosed;
+                    DispatcherQueue.TryEnqueue(RevealFilesToolbarFromFallback);
+                }
+
+                flyout.Closed += OnClosed;
+                flyout.Hide();
+            }
+            else
+            {
+                DispatcherQueue.TryEnqueue(RevealFilesToolbarFromFallback);
+            }
+        }, "InspirationWindow.HamburgerRevealFilesToolbar");
+        flyout.Items.Add(item);
+        return flyout;
+    }
+
+    private void RevealFilesToolbarFromFallback()
+    {
+        if (_windowClosed || _selectedTab != SidebarTab.Files) return;
+        HideProjectPicker();
+        FilesPageContent.RevealToolbarForInput();
+    }
+
+    private void PageNavigationButton_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            if (e.GetCurrentPoint(PageNavigationButton).Properties.IsLeftButtonPressed)
+            {
+                _pageNavigationActivationVersion++;
+                _pendingPageNavigationActivation = SidebarHeaderActivationSource.Mouse;
+            }
+            return;
+        }
+
+        _pageNavigationActivationVersion++;
+        _pendingPageNavigationActivation = SidebarHeaderActivationSource.TouchOrPen;
+    }
+
+    private void PageNavigationButton_PointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        var version = _pageNavigationActivationVersion;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.High, () =>
+        {
+            if (_pageNavigationActivationVersion == version)
+                _pendingPageNavigationActivation = SidebarHeaderActivationSource.KeyboardOrAssistive;
+        });
+    }
+
+    private void PageNavigationButton_PointerCanceled(object sender, PointerRoutedEventArgs e)
+    {
+        _pageNavigationActivationVersion++;
+        _pendingPageNavigationActivation = SidebarHeaderActivationSource.KeyboardOrAssistive;
+    }
+
+    private void PageNavigationButton_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key is Windows.System.VirtualKey.Space or Windows.System.VirtualKey.Enter)
+        {
+            _pageNavigationActivationVersion++;
+            _pendingPageNavigationActivation = SidebarHeaderActivationSource.KeyboardOrAssistive;
+        }
+    }
+
+    private SidebarHeaderActivationSource ConsumePageNavigationActivationSource()
+    {
+        var source = _pendingPageNavigationActivation;
+        _pageNavigationActivationVersion++;
+        _pendingPageNavigationActivation = SidebarHeaderActivationSource.KeyboardOrAssistive;
+        return source;
+    }
+
     private void PageNavigationButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        var activationSource = ConsumePageNavigationActivationSource();
         if (_selectedTab == SidebarTab.Browser)
         {
             HideProjectPicker();
             BrowserPageContent.ToggleToolbarFromHeader();
+            return;
+        }
+
+        if (_selectedTab == SidebarTab.Files)
+        {
+            HideProjectPicker();
+            switch (SidebarHeaderState.ResolveFilesHeaderClickAction(HeaderAction, activationSource))
+            {
+                case SidebarFilesHeaderClickAction.NavigateBack:
+                    FilesPageContent.DismissToolbarImmediate();
+                    await FilesPageContent.NavigateToPrimaryPageAsync();
+                    break;
+                case SidebarFilesHeaderClickAction.ToggleToolbar:
+                    FilesPageContent.ToggleToolbarFromHeader(
+                        focusOnOpen: activationSource == SidebarHeaderActivationSource.KeyboardOrAssistive);
+                    break;
+            }
             return;
         }
 
@@ -963,7 +1188,7 @@ public sealed partial class InspirationWindow : Window
             return;
         }
 
-        if (ProjectPickerPopup.Visibility == Visibility.Visible)
+        if (IsProjectPickerLogicallyOpen)
         {
             HideProjectPicker();
             return;
@@ -980,6 +1205,8 @@ public sealed partial class InspirationWindow : Window
 
     private async Task OpenProjectPickerFromPageAsync()
     {
+        if (_selectedTab == SidebarTab.Files)
+            return;
         var requestVersion = ++_projectMenuRequestVersion;
         if (await RefreshProjectCardsAsync())
         {
@@ -993,17 +1220,27 @@ public sealed partial class InspirationWindow : Window
         var behavior = SidebarHeaderState.ResolveHamburgerHoverBehavior(
             HeaderAction,
             _selectedTab,
-            ProjectPickerPopup.Visibility == Visibility.Visible,
+            IsProjectPickerLogicallyOpen,
             e.Pointer.PointerDeviceType == PointerDeviceType.Mouse);
 
         if (behavior == SidebarHamburgerHoverBehavior.BrowserToolbarDwell)
         {
             _pointerOverProjectMenuButton = false;
+            FilesPageContent.NotifyHamburgerPointerExited();
             BrowserPageContent.NotifyHamburgerPointerEntered();
             return;
         }
 
+        if (behavior == SidebarHamburgerHoverBehavior.FilesToolbarDwell)
+        {
+            _pointerOverProjectMenuButton = false;
+            BrowserPageContent.NotifyHamburgerPointerExited();
+            FilesPageContent.NotifyHamburgerPointerEntered();
+            return;
+        }
+
         BrowserPageContent.NotifyHamburgerPointerExited();
+        FilesPageContent.NotifyHamburgerPointerExited();
         if (behavior != SidebarHamburgerHoverBehavior.ProjectMenu)
         {
             _pointerOverProjectMenuButton = false;
@@ -1012,7 +1249,12 @@ public sealed partial class InspirationWindow : Window
 
         _pointerOverProjectMenuButton = true;
         _projectPickerCloseTimer?.Stop();
-        if (ProjectPickerPopup.Visibility == Visibility.Visible) return;
+        if (_projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
+        {
+            ShowProjectPicker();
+            return;
+        }
+        if (IsProjectPickerLogicallyOpen) return;
         var requestVersion = ++_projectMenuRequestVersion;
         if (await RefreshProjectCardsAsync())
         {
@@ -1028,10 +1270,15 @@ public sealed partial class InspirationWindow : Window
         // without a fresh enter event. Start dwell on an actual mouse move too.
         if (_selectedTab == SidebarTab.Browser &&
             HeaderAction == SidebarHeaderAction.ProjectMenu &&
-            ProjectPickerPopup.Visibility != Visibility.Visible &&
+            !IsProjectPickerLogicallyOpen &&
             e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
         {
             BrowserPageContent.NotifyHamburgerPointerEntered();
+        }
+        else if (_selectedTab == SidebarTab.Files &&
+                 e.Pointer.PointerDeviceType == PointerDeviceType.Mouse)
+        {
+            FilesPageContent.NotifyHamburgerPointerEntered();
         }
     }
 
@@ -1039,6 +1286,7 @@ public sealed partial class InspirationWindow : Window
     {
         _pointerOverProjectMenuButton = false;
         BrowserPageContent.NotifyHamburgerPointerExited();
+        FilesPageContent.NotifyHamburgerPointerExited();
         ScheduleProjectPickerClose();
     }
 
@@ -1046,6 +1294,8 @@ public sealed partial class InspirationWindow : Window
     {
         _pointerOverProjectMenu = true;
         _projectPickerCloseTimer?.Stop();
+        if (_projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
+            ShowProjectPicker();
     }
 
     private void ProjectPickerBorder_PointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
@@ -1054,28 +1304,362 @@ public sealed partial class InspirationWindow : Window
         ScheduleProjectPickerClose();
     }
 
+    private bool IsElementSelectionActive => _elementMarker?.IsMarking == true;
+
+    private bool IsProjectPickerLogicallyOpen =>
+        ProjectPickerPopup.Visibility == Visibility.Visible &&
+        SidebarProjectPickerState.IsLogicallyOpen(_projectPickerVisualPhase);
+
+    private void OnElementMarkerActiveChanged(bool isActive)
+    {
+        if (_windowClosed)
+            return;
+
+        BrowserPageContent.SetElementSelectionActive(isActive);
+        FilesPageContent.SetElementSelectionActive(isActive);
+        if (isActive)
+        {
+            _projectPickerCloseTimer?.Stop();
+            if (ProjectPickerPopup.Visibility == Visibility.Visible &&
+                _projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
+            {
+                ShowProjectPickerImmediate();
+            }
+            return;
+        }
+
+        if (IsProjectPickerLogicallyOpen)
+        {
+            SyncProjectPickerPointerStateAfterElementSelection();
+            if (!_pointerOverProjectMenuButton && !_pointerOverProjectMenu)
+                ScheduleProjectPickerClose();
+        }
+    }
+
+    private void SyncProjectPickerPointerStateAfterElementSelection()
+    {
+        var handle = WinRT.Interop.WindowNative.GetWindowHandle(this);
+        if (handle == IntPtr.Zero ||
+            ContentHost.XamlRoot is not { RasterizationScale: > 0 } root ||
+            !GetCursorPos(out var screen))
+        {
+            return;
+        }
+
+        var origin = new NativePoint();
+        if (!ClientToScreen(handle, ref origin))
+            return;
+
+        var pointer = new Windows.Foundation.Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
+            (screen.Y - (double)origin.Y) / root.RasterizationScale);
+
+        _pointerOverProjectMenuButton = ContainsVisualBounds(PageNavigationButton, pointer);
+        _pointerOverProjectMenu = ContainsVisualBounds(ProjectPickerBorder, pointer);
+
+        static bool ContainsVisualBounds(FrameworkElement? element, Windows.Foundation.Point point)
+        {
+            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
+                return false;
+            try
+            {
+                var bounds = element.TransformToVisual(null).TransformBounds(
+                    new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                return bounds.Contains(point);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private void WindowRoot_ProjectPickerPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_windowClosed || !IsProjectPickerLogicallyOpen || IsElementSelectionActive)
+            return;
+
+        if (e.OriginalSource is DependencyObject source &&
+            (IsVisualDescendantOf(source, ProjectPickerBorder) || IsVisualDescendantOf(source, PageNavigationButton)))
+        {
+            return;
+        }
+
+        HideProjectPicker();
+    }
+
+    private void WindowRoot_ProjectPickerKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_windowClosed || e.Handled || e.Key != Windows.System.VirtualKey.Escape || IsElementSelectionActive)
+            return;
+
+        if (_selectedTab == SidebarTab.Files && FilesPageContent.IsToolbarLogicallyOpen)
+        {
+            e.Handled = true;
+            FilesPageContent.DismissToolbarFromKeyboard();
+            PageNavigationButton.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        if (!IsProjectPickerLogicallyOpen)
+            return;
+
+        e.Handled = true;
+        HideProjectPicker();
+        PageNavigationButton.Focus(FocusState.Programmatic);
+    }
+
+    private static bool IsVisualDescendantOf(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (ReferenceEquals(current, ancestor))
+                return true;
+        }
+        return false;
+    }
+
     private void ScheduleProjectPickerClose()
     {
-        if (_pointerOverProjectMenuButton || _pointerOverProjectMenu || ProjectPickerPopup.Visibility != Visibility.Visible)
+        if (SidebarProjectPickerState.ShouldSuppressDismissal(IsElementSelectionActive) ||
+            _pointerOverProjectMenuButton ||
+            _pointerOverProjectMenu ||
+            !IsProjectPickerLogicallyOpen)
+        {
             return;
+        }
+
         _projectPickerCloseTimer?.Stop();
         _projectPickerCloseTimer?.Start();
     }
 
     private void ShowProjectPicker()
     {
-        if (HeaderAction != SidebarHeaderAction.ProjectMenu) return;
+        if (_selectedTab == SidebarTab.Files || HeaderAction != SidebarHeaderAction.ProjectMenu) return;
         UpdateProjectPickerLayout();
+
+        switch (SidebarProjectPickerState.ResolveShowAction(
+                    _projectPickerVisualPhase,
+                    AreProjectPickerAnimationsEnabled()))
+        {
+            case SidebarProjectPickerTransitionAction.AnimateReopen:
+                StartProjectPickerReopenAnimation();
+                break;
+            case SidebarProjectPickerTransitionAction.ShowImmediate:
+                ShowProjectPickerImmediate();
+                break;
+        }
+    }
+
+    private void HideProjectPicker() => HideProjectPickerCore(hideImmediately: false);
+
+    private void HideProjectPickerImmediate() => HideProjectPickerCore(hideImmediately: true);
+
+    private void HideProjectPickerCore(bool hideImmediately)
+    {
+        ++_projectMenuRequestVersion;
+        if (hideImmediately || !IsElementSelectionActive)
+        {
+            _projectPickerCloseTimer?.Stop();
+            _pointerOverProjectMenuButton = false;
+            _pointerOverProjectMenu = false;
+        }
+
+        switch (SidebarProjectPickerState.ResolveHideAction(
+                    _projectPickerVisualPhase,
+                    hideImmediately,
+                    AreProjectPickerAnimationsEnabled(),
+                    IsElementSelectionActive))
+        {
+            case SidebarProjectPickerTransitionAction.AnimateClose:
+                StartProjectPickerExitAnimation();
+                break;
+            case SidebarProjectPickerTransitionAction.HideImmediate:
+                ApplyProjectPickerCollapsedImmediate();
+                break;
+        }
+    }
+
+    private bool AreProjectPickerAnimationsEnabled()
+    {
+        try
+        {
+            return _uiSettings.AnimationsEnabled;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ShowProjectPickerImmediate()
+    {
+        StopProjectPickerAnimation();
+        ResetProjectPickerVisuals();
+        _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Open;
         ProjectPickerPopup.Visibility = Visibility.Visible;
     }
 
-    private void HideProjectPicker()
+    private void ApplyProjectPickerCollapsedImmediate()
     {
-        ++_projectMenuRequestVersion;
-        _projectPickerCloseTimer?.Stop();
-        _pointerOverProjectMenuButton = false;
-        _pointerOverProjectMenu = false;
         ProjectPickerPopup.Visibility = Visibility.Collapsed;
+        ResetProjectPickerVisuals();
+        StopProjectPickerAnimation();
+        _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Closed;
+    }
+
+    private void StartProjectPickerReopenAnimation()
+    {
+        var start = SidebarProjectPickerState.ResolveReopenStartFrame(
+            ProjectPickerBorder.Opacity,
+            ProjectPickerTransform.Y);
+        var generation = StopProjectPickerAnimation();
+
+        _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Opening;
+        ProjectPickerPopup.IsHitTestVisible = true;
+        ProjectPickerPopup.Visibility = Visibility.Visible;
+        ProjectPickerBorder.Opacity = start.Opacity;
+        ProjectPickerTransform.Y = start.OffsetYDip;
+
+        StartProjectPickerStoryboard(
+            start.Opacity,
+            1.0,
+            start.OffsetYDip,
+            0.0,
+            SidebarProjectPickerState.ReopenDuration,
+            EasingMode.EaseOut,
+            generation,
+            isClosing: false);
+    }
+
+    private void StartProjectPickerExitAnimation()
+    {
+        var start = SidebarProjectPickerState.ResolveExitStartFrame(
+            ProjectPickerBorder.Opacity,
+            ProjectPickerTransform.Y);
+        var generation = StopProjectPickerAnimation();
+
+        _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Closing;
+        ProjectPickerPopup.IsHitTestVisible = false;
+        ProjectPickerBorder.Opacity = start.Opacity;
+        ProjectPickerTransform.Y = start.OffsetYDip;
+
+        StartProjectPickerStoryboard(
+            start.Opacity,
+            0.0,
+            start.OffsetYDip,
+            SidebarProjectPickerState.ExitEndOffsetYDip,
+            SidebarProjectPickerState.ExitDuration,
+            EasingMode.EaseIn,
+            generation,
+            isClosing: true);
+    }
+
+    private void StartProjectPickerStoryboard(
+        double fromOpacity,
+        double toOpacity,
+        double fromOffsetY,
+        double toOffsetY,
+        TimeSpan durationSpan,
+        EasingMode easingMode,
+        long generation,
+        bool isClosing)
+    {
+        var duration = new Duration(durationSpan);
+
+        var fade = new DoubleAnimation
+        {
+            From = fromOpacity,
+            To = toOpacity,
+            Duration = duration,
+            EasingFunction = new CubicEase { EasingMode = easingMode }
+        };
+        Storyboard.SetTarget(fade, ProjectPickerBorder);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+
+        var slide = new DoubleAnimation
+        {
+            From = fromOffsetY,
+            To = toOffsetY,
+            Duration = duration,
+            EnableDependentAnimation = true,
+            EasingFunction = new CubicEase { EasingMode = easingMode }
+        };
+        Storyboard.SetTarget(slide, ProjectPickerTransform);
+        Storyboard.SetTargetProperty(slide, "Y");
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(fade);
+        storyboard.Children.Add(slide);
+
+        EventHandler<object> completed = (sender, _) => CompleteProjectPickerAnimation(sender, generation, isClosing);
+        storyboard.Completed += completed;
+        _projectPickerAnimationStoryboard = storyboard;
+        _projectPickerAnimationCompletedHandler = completed;
+
+        try
+        {
+            storyboard.Begin();
+            if (isClosing) _projectPickerExitGuardTimer.Start();
+        }
+        catch (Exception)
+        {
+            if (isClosing) ApplyProjectPickerCollapsedImmediate();
+            else ShowProjectPickerImmediate();
+        }
+    }
+
+    private void CompleteProjectPickerAnimation(object? sender, long generation, bool isClosing)
+    {
+        if (_windowClosed ||
+            generation != _projectPickerAnimationGeneration ||
+            !ReferenceEquals(sender, _projectPickerAnimationStoryboard))
+        {
+            return;
+        }
+
+        if (isClosing)
+        {
+            if (_projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
+                ApplyProjectPickerCollapsedImmediate();
+            return;
+        }
+
+        if (_projectPickerVisualPhase != SidebarProjectPickerVisualPhase.Opening)
+            return;
+
+        ResetProjectPickerVisuals();
+        StopProjectPickerAnimation();
+        _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Open;
+    }
+
+    private void ProjectPickerExitGuardTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
+    {
+        sender.Stop();
+        if (!_windowClosed && _projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
+            ApplyProjectPickerCollapsedImmediate();
+    }, nameof(ProjectPickerExitGuardTimer_Tick));
+
+    private void ResetProjectPickerVisuals()
+    {
+        ProjectPickerBorder.Opacity = 1.0;
+        ProjectPickerTransform.Y = 0.0;
+        ProjectPickerPopup.IsHitTestVisible = true;
+    }
+
+    private long StopProjectPickerAnimation()
+    {
+        var generation = ++_projectPickerAnimationGeneration;
+        _projectPickerExitGuardTimer.Stop();
+        if (_projectPickerAnimationStoryboard is not { } storyboard) return generation;
+        _projectPickerAnimationStoryboard = null;
+        if (_projectPickerAnimationCompletedHandler is { } handler)
+        {
+            storyboard.Completed -= handler;
+            _projectPickerAnimationCompletedHandler = null;
+        }
+        storyboard.Stop();
+        return generation;
     }
 
     private void UpdateProjectPickerLayout()
@@ -1131,6 +1715,27 @@ public sealed partial class InspirationWindow : Window
                 "悬停或点击显示浏览器工具栏。");
             PageNavigationButton.ContextFlyout = _browserToolbarContextFlyout;
         }
+        else if (_selectedTab == SidebarTab.Files)
+        {
+            var isPreviewBack = HeaderAction == SidebarHeaderAction.Back;
+            if (!isPreviewBack)
+            {
+                label = "显示或隐藏文件工具栏";
+                AutomationProperties.SetName(PageNavigationButton, label);
+                ToolTipService.SetToolTip(PageNavigationButton, "悬停显示文件工具栏");
+                AutomationProperties.SetHelpText(
+                    PageNavigationButton,
+                    "鼠标悬停显示文件工具栏；键盘、触控或右键可打开。");
+            }
+            else
+            {
+                ToolTipService.SetToolTip(PageNavigationButton, label);
+                AutomationProperties.SetHelpText(
+                    PageNavigationButton,
+                    "点击返回文件列表；悬停、F6/Alt+M 或右键显示文件工具栏。");
+            }
+            PageNavigationButton.ContextFlyout = _filesToolbarContextFlyout;
+        }
         else
         {
             ToolTipService.SetToolTip(PageNavigationButton, label);
@@ -1142,6 +1747,8 @@ public sealed partial class InspirationWindow : Window
     private void OnAppWindowChanged(AppWindow sender, AppWindowChangedEventArgs args)
     {
         UpdatePageActivation();
+        if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange || args.DidVisibilityChange)
+            UpdateBackgroundHostState();
         if (_windowClosed || _allowClose || _restoringWindowSettings) return;
 
         var state = AppWindow.Presenter is OverlappedPresenter presenter
@@ -1153,6 +1760,7 @@ public sealed partial class InspirationWindow : Window
         if (!visible || minimized)
         {
             BrowserPageContent.NotifyHamburgerPointerExited();
+            FilesPageContent.NotifyHamburgerPointerExited();
             BrowserPageContent.NotifySidebarHidden(minimized ? "sidebar_minimized" : "sidebar_hidden");
             _boundsDebounceTimer.Stop();
             return;
@@ -1208,12 +1816,15 @@ public sealed partial class InspirationWindow : Window
         await ShowProjectErrorAsync("无法保存布局锁定", message);
     }
 
-    private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)
+    private void OpenMainWindow()
     {
-        HideProjectPicker();
+        HideProjectPickerImmediate();
         if (Application.Current is App app)
             app.ShowMainWindow();
     }
+
+    private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)
+        => OpenMainWindow();
 
     private async Task<bool> RefreshProjectCardsAsync()
     {
@@ -1282,7 +1893,7 @@ public sealed partial class InspirationWindow : Window
     private void SelectProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project || _projectRepository is null) return;
-        HideProjectPicker();
+        HideProjectPickerImmediate();
         var latest = (await _projectRepository.ListAsync()).FirstOrDefault(item =>
             string.Equals(item.Id, project.Id, StringComparison.Ordinal));
         if (latest is null)
@@ -1296,7 +1907,7 @@ public sealed partial class InspirationWindow : Window
 
     private void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        HideProjectPicker();
+        HideProjectPickerImmediate();
         await TrySelectProjectAsync(null, persistSelection: true);
     }, nameof(SelectUnboundProjectButton_Click));
 
@@ -1407,6 +2018,14 @@ public sealed partial class InspirationWindow : Window
     }
 
     private const uint GaRoot = 2;
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr window, ref NativePoint point);
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();

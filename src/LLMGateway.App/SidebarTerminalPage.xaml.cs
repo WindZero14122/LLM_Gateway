@@ -7,7 +7,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.UI;
 using Windows.UI.Core;
+using Windows.UI.ViewManagement;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace LLMGateway.App;
@@ -19,6 +21,9 @@ public sealed partial class SidebarTerminalPage : UserControl
     private const int TranscriptLimit = SidebarPowerShellSession.TranscriptLimit;
     private readonly DispatcherQueueTimer _outputTimer;
     private readonly SidebarTerminalCommandHistory _history = new();
+    private readonly UISettings _uiSettings = new();
+    private MainWindowBackgroundRenderState _appearanceState;
+    private bool _hasAppearanceState;
     private SidebarPowerShellSession? _session;
     private string? _projectPrimaryFolder;
     private string? _sessionDirectory;
@@ -29,6 +34,8 @@ public sealed partial class SidebarTerminalPage : UserControl
     private bool _startupFailed;
     private bool _closed;
 
+    internal Func<bool>? TransparencyEnabledOverride { get; set; }
+
     public SidebarTerminalPage()
     {
         InitializeComponent();
@@ -36,6 +43,9 @@ public sealed partial class SidebarTerminalPage : UserControl
         _outputTimer.Interval = TimeSpan.FromMilliseconds(120);
         _outputTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(ReadOutput, "SidebarTerminalPage.OutputTimer");
         TerminalBox.IsReadOnly = true;
+        Loaded += SidebarTerminalPage_Loaded;
+        ActualThemeChanged += SidebarTerminalPage_ActualThemeChanged;
+        _uiSettings.AdvancedEffectsEnabledChanged += OnSystemTransparencyChanged;
     }
 
     internal void SetProject(InspirationProject? project)
@@ -52,6 +62,74 @@ public sealed partial class SidebarTerminalPage : UserControl
         if (_session is null && !_startupFailed)
             TryStartSession();
         TerminalBox.Focus(FocusState.Programmatic);
+    }
+
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        _appearanceState = state;
+        _hasAppearanceState = true;
+        RefreshTerminalSurface();
+    }
+
+    private void SidebarTerminalPage_Loaded(object sender, RoutedEventArgs e)
+        => RefreshTerminalSurface();
+
+    private void SidebarTerminalPage_ActualThemeChanged(FrameworkElement sender, object args)
+        => RefreshTerminalSurface();
+
+    private void OnSystemTransparencyChanged(UISettings sender, object args)
+    {
+        if (_closed) return;
+        DispatcherQueue?.TryEnqueue(() => UiAsyncEventGuard.RunSafe(RefreshTerminalSurface, "SidebarTerminalPage.TransparencyChanged"));
+    }
+
+    private void RefreshTerminalSurface()
+    {
+        if (_closed || TerminalRootGrid is null || TerminalBox is null)
+            return;
+
+        var effectiveState = _hasAppearanceState
+            ? _appearanceState
+            : MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+                RequestedMode: MainWindowBackgroundMode.Default,
+                HasUsableLocalImage: false,
+                ImageLoadFailed: false,
+                IsHighContrast: false,
+                IsLightTheme: ActualTheme == ElementTheme.Light,
+                SystemAnimationsEnabled: true,
+                IsHostVisible: true,
+                IsWindowMinimized: false,
+                IsWindowOffscreen: false,
+                IsSurfaceLoaded: true,
+                HasNonZeroBounds: true,
+                RequestedMaterialStyle: WindowMaterialStyle.Mica));
+
+        var spec = SidebarTerminalAppearancePolicy.Resolve(
+            effectiveState,
+            ActualTheme == ElementTheme.Light,
+            ReadSystemTransparencyEnabled());
+
+        if (spec.UseHighContrastSystemColors)
+        {
+            TerminalRootGrid.ClearValue(Panel.BackgroundProperty);
+            TerminalBox.ClearValue(Control.BackgroundProperty);
+            return;
+        }
+
+        TerminalRootGrid.Background = new SolidColorBrush(Color.FromArgb(spec.ScrimA, spec.ScrimR, spec.ScrimG, spec.ScrimB));
+        TerminalBox.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+    }
+
+    private bool ReadSystemTransparencyEnabled()
+    {
+        if (TransparencyEnabledOverride is { } overrideReader)
+        {
+            try { return overrideReader(); }
+            catch { }
+        }
+
+        try { return _uiSettings.AdvancedEffectsEnabled; }
+        catch { return true; }
     }
 
     private void RetryStart_Click(object sender, RoutedEventArgs e)
@@ -481,6 +559,9 @@ public sealed partial class SidebarTerminalPage : UserControl
     internal void Shutdown()
     {
         _closed = true;
+        Loaded -= SidebarTerminalPage_Loaded;
+        ActualThemeChanged -= SidebarTerminalPage_ActualThemeChanged;
+        _uiSettings.AdvancedEffectsEnabledChanged -= OnSystemTransparencyChanged;
         EndSession(string.Empty, isError: false);
     }
 

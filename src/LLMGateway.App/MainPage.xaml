@@ -55,28 +55,6 @@
     </Page.Resources>
 
     <Grid>
-        <VisualStateManager.VisualStateGroups>
-            <VisualStateGroup x:Name="HomeHeaderStates">
-                <VisualState x:Name="HomeHeaderCompact">
-                    <VisualState.StateTriggers>
-                        <AdaptiveTrigger MinWindowWidth="0" />
-                    </VisualState.StateTriggers>
-                </VisualState>
-                <VisualState x:Name="HomeHeaderWide">
-                    <VisualState.StateTriggers>
-                        <AdaptiveTrigger MinWindowWidth="760" />
-                    </VisualState.StateTriggers>
-                    <VisualState.Setters>
-                        <Setter Target="HomeHeaderGrid.RowSpacing" Value="0" />
-                        <Setter Target="HomeHeaderTitle.(Grid.ColumnSpan)" Value="1" />
-                        <Setter Target="HomeHeaderActions.(Grid.Row)" Value="0" />
-                        <Setter Target="HomeHeaderActions.(Grid.Column)" Value="1" />
-                        <Setter Target="HomeHeaderActions.(Grid.ColumnSpan)" Value="1" />
-                    </VisualState.Setters>
-                </VisualState>
-            </VisualStateGroup>
-        </VisualStateManager.VisualStateGroups>
-
     <NavigationView x:Name="RootNavView"
                     PaneTitle="LLM Gateway"
                     IsBackButtonVisible="Collapsed"
@@ -105,57 +83,203 @@
 
         <NavigationView.Content>
             <Grid x:Name="RootContentHost">
-                <ScrollViewer x:Name="MainScrollViewer">
-                    <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
-
-                    <!-- ============ 首页 ============ -->
-                    <StackPanel x:Name="HomeSection" Spacing="12">
-                        <Grid x:Name="HomeHeaderGrid" ColumnSpacing="16" RowSpacing="8">
+                <!-- ============ 首页 ============ -->
+                <Grid x:Name="HomeSection" SizeChanged="HomeSection_SizeChanged">
+                    <ScrollViewer x:Name="HomeScrollViewer"
+                                  VerticalScrollBarVisibility="Auto"
+                                  VerticalScrollMode="Auto"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  HorizontalScrollMode="Disabled">
+                        <StackPanel x:Name="HomeContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,120" Spacing="12">
+                            <Grid x:Name="HomeHeaderGrid">
+                                <TextBlock x:Name="HomeHeaderTitle" Text="LLM Gateway"
+                                           Style="{ThemeResource TitleTextBlockStyle}"
+                                           HorizontalAlignment="Left"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                            <InfoBar x:Name="GatewayInfoBar"
+                                     IsOpen="True"
+                                     IsClosable="False"
+                                     Severity="Informational"
+                                     Title="正在启动网关…"
+                                     Message="网关会随本窗口一起运行。" />
+                            <TextBlock Text="最近24小时" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <Grid ColumnSpacing="16" RowSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="成本" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayCostText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="成功率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodaySuccessRateText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="0" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="总量" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayTotalTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="缓存" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayCachedInputTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="1" Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="输入" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayInputTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="1" Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="输出" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayOutputTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="首字延迟" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayAverageTtftText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="2" Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="速度" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayAverageOutputSpeedText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="2" Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="命中率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                        <TextBlock x:Name="TodayCacheHitRateText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                            <Border Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="最近请求" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                        <HyperlinkButton Grid.Column="1" Content="查看请求日志" Click="OpenRequestLogs_Click"
+                                                         AutomationProperties.AutomationId="HomeOpenRequestLogs" />
+                                    </Grid>
+                                    <TextBlock x:Name="RecentRequestsEmptyHint" Text="暂无最近请求"
+                                               AutomationProperties.AutomationId="HomeRecentRequestsEmpty"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <ListView x:Name="RecentRequestList"
+                                              ItemsSource="{x:Bind RecentRequests}"
+                                              SelectionMode="None"
+                                              Visibility="Collapsed"
+                                              MaxHeight="360"
+                                              Background="Transparent"
+                                              BorderThickness="0">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="local:RequestLogEntry">
+                                                <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground}">
+                                                    <StackPanel Spacing="6">
+                                                        <Grid ColumnSpacing="12">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="{x:Bind TimeText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" VerticalAlignment="Center" />
+                                                            <Grid Grid.Column="1" ColumnSpacing="8">
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="*" />
+                                                                    <ColumnDefinition Width="Auto" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
+                                                                <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
+                                                            </Grid>
+                                                            <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                        <TextBlock Text="{x:Bind RecentUsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <Border x:Name="HomeFloatingActionBar"
+                            AutomationProperties.AutomationId="HomeFloatingActionBar"
+                            AutomationProperties.Name="首页快捷操作栏"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            Margin="16,0,24,20"
+                            Padding="8"
+                            CornerRadius="12"
+                            Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            Translation="0,0,32"
+                            SizeChanged="HomeFloatingActionBar_SizeChanged">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                        <Grid x:Name="HomeHeaderActions" ColumnSpacing="10" RowSpacing="8" VerticalAlignment="Center">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="HomeHeaderTitle" Grid.ColumnSpan="2" Text="LLM Gateway"
-                                       Style="{ThemeResource TitleTextBlockStyle}"
-                                       HorizontalAlignment="Left"
-                                       VerticalAlignment="Center" />
-                            <StackPanel x:Name="HomeHeaderActions" Grid.Row="1" Grid.ColumnSpan="2"
-                                        Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                <Border CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="1" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <Button x:Name="CopyApiBaseUrlButton"
-                                                Grid.Column="0"
-                                                Content="复制 Base URL"
-                                                Click="CopyApiBaseUrlButton_Click"
-                                                Background="Transparent"
-                                                BorderThickness="0"
-                                                Padding="12,7" />
-                                        <Border Grid.Column="1"
-                                                Width="1"
-                                                Height="24"
-                                                VerticalAlignment="Center"
-                                                Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                        <Button Grid.Column="2"
-                                                Click="ChangeGatewayPortButton_Click"
-                                                Background="Transparent"
-                                                BorderThickness="0"
-                                                Padding="10,7"
-                                                ToolTipService.ToolTip="修改网关端口"
-                                                AutomationProperties.AutomationId="ChangeGatewayPortButton"
-                                                AutomationProperties.Name="修改网关端口">
-                                            <SymbolIcon Symbol="Setting" />
-                                        </Button>
-                                    </Grid>
-                                </Border>
+                            <Border x:Name="HomeBaseUrlActionGroup" Grid.Row="0" Grid.Column="0" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" VerticalAlignment="Center">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="1" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="CopyApiBaseUrlButton"
+                                            Grid.Column="0"
+                                            Content="复制 Base URL"
+                                            Click="CopyApiBaseUrlButton_Click"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Padding="12,7" />
+                                    <Border Grid.Column="1"
+                                            Width="1"
+                                            Height="24"
+                                            VerticalAlignment="Center"
+                                            Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                                    <Button x:Name="ChangeGatewayPortButton"
+                                            Grid.Column="2"
+                                            Click="ChangeGatewayPortButton_Click"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Padding="10,7"
+                                            ToolTipService.ToolTip="修改网关端口"
+                                            AutomationProperties.AutomationId="ChangeGatewayPortButton"
+                                            AutomationProperties.Name="修改网关端口">
+                                        <SymbolIcon Symbol="Setting" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                            <StackPanel x:Name="HomePrimaryActionGroup" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center" HorizontalAlignment="Right">
                                 <Button x:Name="OpenExternalSidebarButton"
                                         Click="OpenExternalSidebarButton_Click"
                                         Height="56" MinWidth="44" Padding="14,0" CornerRadius="8"
@@ -177,130 +301,11 @@
                                 </Button>
                             </StackPanel>
                         </Grid>
-                        <InfoBar x:Name="GatewayInfoBar"
-                                 IsOpen="True"
-                                 IsClosable="False"
-                                 Severity="Informational"
-                                 Title="正在启动网关…"
-                                 Message="网关会随本窗口一起运行。" />
-                        <TextBlock Text="最近24小时" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        <Grid ColumnSpacing="16" RowSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Border Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="成本" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayCostText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="成功率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodaySuccessRateText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Column="0" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="总量" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayTotalTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="缓存" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayCachedInputTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="1" Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="输入" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayInputTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="1" Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="输出" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayOutputTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="首字延迟" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayAverageTtftText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="2" Grid.Column="1" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="速度" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayAverageOutputSpeedText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                            <Border Grid.Row="2" Grid.Column="2" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                                <StackPanel Spacing="2">
-                                    <TextBlock Text="命中率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                    <TextBlock x:Name="TodayCacheHitRateText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                </StackPanel>
-                            </Border>
-                        </Grid>
-                        <Border Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="8">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="最近请求" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                    <HyperlinkButton Grid.Column="1" Content="查看请求日志" Click="OpenRequestLogs_Click"
-                                                     AutomationProperties.AutomationId="HomeOpenRequestLogs" />
-                                </Grid>
-                                <TextBlock x:Name="RecentRequestsEmptyHint" Text="暂无最近请求"
-                                           AutomationProperties.AutomationId="HomeRecentRequestsEmpty"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <ListView x:Name="RecentRequestList"
-                                          ItemsSource="{x:Bind RecentRequests}"
-                                          SelectionMode="None"
-                                          Visibility="Collapsed"
-                                          MaxHeight="360"
-                                          Background="Transparent"
-                                          BorderThickness="0">
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate x:DataType="local:RequestLogEntry">
-                                            <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground}">
-                                                <StackPanel Spacing="6">
-                                                    <Grid ColumnSpacing="12">
-                                                        <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="Auto" />
-                                                            <ColumnDefinition Width="*" />
-                                                            <ColumnDefinition Width="Auto" />
-                                                        </Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{x:Bind TimeText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" VerticalAlignment="Center" />
-                                                        <Grid Grid.Column="1" ColumnSpacing="8">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*" />
-                                                                <ColumnDefinition Width="Auto" />
-                                                            </Grid.ColumnDefinitions>
-                                                            <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
-                                                            <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                                        </Grid>
-                                                        <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                    </Grid>
-                                                    <TextBlock Text="{x:Bind RecentUsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                </StackPanel>
-                                            </Border>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
-                            </StackPanel>
-                        </Border>
-                    </StackPanel>
+                    </Border>
+                </Grid>
+
+                <ScrollViewer x:Name="MainScrollViewer">
+                    <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
 
                     <!-- ============ 模型选择器 ============ -->
                     <StackPanel x:Name="ModelSelectorSection" Spacing="12" x:Load="{x:Bind ModelSelectorSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ModelSelectorSectionState.SectionVisibility, Mode=OneWay}">
@@ -620,14 +625,27 @@
 
                     <!-- ============ 连接 ============ -->
                     <StackPanel x:Name="ConnectionsSection" Spacing="12" x:Load="{x:Bind ConnectionsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ConnectionsSectionState.SectionVisibility, Mode=OneWay}">
-                        <TextBlock Text="连接" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="连接" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <SelectorBar x:Name="ConnectionsTabs"
+                                         AutomationProperties.AutomationId="ConnectionsViewSelectorBar"
+                                         AutomationProperties.Name="连接分组"
+                                         Loaded="ConnectionsTabs_Loaded"
+                                         SelectionChanged="ConnectionsTabs_SelectionChanged">
+                                <SelectorBarItem Text="本机与 MCP" Tag="mcp" AutomationProperties.AutomationId="ConnectionsMcpTab" />
+                                <SelectorBarItem Text="Codex" Tag="codex" AutomationProperties.AutomationId="ConnectionsCodexTab" />
+                                <SelectorBarItem Text="DSH" Tag="dsh" AutomationProperties.AutomationId="ConnectionsDshTab" />
+                                <SelectorBarItem Text="Microsoft To Do" Tag="todo" AutomationProperties.AutomationId="ConnectionsTodoTab" />
+                            </SelectorBar>
+                        </StackPanel>
 
+                        <StackPanel x:Name="ConnectionsMcpGroup" Spacing="12">
                         <!-- 本机地址 -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="本机地址" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock x:Name="SettingsApiBaseUrlText" TextWrapping="Wrap" />
-                                <TextBlock Text="客户端在此地址上使用 Local API Key 请求模型。" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock Text="在客户端填写此地址和 Local API Key 即可调用网关模型。" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
@@ -639,11 +657,11 @@
                                 Loaded="McpManagementCard_Loaded"
                                 SizeChanged="McpManagementCard_SizeChanged"
                                 AutomationProperties.AutomationId="McpManagementCard"
-                                AutomationProperties.Name="MCP管理">
+                                AutomationProperties.Name="MCP 管理">
                             <StackPanel Spacing="12">
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                                     <StackPanel Spacing="4" VerticalAlignment="Center">
-                                        <TextBlock Text="MCP管理" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                        <TextBlock Text="MCP 管理" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                         <TextBlock x:Name="McpEndpointText"
                                                    Text="http://127.0.0.1:8317/mcp"
                                                    TextWrapping="Wrap"
@@ -684,9 +702,9 @@
                                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12" Padding="4,8">
                                                     <StackPanel Spacing="4" VerticalAlignment="Center">
                                                         <TextBlock Text="{x:Bind DisplayName}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                                        <TextBlock Text="凭据：Local API Key" TextWrapping="Wrap" Opacity="0.72" />
+                                                        <TextBlock Text="使用 Local API Key 鉴权" TextWrapping="Wrap" Opacity="0.72" />
                                                     </StackPanel>
-                                                    <Button Grid.Column="1" Content="导入配置" Tag="{x:Bind}"
+                                                    <Button Grid.Column="1" Content="生成配置" Tag="{x:Bind}"
                                                             Click="McpLocalConfigButton_Click"
                                                             AutomationProperties.AutomationId="{x:Bind ConfigButtonAutomationId}"
                                                             AutomationProperties.Name="{x:Bind ConfigButtonName}" />
@@ -704,7 +722,7 @@
                                     <Grid x:Name="McpProjectContextHeaderGrid" Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
                                         <StackPanel Spacing="4">
                                             <TextBlock Text="项目记忆" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                            <TextBlock Text="凭据：项目凭据 · 按工作区生成配置"
+                                            <TextBlock Text="使用专用项目凭据，按工作区生成客户端配置；密钥仅在签发时显示一次。"
                                                        TextWrapping="Wrap" Opacity="0.72" />
                                         </StackPanel>
                                         <Button x:Name="McpProjectMemoryManageButton"
@@ -757,7 +775,7 @@
                                                  AutomationProperties.Name="新项目凭据名称" />
                                         <Button x:Name="McpIssueCredentialButton"
                                                 Grid.Column="1"
-                                                Content="签发凭据并生成导入配置"
+                                                Content="签发凭据并生成配置"
                                                 VerticalAlignment="Bottom"
                                                 Style="{ThemeResource AccentButtonStyle}"
                                                 IsEnabled="False"
@@ -821,7 +839,9 @@
                                 </Grid>
                             </StackPanel>
                         </Border>
+                        </StackPanel>
 
+                        <StackPanel x:Name="ConnectionsCodexGroup" Spacing="12" Visibility="Collapsed">
                         <!-- OpenAI（合并 Codex 模型选择器 与 OpenAI OAuth 高级配置） -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
@@ -829,10 +849,10 @@
 
                                 <Expander x:Name="CodexOAuthAdvancedExpander" Header="OpenAI OAuth 高级配置（可选）" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="10" Margin="0,8,0,0">
-                                        <TextBlock x:Name="CodexOAuthStatusText" Text="OAuth 配置状态读取中…" TextWrapping="Wrap" Opacity="0.85" />
-                                        <TextBlock Text="已内置官方 OAuth 登录参数，通常无需修改。仅在需要自定义地址或测试时填写，留空则使用默认值。" Opacity="0.68" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="CodexOAuthStatusText" Text="正在读取 OAuth 配置…" TextWrapping="Wrap" Opacity="0.85" />
+                                        <TextBlock Text="默认使用内置官方端点与参数；仅在接入自定义 OAuth 服务时取消下方勾选并保存，修改后需重新登录 OAuth 账号。" Opacity="0.68" TextWrapping="Wrap" />
 
-                                        <CheckBox x:Name="CodexOAuthUseBuiltInDefaultsBox" Content="使用内置 OpenAI/Codex 参数（推荐）" />
+                                        <CheckBox x:Name="CodexOAuthUseBuiltInDefaultsBox" Content="使用内置官方 OAuth 参数（推荐）" />
 
                                         <Grid ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto,Auto,Auto,Auto,Auto" RowSpacing="10">
                                             <!-- Row 0: Auth & Token -->
@@ -871,31 +891,35 @@
                                 </Expander>
                             </StackPanel>
                         </Border>
+                        </StackPanel>
 
+                        <StackPanel x:Name="ConnectionsDshGroup" Spacing="12" Visibility="Collapsed">
                         <!-- DSH 思考强度同步 -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="DSH 思考强度同步" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="将已启用模型的思考强度同步到 DeepSeek Harness 配置，让模型列表显示推理等级（仅更新已有模型）。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="将已启用模型的思考强度同步到 DeepSeek Harness 配置（仅更新已有模型）。" TextWrapping="Wrap" Opacity="0.72" />
                                 <TextBox x:Name="DshProviderIdBox" Header="Provider 路由 ID" Text="llm-gateway" HorizontalAlignment="Stretch" />
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8" VerticalAlignment="Bottom">
-                                    <TextBox x:Name="DshProfilePathBox" Header="DSH profile 配置" PlaceholderText="%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml" HorizontalAlignment="Stretch" />
+                                    <TextBox x:Name="DshProfilePathBox" Header="DSH 配置文件" PlaceholderText="%USERPROFILE%\.dsh\profiles\desktop\cordis.patch.yml" HorizontalAlignment="Stretch" />
                                     <Button x:Name="DshIntegrationPickButton" Grid.Column="1" Content="选择文件" VerticalAlignment="Bottom" Click="DshIntegrationPickButton_Click" />
                                 </Grid>
                                 <TextBlock x:Name="DshIntegrationStatusText" Text="尚未读取 DSH 配置。" TextWrapping="Wrap" Opacity="0.82" />
                                 <Button x:Name="DshIntegrationSyncButton" Content="预览并同步思考强度" Style="{ThemeResource AccentButtonStyle}" HorizontalAlignment="Stretch" Click="DshIntegrationSyncButton_Click" />
-                                <Expander Header="同步机制与安全备份说明" HorizontalAlignment="Stretch">
-                                    <TextBlock Text="只更新匹配模型的思考强度，不改动模型列表、地址或密钥。写入前会自动备份为 cordis.patch.yml.bak-llm-gateway。"
+                                <Expander Header="写入范围与备份" HorizontalAlignment="Stretch">
+                                    <TextBlock Text="仅更新匹配模型的思考强度，不增删模型、不修改地址和密钥；写入前自动备份为 cordis.patch.yml.bak-llm-gateway。"
                                                Margin="0,8,0,0" TextWrapping="Wrap" Opacity="0.72" />
                                 </Expander>
                             </StackPanel>
                         </Border>
+                        </StackPanel>
 
+                        <StackPanel x:Name="ConnectionsTodoGroup" Spacing="12" Visibility="Collapsed">
                         <!-- Microsoft To Do -->
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="Microsoft To Do" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock Text="将灵感待办事项单向导出到 Microsoft To Do。" TextWrapping="Wrap" Opacity="0.72" />
+                                <TextBlock Text="将灵感待办单向导出到 Microsoft To Do。" TextWrapping="Wrap" Opacity="0.72" />
 
                                 <!-- 未登录时的连接按钮 -->
                                 <Button x:Name="MicrosoftToDoSignInButton" Content="连接 Microsoft To Do"
@@ -910,119 +934,140 @@
                                     <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
                                         <Button x:Name="MicrosoftToDoRefreshListsButton" Content="刷新清单"
                                                 HorizontalAlignment="Stretch" Click="MicrosoftToDoRefreshListsButton_Click" />
-                                        <Button x:Name="MicrosoftToDoSignOutButton" Grid.Column="1" Content="清除此设备上的登录"
+                                        <Button x:Name="MicrosoftToDoSignOutButton" Grid.Column="1" Content="清除本机登录"
                                                 HorizontalAlignment="Stretch" Click="MicrosoftToDoSignOutButton_Click" />
                                     </Grid>
                                 </StackPanel>
 
                                 <TextBlock x:Name="MicrosoftToDoStatusText" Text="尚未登录。" TextWrapping="Wrap" Opacity="0.78" />
 
-                                <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="自己配置登录（高级，可跳过）" HorizontalAlignment="Stretch">
+                                <Expander x:Name="MicrosoftToDoAdvancedExpander" Header="自定义 Microsoft 应用（可选）" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="8" Margin="0,8,0,0">
-                                        <TextBlock Text="一般无需填写。如果你有自己的 Microsoft 应用，可填入“应用程序(客户端) ID”后登录；请勿填写密码或 Client Secret。"
+                                        <TextBlock Text="使用自有 Microsoft 应用时，填入「应用程序（客户端）ID」后登录；不要填写密码或 Client Secret。"
                                                    TextWrapping="Wrap" Opacity="0.68" />
                                         <TextBox x:Name="MicrosoftToDoCustomClientIdBox" Header="应用程序（客户端）ID"
                                                  PlaceholderText="粘贴应用程序（客户端）ID" MaxLength="256" HorizontalAlignment="Stretch"
                                                  TextChanged="MicrosoftToDoCustomClientIdBox_TextChanged" />
-                                        <Button x:Name="MicrosoftToDoCustomSignInButton" Content="用这个 ID 登录"
+                                        <Button x:Name="MicrosoftToDoCustomSignInButton" Content="使用自定义 ID 登录"
                                                 Click="MicrosoftToDoCustomSignInButton_Click" />
                                     </StackPanel>
                                 </Expander>
 
-                                <Expander Header="使用说明与版本限制" HorizontalAlignment="Stretch">
+                                <Expander Header="同步范围与限制" HorizontalAlignment="Stretch">
                                     <StackPanel Spacing="6" Margin="0,8,0,0">
-                                        <TextBlock Text="· 仅单向新增任务，不会修改或删除已有任务。" TextWrapping="Wrap" Opacity="0.75" />
-                                        <TextBlock Text="· 暂不支持中国版 Microsoft（世纪互联）账号。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 单向导出：仅新增任务，不会修改或删除 Microsoft To Do 中已有任务。" TextWrapping="Wrap" Opacity="0.75" />
+                                        <TextBlock Text="· 清除本机登录不会撤销 Microsoft 账号侧授权；暂不支持世纪互联（中国版）账号。" TextWrapping="Wrap" Opacity="0.75" />
                                     </StackPanel>
                                 </Expander>
                             </StackPanel>
                         </Border>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" x:Load="{x:Bind SettingsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SettingsSectionState.SectionVisibility, Mode=OneWay}">
-                        <TextBlock Text="设置" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="AppearanceSettingsCard">
-                            <controls:AppearanceSettingsControl x:Name="AppearanceSettingsPanel" Loaded="AppearanceSettingsControl_Loaded" />
-                        </Border>
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
-                            <StackPanel Spacing="10">
-                                <Grid ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                    <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
-                                </Grid>
-                                <TextBlock Text="检索项目记忆，在不同工具和工作区之间共享规范与上下文。"
-                                           Opacity="0.68" TextWrapping="Wrap" />
-                                <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
-                                          Header="Embedding 模型"
-                                          AutomationProperties.AutomationId="ProjectMemoryEmbeddingModelCombo"
-                                          SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
-                                          Tapped="InteractiveControl_Tapped"
-                                          HorizontalAlignment="Stretch"
-                                          MinWidth="0" />
-                                <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-                        <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
-                        <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <controls:ElementMarkerSettingsControl Loaded="ElementMarkerSettingsControl_Loaded" />
-                        </Border>
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口时最小化到托盘" Toggled="CloseToTraySwitch_Toggled" />
-                                <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动" Toggled="AutoStartSwitch_Toggled" />
-                                <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
-                                <TextBlock Text="关闭托盘最小化后，点关闭按钮会退出网关。" Opacity="0.68" TextWrapping="Wrap" />
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="设置" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <SelectorBar x:Name="SettingsTabs"
+                                         AutomationProperties.AutomationId="SettingsCategorySelectorBar"
+                                         AutomationProperties.Name="设置分类"
+                                         Loaded="SettingsTabs_Loaded"
+                                         SelectionChanged="SettingsTabs_SelectionChanged">
+                                <SelectorBarItem Text="外观" Tag="appearance" AutomationProperties.AutomationId="SettingsAppearanceTab" />
+                                <SelectorBarItem Text="窗口与启动" Tag="window" AutomationProperties.AutomationId="SettingsWindowTab" />
+                                <SelectorBarItem Text="记忆与同步" Tag="memory-sync" AutomationProperties.AutomationId="SettingsMemorySyncTab" />
+                                <SelectorBarItem Text="诊断" Tag="diagnostics" AutomationProperties.AutomationId="SettingsDiagnosticsTab" />
+                            </SelectorBar>
+                        </StackPanel>
+                        <StackPanel x:Name="SettingsAppearancePanel" Spacing="12" Visibility="Visible">
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="AppearanceSettingsCard">
+                                <controls:AppearanceSettingsControl x:Name="AppearanceSettingsPanel" Loaded="AppearanceSettingsControl_Loaded" />
+                            </Border>
+                        </StackPanel>
+                        <StackPanel x:Name="SettingsWindowPanel" Spacing="12" Visibility="Collapsed">
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="窗口与启动" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口时最小化到托盘" Toggled="CloseToTraySwitch_Toggled" />
+                                    <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动" Toggled="AutoStartSwitch_Toggled" />
+                                    <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
+                                    <TextBlock Text="关闭托盘最小化后，点关闭按钮会退出网关。" Opacity="0.68" TextWrapping="Wrap" />
 
-                                <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                                    <StackPanel Spacing="10">
-                                        <TextBlock Text="外置侧边栏尺寸与位置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                        <TextBlock Text="拖动或调整大小后会自动保存；锁定时无法调整。也可以选择预设尺寸。" Opacity="0.68" TextWrapping="Wrap" />
-                                        <StackPanel Orientation="Horizontal" Spacing="8">
-                                            <TextBlock Text="快捷预设：" VerticalAlignment="Center" Opacity="0.8" FontSize="12" />
-                                            <Button Content="紧凑 (380×600)" Click="SidebarPresetCompact_Click" Padding="10,4" />
-                                            <Button Content="标准 (520×760)" Click="SidebarPresetStandard_Click" Padding="10,4" />
-                                            <Button Content="扩展 (680×820)" Click="SidebarPresetExtended_Click" Padding="10,4" />
+                                    <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                        <StackPanel Spacing="10">
+                                            <TextBlock Text="外置侧边栏尺寸与位置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <TextBlock Text="拖动或调整大小后会自动保存；锁定时无法调整。也可以选择预设尺寸。" Opacity="0.68" TextWrapping="Wrap" />
+                                            <StackPanel x:Name="SidebarPresetsPanel" Orientation="Horizontal" Spacing="8">
+                                                <TextBlock Text="快捷预设：" VerticalAlignment="Center" Opacity="0.8" FontSize="12" />
+                                                <Button Content="紧凑 (380×600)" Click="SidebarPresetCompact_Click" Padding="10,4" />
+                                                <Button Content="标准 (520×760)" Click="SidebarPresetStandard_Click" Padding="10,4" />
+                                                <Button Content="扩展 (680×820)" Click="SidebarPresetExtended_Click" Padding="10,4" />
+                                            </StackPanel>
+                                            <StackPanel x:Name="SidebarDimensionsPanel" Orientation="Horizontal" Spacing="16">
+                                                <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="352" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
+                                                <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
+                                                <Button Content="应用尺寸" Click="ApplySidebarSizeButton_Click" VerticalAlignment="Bottom" Padding="16,6" Style="{ThemeResource AccentButtonStyle}" />
+                                            </StackPanel>
                                         </StackPanel>
-                                        <StackPanel Orientation="Horizontal" Spacing="16">
-                                            <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="352" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
-                                            <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
-                                            <Button Content="应用尺寸" Click="ApplySidebarSizeButton_Click" VerticalAlignment="Bottom" Padding="16,6" Style="{ThemeResource AccentButtonStyle}" />
+                                    </Border>
+                                    <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="外置侧边栏额度显示" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <ToggleSwitch x:Name="SidebarOpenAiQuotaVisibilitySwitch"
+                                                          Header="显示 OpenAI OAuth 额度"
+                                                          IsOn="True"
+                                                          AutomationProperties.AutomationId="SidebarOpenAiQuotaVisibilitySwitch"
+                                                          Toggled="SidebarOpenAiQuotaVisibilitySwitch_Toggled" />
+                                            <ToggleSwitch x:Name="SidebarGoogleQuotaVisibilitySwitch"
+                                                          Header="显示 Google OAuth 额度"
+                                                          IsOn="True"
+                                                          AutomationProperties.AutomationId="SidebarGoogleQuotaVisibilitySwitch"
+                                                          Toggled="SidebarGoogleQuotaVisibilitySwitch_Toggled" />
+                                            <TextBlock Text="控制外置侧边栏“成本”页的额度卡片。关闭后将停止刷新对应账号的额度。"
+                                                       Opacity="0.68" TextWrapping="Wrap" />
                                         </StackPanel>
-                                    </StackPanel>
-                                </Border>
-                                <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                                    <StackPanel Spacing="8">
-                                        <TextBlock Text="外置侧边栏额度显示" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                        <ToggleSwitch x:Name="SidebarOpenAiQuotaVisibilitySwitch"
-                                                      Header="显示 OpenAI OAuth 额度"
-                                                      IsOn="True"
-                                                      AutomationProperties.AutomationId="SidebarOpenAiQuotaVisibilitySwitch"
-                                                      Toggled="SidebarOpenAiQuotaVisibilitySwitch_Toggled" />
-                                        <ToggleSwitch x:Name="SidebarGoogleQuotaVisibilitySwitch"
-                                                      Header="显示 Google OAuth 额度"
-                                                      IsOn="True"
-                                                      AutomationProperties.AutomationId="SidebarGoogleQuotaVisibilitySwitch"
-                                                      Toggled="SidebarGoogleQuotaVisibilitySwitch_Toggled" />
-                                        <TextBlock Text="控制外置侧边栏“成本”页的额度卡片。关闭后将停止刷新对应账号的额度。"
-                                                   Opacity="0.68" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </Border>
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="详细请求记录" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <ToggleSwitch x:Name="DetailedLoggingSwitch" Header="记录请求和响应正文" Toggled="DetailedLoggingSwitch_Toggled" />
-                                <TextBlock Text="开启后，请求和响应正文会写入 %LOCALAPPDATA%\LLMGateway\request-bodies.log，可能含有私人内容。" Opacity="0.68" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        <StackPanel x:Name="SettingsMemorySyncPanel" Spacing="12" Visibility="Collapsed">
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
+                                <StackPanel Spacing="10">
+                                    <Grid ColumnSpacing="8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                        <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
+                                    </Grid>
+                                    <TextBlock Text="检索项目记忆，在不同工具和工作区之间共享规范与上下文。"
+                                               Opacity="0.68" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
+                                              Header="Embedding 模型"
+                                              AutomationProperties.AutomationId="ProjectMemoryEmbeddingModelCombo"
+                                              SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
+                                              Tapped="InteractiveControl_Tapped"
+                                              HorizontalAlignment="Stretch"
+                                              MinWidth="0" />
+                                    <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                            <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
+                        </StackPanel>
+                        <StackPanel x:Name="SettingsDiagnosticsPanel" Spacing="12" Visibility="Collapsed">
+                            <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="详细请求记录" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <ToggleSwitch x:Name="DetailedLoggingSwitch" Header="记录请求和响应正文" Toggled="DetailedLoggingSwitch_Toggled" />
+                                    <TextBlock Text="开启后，请求和响应正文会写入 %LOCALAPPDATA%\LLMGateway\request-bodies.log，可能含有私人内容。" Opacity="0.68" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <controls:ElementMarkerSettingsControl Loaded="ElementMarkerSettingsControl_Loaded" />
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
 
 
@@ -1341,11 +1386,11 @@
                                                 </Border>
                                                 <Button x:Name="BasaltDeployToggleButton"
                                                         AutomationProperties.AutomationId="BasaltDeployToggle"
-                                                        AutomationProperties.Name="部署 Basalt 模型"
+                                                        AutomationProperties.Name="保存所选参数并部署 Basalt 模型"
                                                         Content="部署"
-                                                        CornerRadius="16"
-                                                        Padding="10,5"
-                                                        MinWidth="52"
+                                                        CornerRadius="8"
+                                                        Padding="12,5"
+                                                        MinWidth="64"
                                                         FontSize="12"
                                                         VerticalAlignment="Center"
                                                         Click="BasaltDeployToggleButton_Click" />
@@ -1595,37 +1640,59 @@
                                               CanReorderItems="False"
                                               SelectionMode="None"
                                               MinHeight="120">
+                                        <ListView.ItemContainerStyle>
+                                            <Style TargetType="ListViewItem">
+                                                <Setter Property="Padding" Value="0" />
+                                                <Setter Property="Margin" Value="0" />
+                                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                <Setter Property="IsTabStop" Value="False" />
+                                            </Style>
+                                        </ListView.ItemContainerStyle>
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:ProviderModelCard">
-                                                <Border Padding="12" Margin="0,0,0,8" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
-                                                    <StackPanel Spacing="4" MinWidth="0">
-                                                            <Grid ColumnSpacing="8">
-                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                                <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
-                                                            </Grid>
-                                                            <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" />
-                                                            <TextBlock Text="{x:Bind PriceText}" Visibility="{x:Bind PriceVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind ContextText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind BasaltDetailText, Mode=OneWay}" Visibility="{x:Bind BasaltDetailVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                            <StackPanel Spacing="4" Margin="0,4,0,0">
-                                                                <Grid ColumnDefinitions="*,*,*,*,Auto" ColumnSpacing="4">
-                                                                    <Button Content="测试" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelTest_Click" IsEnabled="{x:Bind CanTest, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestToolTip, Mode=OneWay}" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Button Grid.Column="1" Content="{x:Bind DeleteButtonText, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteToolTip, Mode=OneWay}" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelDelete_Click" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Button Grid.Column="2" Content="复制ID" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Button Grid.Column="3" Content="编辑" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelEdit_Click" AutomationProperties.Name="编辑模型" HorizontalAlignment="Stretch" MinWidth="0" Padding="4,4" FontSize="12" />
-                                                                    <Border Grid.Column="4" Background="Transparent" VerticalAlignment="Center" Margin="4,0,0,0" Tag="{x:Bind Source, Mode=OneWay}" Tapped="ProviderModelToggleContainer_Tapped" ToolTipService.ToolTip="{x:Bind ToggleToolTip, Mode=OneWay}">
-                                                                        <ToggleSwitch HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind IsEnabledOn, Mode=OneWay}" IsEnabled="{x:Bind CanToggleEnabled, Mode=OneWay}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" Padding="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
-                                                                    </Border>
+                                                <ContentControl x:Name="ProviderModelCardFocusHost"
+                                                                IsTabStop="True"
+                                                                UseSystemFocusVisuals="True"
+                                                                HorizontalAlignment="Stretch"
+                                                                HorizontalContentAlignment="Stretch"
+                                                                Margin="0,0,0,8"
+                                                                CornerRadius="10"
+                                                                Tag="{x:Bind Source, Mode=OneWay}"
+                                                                AutomationProperties.AutomationId="ProviderModelCard"
+                                                                AutomationProperties.Name="{x:Bind CardAccessibleName, Mode=OneWay}"
+                                                                AutomationProperties.HelpText="按 Enter 或空格编辑模型"
+                                                                KeyDown="ProviderModelCard_KeyDown">
+                                                    <Border Padding="12" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
+                                                        <StackPanel Spacing="4" MinWidth="0">
+                                                                <Grid ColumnSpacing="8">
+                                                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                                                 </Grid>
-                                                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                    <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
-                                                                    <ToggleSwitch Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
+                                                                <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                <TextBlock Text="{x:Bind PriceText}" Visibility="{x:Bind PriceVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{x:Bind ContextText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{x:Bind BasaltDetailText, Mode=OneWay}" Visibility="{x:Bind BasaltDetailVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <StackPanel Spacing="4" Margin="0,4,0,0">
+                                                                    <Grid x:Name="ProviderModelActionRow" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6" SizeChanged="ProviderModelActionRow_SizeChanged">
+                                                                        <StackPanel x:Name="ProviderModelActionButtons" Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                                            <Button Content="测试" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelTest_Click" IsEnabled="{x:Bind CanTest, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestToolTip, Mode=OneWay}" MinWidth="0" Padding="10,4" FontSize="12" />
+                                                                            <Button Content="{x:Bind DeleteButtonText, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteToolTip, Mode=OneWay}" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelDelete_Click" MinWidth="0" Padding="10,4" FontSize="12" />
+                                                                            <Button Content="复制ID" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" MinWidth="0" Padding="10,4" FontSize="12" />
+                                                                        </StackPanel>
+                                                                        <Border x:Name="ProviderModelToggleContainer" Grid.Row="0" Grid.Column="1" Background="Transparent" VerticalAlignment="Center" HorizontalAlignment="Right" Tag="{x:Bind Source, Mode=OneWay}" Tapped="ProviderModelToggleContainer_Tapped" ToolTipService.ToolTip="{x:Bind ToggleToolTip, Mode=OneWay}">
+                                                                            <ToggleSwitch HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind IsEnabledOn, Mode=OneWay}" IsEnabled="{x:Bind CanToggleEnabled, Mode=OneWay}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" Padding="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
+                                                                        </Border>
+                                                                    </Grid>
+                                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
+                                                                        <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
+                                                                        <ToggleSwitch Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
+                                                                    </StackPanel>
                                                                 </StackPanel>
-                                                            </StackPanel>
-                                                    </StackPanel>
-                                                </Border>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </ContentControl>
                                             </DataTemplate>
                                         </ListView.ItemTemplate>
                                     </ListView>
@@ -1640,27 +1707,34 @@
                       MaxWidth="1120"
                       HorizontalAlignment="Stretch"
                       Margin="36,28,36,48"
-                      RowSpacing="12"
+                      RowSpacing="0"
                       x:Load="{x:Bind UsageSectionState.IsLoaded, Mode=OneWay}"
                       Visibility="{x:Bind UsageSectionState.SectionVisibility, Mode=OneWay}">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <StackPanel Spacing="8">
-                        <TextBlock Text="统计" Style="{ThemeResource TitleTextBlockStyle}" />
-                        <SelectorBar x:Name="StatisticsTabs"
-                                     AutomationProperties.AutomationId="UsageViewSelectorBar"
-                                     AutomationProperties.Name="统计页面"
-                                     Loaded="StatisticsTabs_Loaded"
-                                     SelectionChanged="StatisticsTabs_SelectionChanged">
-                            <SelectorBarItem Text="总览" Tag="overview" AutomationProperties.AutomationId="UsageOverviewTab" />
-                            <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
-                            <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
-                            <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
-                        </SelectorBar>
-                    </StackPanel>
-                    <ScrollViewer x:Name="StatisticsUsageScrollViewer" Grid.Row="1"
+                    <Border x:Name="StatisticsTitleHost" Grid.Row="0" Margin="0,0,0,8">
+                        <TextBlock x:Name="StatisticsTitleText"
+                                   AutomationProperties.AutomationId="StatisticsHeaderTitle"
+                                   Text="统计"
+                                   Style="{ThemeResource TitleTextBlockStyle}" />
+                    </Border>
+                    <SelectorBar x:Name="StatisticsTabs"
+                                 Grid.Row="1"
+                                 Margin="0,0,0,12"
+                                 AutomationProperties.AutomationId="UsageViewSelectorBar"
+                                 AutomationProperties.Name="统计页面"
+                                 Loaded="StatisticsTabs_Loaded"
+                                 SelectionChanged="StatisticsTabs_SelectionChanged">
+                        <SelectorBarItem Text="总览" Tag="overview" AutomationProperties.AutomationId="UsageOverviewTab" />
+                        <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
+                        <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
+                        <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
+                    </SelectorBar>
+                    <ScrollViewer x:Name="StatisticsUsageScrollViewer" Grid.Row="2"
+                                  Loaded="StatisticsUsageScrollViewer_Loaded"
                                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
                         <Frame x:Name="UsageFrame"
@@ -1668,7 +1742,7 @@
                                AutomationProperties.AutomationId="UsageFrame"
                                Navigated="UsageFrame_Navigated" />
                     </ScrollViewer>
-                    <Grid x:Name="LogsSection" Grid.Row="1"
+                    <Grid x:Name="LogsSection" Grid.Row="2"
                           HorizontalAlignment="Stretch"
                           AutomationProperties.AutomationId="StatisticsRequestLogPanel"
                           RowSpacing="12" Visibility="Collapsed">
@@ -1699,7 +1773,7 @@
                                       Title="暂无请求日志"
                                       Message="客户端发起请求后，记录会显示在这里。" />
                         </StackPanel>
-                        <ListView Grid.Row="1" x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120">
+                        <ListView Grid.Row="1" x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120" Loaded="LogList_Loaded">
                             <ListView.ItemTemplate>
 <DataTemplate x:DataType="local:RequestLogEntry">
                                     <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground, Mode=OneWay}">

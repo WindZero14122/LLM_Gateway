@@ -26,23 +26,14 @@ public sealed partial class MainWindow : Window
         InitializeComponent();
         var app = (App)Application.Current;
         ElementMarker.Attach(this, app.ElementMarkerPreferences);
+        BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
         BackgroundSurface.Attach(app.MainWindowBackgroundPreferences, app.MainWindowBackgroundImageStore, isPreviewMode: false);
+        WindowBackdropCoordinator.Apply(this, BackgroundSurface.CurrentRenderState.EffectiveBackdrop);
 
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
 
-        try
-        {
-            var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico");
-            if (File.Exists(iconPath))
-            {
-                AppWindow.SetIcon(iconPath);
-            }
-        }
-        catch
-        {
-            // A missing/locked icon must not prevent the gateway UI from opening.
-        }
+        GatewayWindowIcon.Attach(this);
 
         AppWindow.Changed += OnAppWindowChanged;
         VisibilityChanged += OnWindowVisibilityChanged;
@@ -73,7 +64,17 @@ public sealed partial class MainWindow : Window
         AppWindow.Changed -= OnAppWindowChanged;
         VisibilityChanged -= OnWindowVisibilityChanged;
         Closed -= OnMainWindowClosed;
+        BackgroundSurface.RenderStateChanged -= OnBackgroundRenderStateChanged;
         BackgroundSurface.Detach();
+    }
+
+    private void OnBackgroundRenderStateChanged(MainWindowBackgroundRenderState state)
+    {
+        if (_isClosed)
+            return;
+
+        WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
+        CurrentPage?.ApplyWindowAppearanceState(state);
     }
 
     private void UpdateBackgroundHostState()
@@ -102,6 +103,8 @@ public sealed partial class MainWindow : Window
         {
             if (!RootFrame.Navigate(typeof(MainPage)))
                 _mainPageCreated = false;
+            else
+                CurrentPage?.ApplyWindowAppearanceState(BackgroundSurface.CurrentRenderState);
         }
         catch
         {

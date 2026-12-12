@@ -1,0 +1,258 @@
+using Microsoft.UI.Composition.SystemBackdrops;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.UI;
+using Windows.UI.ViewManagement;
+
+namespace LLMGateway.App;
+
+internal static class WindowBackdropCoordinator
+{
+    internal const string SharedDialogStyleKey = "GatewayContentDialogStyle";
+    internal const string SharedDialogBackgroundBrushKey = "GatewayDialogBackgroundBrush";
+    internal const string SharedDialogBorderBrushKey = "GatewayDialogBorderBrush";
+    internal const string SharedDialogSmokeBrushKey = "GatewayDialogSmokeBrush";
+
+    internal static Func<bool>? HighContrastOverride { get; set; }
+    internal static Func<bool>? TransparencyEnabledOverride { get; set; }
+    internal static void Apply(Window window, WindowEffectiveBackdropKind kind)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+
+        switch (kind)
+        {
+            case WindowEffectiveBackdropKind.HighContrastNone:
+                if (window.SystemBackdrop is not null)
+                    window.SystemBackdrop = null;
+                return;
+
+            case WindowEffectiveBackdropKind.DesktopAcrylic:
+                if (window.SystemBackdrop is DesktopAcrylicBackdrop)
+                    return;
+
+                try
+                {
+                    if (DesktopAcrylicController.IsSupported())
+                    {
+                        window.SystemBackdrop = new DesktopAcrylicBackdrop();
+                        return;
+                    }
+                }
+                catch
+                {
+                    // Fall through to Mica or solid fallback on unsupported hosts.
+                }
+
+                ApplyMicaFallback(window);
+                return;
+
+            default:
+                ApplyMicaFallback(window);
+                return;
+        }
+    }
+
+    internal static AcrylicBrush CreateInAppFrostedBrush(bool isLightTheme, bool isLiquidGlass)
+    {
+        if (isLiquidGlass)
+        {
+            return new AcrylicBrush
+            {
+                TintColor = isLightTheme
+                    ? Color.FromArgb(255, 246, 250, 255)
+                    : Color.FromArgb(255, 24, 30, 44),
+                TintOpacity = isLightTheme ? 0.26 : 0.24,
+                TintLuminosityOpacity = isLightTheme ? 0.42 : 0.34,
+                FallbackColor = isLightTheme
+                    ? Color.FromArgb(92, 244, 248, 255)
+                    : Color.FromArgb(92, 20, 26, 38)
+            };
+        }
+
+        return new AcrylicBrush
+        {
+            TintColor = isLightTheme
+                ? Color.FromArgb(255, 244, 247, 252)
+                : Color.FromArgb(255, 24, 28, 36),
+            TintOpacity = isLightTheme ? 0.58 : 0.56,
+            TintLuminosityOpacity = isLightTheme ? 0.72 : 0.62,
+            FallbackColor = isLightTheme
+                ? Color.FromArgb(165, 244, 247, 252)
+                : Color.FromArgb(165, 22, 26, 34)
+        };
+    }
+
+    internal static void ApplySharedDialogAppearance(
+        ContentDialog dialog,
+        ResourceDictionary? appResources,
+        DialogAppearanceInput input)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+
+        if (appResources is not null &&
+            dialog.Style is null &&
+            appResources.TryGetValue(SharedDialogStyleKey, out var rawStyle) &&
+            rawStyle is Style sharedStyle)
+        {
+            dialog.Style = sharedStyle;
+        }
+
+        if (input.IsHighContrast)
+        {
+            // Keep WinUI HighContrast theme dictionary brushes intact.
+            appResources?.Remove(SharedDialogBackgroundBrushKey);
+            appResources?.Remove(SharedDialogBorderBrushKey);
+            appResources?.Remove(SharedDialogSmokeBrushKey);
+            dialog.Resources.Remove("ContentDialogSmokeFill");
+            dialog.ClearValue(FrameworkElement.RequestedThemeProperty);
+            return;
+        }
+
+        var spec = DialogAppearancePolicy.Resolve(input);
+        Brush backgroundBrush = spec.UseSolidSystemFallback
+            ? new SolidColorBrush(Color.FromArgb(spec.FallbackA, spec.FallbackR, spec.FallbackG, spec.FallbackB))
+            : new AcrylicBrush
+            {
+                TintColor = Color.FromArgb(spec.TintA, spec.TintR, spec.TintG, spec.TintB),
+                TintOpacity = spec.TintOpacity,
+                TintLuminosityOpacity = spec.LuminosityOpacity,
+                FallbackColor = Color.FromArgb(spec.FallbackA, spec.FallbackR, spec.FallbackG, spec.FallbackB)
+            };
+        var borderBrush = new SolidColorBrush(Color.FromArgb(spec.BorderA, spec.BorderR, spec.BorderG, spec.BorderB));
+        var smokeBrush = new SolidColorBrush(Color.FromArgb(spec.SmokeA, spec.SmokeR, spec.SmokeG, spec.SmokeB));
+
+        if (appResources is not null)
+        {
+            appResources[SharedDialogBackgroundBrushKey] = backgroundBrush;
+            appResources[SharedDialogBorderBrushKey] = borderBrush;
+            appResources[SharedDialogSmokeBrushKey] = smokeBrush;
+        }
+
+        // WinUI's ContentDialog template looks up ContentDialogSmokeFill for the modal scrim Layer.
+        dialog.Resources["ContentDialogSmokeFill"] = smokeBrush;
+    }
+
+    internal static IDisposable AttachSharedDialogAppearance(
+        ContentDialog dialog,
+        XamlRoot? root,
+        Func<(WindowMaterialStyle MaterialStyle, MainWindowBackgroundMode BackgroundMode)> resolvePreferences)
+    {
+        ArgumentNullException.ThrowIfNull(dialog);
+        ArgumentNullException.ThrowIfNull(resolvePreferences);
+
+        var accessibilitySettings = AppearanceSettingsSubscriptions.Read<AccessibilitySettings?>(() => new(), null);
+        var uiSettings = AppearanceSettingsSubscriptions.Read<UISettings?>(() => new(), null);
+        var active = true;
+
+        void ApplyCurrent()
+        {
+            if (!active) return;
+            var (materialStyle, backgroundMode) = resolvePreferences();
+            ApplySharedDialogAppearance(
+                dialog,
+                Application.Current?.Resources,
+                new DialogAppearanceInput(
+                    materialStyle,
+                    backgroundMode,
+                    ResolveIsLightTheme(dialog, root),
+                    ReadIsHighContrast(accessibilitySettings),
+                    ReadTransparencyEnabled(uiSettings)));
+        }
+
+        ApplyCurrent();
+
+        TypedEventHandler<FrameworkElement, object> themeChanged = (_, _) =>
+            UiAsyncEventGuard.RunSafe(ApplyCurrent, "DialogAppearance.ActualThemeChanged");
+        var listeners = new AppearanceSettingsSubscriptions(() =>
+            dialog.DispatcherQueue?.TryEnqueue(() =>
+                UiAsyncEventGuard.RunSafe(ApplyCurrent, "DialogAppearance.SettingsChanged")));
+
+        dialog.ActualThemeChanged += themeChanged;
+        try
+        {
+            if (uiSettings is not null)
+            {
+                TypedEventHandler<UISettings, object> transparencyChanged = listeners.Changed;
+                listeners.Listen(() => uiSettings.AdvancedEffectsEnabledChanged += transparencyChanged,
+                    () => uiSettings.AdvancedEffectsEnabledChanged -= transparencyChanged);
+            }
+            if (accessibilitySettings is not null)
+            {
+                TypedEventHandler<AccessibilitySettings, object> highContrastChanged = listeners.Changed;
+                listeners.Listen(() => accessibilitySettings.HighContrastChanged += highContrastChanged,
+                    () => accessibilitySettings.HighContrastChanged -= highContrastChanged);
+            }
+            return new Subscription(Detach);
+        }
+        catch
+        {
+            Detach();
+            throw;
+        }
+
+        void Detach()
+        {
+            active = false;
+            try { listeners.Dispose(); }
+            finally { dialog.ActualThemeChanged -= themeChanged; }
+        }
+    }
+
+    private static bool ResolveIsLightTheme(ContentDialog dialog, XamlRoot? root)
+    {
+        var theme = dialog.ActualTheme;
+        if (theme == ElementTheme.Default && root?.Content is FrameworkElement rootElement)
+            theme = rootElement.ActualTheme;
+        if (theme == ElementTheme.Default && Application.Current is not null)
+            return Application.Current.RequestedTheme == ApplicationTheme.Light;
+        return theme == ElementTheme.Light;
+    }
+
+    private static bool ReadIsHighContrast(AccessibilitySettings? settings)
+    {
+        if (HighContrastOverride is { } overrideReader)
+        {
+            try { return overrideReader(); }
+            catch { }
+        }
+
+        // If contrast cannot be queried, leave native system theme brushes intact.
+        return settings is null || AppearanceSettingsSubscriptions.Read(() => settings.HighContrast, true);
+    }
+
+    private static bool ReadTransparencyEnabled(UISettings? settings)
+    {
+        if (TransparencyEnabledOverride is { } overrideReader)
+        {
+            try { return overrideReader(); }
+            catch { }
+        }
+
+        return settings is not null && AppearanceSettingsSubscriptions.Read(() => settings.AdvancedEffectsEnabled, false);
+    }
+
+    private sealed class Subscription(Action detach) : IDisposable
+    {
+        private Action? _detach = detach;
+        public void Dispose() => Interlocked.Exchange(ref _detach, null)?.Invoke();
+    }
+
+    private static void ApplyMicaFallback(Window window)
+    {
+        if (window.SystemBackdrop is MicaBackdrop)
+            return;
+
+        try
+        {
+            window.SystemBackdrop = MicaController.IsSupported()
+                ? new MicaBackdrop { Kind = MicaKind.Base }
+                : null;
+        }
+        catch
+        {
+            window.SystemBackdrop = null;
+        }
+    }
+}

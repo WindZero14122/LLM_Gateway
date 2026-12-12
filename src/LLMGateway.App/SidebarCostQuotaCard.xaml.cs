@@ -50,7 +50,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             : Visibility.Collapsed;
         ApplyQuickControlState();
 
-        if (!HasSnapshot)
+        if (_presentation is null)
             QuotaReference.Apply(OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showGroupDescription: false);
     }
 
@@ -114,6 +114,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             _presentation = OAuthQuotaReferencePresentation.Empty(title, status);
             QuotaReference.Apply(_presentation, attemptedAt, showGroupDescription: false, isCached: true);
         }
+        QuotaReference.ShowRefreshWarning(attemptedAt);
     }
 
     private void CodexConnectionSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

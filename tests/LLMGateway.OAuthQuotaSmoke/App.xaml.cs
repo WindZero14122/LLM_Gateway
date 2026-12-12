@@ -165,6 +165,17 @@ public partial class App : Application
             Check(ReferenceEquals(primaryRing, Descendants<QuotaRing>(view).First()), "实时刷新复用同一圆环实例");
             Check(primaryRing.ChargingAnimationCount == 0, "同周期正常波动不触发回充动画");
 
+            view.ShowRefreshWarning(liveAt1.AddSeconds(1));
+            view.UpdateCountdowns(liveAt1.AddSeconds(2));
+            Check(headerText.Text.EndsWith("（刷新失败，显示上次额度）", StringComparison.Ordinal), "停留页面时刷新失败在标题显示括号提示");
+            Check(ReferenceEquals(primaryRing, Descendants<QuotaRing>(view).First()) &&
+                  primaryRing.ChargingAnimationCount == 0 && Math.Abs(primaryRing.DisplayedFraction - 0.78d) < 0.001d,
+                  "失败提示不重建圆环、不改变额度、不触发回充");
+            root.UpdateLayout();
+            await CaptureAsync(root, "oauth-quota-warning");
+            view.Apply(BuildPresentation(liveAt1, 78m, reset1), liveAt1.AddSeconds(3), isCached: true);
+            Check(headerText.Text.EndsWith("（刷新失败，显示上次额度）", StringComparison.Ordinal), "读取缓存保留刷新失败提示");
+
             // Continuous color check across 90% / 60% / 35% / 10%
             var probeRing = new QuotaRing { Width = 76, Height = 76 };
             probeRing.Update(0.90d, QuotaRingState.Green, "90.0%", continuousColor: true);
@@ -180,6 +191,7 @@ public partial class App : Application
             // 4. Confirmed period rollover (+5h, 78% -> 100%): triggers charging animation once
             var liveAt2 = reset1.AddMinutes(1);
             view.Apply(BuildPresentation(liveAt2, 100m, reset2), liveAt2, showHeader: true, showGroupDescription: false, isCached: false);
+            Check(!headerText.Text.Contains("刷新失败", StringComparison.Ordinal), "实时刷新成功清除括号提示");
             Check(primaryRing.ChargingAnimationCount == 1, "确认跨周期重置触发一次回充动画");
             await UntilAsync(() => !primaryRing.IsChargingAnimationActive, "回充动画完成");
             Check(Math.Abs(primaryRing.DisplayedFraction - 1.0d) < 0.001d, "回充动画最终停在目标满圈比例");
@@ -206,6 +218,11 @@ public partial class App : Application
             Check(!Descendants<TextBlock>(view).First().Text.Contains("缓存于", StringComparison.Ordinal), "重新进入后首次刷新立即隐藏缓存时间");
 
             await CaptureAsync(root, "oauth-quota-reference");
+            view.ResetTracking();
+            view.Apply(OAuthQuotaReferencePresentation.Empty("新账号", "额度未知"), reenteredAt);
+            view.ShowRefreshWarning(reenteredAt);
+            Check(headerText.Text.EndsWith("（刷新失败）", StringComparison.Ordinal) &&
+                  ToolTipService.GetToolTip(headerText) is null, "新账号首次刷新失败不显示旧账号额度或时间");
             Finish(null);
         }
         catch (Exception exception)

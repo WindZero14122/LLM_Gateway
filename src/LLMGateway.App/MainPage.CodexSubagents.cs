@@ -482,20 +482,20 @@ public sealed partial class MainPage
         var connection = _codexIntegrationManager.GetStatus();
         var status = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
         CodexSubagentStatusText.Text = !SubagentConfiguration.IsLoaded
-            ? "无法读取子代理设置，请检查配置后重试（仍可恢复 Codex 原配置）。"
+            ? "无法读取子代理设置，请检查配置后重试（仍可执行「恢复原配置」）。"
             : status.ConfigStatus == CodexSubagentConfigStatus.Invalid
-                ? "config.toml 中的子代理配置有冲突，请先手动检查。"
+                ? "config.toml 中的子代理配置有冲突，请先处理冲突。"
                 : SubagentConfiguration.PreferenceSavePending
-                    ? "Codex 配置已更新，但网关中的偏好未保存，请点击重试保存。"
+                    ? "已写入 Codex 配置，但网关偏好未保存，请点击「重试保存」。"
                     : !connection.IsApplied
                         ? status.IsApplied
-                            ? "未连接 Codex。检测到旧版子代理配置，连接后会沿用原备份记录。"
-                            : "未连接 Codex，连接时会自动应用已保存的设置。"
+                            ? "未连接 Codex；保留旧版子代理配置，连接时将沿用原备份记录。"
+                            : "未连接 Codex；已保存的设置会在连接时自动应用。"
                         : !status.IsApplied
-                            ? "已连接 Codex，子代理设置将在下次同步或保存后生效。"
+                            ? "已连接 Codex；子代理设置将在下次同步或保存后写入。"
                             : status.HasAnyOverride
-                                ? $"已写入，但存在优先级更高的配置：{status.WorkspaceOverrideDescription ?? "外部或自定义代理设置"}。"
-                                : "子代理配置已写入，重启 Codex 生效。";
+                                ? $"已写入，但被更高优先级覆盖：{status.WorkspaceOverrideDescription ?? "外部或自定义代理设置"}。"
+                                : "已写入子代理配置，重启 Codex 后生效。";
         UpdateCodexSubagentAvailability();
         return Task.CompletedTask;
     }

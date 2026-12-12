@@ -434,7 +434,7 @@ public sealed partial class MainPage
         else if (result == ContentDialogResult.Secondary)
             CopyTextToClipboard(issue.RawKey);
 
-        SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥不会再次显示；如需重新导出配置，请再签发一个新凭据。");
+        SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥仅显示这一次；若需再次导出配置，请重新签发凭据。");
     }
 
     private void McpCredentialRevokeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -534,7 +534,7 @@ public sealed partial class MainPage
         reveal.Unchecked += (_, _) => preview.Text = maskedConfigurationText;
 
         var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new TextBlock { Text = "默认隐藏密钥。此 Local API Key 可用于支持它的所有网关工具。", TextWrapping = TextWrapping.Wrap });
+        content.Children.Add(new TextBlock { Text = "默认遮罩密钥；该 Local API Key 可访问支持它的全部网关工具。", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(format);
         content.Children.Add(reveal);
         content.Children.Add(new ScrollViewer { MaxHeight = 420, Content = preview });
@@ -610,6 +610,7 @@ public sealed partial class MainPage
                 NavigateAndFocus(NavItemSettings, ProjectMemoryEmbeddingModelCombo);
                 break;
             case McpSettingsDestination.McpGeneral:
+                SelectConnectionsSubview(ConnectionsNavigationState.McpTab);
                 NavigateAndFocus(NavItemConnections, McpEnabledSwitch);
                 break;
             case McpSettingsDestination.InspirationSidebar:

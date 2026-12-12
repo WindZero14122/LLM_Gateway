@@ -78,9 +78,9 @@ public sealed partial class MainPage
             var syncOutcome = await RefreshCodexCatalogAfterModelSaveAsync();
             CodexUnifiedContextStatusText.Text = syncOutcome switch
             {
-                CodexCatalogSyncOutcome.NotConnected => "设置已保存；连接 Codex 时会应用到模型目录。",
-                CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "目录已校验并同步；请重启 Codex。运行中会话的上下文预算尚未验证。",
-                _ => "设置已保存，目录同步未完成；请稍后手动同步模型目录。"
+                CodexCatalogSyncOutcome.NotConnected => "已保存；连接 Codex 时会应用到模型目录。",
+                CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "已同步模型目录，请重启 Codex 生效（已打开的旧会话仍沿用旧上限）。",
+                _ => "已保存，但模型目录未同步，请点击「同步模型目录」重试。"
             };
         }
         catch (Exception exception)

@@ -149,6 +149,13 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
         }
     }
 
+    internal void ShowRefreshWarning(DateTimeOffset attemptedAt)
+    {
+        _now = attemptedAt;
+        _freshness.RecordWarning(OAuthQuotaWarning.RefreshFailed);
+        RenderHeader();
+    }
+
     internal void UpdateStatusOnly(string? status)
     {
         if (_presentation is not null)
