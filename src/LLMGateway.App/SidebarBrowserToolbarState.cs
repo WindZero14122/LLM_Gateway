@@ -7,6 +7,10 @@ internal enum SidebarBrowserAddressEscapeAction
     CollapseToolbar = 2
 }
 
+internal readonly record struct SidebarBrowserViewModeCheckedState(
+    bool IsDesktopChecked,
+    bool IsMobileChecked);
+
 internal readonly record struct SidebarBrowserToolbarSignals(
     bool IsPinned,
     bool HasActivePage,
@@ -24,11 +28,30 @@ internal readonly record struct SidebarBrowserToolbarSignals(
 internal sealed class SidebarBrowserToolbarState
 {
     public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
+    public const double InlineViewModeLabelMinimumRowWidthDip = InlineZoomLabelMinimumRowWidthDip;
     public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
 
     public static bool ShouldShowInlineZoomLabel(double availableRowWidthDip)
         => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineZoomLabelMinimumRowWidthDip;
+
+    public static bool ShouldShowInlineViewModeLabel(double availableRowWidthDip)
+        => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineViewModeLabelMinimumRowWidthDip;
+
+    public static SidebarBrowserViewModeCheckedState GetViewModeCheckedStates(bool useMobileUserAgent)
+        => new(IsDesktopChecked: !useMobileUserAgent, IsMobileChecked: useMobileUserAgent);
+
+    public static bool ShouldApplyUserAgentChange(bool currentUseMobileUserAgent, bool requestedUseMobileUserAgent)
+        => currentUseMobileUserAgent != requestedUseMobileUserAgent;
+
+    public static string? ResolveUserAgentToApply(
+        bool useMobileUserAgent,
+        string mobileUserAgent,
+        string? capturedDefaultUserAgent)
+    {
+        if (useMobileUserAgent) return mobileUserAgent;
+        return string.IsNullOrWhiteSpace(capturedDefaultUserAgent) ? null : capturedDefaultUserAgent;
+    }
 
     public static SidebarBrowserAddressEscapeAction ResolveAddressEscapeAction(
         bool isSuggestionListOpen,

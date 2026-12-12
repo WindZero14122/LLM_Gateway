@@ -6,6 +6,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.Web.WebView2.Core;
 using LLMGateway.Server.Logging;
@@ -16,7 +17,6 @@ namespace LLMGateway.App;
 
 public sealed partial class SidebarBrowserPage : UserControl
 {
-    private const string DesktopUserAgent = "";
     private const string MobileUserAgentFormat = "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{0}.0.0.0 Mobile Safari/537.36";
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -25,6 +25,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private readonly Dictionary<string, WebView2> _webViews = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Task> _webViewInitializations = new(StringComparer.Ordinal);
     private readonly Dictionary<WebView2, List<Action>> _webViewEventDetachers = new();
+    private readonly Dictionary<WebView2, string> _webViewDefaultUserAgents = new();
     private readonly HashSet<string> _loadingTabs = new(StringComparer.Ordinal);
     private readonly DispatcherQueueTimer _toolbarTransitionTimer;
     private readonly DispatcherQueueTimer _statusDismissTimer;
@@ -32,6 +33,9 @@ public sealed partial class SidebarBrowserPage : UserControl
     private MenuFlyout _tabsFlyout = new();
     private MenuFlyout? _openActionFlyout;
     private TextBlock? _zoomLabel;
+    private TextBlock? _viewModeLabel;
+    private ToggleButton? _desktopViewButton;
+    private ToggleButton? _mobileViewButton;
     private FrameworkElement? _toolbarTrigger;
     private IntPtr _sidebarWindowHandle;
     private string? _profilePath;
@@ -41,6 +45,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private Func<string, Task>? _saveSettings;
     private SidebarBrowserSettings _settings = new();
     private Task<CoreWebView2Environment>? _environmentTask;
+    private string? _defaultDesktopUserAgent;
     private bool _settingsLoaded;
     private bool _settingsLoadInFlight;
     private bool _settingsSaveInFlight;
@@ -81,7 +86,12 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         TopBarContainer.Width = e.NewSize.Width;
         TopBarContainer.MaxHeight = e.NewSize.Height;
-        if (!ToolbarPopup.IsOpen) UpdateZoomLabelVisibility(e.NewSize.Width - 16.0);
+        if (!ToolbarPopup.IsOpen)
+        {
+            var availableRowWidth = e.NewSize.Width - 16.0;
+            UpdateZoomLabelVisibility(availableRowWidth);
+            UpdateViewModeLabelVisibility(availableRowWidth);
+        }
         ApplyToolbarVisibility(_toolbarState.IsExpanded);
     }
 
@@ -174,6 +184,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         foreach (var webView in _webViews.Values.ToArray())
             ReleaseWebView(webView);
         _webViews.Clear();
+        _webViewDefaultUserAgents.Clear();
+        _defaultDesktopUserAgent = null;
         _webViewInitializations.Clear();
         _loadingTabs.Clear();
     }
@@ -202,6 +214,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         TryCleanup(() => webView.KeyDown -= WebView_KeyDown);
         TryCleanup(() => webView.PreviewKeyDown -= WebView_KeyDown);
         TryCleanup(webView.KeyboardAccelerators.Clear);
+        TryCleanup(() => _webViewDefaultUserAgents.Remove(webView));
         TryCleanup(() => NotifyProgressCheckWebViewReleased(webView));
         TryCleanup(() => BrowserHost.Children.Remove(webView));
         TryCleanup(webView.Close);
@@ -222,9 +235,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         AddBrowserAction("复制当前网址", (_, _) => CopyCurrentAddress());
         AddBrowserAction("在默认浏览器打开", (_, _) => _ = OpenInDefaultBrowserAsync());
         AddBrowserZoomActions();
-        AddBrowserActionMenu("网页视图",
-            CreateMenuItem("桌面版", (_, _) => SetUserAgent(false)),
-            CreateMenuItem("移动版", (_, _) => SetUserAgent(true)));
+        AddBrowserViewActions();
         AddBrowserAction("查找网页内容…", (_, _) => OpenFindBar());
         AddBrowserAction("清除当前站点 Cookie 与缓存…", (_, _) => _ = ClearCurrentSiteDataAsync());
         AddBrowserAction("打开开发者工具", (_, _) => OpenDevTools());
@@ -365,6 +376,102 @@ public sealed partial class SidebarBrowserPage : UserControl
             ? Visibility.Visible
             : Visibility.Collapsed;
         if (_zoomLabel.Visibility != expected) _zoomLabel.Visibility = expected;
+    }
+
+    private void AddBrowserViewActions()
+    {
+        var row = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        AutomationProperties.SetAutomationId(row, "SidebarBrowserViewModeRow");
+        AutomationProperties.SetName(row, "网页视图");
+
+        _viewModeLabel = new TextBlock
+        {
+            Text = "网页视图",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 8, 0),
+            TextWrapping = TextWrapping.NoWrap,
+            Visibility = Visibility.Collapsed
+        };
+        Grid.SetColumn(_viewModeLabel, 0);
+        row.Children.Add(_viewModeLabel);
+
+        var buttonsGrid = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ColumnSpacing = 4
+        };
+        for (var i = 0; i < 2; i++)
+            buttonsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(buttonsGrid, 1);
+
+        _desktopViewButton = CreateViewModeButton("桌面版", "SidebarBrowserDesktopViewButton", "网页视图：桌面版", "切换到桌面版网页视图", (_, _) => SetUserAgent(false));
+        Grid.SetColumn(_desktopViewButton, 0);
+        buttonsGrid.Children.Add(_desktopViewButton);
+
+        _mobileViewButton = CreateViewModeButton("移动版", "SidebarBrowserMobileViewButton", "网页视图：移动版", "切换到移动版网页视图", (_, _) => SetUserAgent(true));
+        Grid.SetColumn(_mobileViewButton, 1);
+        buttonsGrid.Children.Add(_mobileViewButton);
+
+        row.Children.Add(buttonsGrid);
+        row.SizeChanged += (_, e) => UpdateViewModeLabelVisibility(e.NewSize.Width);
+        UpdateViewModeButtons();
+        BrowserActions.Children.Add(row);
+    }
+
+    private static ToggleButton CreateViewModeButton(
+        string label,
+        string automationId,
+        string automationName,
+        string toolTip,
+        RoutedEventHandler handler)
+    {
+        var button = new ToggleButton
+        {
+            Content = label,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = Microsoft.UI.Xaml.VerticalAlignment.Center,
+            MinWidth = 0,
+            MinHeight = 32,
+            Padding = new Thickness(6, 4, 6, 5),
+            IsThreeState = false,
+            IsTabStop = true
+        };
+        AutomationProperties.SetAutomationId(button, automationId);
+        AutomationProperties.SetName(button, automationName);
+        ToolTipService.SetToolTip(button, toolTip);
+        button.Click += handler;
+        return button;
+    }
+
+    private void UpdateViewModeButtons()
+    {
+        if (_closed) return;
+        var state = SidebarBrowserToolbarState.GetViewModeCheckedStates(_settings.UseMobileUserAgent);
+        if (_desktopViewButton is not null)
+        {
+            _desktopViewButton.IsChecked = state.IsDesktopChecked;
+            ToolTipService.SetToolTip(_desktopViewButton, state.IsDesktopChecked ? "当前为桌面版网页视图" : "切换到桌面版网页视图");
+        }
+        if (_mobileViewButton is not null)
+        {
+            _mobileViewButton.IsChecked = state.IsMobileChecked;
+            ToolTipService.SetToolTip(_mobileViewButton, state.IsMobileChecked ? "当前为移动版网页视图" : "切换到移动版网页视图");
+        }
+    }
+
+    private void UpdateViewModeLabelVisibility(double availableRowWidthDip)
+    {
+        if (_closed || _viewModeLabel is null) return;
+        var expected = SidebarBrowserToolbarState.ShouldShowInlineViewModeLabel(availableRowWidthDip)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        if (_viewModeLabel.Visibility != expected) _viewModeLabel.Visibility = expected;
     }
 
     private static MenuFlyoutItem CreateMenuItem(string title, RoutedEventHandler handler)
@@ -736,6 +843,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         foreach (var webView in _webViews.Values.ToArray())
             ReleaseWebView(webView);
         _webViews.Clear();
+        _webViewDefaultUserAgents.Clear();
         _webViewInitializations.Clear();
         _loadingTabs.Clear();
 
@@ -772,6 +880,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         finally
         {
             _settingsLoadInFlight = false;
+            if (!_closed) UpdateViewModeButtons();
         }
     }
 
@@ -929,9 +1038,9 @@ public sealed partial class SidebarBrowserPage : UserControl
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsZoomControlEnabled = false;
             core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-            core.Settings.UserAgent = _settings.UseMobileUserAgent
-                ? CreateMobileUserAgent(environment.BrowserVersionString)
-                : DesktopUserAgent;
+            CaptureDefaultUserAgent(webView, core);
+            if (_settings.UseMobileUserAgent)
+                core.Settings.UserAgent = CreateMobileUserAgent(environment.BrowserVersionString);
 
             var detachHandlers = new List<Action>();
             _webViewEventDetachers[webView] = detachHandlers;
@@ -1807,18 +1916,41 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void SetUserAgent(bool mobile)
     {
+        if (!SidebarBrowserToolbarState.ShouldApplyUserAgentChange(_settings.UseMobileUserAgent, mobile))
+        {
+            UpdateViewModeButtons();
+            return;
+        }
+
         _progressCheckCoordinator?.RequestStop("user_agent_changed");
         _settings.UseMobileUserAgent = mobile;
+        UpdateViewModeButtons();
         foreach (var (tabId, webView) in _webViews)
         {
             if (webView.CoreWebView2 is not { } core) continue;
-            var browserVersion = core.Environment.BrowserVersionString;
-            core.Settings.UserAgent = mobile ? CreateMobileUserAgent(browserVersion) : DesktopUserAgent;
+            var targetUserAgent = SidebarBrowserToolbarState.ResolveUserAgentToApply(
+                mobile,
+                CreateMobileUserAgent(core.Environment.BrowserVersionString),
+                GetCapturedDefaultUserAgent(webView));
+            if (targetUserAgent is not null) core.Settings.UserAgent = targetUserAgent;
             if (!string.IsNullOrWhiteSpace(core.Source) && SidebarBrowserAddress.IsWebAddress(core.Source)) core.Reload();
         }
         PersistSettings();
         ShowStatus(mobile ? "已切换到移动版网页视图并刷新页面。" : "已切换到桌面版网页视图并刷新页面。", isError: false);
     }
+
+    private void CaptureDefaultUserAgent(WebView2 webView, CoreWebView2 core)
+    {
+        var defaultUserAgent = core.Settings.UserAgent;
+        if (string.IsNullOrWhiteSpace(defaultUserAgent)) return;
+        _webViewDefaultUserAgents[webView] = defaultUserAgent;
+        _defaultDesktopUserAgent ??= defaultUserAgent;
+    }
+
+    private string? GetCapturedDefaultUserAgent(WebView2 webView)
+        => _webViewDefaultUserAgents.TryGetValue(webView, out var captured) && !string.IsNullOrWhiteSpace(captured)
+            ? captured
+            : _defaultDesktopUserAgent;
 
     private static string CreateMobileUserAgent(string browserVersion)
     {
