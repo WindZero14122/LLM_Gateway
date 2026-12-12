@@ -143,10 +143,9 @@ public sealed partial class MainPage : Page
     private readonly DispatcherTimer _homeRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly DispatcherTimer _gatewayInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(5) };
     private readonly DispatcherTimer _asyncEventErrorInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(7) };
-    // 限额参考：供应商详情页停留期间每分钟局部刷新一次；离开详情立即停止。
+    // 限额参考：OAuth 按账号额度调度，普通供应商每分钟局部刷新；离开详情立即停止。
     private readonly DispatcherTimer _quotaRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
-    private readonly SqliteCodexOAuthQuotaHistoryStore _oauthQuotaHistoryStore;
     private readonly SqliteAntigravityOAuthQuotaHistoryStore _antigravityOAuthQuotaHistoryStore;
     private int _quotaLoadVersion;
     private int _oauthQuotaLoadVersion;
@@ -251,7 +250,6 @@ public sealed partial class MainPage : Page
         _searchUsageStore = new SqliteSearchUsageStore(_dataDirectories);
         _usagePageHost = new UsagePageHost(this);
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
-        _oauthQuotaHistoryStore = new SqliteCodexOAuthQuotaHistoryStore(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
         _recentRequests.CollectionChanged += (_, _) => UpdateRecentRequestsVisibility();
@@ -475,7 +473,9 @@ public sealed partial class MainPage : Page
         _gatewayInfoBarHideTimer.Stop();
         _asyncEventErrorInfoBarHideTimer.Stop();
         AsyncEventErrorInfoBar.IsOpen = false;
-        _quotaRefreshTimer.Stop();
+        if (_currentProvider is not null)
+            NotifyOAuthQuotaDetailLeft(_currentProvider);
+        StopQuotaPolling();
         _quotaAutoSaveTimer.Stop();
         _providerAutoSaveTimer.Stop();
         _subagentAutoSaveTimer.Stop();
@@ -497,16 +497,50 @@ public sealed partial class MainPage : Page
         }
     }, nameof(HomeRefreshTimer_Tick), ShowAsyncEventFailure);
 
+    private CancellationTokenSource? _quotaLifetime;
+    private SidebarQuotaProvider? _displayQuotaProvider;
+
+    private void StopQuotaPolling()
+    {
+        _quotaRefreshTimer.Stop();
+        if (_quotaLifetime is not null)
+        {
+            _oauthQuotaLoadVersion++;
+            if (_currentProvider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth)
+            {
+                QuotaRefreshButton.IsEnabled = true;
+                QuotaOAuthRefreshButton.IsEnabled = true;
+                QuotaOAuthEstimateButton.IsEnabled = true;
+            }
+        }
+        _quotaLifetime?.Cancel();
+        _quotaLifetime?.Dispose();
+        _quotaLifetime = null;
+        _displayQuotaProvider = null;
+    }
+
+    private void ArmQuotaTimer()
+    {
+        _quotaRefreshTimer.Stop();
+        if (!_isLoaded || !IsMainWindowVisible || !IsProviderDetailVisible()) return;
+        _quotaRefreshTimer.Interval = _displayQuotaProvider is { } identity
+            ? ((App)Application.Current).QuotaSource.NextRefresh(identity)
+            : TimeSpan.FromMinutes(1);
+        _quotaRefreshTimer.Start();
+    }
+
     private void QuotaRefreshTimer_Tick(object? sender, object e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (!IsMainWindowVisible)
         {
-            _quotaRefreshTimer.Stop();
+            StopQuotaPolling();
             return;
         }
 
         // 只在供应商详情可见时刷新；离开详情由 Back/Delete 停表，这里是兜底。
-        if (IsProviderDetailVisible() && _lastQuotaFetchedAtUtc is { } lastFetched)
+        if (IsProviderDetailVisible() &&
+            _currentProvider is { Kind: not (ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth) } &&
+            _lastQuotaFetchedAtUtc is { } lastFetched)
         {
             SetQuotaReferenceUpdatedTime(lastFetched, DateTimeOffset.UtcNow);
         }
@@ -569,14 +603,19 @@ public sealed partial class MainPage : Page
         }
 
         _mainWindowVisible = isVisible;
+        UpdateAppearancePreviewHostVisibility();
         if (!isVisible)
         {
+            if (IsProviderDetailVisible())
+            {
+                NotifyOAuthQuotaDetailLeft(_currentProvider);
+            }
             _homeLoadVersion++;
             _quotaLoadVersion++;
             _oauthQuotaLoadVersion++;
             _homeRefreshRequestedWhileRunning = false;
             _homeRefreshTimer.Stop();
-            _quotaRefreshTimer.Stop();
+            StopQuotaPolling();
             return;
         }
 
@@ -597,11 +636,12 @@ public sealed partial class MainPage : Page
 
         if (IsProviderDetailVisible())
         {
+            NotifyOAuthQuotaDetailEntered(_currentProvider);
             _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
         }
         else
         {
-            _quotaRefreshTimer.Stop();
+            StopQuotaPolling();
         }
     }
 
@@ -938,6 +978,10 @@ private void UpdateGatewayStatus()
                 _navigationResolutionInProgress = false;
             }
         }
+        if (selectedTag != "providers" && IsProviderDetailVisible())
+        {
+            NotifyOAuthQuotaDetailLeft(_currentProvider);
+        }
         if (selectedItem is not null)
             _lastNavigationItem = selectedItem;
         ApplySectionVisibility(selectedTag);
@@ -963,22 +1007,23 @@ private void UpdateGatewayStatus()
         {
             if (IsMainWindowVisible && IsProviderDetailVisible())
             {
+                NotifyOAuthQuotaDetailEntered(_currentProvider);
                 _ = RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
             }
             else
             {
-                _quotaRefreshTimer.Stop();
+                StopQuotaPolling();
             }
         }
         else if (tag == "racepools")
         {
             _homeRefreshTimer.Stop();
-            _quotaRefreshTimer.Stop();
+            StopQuotaPolling();
         }
         else
         {
             _homeRefreshTimer.Stop();
-            _quotaRefreshTimer.Stop();
+            StopQuotaPolling();
         }
     }, nameof(NavigationView_SelectionChanged), ShowAsyncEventFailure);
 
@@ -997,6 +1042,7 @@ private void UpdateGatewayStatus()
         var isSkills = selectedTag == "skills";
         var isProjectMemory = selectedTag == "project-memory";
         var isProviders = selectedTag == "providers";
+        if (!isProviders && _quotaLifetime is not null) StopQuotaPolling();
         var isStatistics = selectedTag == "usage";
         MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
         MainScrollViewer.Visibility = isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
@@ -1010,6 +1056,7 @@ private void UpdateGatewayStatus()
         SkillsSectionState.SetVisible(isSkills);
         ProjectMemorySectionState.SetVisible(isProjectMemory);
         SettingsSectionState.SetVisible(selectedTag == "settings");
+        UpdateAppearancePreviewHostVisibility();
         AboutSectionState.SetVisible(selectedTag == "about");
 
         if (sectionChanged)
@@ -4516,7 +4563,8 @@ private void UpdateGatewayStatus()
         if (!await ResolveBasaltDraftAsync()) return;
         ResetBasaltEditor();
         _quotaAutoSaveTimer.Stop();
-        _quotaRefreshTimer.Stop();
+        StopQuotaPolling();
+        NotifyOAuthQuotaDetailLeft(_currentProvider);
         _quotaLoadVersion++; // 使在途的限额用量加载结果失效。
         _oauthQuotaLoadVersion++;
         _providerBalanceLoadVersion++;
@@ -4541,6 +4589,7 @@ private void UpdateGatewayStatus()
         _providerAutoSaveTimer.Stop();
         _providerAutoSaveError = null;
         _providerAutoSaveBlocked = false;
+        StopQuotaPolling();
         _oauthQuotaLoadVersion++;
         _oauthQuotaEstimateLoadVersion++;
         _oauthQuotaHasDisplayedSnapshot = false;
@@ -4649,6 +4698,7 @@ private void UpdateGatewayStatus()
 
         // 限额参考：填充编辑器、先恢复 OAuth 缓存后立即刷新，并在详情页停留期间每分钟刷新。
         LoadQuotaEditor(provider);
+        NotifyOAuthQuotaDetailEntered(provider);
         ProviderPerformanceRequestText.Text = "成功率：读取中…";
         ProviderPerformanceTtftText.Text = "首字延迟：读取中…";
         ProviderPerformanceSpeedText.Text = "生成速度：读取中…";
@@ -4675,6 +4725,61 @@ private void UpdateGatewayStatus()
            _currentProvider is not null;
 
     private DateTimeOffset? _lastQuotaFetchedAtUtc;
+    private string? _displayedOAuthQuotaIdentity;
+    private (string? Limit, int? Primary, int? Secondary)? _displayedCodexQuotaPeriods;
+    private readonly OAuthQuotaRolloverTracker _codexOAuthRolloverTracker = new();
+    private readonly Dictionary<string, OAuthQuotaFreshnessState> _oauthQuotaFreshnessByProvider = new(StringComparer.Ordinal);
+
+    private OAuthQuotaFreshnessState GetOAuthQuotaFreshness(string providerId)
+    {
+        if (!_oauthQuotaFreshnessByProvider.TryGetValue(providerId, out var state))
+        {
+            state = new OAuthQuotaFreshnessState();
+            _oauthQuotaFreshnessByProvider.Add(providerId, state);
+        }
+        return state;
+    }
+
+    private void NotifyOAuthQuotaDetailEntered(StoredProvider? provider)
+    {
+        if (provider is null || provider.Kind is not (ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth))
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        GetOAuthQuotaFreshness(provider.Id).OnEntered(now);
+        if (provider.Kind == ProviderKind.AntigravityOAuth)
+        {
+            AntigravityQuotaReferenceView.NotifyPageEntered(now);
+        }
+
+        UpdateOAuthQuotaReferenceHeader(provider.Id, now);
+    }
+
+    private void NotifyOAuthQuotaDetailLeft(StoredProvider? provider)
+    {
+        if (provider is null || provider.Kind is not (ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth))
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        GetOAuthQuotaFreshness(provider.Id).OnLeft(now);
+        QuotaFiveHourRing.StopAnimation();
+        QuotaWeekRing.StopAnimation();
+        if (provider.Kind == ProviderKind.AntigravityOAuth)
+        {
+            AntigravityQuotaReferenceView.NotifyPageLeft(now);
+        }
+    }
+
+    private void UpdateOAuthQuotaReferenceHeader(string providerId, DateTimeOffset now)
+    {
+        var freshness = GetOAuthQuotaFreshness(providerId);
+        QuotaReferenceUpdatedRun.Text = freshness.FormatHeaderSuffix(now);
+        ToolTipService.SetToolTip(QuotaReferenceHeaderTextBlock, freshness.FormatHeaderTooltip());
+    }
 
     private void SetQuotaReferenceUpdatedTime(DateTimeOffset? fetchedAt, DateTimeOffset now)
     {
@@ -4699,7 +4804,9 @@ private void UpdateGatewayStatus()
             return;
         }
 
-        _quotaRefreshTimer.Stop();
+        StopQuotaPolling();
+        _quotaLifetime = new CancellationTokenSource();
+        var lifetime = _quotaLifetime;
         if (restoreCachedOAuth && provider.Kind == ProviderKind.CodexOAuth)
         {
             await RestoreCachedCodexOAuthQuotaAsync(provider);
@@ -4709,7 +4816,7 @@ private void UpdateGatewayStatus()
             await RestoreCachedAntigravityOAuthQuotaAsync(provider);
         }
 
-        if (!_isLoaded || !IsMainWindowVisible ||
+        if (lifetime != _quotaLifetime || !_isLoaded || !IsMainWindowVisible ||
             !IsProviderDetailVisible() || _currentProvider?.Id != provider.Id)
         {
             return;
@@ -4731,7 +4838,7 @@ private void UpdateGatewayStatus()
         if (_isLoaded && IsMainWindowVisible &&
             IsProviderDetailVisible() && _currentProvider?.Id == provider.Id)
         {
-            _quotaRefreshTimer.Start();
+            if (lifetime == _quotaLifetime) ArmQuotaTimer();
         }
     }
 
@@ -6675,7 +6782,9 @@ private void UpdateGatewayStatus()
                     await manager.StopAsync(provider.Id);
                 await _repository.DeleteProviderAsync(provider.Id);
             }
-            _quotaRefreshTimer.Stop();
+            StopQuotaPolling();
+            NotifyOAuthQuotaDetailLeft(provider);
+            _oauthQuotaFreshnessByProvider.Remove(provider.Id);
             _quotaLoadVersion++;
             _oauthQuotaLoadVersion++;
             InvalidateProviderNetworkSettingsLoad();
@@ -6990,11 +7099,11 @@ private void UpdateGatewayStatus()
     {
         if (_currentProvider?.Kind == ProviderKind.CodexOAuth)
         {
-            await RefreshCodexOAuthQuotaAsync(_currentProvider);
+            await RefreshCodexOAuthQuotaAsync(_currentProvider, manual: true);
         }
         else if (_currentProvider?.Kind == ProviderKind.AntigravityOAuth)
         {
-            await RefreshAntigravityOAuthQuotaAsync(_currentProvider);
+            await RefreshAntigravityOAuthQuotaAsync(_currentProvider, manual: true);
         }
         else
         {
@@ -7018,61 +7127,48 @@ private void UpdateGatewayStatus()
 
         // Refresh once before reading history so the estimate can use the
         // latest account observation without requiring a separate click.
-        await RefreshCodexOAuthQuotaAsync(provider);
+        await RefreshCodexOAuthQuotaAsync(provider, manual: true);
         await RefreshCodexOAuthQuotaEstimateAsync(provider);
     }, nameof(QuotaOAuthEstimateButton_Click), ShowAsyncEventFailure);
 
-    private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider)
+    private async Task<SidebarQuotaProvider> ResolveCodexQuotaProviderAsync(StoredProvider provider, CancellationToken token)
     {
-        if (provider is null || provider.Kind != ProviderKind.CodexOAuth)
-        {
-            return;
-        }
+        var account = await _oauthRepository.FindAccountAsync(provider.Id, token);
+        if (account is not { Kind: OAuthProviderKind.Codex, Enabled: true } ||
+            account.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled ||
+            account.ProviderId != provider.Id || OAuthAccountScopeKey.FromCodexAccount(account) is not { } scope)
+            throw new InvalidOperationException("oauth_account_identity_missing");
+        return new(provider.Id, account.Id, provider.Name, AccountScopeKey: scope);
+    }
 
+    private async Task RefreshCodexOAuthQuotaAsync(StoredProvider? provider, bool manual = false)
+    {
+        if (provider is null || provider.Kind != ProviderKind.CodexOAuth || _quotaLifetime is null) return;
+        var token = _quotaLifetime.Token;
         var version = ++_oauthQuotaLoadVersion;
+        _quotaRefreshTimer.Stop();
         QuotaRefreshButton.IsEnabled = false;
         QuotaOAuthRefreshButton.IsEnabled = false;
         SetQuotaStatus("正在获取 OpenAI 账号额度与 Credits 余额…");
+        _displayQuotaProvider = null;
         try
         {
-            var app = (App)Application.Current;
-            if (!app.GatewayRunning)
-            {
-                ApplyOAuthQuotaError(version, provider, "网关未运行");
-                return;
-            }
-
-            var localApiKey = ResolveLocalApiKeyForDisplay();
-            if (string.IsNullOrWhiteSpace(localApiKey))
-            {
-                ApplyOAuthQuotaError(version, provider, "没有可用的 Local API Key");
-                return;
-            }
-
-            var usageUrl = GatewayHost.BuildListenUrl(app.GatewayPort) +
-                           "/admin/oauth/codex/usage?providerId=" + Uri.EscapeDataString(provider.Id);
-            using var request = new HttpRequestMessage(HttpMethod.Get, usageUrl);
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
-            using var response = await SharedHttpClient.SendAsync(request);
-            var body = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode)
-            {
-                ApplyOAuthQuotaError(version, provider, ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}");
-                return;
-            }
-
-            if (!TryParseOAuthQuotaSnapshot(body, out var snapshot))
-            {
-                ApplyOAuthQuotaError(version, provider, "oauth_usage_response_invalid");
-                return;
-            }
-
-            if (!IsCurrentOAuthQuotaRequest(version, provider))
-            {
-                return;
-            }
-
-            ApplyOAuthQuotaSnapshot(snapshot);
+            var identity = await ResolveCodexQuotaProviderAsync(provider, token);
+            if (token.IsCancellationRequested || !IsCurrentOAuthQuotaRequest(version, provider)) return;
+            PrepareOAuthQuotaIdentity(identity);
+            QuotaRefreshButton.IsEnabled = false;
+            QuotaOAuthRefreshButton.IsEnabled = false;
+            var result = await ((App)Application.Current).QuotaSource.RefreshQuotaAsync(identity, token, manual);
+            if (token.IsCancellationRequested || !IsCurrentOAuthQuotaRequest(version, provider)) return;
+            if (_oauthQuotaHasDisplayedSnapshot && _lastQuotaFetchedAtUtc >= result.FetchedAtUtc)
+                SetQuotaStatus(string.Empty);
+            else
+                ApplyOAuthQuotaSnapshot(ToOAuthQuotaSnapshotView(result.Codex!), isCached: result.IsCached);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (OperationCanceledException)
+        {
+            ApplyOAuthQuotaError(version, provider, "oauth_usage_timeout");
         }
         catch (HttpRequestException)
         {
@@ -7084,36 +7180,36 @@ private void UpdateGatewayStatus()
         }
         catch (InvalidOperationException exception)
         {
+            if (IsCurrentOAuthQuotaRequest(version, provider) &&
+                exception.Message is "oauth_account_changed" or "oauth_account_identity_missing")
+                ResetOAuthQuotaDisplay();
             ApplyOAuthQuotaError(version, provider, exception.Message);
         }
         finally
         {
-            if (IsCurrentOAuthQuotaRequest(version, provider))
+            if (!token.IsCancellationRequested && IsCurrentOAuthQuotaRequest(version, provider))
             {
                 QuotaRefreshButton.IsEnabled = true;
                 QuotaOAuthRefreshButton.IsEnabled = true;
+                ArmQuotaTimer();
             }
         }
     }
 
     private async Task RestoreCachedCodexOAuthQuotaAsync(StoredProvider provider)
     {
-        if (provider.Kind != ProviderKind.CodexOAuth)
-        {
-            return;
-        }
-
+        if (provider.Kind != ProviderKind.CodexOAuth || _quotaLifetime is null) return;
+        var token = _quotaLifetime.Token;
+        var version = _oauthQuotaLoadVersion;
         try
         {
-            var snapshot = await _oauthQuotaHistoryStore.GetLatestAsync(provider.Id, provider.Id);
-            if (snapshot is null ||
-                _currentProvider?.Id != provider.Id ||
-                _currentProvider.Kind != ProviderKind.CodexOAuth)
-            {
-                return;
-            }
-
-            ApplyOAuthQuotaSnapshot(ToOAuthQuotaSnapshotView(snapshot));
+            var identity = await ResolveCodexQuotaProviderAsync(provider, token);
+            var saved = await ((App)Application.Current).QuotaSource.ReadSavedQuotaAsync(identity, token);
+            if (token.IsCancellationRequested || saved?.Codex is not { } snapshot ||
+                !IsCurrentOAuthQuotaRequest(version, provider)) return;
+            PrepareOAuthQuotaIdentity(identity);
+            if (_lastQuotaFetchedAtUtc >= snapshot.FetchedAtUtc) return;
+            ApplyOAuthQuotaSnapshot(ToOAuthQuotaSnapshotView(snapshot), isCached: true);
             SetQuotaStatus("正在刷新账号额度…");
         }
         catch
@@ -7141,8 +7237,13 @@ private void UpdateGatewayStatus()
                 return;
             }
 
+            var identity = new SidebarQuotaProvider(provider.Id, account.Id, provider.Name,
+                SidebarQuotaProviderKind.Antigravity, scopeKey);
+            PrepareOAuthQuotaIdentity(identity);
+            snapshot = ((App)Application.Current).QuotaSource.Observe(identity, SidebarQuotaSnapshot.FromAntigravity(snapshot)).Antigravity!;
+            if (_antigravityOAuthQuotaSnapshot?.FetchedAtUtc >= snapshot.FetchedAtUtc) return;
             _antigravityOAuthQuotaScopeKey = scopeKey;
-            ApplyAntigravityOAuthQuotaSnapshot(snapshot);
+            ApplyAntigravityOAuthQuotaSnapshot(snapshot, isCached: true);
             SetQuotaStatus("正在刷新 Antigravity 账号额度…");
         }
         catch
@@ -7151,33 +7252,36 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private async Task RefreshAntigravityOAuthQuotaAsync(StoredProvider? provider)
+    private async Task RefreshAntigravityOAuthQuotaAsync(StoredProvider? provider, bool manual = false)
     {
-        if (provider is null || provider.Kind != ProviderKind.AntigravityOAuth) return;
+        if (provider is null || provider.Kind != ProviderKind.AntigravityOAuth || _quotaLifetime is null) return;
+        var token = _quotaLifetime.Token;
+        _quotaRefreshTimer.Stop();
         var version = ++_oauthQuotaLoadVersion;
         QuotaOAuthRefreshButton.IsEnabled = false;
         QuotaOAuthEstimateButton.IsEnabled = false;
         SetQuotaStatus("正在获取 Antigravity 账号额度…");
+        _displayQuotaProvider = null;
         string? expectedScopeKey = null;
         try
         {
             var account = await ResolveAntigravityOAuthAccountAsync(provider);
+            if (token.IsCancellationRequested || !IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
             expectedScopeKey = OAuthAccountScopeKey.FromAntigravitySubject(account.SubjectId);
             if (expectedScopeKey is null) throw new InvalidOperationException("antigravity_account_identity_missing");
-            if (_antigravityOAuthQuotaScopeKey is not null && _antigravityOAuthQuotaScopeKey != expectedScopeKey)
-            {
-                _antigravityOAuthQuotaSnapshot = null;
-                _antigravityOAuthQuotaScopeKey = expectedScopeKey;
-                AntigravityQuotaReferenceView.Apply(
-                    OAuthQuotaReferencePresentation.Empty("Antigravity", "正在读取账号额度…"), DateTimeOffset.UtcNow, showHeader: false);
-                SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
-            }
-
-            var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(provider, account, expectedScopeKey, "/admin/oauth/antigravity/usage");
-            if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+            var identity = new SidebarQuotaProvider(provider.Id, account.Id, provider.Name,
+                SidebarQuotaProviderKind.Antigravity, expectedScopeKey);
+            PrepareOAuthQuotaIdentity(identity);
+            var quota = await ((App)Application.Current).QuotaSource.RefreshQuotaAsync(identity, token, manual);
+            if (token.IsCancellationRequested || !IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+            var snapshot = quota.Antigravity!;
             _antigravityOAuthQuotaScopeKey = expectedScopeKey;
-            ApplyAntigravityOAuthQuotaSnapshot(snapshot);
+            if (_antigravityOAuthQuotaSnapshot?.FetchedAtUtc >= snapshot.FetchedAtUtc)
+                SetQuotaStatus(string.Empty);
+            else
+                ApplyAntigravityOAuthQuotaSnapshot(snapshot, isCached: quota.IsCached);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (OperationCanceledException)
         {
             await ApplyAntigravityOAuthQuotaErrorAsync(version, provider, expectedScopeKey, "antigravity_quota_timeout");
@@ -7196,10 +7300,11 @@ private void UpdateGatewayStatus()
         }
         finally
         {
-            if (IsCurrentAntigravityOAuthQuotaRequest(version, provider))
+            if (!token.IsCancellationRequested && IsCurrentAntigravityOAuthQuotaRequest(version, provider))
             {
                 QuotaOAuthRefreshButton.IsEnabled = true;
                 QuotaOAuthEstimateButton.IsEnabled = true;
+                ArmQuotaTimer();
             }
         }
     }
@@ -7208,6 +7313,8 @@ private void UpdateGatewayStatus()
     {
         if (provider.Kind != ProviderKind.AntigravityOAuth) return;
         var version = ++_oauthQuotaLoadVersion;
+        _quotaRefreshTimer.Stop();
+        QuotaOAuthRefreshButton.IsEnabled = false;
         QuotaOAuthEstimateButton.IsEnabled = false;
         SetQuotaStatus("正在推算套餐额度…");
         string? expectedScopeKey = null;
@@ -7219,8 +7326,17 @@ private void UpdateGatewayStatus()
             var snapshot = await FetchAntigravityOAuthQuotaSnapshotAsync(
                 provider, account, expectedScopeKey, "/admin/oauth/antigravity/quota-estimate");
             if (!IsCurrentAntigravityOAuthQuotaRequest(version, provider)) return;
+            var identity = new SidebarQuotaProvider(provider.Id, account.Id, provider.Name,
+                SidebarQuotaProviderKind.Antigravity, expectedScopeKey);
+            PrepareOAuthQuotaIdentity(identity);
+            // Historical estimates may enrich the display, but must not enter the live poll cache.
+            if (_antigravityOAuthQuotaSnapshot?.FetchedAtUtc > snapshot.FetchedAtUtc)
+            {
+                SetQuotaStatus(string.Empty);
+                return;
+            }
             _antigravityOAuthQuotaScopeKey = expectedScopeKey;
-            ApplyAntigravityOAuthQuotaSnapshot(snapshot);
+            ApplyAntigravityOAuthQuotaSnapshot(snapshot, isCached: true);
         }
         catch (OperationCanceledException)
         {
@@ -7241,15 +7357,20 @@ private void UpdateGatewayStatus()
         finally
         {
             if (IsCurrentAntigravityOAuthQuotaRequest(version, provider))
+            {
+                QuotaOAuthRefreshButton.IsEnabled = true;
                 QuotaOAuthEstimateButton.IsEnabled = true;
+                ArmQuotaTimer();
+            }
         }
     }
 
     private async Task<OAuthAccount> ResolveAntigravityOAuthAccountAsync(StoredProvider provider)
     {
         var account = await _oauthRepository.FindAccountAsync(provider.Id);
-        if (account is null || account.Kind != OAuthProviderKind.Antigravity ||
-            !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+        if (account is null || !account.Enabled || account.Kind != OAuthProviderKind.Antigravity ||
+            account.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled ||
+            !string.Equals(account.ProviderId, provider.Id, StringComparison.Ordinal))
         {
             throw new InvalidOperationException("oauth_account_missing");
         }
@@ -7299,14 +7420,56 @@ private void UpdateGatewayStatus()
            _currentProvider?.Id == provider.Id &&
            _currentProvider.Kind == ProviderKind.AntigravityOAuth;
 
-    private void ApplyAntigravityOAuthQuotaSnapshot(AntigravityQuotaSnapshot snapshot)
+    private void PrepareOAuthQuotaIdentity(SidebarQuotaProvider identity)
+    {
+        if (_displayedOAuthQuotaIdentity != identity.Key)
+        {
+            if (identity.Kind == SidebarQuotaProviderKind.Codex)
+            {
+                ResetOAuthQuotaDisplay();
+            }
+            else
+            {
+                _antigravityOAuthQuotaSnapshot = null;
+                _antigravityOAuthQuotaScopeKey = identity.AccountScopeKey;
+                AntigravityQuotaReferenceView.ResetTracking();
+                AntigravityQuotaReferenceView.Apply(
+                    OAuthQuotaReferencePresentation.Empty(identity.Name, "正在读取账号额度…"),
+                    DateTimeOffset.UtcNow, showHeader: false);
+            }
+            GetOAuthQuotaFreshness(identity.ProviderId).ClearSnapshot();
+            UpdateOAuthQuotaReferenceHeader(identity.ProviderId, DateTimeOffset.UtcNow);
+            _displayedOAuthQuotaIdentity = identity.Key;
+        }
+        _displayQuotaProvider = identity;
+    }
+
+    private void ApplyAntigravityOAuthQuotaSnapshot(AntigravityQuotaSnapshot snapshot, bool isCached = false)
     {
         _antigravityOAuthQuotaSnapshot = snapshot;
+        var now = DateTimeOffset.UtcNow;
         AntigravityQuotaReferenceView.Apply(
             OAuthQuotaReferencePresentation.FromAntigravity(_currentProvider?.Name ?? "Antigravity", snapshot),
-            DateTimeOffset.UtcNow,
-            showHeader: false);
-        SetQuotaReferenceUpdatedTime(snapshot.FetchedAtUtc, DateTimeOffset.UtcNow);
+            now,
+            showHeader: false,
+            isCached: isCached);
+        if (_currentProvider is { } provider)
+        {
+            var freshness = GetOAuthQuotaFreshness(provider.Id);
+            if (isCached)
+            {
+                freshness.RecordCachedSnapshot(snapshot.FetchedAtUtc);
+            }
+            else
+            {
+                freshness.RecordLiveSnapshot(snapshot.FetchedAtUtc);
+            }
+            UpdateOAuthQuotaReferenceHeader(provider.Id, now);
+        }
+        else
+        {
+            SetQuotaReferenceUpdatedTime(null, now);
+        }
         SetQuotaStatus(string.Empty);
     }
 
@@ -7341,9 +7504,13 @@ private void UpdateGatewayStatus()
         {
             _antigravityOAuthQuotaSnapshot = null;
             _antigravityOAuthQuotaScopeKey = expectedScopeKey;
+            _displayedOAuthQuotaIdentity = null;
+            _displayQuotaProvider = null;
+            AntigravityQuotaReferenceView.ResetTracking();
             AntigravityQuotaReferenceView.Apply(
                 OAuthQuotaReferencePresentation.Empty(provider.Name, "额度未知"), DateTimeOffset.UtcNow, showHeader: false);
-            SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
+            GetOAuthQuotaFreshness(provider.Id).ClearSnapshot();
+            UpdateOAuthQuotaReferenceHeader(provider.Id, DateTimeOffset.UtcNow);
             SetQuotaStatus("无法获取 Antigravity 额度（" + code + "）");
             return;
         }
@@ -7720,11 +7887,18 @@ private void UpdateGatewayStatus()
             : new OAuthQuotaCreditsView(hasCredits, unlimited, balance);
     }
 
-    private void ApplyOAuthQuotaSnapshot(OAuthQuotaSnapshotView snapshot)
+    private void ApplyOAuthQuotaSnapshot(OAuthQuotaSnapshotView snapshot, bool isCached = false)
     {
         _oauthQuotaHasDisplayedSnapshot = true;
-        ApplyOAuthQuotaRing(snapshot.Primary, QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText);
-        ApplyOAuthQuotaRing(snapshot.Secondary, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
+        _lastQuotaFetchedAtUtc = snapshot.FetchedAtUtc;
+        var periods = (snapshot.LimitId, snapshot.Primary?.WindowMinutes, snapshot.Secondary?.WindowMinutes);
+        if (_displayedCodexQuotaPeriods != periods)
+        {
+            _codexOAuthRolloverTracker.Reset();
+            _displayedCodexQuotaPeriods = periods;
+        }
+        ApplyOAuthQuotaRing(snapshot.Primary, "primary", snapshot.FetchedAtUtc, isCached, QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText);
+        ApplyOAuthQuotaRing(snapshot.Secondary, "secondary", snapshot.FetchedAtUtc, isCached, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
 
         var creditsText = snapshot.Credits is { } credits
@@ -7735,13 +7909,35 @@ private void UpdateGatewayStatus()
             snapshot.LimitId,
             creditsText,
             "账号实时额度已获取");
-        SetQuotaReferenceUpdatedTime(snapshot.FetchedAtUtc, DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        if (_currentProvider is { } provider)
+        {
+            var freshness = GetOAuthQuotaFreshness(provider.Id);
+            if (isCached)
+            {
+                freshness.RecordCachedSnapshot(snapshot.FetchedAtUtc);
+            }
+            else
+            {
+                freshness.RecordLiveSnapshot(snapshot.FetchedAtUtc);
+            }
+            UpdateOAuthQuotaReferenceHeader(provider.Id, now);
+        }
+        else
+        {
+            SetQuotaReferenceUpdatedTime(null, now);
+        }
         SetQuotaStatus(string.Empty);
     }
 
     private void ResetOAuthQuotaDisplay()
     {
         _oauthQuotaHasDisplayedSnapshot = false;
+        _displayedOAuthQuotaIdentity = null;
+        _displayedCodexQuotaPeriods = null;
+        _codexOAuthRolloverTracker.Reset();
+        QuotaFiveHourRing.StopAnimation();
+        QuotaWeekRing.StopAnimation();
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "尚未获取");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "尚未获取");
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
@@ -7771,8 +7967,11 @@ private void UpdateGatewayStatus()
             ? null
             : new OAuthQuotaWindowView(window.UsedPercent, window.RemainingPercent, window.WindowMinutes, window.ResetsAtUtc);
 
-    private static void ApplyOAuthQuotaRing(
+    private void ApplyOAuthQuotaRing(
         OAuthQuotaWindowView? window,
+        string windowKey,
+        DateTimeOffset fetchedAtUtc,
+        bool isCached,
         QuotaRing ring,
         TextBlock usedText,
         TextBlock remainingText,
@@ -7790,7 +7989,20 @@ private void UpdateGatewayStatus()
         var state = ProviderQuotaUsageCalculator.GetRemainingRingState(used, 100m);
         var sweep = ProviderQuotaUsageCalculator.GetRemainingSweepFraction(used, 100m);
         var centerText = remainingPercent is { } remainingValue ? ProviderQuotaText.Percent(remainingValue) : "—";
-        ring.Update(sweep, state, centerText);
+        var shouldCharge = _codexOAuthRolloverTracker.TryConsumeConfirmedRollover(
+            windowKey,
+            remainingPercent is not null ? sweep : null,
+            window.ResetsAtUtc,
+            fetchedAtUtc,
+            isCached,
+            out var fromFraction);
+        ring.Update(
+            sweep,
+            state,
+            centerText,
+            continuousColor: true,
+            animateCharge: shouldCharge,
+            chargeFromFraction: shouldCharge ? fromFraction : null);
 
         usedText.Text = used is { } usedForText
             ? "已用 " + ProviderQuotaText.Percent(usedForText)
@@ -8237,8 +8449,13 @@ private void UpdateGatewayStatus()
             : Visibility.Collapsed;
         QuotaFiveHourBody.Visibility = isCodexOAuth || (!isAntigravityOAuth && QuotaFiveHourToggle.IsOn) ? Visibility.Visible : Visibility.Collapsed;
         QuotaWeekBody.Visibility = isCodexOAuth || (!isAntigravityOAuth && QuotaWeekToggle.IsOn) ? Visibility.Visible : Visibility.Collapsed;
+        AntigravityQuotaReferenceView.ResetTracking();
         AntigravityQuotaReferenceView.Apply(
             OAuthQuotaReferencePresentation.Empty(provider.Name, "尚未获取额度"), DateTimeOffset.UtcNow, showHeader: false);
+        if (isOAuth)
+        {
+            GetOAuthQuotaFreshness(provider.Id).ClearSnapshot();
+        }
         SetQuotaReferenceUpdatedTime(null, DateTimeOffset.UtcNow);
 
         _quotaReferenceAutoSave.MarkPersisted();
@@ -11525,6 +11742,23 @@ private void UpdateGatewayStatus()
     {
         if (sender is ElementMarkerSettingsControl control && Application.Current is App app)
             control.Connect(app.ElementMarkerPreferences);
+    }
+
+    private void AppearanceSettingsControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is AppearanceSettingsControl control && Application.Current is App app)
+        {
+            control.Connect(app.MainWindowBackgroundPreferences, app.MainWindowBackgroundImageStore);
+            control.SetHostVisible(_mainWindowVisible && _currentSectionTag == "settings");
+        }
+    }
+
+    private void UpdateAppearancePreviewHostVisibility()
+    {
+        if (SettingsSectionState.IsLoaded && AppearanceSettingsPanel is not null)
+        {
+            AppearanceSettingsPanel.SetHostVisible(_mainWindowVisible && _currentSectionTag == "settings");
+        }
     }
 
     private void CloseToTraySwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

@@ -46,6 +46,18 @@ internal static class ProviderQuotaText
     internal static string UpdatedAt(DateTimeOffset fetchedAt)
         => "（更新时间：" + fetchedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture) + "）";
 
+    internal static string CachedTimestamp(DateTimeOffset fetchedAt, DateTimeOffset now)
+    {
+        var localFetched = fetchedAt.ToLocalTime();
+        var localNow = now.ToLocalTime();
+        var format = localFetched.Date == localNow.Date
+            ? "HH:mm"
+            : localFetched.Year == localNow.Year
+                ? "MM-dd HH:mm"
+                : "yyyy-MM-dd HH:mm";
+        return "（缓存于 " + localFetched.ToString(format, CultureInfo.CurrentCulture) + "）";
+    }
+
     internal static string ResetCountdown(DateTimeOffset resetAt, DateTimeOffset now)
     {
         var remaining = resetAt - now;
