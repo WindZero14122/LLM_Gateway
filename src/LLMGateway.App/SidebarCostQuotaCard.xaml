@@ -9,7 +9,7 @@
         <local:OAuthQuotaReferenceView x:Name="QuotaReference" ShowGroupDescription="False" />
         <StackPanel x:Name="CodexQuickControlsPanel" Spacing="8" Visibility="Collapsed">
             <Grid ColumnDefinitions="*,*" ColumnSpacing="8">
-                <Border Padding="10,8" CornerRadius="8" BorderThickness="1"
+                <Border x:Name="CodexConnectionCard" Padding="10,8" CornerRadius="8" BorderThickness="1"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
@@ -21,7 +21,7 @@
                                       Toggled="CodexConnectionSwitch_Toggled" />
                     </Grid>
                 </Border>
-                <Border Grid.Column="1" Padding="10,8" CornerRadius="8" BorderThickness="1"
+                <Border x:Name="CodexQuotaProtectionCard" Grid.Column="1" Padding="10,8" CornerRadius="8" BorderThickness="1"
                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">

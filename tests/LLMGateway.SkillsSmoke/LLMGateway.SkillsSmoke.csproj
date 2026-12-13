@@ -17,6 +17,7 @@
     <PackageReference Include="Markdig" Version="1.4.0" />
     <ProjectReference Include="../../src/LLMGateway.Core/LLMGateway.Core.csproj" />
     <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
+    <Compile Include="../../src/LLMGateway.App/ContentCard.cs" Link="ContentCard.cs" />
     <Page Include="../../src/LLMGateway.App/SkillsPage.xaml" Link="SkillsPage.xaml" />
     <Compile Include="../../src/LLMGateway.App/SkillsPage.xaml.cs" Link="SkillsPage.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/SkillMarkdownPresentation.cs" Link="SkillMarkdownPresentation.cs" />

@@ -32,8 +32,8 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
     public ObservableCollection<RaceMemberCard> FallbackMembers { get; } = new();
     public string StateText => _exposed.Enabled ? "已启用" : "已停用";
 
-    public Microsoft.UI.Xaml.Media.Brush CardBackground => _exposed.Enabled
-        ? (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]
+    public Microsoft.UI.Xaml.Media.Brush? CardStatusFill => _exposed.Enabled
+        ? null
         : new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 92, 26, 26));
 
     public void ApplyEnabled(bool enabled)
@@ -41,7 +41,7 @@ public sealed class RacePoolCard : System.ComponentModel.INotifyPropertyChanged
         _exposed = _exposed with { Enabled = enabled };
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(StateText)));
-        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardBackground)));
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(CardStatusFill)));
     }
 
     public void ApplyPool(StoredRacePool pool)

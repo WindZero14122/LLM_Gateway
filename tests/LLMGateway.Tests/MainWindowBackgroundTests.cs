@@ -202,6 +202,32 @@ public sealed class MainWindowBackgroundTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public void LiquidRainbowFieldModel_balances_warm_and_cool_hues_with_distinct_lightness(bool isLightTheme)
+    {
+        static double Luma(LiquidRgb c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B;
+
+        // Include the reduced-motion frame and more than one cycle of every lobe.
+        var phases = Enumerable.Range(0, 48).Select(i => i * 0.25)
+            .Prepend(LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds);
+        var frames = phases.Select(t => LiquidRainbowFieldModel.Evaluate(t, isLightTheme)).ToArray();
+        foreach (var frame in frames)
+        {
+            var cores = frame.Lobes.Select(l => l.CoreColor).ToArray();
+            Assert.Contains(cores, c => c.B > c.R + 120 && c.B > c.G + 80);
+            Assert.Contains(cores, c => c.R > c.B + 160 && c.G > c.B + 40);
+            Assert.Contains(cores, c => c.R > c.G + 120 && c.B is >= 60 and < 160);
+            Assert.True(cores.Max(Luma) - cores.Min(Luma) > 40);
+        }
+
+        var palette = frames.SelectMany(f => f.Lobes).Select(l => l.CoreColor).ToArray();
+        Assert.Contains(palette, c => c.G > c.B + 50 && c.G > c.R + 120); // jade
+        Assert.Contains(palette, c => c.R > 240 && c.G > 130 && c.B < 60); // amber
+        Assert.Contains(palette, c => c.B > 235 && c.R > 120 && c.G < 100); // violet
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public void LiquidRainbowFieldModel_produces_distinct_timed_frames_with_real_motion_and_hue_shift(bool isLightTheme)
     {
         var f0 = LiquidRainbowFieldModel.Evaluate(0.0, isLightTheme);
@@ -209,6 +235,11 @@ public sealed class MainWindowBackgroundTests : IDisposable
         var f2 = LiquidRainbowFieldModel.Evaluate(2.0, isLightTheme);
 
         Assert.Equal(5, f0.Lobes.Length);
+        var first = f1.Lobes[0];
+        var angle = 1.6 * 2 * Math.PI / 7.2;
+        var expectedX = 0.24 + 1.1 * 0.26 * (0.72 * Math.Sin(angle + 0.2) + 0.28 * Math.Cos(angle * 0.63 + 0.2 * 1.37));
+        Assert.Equal(expectedX, first.CenterXNorm, 6);
+        Assert.Equal(isLightTheme ? new LiquidRgb(76, 89, 252) : new LiquidRgb(77, 62, 247), first.CoreColor);
         Assert.All(f0.Lobes, lobe => Assert.InRange(lobe.DiameterScale, 0.70, 1.25));
 
         double TotalDisplacement(LiquidRainbowFrame a, LiquidRainbowFrame b)
@@ -543,6 +574,14 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Equal("sample.png", settings.ImageDisplayName);
         var savedFile = settings.ImageFileName!;
         Assert.NotNull(store.TryResolveStoredImagePath(savedFile));
+
+        // Hiding the image controls is not a request to clear the saved image.
+        Assert.True(await settings.SetModeAsync(MainWindowBackgroundMode.LiquidRainbow));
+        Assert.True(settings.HasStoredImage);
+        Assert.Equal(savedFile, db[MainWindowBackgroundPolicy.ImageFileSettingKey]);
+        Assert.NotNull(store.TryResolveStoredImagePath(savedFile));
+        Assert.True(await settings.SetModeAsync(MainWindowBackgroundMode.LocalImage));
+        Assert.Equal(savedFile, settings.ImageFileName);
 
         // Simulate DB write failure on mode/style switch -> rolls back cleanly.
         failWrites = true;

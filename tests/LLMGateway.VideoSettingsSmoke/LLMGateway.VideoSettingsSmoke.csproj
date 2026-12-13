@@ -26,6 +26,14 @@
     <Compile Include="../../src/LLMGateway.App/ElementMarkerSettings.cs" Link="Marker/ElementMarkerSettings.cs" />
     <Compile Include="../../src/LLMGateway.App/Controls/ElementMarkerSettingsControl.cs" Link="Marker/ElementMarkerSettingsControl.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarker.cs" Link="Marker/ElementMarker.cs" />
+    <Compile Include="../../src/LLMGateway.App/ElementMarkerMetadata.cs" Link="Marker/ElementMarkerMetadata.cs" />
     <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="Marker/UiAsyncEventGuard.cs" />
+    <Compile Include="../../src/LLMGateway.App/ContentCard.cs" Link="Appearance/ContentCard.cs" />
+    <Compile Include="../../src/LLMGateway.App/MaterialSurface.cs" Link="Appearance/MaterialSurface.cs" />
+    <Compile Include="../../src/LLMGateway.App/LiquidGlassSurface.cs" Link="Appearance/LiquidGlassSurface.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundPolicy.cs" Link="Appearance/MainWindowBackgroundPolicy.cs" />
+    <Compile Include="../../src/LLMGateway.App/WindowBackdropCoordinator.cs" Link="Appearance/WindowBackdropCoordinator.cs" />
+    <Compile Include="../../src/LLMGateway.App/DialogAppearancePolicy.cs" Link="Appearance/DialogAppearancePolicy.cs" />
+    <Compile Include="../../src/LLMGateway.App/AppearanceSettingsSubscriptions.cs" Link="Appearance/AppearanceSettingsSubscriptions.cs" />
   </ItemGroup>
 </Project>

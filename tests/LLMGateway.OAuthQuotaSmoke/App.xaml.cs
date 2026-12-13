@@ -223,6 +223,29 @@ public partial class App : Application
             view.ShowRefreshWarning(reenteredAt);
             Check(headerText.Text.EndsWith("（刷新失败）", StringComparison.Ordinal) &&
                   ToolTipService.GetToolTip(headerText) is null, "新账号首次刷新失败不显示旧账号额度或时间");
+            // The standalone fixture injects a recognizable brush without pulling in
+            // the window host. Exercise creation after an empty account and live updates.
+            var marker = new SolidColorBrush(Microsoft.UI.Colors.Coral);
+            var styled = new HashSet<Border>();
+            view.ApplyCardAppearance(card =>
+            {
+                styled.Add(card);
+                card.Background = marker;
+            });
+            view.Apply(BuildPresentation(reenteredAt, 75m, reset3), reenteredAt, isCached: true);
+            root.UpdateLayout();
+            Check(styled.Count == 2 && styled.All(card => ReferenceEquals(card.Background, marker)),
+                "重建后的每个额度窗口继承卡片外观");
+            var originalCards = styled.ToArray();
+            styled.Clear();
+            view.RequestedTheme = view.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+            await UntilAsync(() => styled.Count == 2, "主题切换后重刷额度卡片");
+            Check(styled.SetEquals(originalCards) && styled.All(card => ReferenceEquals(card.Background, marker)),
+                "切换主题时保留卡片和自定义外观");
+            var updated = new SolidColorBrush(Microsoft.UI.Colors.Teal);
+            view.ApplyCardAppearance(card => card.Background = updated);
+            Check(originalCards.All(card => ReferenceEquals(card.Background, updated)),
+                "切换材质立即更新已有额度窗口");
             Finish(null);
         }
         catch (Exception exception)

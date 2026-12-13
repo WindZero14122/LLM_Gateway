@@ -887,6 +887,7 @@ public sealed partial class ProjectMemoryPage : Page
                 if (Application.Current.Resources.TryGetValue("CardStrokeColorDefaultBrush", out var stroke) &&
                     stroke is Microsoft.UI.Xaml.Media.Brush strokeBrush)
                     rowCard.BorderBrush = strokeBrush;
+                ContentCard.SetIsSurface(rowCard, true);
 
                 var rowStack = new StackPanel { Spacing = 6 };
                 var headerRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };

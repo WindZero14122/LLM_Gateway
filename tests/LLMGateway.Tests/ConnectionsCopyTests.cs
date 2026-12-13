@@ -52,6 +52,12 @@ public sealed class ConnectionsCopyTests
             Assert.Contains(connectionsSection.Descendants(), el => (string?)el.Attribute(x + "Name") == groupName);
         }
 
+        var mcpGroup = connectionsSection.Descendants()
+            .Single(el => (string?)el.Attribute(x + "Name") == "ConnectionsMcpGroup");
+        Assert.Equal("McpManagementCard", (string?)Assert.Single(mcpGroup.Elements(ns + "Border")).Attribute(x + "Name"));
+        Assert.DoesNotContain("SettingsApiBaseUrlText", mainPageXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("SettingsApiBaseUrlText", mainPageCode, StringComparison.Ordinal);
+        Assert.Contains("CopyApiBaseUrlButton", mainPageXaml, StringComparison.Ordinal);
         Assert.Contains("ConnectionsTabs_SelectionChanged", mainPageCode, StringComparison.Ordinal);
         Assert.Contains("SelectConnectionsSubview(ConnectionsNavigationState.McpTab);", mcpCode, StringComparison.Ordinal);
     }

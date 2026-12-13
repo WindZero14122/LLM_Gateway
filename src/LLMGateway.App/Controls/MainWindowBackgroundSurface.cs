@@ -66,17 +66,6 @@ public sealed class MainWindowBackgroundSurface : UserControl
     };
     private readonly Rectangle _liquidGlassBlurRect = new() { IsHitTestVisible = false };
     private readonly Rectangle _liquidGlassSheenRect = new() { IsHitTestVisible = false };
-    private readonly Border _liquidGlassEdgeBorder = new()
-    {
-        IsHitTestVisible = false,
-        BorderThickness = new Thickness(1)
-    };
-    private readonly Rectangle _liquidGlassTopHighlight = new()
-    {
-        Height = 1.5,
-        VerticalAlignment = VerticalAlignment.Top,
-        IsHitTestVisible = false
-    };
 
     private AccessibilitySettings? _accessibilitySettings;
     private UISettings? _uiSettings;
@@ -108,6 +97,11 @@ public sealed class MainWindowBackgroundSurface : UserControl
     internal Func<bool>? AnimationsEnabledOverride { get; set; }
     internal Func<bool>? HighContrastOverride { get; set; }
     internal MainWindowBackgroundRenderState CurrentRenderState { get; private set; }
+    internal FrameworkElement? LensSource => CurrentRenderState.ShowLiquidGlassOverlay
+        ? CurrentRenderState.ShowLiquidRainbow ? _liquidRainbowLayer
+        : CurrentRenderState.ShowLocalImage ? _localImageLayer : null
+        : null;
+
     internal event Action<MainWindowBackgroundRenderState>? RenderStateChanged;
 
     public MainWindowBackgroundSurface()
@@ -814,8 +808,6 @@ public sealed class MainWindowBackgroundSurface : UserControl
     {
         _liquidGlassLayer.Children.Add(_liquidGlassBlurRect);
         _liquidGlassLayer.Children.Add(_liquidGlassSheenRect);
-        _liquidGlassLayer.Children.Add(_liquidGlassEdgeBorder);
-        _liquidGlassLayer.Children.Add(_liquidGlassTopHighlight);
     }
 
     private void ApplyThemePalette(bool force)
@@ -836,54 +828,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: false);
         _liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);
 
-        _liquidGlassSheenRect.Fill = CreateLinearGradient(
-            new Point(0, 0),
-            new Point(1, 1),
-            isLight
-                ? [
-                    (0.0, Color.FromArgb(56, 255, 255, 255)),
-                    (0.28, Color.FromArgb(22, 236, 246, 255)),
-                    (0.65, Color.FromArgb(0, 255, 255, 255)),
-                    (1.0, Color.FromArgb(26, 212, 232, 255))
-                  ]
-                : [
-                    (0.0, Color.FromArgb(30, 255, 255, 255)),
-                    (0.28, Color.FromArgb(12, 196, 224, 255)),
-                    (0.65, Color.FromArgb(0, 255, 255, 255)),
-                    (1.0, Color.FromArgb(18, 168, 210, 255))
-                  ]);
-
-        _liquidGlassEdgeBorder.BorderBrush = CreateLinearGradient(
-            new Point(0, 0),
-            new Point(1, 1),
-            isLight
-                ? [
-                    (0.0, Color.FromArgb(145, 255, 255, 255)),
-                    (0.5, Color.FromArgb(44, 220, 234, 255)),
-                    (1.0, Color.FromArgb(95, 255, 255, 255))
-                  ]
-                : [
-                    (0.0, Color.FromArgb(72, 255, 255, 255)),
-                    (0.5, Color.FromArgb(24, 180, 212, 255)),
-                    (1.0, Color.FromArgb(52, 255, 255, 255))
-                  ]);
-
-        _liquidGlassTopHighlight.Fill = CreateLinearGradient(
-            new Point(0, 0),
-            new Point(1, 0),
-            isLight
-                ? [
-                    (0.0, Color.FromArgb(0, 255, 255, 255)),
-                    (0.22, Color.FromArgb(140, 255, 255, 255)),
-                    (0.78, Color.FromArgb(140, 255, 255, 255)),
-                    (1.0, Color.FromArgb(0, 255, 255, 255))
-                  ]
-                : [
-                    (0.0, Color.FromArgb(0, 255, 255, 255)),
-                    (0.22, Color.FromArgb(68, 232, 244, 255)),
-                    (0.78, Color.FromArgb(68, 232, 244, 255)),
-                    (1.0, Color.FromArgb(0, 255, 255, 255))
-                  ]);
+        _liquidGlassSheenRect.Fill = LiquidGlassLighting.CreateXamlBrush(isLight, LiquidGlassLightLayer.Sheen);
 
         if (CurrentRenderState.ShowLiquidRainbow)
         {
@@ -892,22 +837,5 @@ public sealed class MainWindowBackgroundSurface : UserControl
                 : LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds;
             RenderLiquidRainbowFrame(phase);
         }
-    }
-
-    private static LinearGradientBrush CreateLinearGradient(
-        Point start,
-        Point end,
-        params (double Offset, Color Color)[] stops)
-    {
-        var brush = new LinearGradientBrush
-        {
-            StartPoint = start,
-            EndPoint = end
-        };
-        foreach (var (offset, color) in stops)
-        {
-            brush.GradientStops.Add(new GradientStop { Offset = offset, Color = color });
-        }
-        return brush;
     }
 }

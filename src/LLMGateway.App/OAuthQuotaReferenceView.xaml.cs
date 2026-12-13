@@ -79,6 +79,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     private bool _showGroupDescription = true;
     private bool _hasEntered;
     private Func<bool>? _animationsEnabledOverride;
+    private Action<Border>? _applyCardAppearance;
 
     public bool ShowGroupDescription
     {
@@ -96,8 +97,19 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     public OAuthQuotaReferenceView()
     {
         InitializeComponent();
+        Loaded += (_, _) => ApplyThemeBrushesInPlace();
         ActualThemeChanged += (_, _) => ApplyThemeBrushesInPlace();
         Unloaded += (_, _) => StopAnimations();
+    }
+
+    // Keep the standalone quota view independent of window and backdrop services.
+    // Only the current renderer is retained, never a list of older cards.
+    internal void ApplyCardAppearance(Action<Border> apply)
+    {
+        _applyCardAppearance = apply;
+        foreach (var group in _renderedGroups)
+            foreach (var slot in group.Windows)
+                apply(slot.Card);
     }
 
     internal void Apply(
@@ -310,6 +322,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             foreach (var slot in group.Windows)
             {
                 slot.Card.Background = cardBrush;
+                _applyCardAppearance?.Invoke(slot.Card);
                 slot.ResetText.Foreground = secondaryBrush;
                 slot.EstimateStatusText.Foreground = secondaryBrush;
             }
@@ -518,6 +531,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             Child = content
         };
 
+        _applyCardAppearance?.Invoke(card);
         return new RenderedWindowSlot(
             windowKey,
             card,

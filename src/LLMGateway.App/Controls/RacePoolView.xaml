@@ -29,7 +29,7 @@
                             Padding="14"
                             Margin="0,0,0,8"
                             CornerRadius="10"
-                            Background="{x:Bind CardBackground, Mode=OneWay}"
+                            local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" local:ContentCard.StatusFill="{Binding CardStatusFill}"
                             HorizontalAlignment="Stretch"
                             Tag="{x:Bind}"
                             Tapped="PoolCard_Tapped" Loaded="DragHandle_Loaded" Unloaded="DragHandle_Unloaded">
@@ -69,7 +69,7 @@
                                     </ListView.ItemContainerStyle>
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RaceMemberCard">
-                                            <Border x:Name="MemberCardBorder" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
+                                            <Border x:Name="MemberCardBorder" local:ContentCard.IsSurface="True" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="DragHandle_Loaded" Unloaded="DragHandle_Unloaded">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>
@@ -125,7 +125,7 @@
                                     </ListView.ItemContainerStyle>
                                     <ListView.ItemTemplate>
                                         <DataTemplate x:DataType="local:RaceMemberCard">
-                                            <Border x:Name="MemberCardBorder" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
+                                            <Border x:Name="MemberCardBorder" local:ContentCard.IsSurface="True" Padding="8,5" Margin="0,0,0,4" CornerRadius="6"
                                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="DragHandle_Loaded" Unloaded="DragHandle_Unloaded">
                                                 <Grid x:Name="MemberRowGrid" ColumnSpacing="6" RowSpacing="4">
                                                     <Grid.ColumnDefinitions>

@@ -19,6 +19,13 @@ public sealed partial class SidebarCostQuotaCard : UserControl
 
     internal bool HasSnapshot => _snapshot is not null;
 
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        QuotaReference.ApplyAppearanceState(state);
+        MaterialSurface.Apply(CodexConnectionCard, state, floating: false);
+        MaterialSurface.Apply(CodexQuotaProtectionCard, state, floating: false);
+    }
+
     internal event Func<bool, Task<CodexConnectionOperationResult>>? CodexConnectionRequested;
     internal event Func<bool, Task<CodexQuotaProtectionOperationResult>>? QuotaProtectionRequested;
 

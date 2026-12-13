@@ -33,6 +33,7 @@ public sealed partial class InspirationWindow : Window
     private ISidebarPageNavigation? _navigationPage;
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
+    private readonly HashSet<Border> _projectCardSurfaces = [];
     private DispatcherQueueTimer? _projectPickerCloseTimer;
     private readonly DispatcherQueueTimer _projectPickerExitGuardTimer;
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
@@ -87,7 +88,13 @@ public sealed partial class InspirationWindow : Window
     public InspirationWindow()
     {
         InitializeComponent();
-        _elementMarker = ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        TabHeaderSurface.ActualThemeChanged += (_, _) =>
+            OnBackgroundRenderStateChanged(BackgroundSurface.CurrentRenderState);
+        _elementMarker = ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences, () =>
+        {
+            var state = BackgroundSurface.CurrentRenderState;
+            return (state.EffectiveMaterialStyle.ToString(), state.EffectiveMode.ToString());
+        });
         if (_elementMarker is not null)
             _elementMarker.ActiveChanged += OnElementMarkerActiveChanged;
         _projectPickerOutsidePointerHandler = WindowRoot_ProjectPickerPointerPressed;
@@ -418,21 +425,27 @@ public sealed partial class InspirationWindow : Window
 
         WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
         BrowserPageContent.ApplyAppearanceState(state);
+        FilesPageContent.ApplyAppearanceState(state);
         TerminalPageContent.ApplyAppearanceState(state);
+        PageContent.ApplyAppearanceState(state);
+        CostPageContent.ApplyAppearanceState(state);
+        MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
+        MaterialSurface.Apply(ProjectPickerBorder, state);
+        foreach (var card in _projectCardSurfaces)
+            MaterialSurface.Apply(card, state, floating: false);
+        LiquidGlassSurface.SetLensSource(ProjectPickerBorder, BackgroundSurface.LensSource);
+    }
 
-        if (state.UseTransparentContentBackdrop)
-        {
-            TabHeader.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        }
-        else if (Application.Current?.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var raw) == true &&
-                 raw is Microsoft.UI.Xaml.Media.Brush brush)
-        {
-            TabHeader.Background = brush;
-        }
-        else
-        {
-            TabHeader.ClearValue(Panel.BackgroundProperty);
-        }
+    private void ProjectCardSurface_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (!_windowClosed && sender is Border card && _projectCardSurfaces.Add(card))
+            MaterialSurface.Apply(card, BackgroundSurface.CurrentRenderState, floating: false);
+    }
+
+    private void ProjectCardSurface_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Border card && _projectCardSurfaces.Remove(card))
+            MaterialSurface.Restore(card);
     }
 
     private void UpdateBackgroundHostState()

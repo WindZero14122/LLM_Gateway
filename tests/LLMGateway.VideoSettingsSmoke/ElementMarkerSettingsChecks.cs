@@ -32,13 +32,31 @@ public partial class App
         {
             Content = "Marker click target",
             HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(40, 120, 0, 0)
+            VerticalAlignment = VerticalAlignment.Top
         };
+        AutomationProperties.SetAutomationId(targetButton, "Dynamic_User_Content_123");
         targetButton.Click += (_, _) => targetButtonClicks++;
-        root.Children.Add(targetButton);
+        var targetSurface = new Border
+        {
+            Name = "MarkerTargetSurface",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(40, 120, 0, 0),
+            Padding = new Thickness(8)
+        };
+        AutomationProperties.SetAutomationId(targetSurface, "MarkerTargetSurface");
+        AutomationProperties.SetName(targetSurface, "首页快捷操作栏");
+        targetSurface.Child = targetButton;
+        root.Children.Add(targetSurface);
 
-        var mainMarker = ElementMarker.Attach(_window!, settings)!;
+        var bar = new Border
+        {
+            Name = "HomeFloatingActionBar", Translation = new System.Numerics.Vector3(0, 0, 32),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(16, 0, 24, 20), Padding = new Thickness(8), CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Black)
+        };
+        var mainMarker = ElementMarker.Attach(_window!, settings, floatingSurfaceProvider: () => bar)!;
         var panel = new ElementMarkerSettingsControl { Margin = new Thickness(24) };
         var otherRoot = new Grid { Children = { panel } };
         var otherWindow = new Window { Content = otherRoot };
@@ -128,7 +146,7 @@ public partial class App
                 Check(mainMarker.Cancel() && !mainMarker.IsMarking, "Cancel removes the dialog marker without closing the modal");
                 // Allow the Escape cancellation guard to finish before initiating a distinct close gesture.
                 await Task.Delay(400);
-                close.Invoke();
+                ((IInvokeProvider)new ButtonAutomationPeer(Find<Button>(dialog, "CloseButton")!).GetPattern(PatternInterface.Invoke)).Invoke();
                 await showing.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(!mainMarker.IsMarking, "Native dialog closes normally after leaving marker mode");
 
@@ -141,16 +159,32 @@ public partial class App
                 var buttonCenter = targetButton.TransformToVisual(null).TransformPoint(
                     new Windows.Foundation.Point(targetButton.ActualWidth / 2, targetButton.ActualHeight / 2));
                 string? copiedJson = null;
-                Check(mainMarker.TryPickPoint(buttonCenter, json => copiedJson = json) && !mainMarker.IsMarking,
-                    "Clicking valid native button copies coordinates and exits marking mode");
+                Check(ElementMarker.TryHit(buttonCenter, root, out var rawHit) && rawHit.Element == targetButton,
+                    "Button template resolves to the containing button");
+                Check(mainMarker.PrepareSelectionForTest(buttonCenter) &&
+                      mainMarker.CycleSelectionForTest(120) &&
+                      mainMarker.CycleSelectionForTest(-120) &&
+                      mainMarker.CycleSelectionForTest(120) &&
+                      mainMarker.TryPickPoint(buttonCenter, json => copiedJson = json) && !mainMarker.IsMarking,
+                    "Scrolling to parent selects and copies the containing surface");
                 Check(targetButtonClicks == 0, "Element marker consumes click without activating underlying button");
                 using var doc = JsonDocument.Parse(copiedJson ?? throw new InvalidOperationException("No clipboard JSON captured."));
                 Check(doc.RootElement.GetProperty("app").GetString() == "LLM Gateway" &&
-                      doc.RootElement.GetProperty("elementType").GetString() == "Button" &&
+                      doc.RootElement.GetProperty("elementType").GetString() == "Border" &&
+                      doc.RootElement.GetProperty("name").GetString() == "MarkerTargetSurface" &&
+                      doc.RootElement.GetProperty("automationId").GetString() == "MarkerTargetSurface" &&
+                      doc.RootElement.GetProperty("automationName").GetString() == "首页快捷操作栏" &&
+                      doc.RootElement.GetProperty("hitElement").GetProperty("type").GetString() == rawHit.HitElement.GetType().Name &&
+                      doc.RootElement.GetProperty("selectedElement").GetProperty("type").GetString() == "Border" &&
+                      doc.RootElement.GetProperty("elementPath").GetString()!.Contains("MarkerTargetSurface", StringComparison.Ordinal) &&
+                      doc.RootElement.GetProperty("descendantControls").EnumerateArray().Any(node =>
+                          node.GetProperty("type").GetString() == "Button" &&
+                          node.GetProperty("automationId").ValueKind == JsonValueKind.Null) &&
+                      doc.RootElement.GetProperty("hostKind").GetString() == "WindowContent" &&
                       doc.RootElement.TryGetProperty("windowDip", out _) &&
                       doc.RootElement.TryGetProperty("screenPx", out _) &&
                       doc.RootElement.GetProperty("scale").GetDouble() > 0,
-                    "Copied JSON preserves existing schema and coordinate units");
+                    "Copied JSON includes safe control identity, descendants, host and existing coordinates");
             }
             finally
             {
@@ -160,12 +194,96 @@ public partial class App
         }
         finally
         {
-            root.Children.Remove(targetButton);
+            root.Children.Remove(targetSurface);
             otherWindow.Close();
         }
 
+        await CheckFloatingBarMarkerAsync(root, mainMarker, bar);
         await CheckWindowedPopupMarkerAsync(root, mainMarker);
         await CheckNestedMenuMarkerAsync(root, mainMarker);
+    }
+
+    private async Task CheckFloatingBarMarkerAsync(Grid root, ElementMarker marker, Border bar)
+    {
+        var invoked = 0;
+        var buttons = new[]
+        {
+            new Button { Name = "CopyApiBaseUrlButton", Content = "Copy", Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) },
+            new Button { Name = "ChangeGatewayPortButton", Content = new SymbolIcon(Symbol.Setting) },
+            new Button { Name = "OpenExternalSidebarButton", Content = "Sidebar" },
+            new Button { Name = "GatewayStartStopButton", Content = "Start" }
+        };
+        var actions = new StackPanel { Name = "HomeHeaderActions", Orientation = Orientation.Horizontal, Spacing = 10 };
+        foreach (var button in buttons)
+        {
+            button.Click += (_, _) => invoked++;
+            actions.Children.Add(button);
+        }
+        var backdrop = new Border { Name = "BehindBar", Background = new SolidColorBrush(Microsoft.UI.Colors.Black), Height = 1200 };
+        var scroll = new ScrollViewer { Name = "HomeScrollViewer", Content = backdrop };
+        var shadow = new ThemeShadow();
+        shadow.Receivers.Add(scroll);
+        bar.Shadow = shadow;
+        bar.Child = actions;
+        var section = new Grid { Name = "HomeSection", Children = { scroll, bar } };
+        root.Children.Add(section);
+        try
+        {
+            MaterialSurface.Apply(bar, default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass });
+            await UntilAsync(() => bar.IsLoaded && buttons.All(b => b.ActualWidth > 0), "Floating bar above scrolled content loads");
+            root.UpdateLayout();
+            var bounds = bar.TransformToVisual(null).TransformBounds(new Rect(0, 0, bar.ActualWidth, bar.ActualHeight));
+            var padding = new Point(bounds.Left + 4, bounds.Top + bounds.Height / 2);
+            var outside = new Point(bounds.Left - 15, padding.Y);
+            foreach (var button in buttons)
+            {
+                var center = button.TransformToVisual(null).TransformPoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
+                Check(marker.InvokeMarkShortcut(root) && marker.PrepareSelectionForTest(center),
+                    $"Hover above the scroller previews a target for {button.Name}");
+                var overlay = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
+                    .Select(p => p.Child).OfType<Canvas>().Single();
+                var outline = overlay.Children.OfType<Border>().First();
+                var rect = button.TransformToVisual(null).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+                Check(Canvas.GetLeft(outline) == rect.X && Canvas.GetTop(outline) == rect.Y &&
+                      outline.Width == rect.Width && outline.Height == rect.Height,
+                    $"Marker outlines {button.Name} at its exact bounds");
+                string? copied = null;
+                Check(marker.PrepareSelectionForTest(outside) && marker.TryPickPoint(center, json => copied = json),
+                    "Click after a fast move from content onto the bar copies once");
+                using var doc = JsonDocument.Parse(copied!);
+                Check(doc.RootElement.GetProperty("name").GetString() == button.Name && !marker.IsMarking && invoked == 0,
+                    $"Floating click selects {button.Name} and does not invoke it");
+            }
+            var first = buttons[0].TransformToVisual(null).TransformPoint(new Point(16, 16));
+            string? parent = null;
+            Check(marker.InvokeMarkShortcut(root) && marker.PrepareSelectionForTest(first) &&
+                  marker.CycleSelectionForTest(120) && marker.CycleSelectionForTest(120) &&
+                  marker.TryPickPoint(first, json => parent = json),
+                "Wheel up reaches floating bar through the action group");
+            using var copiedBar = JsonDocument.Parse(parent!);
+            Check(copiedBar.RootElement.GetProperty("name").GetString() == bar.Name &&
+                  copiedBar.RootElement.GetProperty("windowDip").GetProperty("x").GetDouble() == bounds.X,
+                "Wheel selects the floating surface at its actual bounds");
+            CheckPick(padding, bar.Name);
+            CheckPick(outside, backdrop.Name);
+            bar.Visibility = Visibility.Collapsed;
+            CheckPick(padding, backdrop.Name);
+
+            void CheckPick(Point point, string name)
+            {
+                string? json = null;
+                Check(marker.InvokeMarkShortcut(root) && marker.TryPickPoint(point, result => json = result),
+                    $"Floating bar {bar.Visibility}: marker copies a target at {point}");
+                using var picked = JsonDocument.Parse(json!);
+                Check(picked.RootElement.GetProperty("name").GetString() == name, $"Picker resolves {name}");
+            }
+        }
+        finally
+        {
+            marker.Cancel();
+            MaterialSurface.Restore(bar);
+            root.Children.Remove(section);
+        }
     }
 
     private async Task CheckNestedMenuMarkerAsync(Grid root, ElementMarker marker)
@@ -209,6 +327,7 @@ public partial class App
                 using var copied = JsonDocument.Parse(json!);
                 var dip = copied.RootElement.GetProperty("windowDip");
                 Check(copied.RootElement.GetProperty("elementType").GetString() == "MenuFlyoutItem" &&
+                      copied.RootElement.GetProperty("hostKind").GetString() == "Popup" &&
                       dip.GetProperty("x").GetDouble() == bounds.X && dip.GetProperty("y").GetDouble() == bounds.Y &&
                       invocations == 0 && zoomMenu.IsOpen, $"Picker selects zoom item {item.Text} above the toolbar without invoking it");
             }
@@ -257,6 +376,7 @@ public partial class App
             var scale = root.XamlRoot.RasterizationScale;
             Check(ClientToScreen(hwnd, ref origin), "Marker test resolves the owning window's screen origin");
             Check(copy.RootElement.GetProperty("elementType").GetString() == "Button" &&
+                  copy.RootElement.GetProperty("hostKind").GetString() == "Popup" &&
                   dip.GetProperty("x").GetDouble() == bounds.X && dip.GetProperty("y").GetDouble() == bounds.Y &&
                   Math.Abs(pixels.GetProperty("left").GetInt32() - (origin.X + bounds.Left * scale)) <= 1 &&
                   Math.Abs(pixels.GetProperty("top").GetInt32() - (origin.Y + bounds.Top * scale)) <= 1,

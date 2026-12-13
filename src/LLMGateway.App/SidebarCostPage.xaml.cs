@@ -28,6 +28,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     private bool _active;
     private bool _disposed;
     private bool _quotaRefreshPending;
+    private MainWindowBackgroundRenderState _appearanceState;
+    private bool _hasAppearanceState;
     private SidebarQuotaVisibilitySettings _quotaRefreshVisibility = SidebarQuotaVisibilitySettings.AllVisible;
     private long _quotaRefreshPendingGeneration = -1;
     private long _generation;
@@ -47,6 +49,16 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _clockTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() => {UpdateClock();
         }, "SidebarCostPage.ClockTimer");
         ToolTipService.SetToolTip(CostCard, SidebarCostPresentation.PartialCostExplanation);
+    }
+
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        _appearanceState = state;
+        _hasAppearanceState = true;
+        foreach (var card in new[] { TotalCard, CostCard, CacheCard, HitCard, InputCard, OutputCard, SpeedCard, SuccessCard, PricingCard })
+            MaterialSurface.Apply(card, state, floating: false);
+        foreach (var card in _quotaCards.Values)
+            card.ApplyAppearanceState(state);
     }
 
     public SidebarPageLevel PageLevel => SidebarPageLevel.Primary;
@@ -267,6 +279,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 if (!_quotaCards.TryGetValue(provider.Key, out var card))
                 {
                     card = new SidebarCostQuotaCard();
+                    if (_hasAppearanceState)
+                        card.ApplyAppearanceState(_appearanceState);
                     card.CodexConnectionRequested += connect =>
                         ((App)Application.Current).SetCodexConnectionAsync(connect, interactiveDialogs: false);
                     card.QuotaProtectionRequested += enabled =>

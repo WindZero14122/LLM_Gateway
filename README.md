@@ -49,7 +49,8 @@
 - **项目与多目录记忆**：在主窗口「项目」页统一创建、编辑与归档项目并绑定多个本机目录；通过 SQLite 持久化工作流、文档索引、检查点与向量/关键词记忆，可签发隔离的 `sk-project-` 凭据并配合 [`tools/LLMGateway.ProjectContext.Cli/`](tools/LLMGateway.ProjectContext.Cli/) 使用（详见 [Project Context 规范](docs/project-context-spec.md)）。
 - **外置灵感侧边栏与可选加密同步**：提供独立可置顶侧边窗口，集成灵感卡片（优先级、剪贴板图片、AI 评审）、项目文件树、PowerShell 终端与 WebView2 浏览器；支持基于不可变对象与三方冲突保留的端到端加密 WebDAV 同步（不同步本机物理路径、OAuth 账号与设备 DPAPI 密钥）。
 
-- **界面元素标记**：在设置中启用后，按 `Ctrl+Shift+Z` 进入标记模式，点击控件即可复制坐标并退出，按 `Esc` 取消。
+- **界面元素标记**：在设置中启用后，按 `Ctrl+Shift+Z` 进入标记模式，悬停查看控件名称，向上滚动选择父级，向下滚动返回原路径中的子级。单击复制控件路径、外观和坐标并退出，按 `Esc` 取消。标记信息不采集输入内容、网页正文或终端输出。
+- **窗口外观**：主窗口与侧边栏共享背景和材质设置。液态彩虹随时间流动，液态玻璃在悬浮操作栏和菜单边缘显示随指针变化的高光。开启系统高对比度后恢复系统配色。
 
 ### 可选媒体与辅助工具
 - **阿里云百炼 Token Plan 媒体接口**：按需配置后提供 [本地转写](docs/bailian-token-plan-transcription.md)、[配音合成](docs/bailian-token-plan-speech.md)、[文生图](docs/bailian-token-plan-image.md) 与 [异步文生视频](docs/bailian-token-plan-video.md) 端点（与普通百炼配置隔离保存）。

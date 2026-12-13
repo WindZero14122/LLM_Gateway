@@ -5,7 +5,7 @@ namespace LLMGateway.App;
 internal static class ElementMarkerCoordinates
 {
     internal static string ToClipboardJson(string elementType, double x, double y, double width, double height,
-        double scale, int screenOriginX, int screenOriginY)
+        double scale, int screenOriginX, int screenOriginY, IReadOnlyDictionary<string, object?>? metadata = null)
     {
         int Pixel(double value) => (int)Math.Round(value * scale, MidpointRounding.AwayFromZero);
         var left = Pixel(x);
@@ -14,13 +14,13 @@ internal static class ElementMarkerCoordinates
         var bottom = Pixel(y + height);
         var centerX = left + (right - left) / 2;
         var centerY = top + (bottom - top) / 2;
-        return JsonSerializer.Serialize(new
+        var payload = new Dictionary<string, object?>
         {
-            app = "LLM Gateway",
-            elementType,
-            scale,
-            windowDip = new { x, y, width, height },
-            screenPx = new
+            ["app"] = "LLM Gateway",
+            ["elementType"] = elementType,
+            ["scale"] = scale,
+            ["windowDip"] = new { x, y, width, height },
+            ["screenPx"] = new
             {
                 left = screenOriginX + left,
                 top = screenOriginY + top,
@@ -31,6 +31,14 @@ internal static class ElementMarkerCoordinates
                 centerX = screenOriginX + centerX,
                 centerY = screenOriginY + centerY
             }
-        }, new JsonSerializerOptions { WriteIndented = true });
+        };
+        if (metadata is not null)
+            foreach (var (key, value) in metadata)
+                payload[key] = value;
+        return JsonSerializer.Serialize(payload, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+        });
     }
 }

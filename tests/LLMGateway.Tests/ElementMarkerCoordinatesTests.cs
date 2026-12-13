@@ -25,4 +25,25 @@ public sealed class ElementMarkerCoordinatesTests
         Assert.Equal(10d, root.GetProperty("windowDip").GetProperty("x").GetDouble());
         Assert.Equal("Button", root.GetProperty("elementType").GetString());
     }
+
+    [Fact]
+    public void Clipboard_adds_runtime_metadata_without_changing_coordinate_fields()
+    {
+        var metadata = new Dictionary<string, object?>
+        {
+            ["name"] = "HomeFloatingActionBar",
+            ["automationId"] = "HomeFloatingActionBar",
+            ["elementPath"] = "MainPage > Border#HomeFloatingActionBar",
+            ["theme"] = "Dark",
+            ["hostKind"] = "WindowContent"
+        };
+        using var doc = JsonDocument.Parse(ElementMarkerCoordinates.ToClipboardJson(
+            "Border", 8, 84, 334, 222, 2, 100, 200, metadata));
+        var root = doc.RootElement;
+        Assert.Equal("HomeFloatingActionBar", root.GetProperty("name").GetString());
+        Assert.Equal("MainPage > Border#HomeFloatingActionBar", root.GetProperty("elementPath").GetString());
+        Assert.Equal("WindowContent", root.GetProperty("hostKind").GetString());
+        Assert.Equal(334d, root.GetProperty("windowDip").GetProperty("width").GetDouble());
+        Assert.Equal(116, root.GetProperty("screenPx").GetProperty("left").GetInt32());
+    }
 }

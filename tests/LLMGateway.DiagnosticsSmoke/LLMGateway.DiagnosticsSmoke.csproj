@@ -15,6 +15,12 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.3.1" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
     <ProjectReference Include="../../src/LLMGateway.Infrastructure/LLMGateway.Infrastructure.csproj" />
+    <Compile Include="../../src/LLMGateway.App/ContentCard.cs" Link="ContentCard.cs" />
+    <Compile Include="../../src/LLMGateway.App/GatewayDialog.cs" Link="GatewayDialog.cs" />
+    <Compile Include="../../src/LLMGateway.App/DialogSerialGateCoordinator.cs" Link="DialogSerialGateCoordinator.cs" />
+    <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="UiAsyncEventGuard.cs" />
+    <Compile Include="../../src/LLMGateway.Server/Logging/GatewayLogPrivacy.cs" Link="GatewayLogPrivacy.cs" />
+    <Compile Include="../LLMGateway.ProjectMemorySmoke/AppDiagnosticStub.cs" Link="AppDiagnosticStub.cs" />
     <Page Include="../../src/LLMGateway.App/Controls/DiagnosticsPanel.xaml" Link="Controls/DiagnosticsPanel.xaml" />
     <Compile Include="../../src/LLMGateway.App/Controls/DiagnosticsPanel.xaml.cs" Link="Controls/DiagnosticsPanel.xaml.cs" />
   </ItemGroup>

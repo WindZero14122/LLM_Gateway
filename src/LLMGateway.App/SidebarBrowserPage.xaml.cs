@@ -153,6 +153,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_closed || QuickStartOverlay is null)
             return;
 
+        MaterialSurface.Apply(TopBarOverlay, state);
+
         if (state.UseTransparentContentBackdrop)
         {
             QuickStartOverlay.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);

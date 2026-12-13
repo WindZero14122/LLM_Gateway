@@ -113,12 +113,38 @@ public sealed partial class SidebarTerminalPage : UserControl
         {
             TerminalRootGrid.ClearValue(Panel.BackgroundProperty);
             TerminalBox.ClearValue(Control.BackgroundProperty);
+            TerminalBox.ClearValue(Control.ForegroundProperty);
+            ClearTerminalForegroundResources();
             return;
         }
 
         TerminalRootGrid.Background = new SolidColorBrush(Color.FromArgb(spec.ScrimA, spec.ScrimR, spec.ScrimG, spec.ScrimB));
         TerminalBox.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        ApplyTerminalForeground(new SolidColorBrush(spec.ScrimA == 255 || ActualTheme != ElementTheme.Light
+            ? Color.FromArgb(255, 232, 235, 241)
+            : Color.FromArgb(255, 28, 30, 35)));
     }
+
+    private void ApplyTerminalForeground(SolidColorBrush brush)
+    {
+        TerminalBox.Foreground = brush;
+        foreach (var key in TerminalForegroundResourceKeys)
+            TerminalBox.Resources[key] = brush;
+    }
+
+    private void ClearTerminalForegroundResources()
+    {
+        foreach (var key in TerminalForegroundResourceKeys)
+            TerminalBox.Resources.Remove(key);
+    }
+
+    private static readonly string[] TerminalForegroundResourceKeys =
+    [
+        "TextControlForeground",
+        "TextControlForegroundPointerOver",
+        "TextControlForegroundFocused",
+        "TextControlForegroundDisabled"
+    ];
 
     private bool ReadSystemTransparencyEnabled()
     {

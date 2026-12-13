@@ -291,6 +291,7 @@ public sealed partial class WebDavSyncPanel : UserControl
                 card.BorderBrush = strokeBrush;
             if (Application.Current.Resources.TryGetValue("CardBackgroundFillColorSecondaryBrush", out var background) && background is Microsoft.UI.Xaml.Media.Brush backgroundBrush)
                 card.Background = backgroundBrush;
+            ContentCard.SetIsSurface(card, true);
             var content = new StackPanel { Spacing = 6 };
             content.Children.Add(new TextBlock
             {
