@@ -21,7 +21,8 @@ public sealed record InspirationPriorityDecisionSettings(
     bool AutoApply,
     double MinimumConfidence,
     string? InternalModelId = null,
-    string? BailianModelId = null)
+    string? BailianModelId = null,
+    ReasoningEffort? InternalDefaultReasoningEffort = null)
 {
     public const string SettingKey = "Inspiration.PriorityDecision";
     public const string DefaultOpenAiModel = "gpt-6-luna";
@@ -46,7 +47,8 @@ public sealed record InspirationPriorityDecisionSettings(
                 ? Math.Clamp(MinimumConfidence, 0, 1)
                 : Default.MinimumConfidence,
             InternalModelId = string.IsNullOrWhiteSpace(InternalModelId) ? null : InternalModelId.Trim(),
-            BailianModelId = string.IsNullOrWhiteSpace(BailianModelId) ? null : BailianModelId.Trim()
+            BailianModelId = string.IsNullOrWhiteSpace(BailianModelId) ? null : BailianModelId.Trim(),
+            InternalDefaultReasoningEffort = ReasoningDefaults.Normalize(InternalDefaultReasoningEffort)
         };
 }
 

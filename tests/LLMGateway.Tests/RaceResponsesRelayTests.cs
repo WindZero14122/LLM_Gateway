@@ -193,12 +193,19 @@ public sealed class RaceResponsesRelayTests
     {
         var upstream = new RecordingUpstreamClient((request, _) => Task.FromResult(
             ModelId(request) == "primary" ? Failure() : Success("fallback")));
-        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition), Member("backup", RaceMemberStage.Fallback)]);
+        var fixture = CreateFixture(upstream, [Member("primary", RaceMemberStage.Competition), Member("backup", RaceMemberStage.Fallback)],
+            defaultEffort: ReasoningEffort.Medium);
         var context = NewContext("Bearer account-a");
 
         await fixture.Relay.ForwardAsync(context, fixture.Pool, Request("hello"));
 
         Assert.Contains("fallback", ReadBody(context));
+        Assert.Equal(2, upstream.Requests.Count);
+        Assert.All(upstream.Requests, sent =>
+        {
+            using var payload = JsonDocument.Parse(sent.RawJson);
+            Assert.Equal("medium", payload.RootElement.GetProperty("reasoning_effort").GetString());
+        });
         var record = Assert.Single(await fixture.Ledger.GetRecentAsync());
         Assert.Contains(record.Attempts, attempt => attempt.ProviderModelId == "backup" && attempt.IsWinner && attempt.PoolStage == "Fallback");
     }
@@ -400,11 +407,14 @@ public sealed class RaceResponsesRelayTests
     }
 
     [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    public async Task Encrypted_agent_message_uses_only_exact_first_party_race_member(bool streaming, bool portable)
+    [InlineData(true, true, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, null)]
+    [InlineData(false, false, null)]
+    [InlineData(false, true, "mode")]
+    [InlineData(true, false, "configuration_update")]
+    [InlineData(false, false, "none")]
+    public async Task Encrypted_agent_message_uses_only_exact_first_party_race_member(bool streaming, bool portable, string? control)
     {
         var upstream = new RecordingUpstreamClient((_, _) => Task.FromResult(Success("third-party")));
         var executor = new RecordingCodexExecutor(Completed("native-recovery"), Completed("native-followup"));
@@ -423,9 +433,17 @@ public sealed class RaceResponsesRelayTests
             {
                 services.AddSingleton<ICodexResponsesExecutor>(executor);
                 services.AddSingleton(new CodexAccountResolver(new FixedCodexAccounts(accounts)));
-            }, testConcurrency: 1);
+            }, testConcurrency: 1, defaultEffort: ReasoningEffort.High);
         var (context, store, session) = AuthenticatedContextWithDiagnostics(fixture, "account", "subject-a");
-        var encrypted = EncryptedAgentMessageRequest(streaming);
+        var input = System.Text.Json.Nodes.JsonNode.Parse(EncryptedAgentMessageRequest(streaming))!.AsObject();
+        if (control == "mode")
+            input["reasoning"] = System.Text.Json.Nodes.JsonNode.Parse("""{"mode":"persistent"}""");
+        else if (control == "configuration_update")
+            input["input"]!.AsArray().Insert(0, System.Text.Json.Nodes.JsonNode.Parse(
+                """{"type":"configuration_update","reasoning":{"effort":"low"}}"""));
+        else if (control == "none")
+            input["reasoning"] = System.Text.Json.Nodes.JsonNode.Parse("""{"effort":"none"}""");
+        var encrypted = input.ToJsonString();
         context.Request.Headers["session-id"] = "native-session";
         context.Request.Headers["x-codex-turn-state"] = "native-turn";
         context.Request.Headers["thread-id"] = "native-thread";
@@ -453,6 +471,22 @@ public sealed class RaceResponsesRelayTests
             $"status={context.Response.StatusCode}; body={ReadBody(context)}; executor={executor.Requests.Count}; upstream={upstream.Requests.Count}");
         var sent = Assert.Single(executor.Requests);
         Assert.Contains("opaque-agent-payload", sent, StringComparison.Ordinal);
+        using var nativeRequest = JsonDocument.Parse(sent);
+        if (control == "mode")
+        {
+            var reasoning = nativeRequest.RootElement.GetProperty("reasoning");
+            Assert.Equal("persistent", reasoning.GetProperty("mode").GetString());
+            Assert.False(reasoning.TryGetProperty("effort", out _));
+        }
+        else if (control == "configuration_update")
+        {
+            Assert.False(nativeRequest.RootElement.TryGetProperty("reasoning", out _));
+            Assert.Contains("configuration_update", sent, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(control ?? "high", nativeRequest.RootElement.GetProperty("reasoning").GetProperty("effort").GetString());
+        }
         Assert.Equal("codex-model", executor.Provider?.Id);
         Assert.Equal("codex-model", executor.AccountId);
         Assert.Equal("native-session", executor.SessionId);
@@ -622,7 +656,8 @@ public sealed class RaceResponsesRelayTests
         Func<string, ProviderKind>? providerKind = null,
         Func<string, string>? providerId = null,
         Action<IServiceCollection>? services = null,
-        int testConcurrency = 4)
+        int testConcurrency = 4,
+        ReasoningEffort? defaultEffort = null)
     {
         var catalog = new GatewayCatalog();
         var ids = members.Select(member => member.ProviderModelId).Distinct(StringComparer.Ordinal).ToArray();
@@ -643,7 +678,7 @@ public sealed class RaceResponsesRelayTests
             new MeaningfulOutputDetector(), new TestAuditSink(), ledger, concurrencyGate);
         var replayStores = new ResponsesReplayStores();
         return new Fixture(new RaceResponsesRelay(catalog, service, replayStores),
-            ExposedModel.Race("race", "Race", new RaceModelConfig(members)), ledger, concurrencyGate, services, replayStores);
+            ExposedModel.Race("race", "Race", new RaceModelConfig(members, defaultReasoningEffort: defaultEffort)), ledger, concurrencyGate, services, replayStores);
     }
 
     private static RaceModelMember Member(string modelId, RaceMemberStage stage, Capability? capability = null)

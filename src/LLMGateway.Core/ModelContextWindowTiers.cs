@@ -8,10 +8,11 @@ public static class ModelContextWindowTiers
     public const int DefaultTokenCount = 256_000;
     public const int OAuthNewModelDefaultTokenCount = 1_024_000;
 
-    public static int? GetProviderSpecificNewModelDefaultTokenCount(ProviderKind providerKind)
-        => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
-            ? OAuthNewModelDefaultTokenCount
-            : null;
+    public static int? GetProviderSpecificNewModelDefaultTokenCount(ProviderKind providerKind, string? modelId = null)
+        => CodexOAuthModelPresets.TryGet(providerKind, modelId)?.ContextTokens
+           ?? (providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+               ? OAuthNewModelDefaultTokenCount
+               : (int?)null);
 
     public static int ResolveStored(
         int? storedTokenCount,
@@ -47,6 +48,7 @@ public static class ModelContextWindowTiers
         new(300_000, "300k"),
         new(372_000, "372k"),
         new(400_000, "400k"),
+        new(500_000, "500k"),
         new(512_000, "512k"),
         new(1_024_000, "1024k")
     });

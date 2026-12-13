@@ -7,6 +7,36 @@ public sealed class ProviderDetailUiContractTests
     private static readonly XNamespace XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     [Fact]
+    public void Provider_detail_header_and_cards_share_one_content_sized_scroll_surface()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        XElement Named(string name) => Assert.Single(doc.Descendants(), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == name);
+
+        var viewer = Named("ProviderEditScrollViewer");
+        var grid = Named("ProviderDetailGrid");
+        var list = Named("ProviderModelList");
+        var ui = doc.Root!.Name.Namespace;
+        Assert.Same(viewer, Assert.Single(Named("ProviderDetailBackTopButton").Ancestors(ui + "ScrollViewer")));
+        Assert.Same(viewer, Assert.Single(grid.Ancestors(ui + "ScrollViewer")));
+        Assert.Same(grid, Named("ProviderEditPanel").Parent);
+        Assert.Same(grid, Named("ProviderDetailModelsPanel").Parent);
+        Assert.Equal("Auto", (string?)grid.Element(ui + "Grid.RowDefinitions")!.Elements().First().Attribute("Height"));
+        Assert.Equal("Top", (string?)viewer.Attribute("VerticalContentAlignment"));
+        Assert.Equal("Disabled", (string?)list.Attribute("ScrollViewer.VerticalScrollMode"));
+        Assert.Single(list.Element(ui + "ListView.Template")!.Descendants(ui + "ItemsPresenter"));
+        Assert.Contains(Named("ProviderDetailModelsPanel"), list.Ancestors());
+        Assert.Null(Named("ProvidersSection").Attribute("Margin"));
+        Assert.Contains(Named("ProviderListPanel"), Named("AddProviderButton").Ancestors());
+        Assert.DoesNotContain(viewer, Named("ProviderList").Ancestors());
+
+        var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("ProviderDetailGrid.RowDefinitions[1].Height = narrow ? GridLength.Auto", code);
+        Assert.DoesNotContain("ProviderModelList.ScrollIntoView(ProviderModels[0]", code);
+    }
+
+    [Fact]
     public void Basalt_has_an_inline_editor_and_uses_the_shared_model_toolbar_slot()
     {
         var root = FindRepositoryRoot();
@@ -42,7 +72,11 @@ public sealed class ProviderDetailUiContractTests
         Assert.Equal(3, actionButtons.Elements(ns + "Button").Count());
         Assert.DoesNotContain(modelTemplate.Descendants(ns + "Button"), element =>
             (string?)element.Attribute("Content") == "编辑");
-        var toggleContainer = Assert.Single(actionGrid.Elements(ns + "Border"), element =>
+        var toggles = Named("ProviderModelActionToggles");
+        Assert.Same(actionGrid, toggles.Parent);
+        Assert.Equal("0", (string?)toggles.Attribute("Grid.Row"));
+        Assert.Same(Named("ProviderModelFastModeGroup"), toggles.Elements().First());
+        var toggleContainer = Assert.Single(toggles.Elements(ns + "Border"), element =>
             (string?)element.Attribute("Tapped") == "ProviderModelToggleContainer_Tapped");
         var toggle = Assert.Single(toggleContainer.Elements(ns + "ToggleSwitch"));
         Assert.Equal("ProviderModelToggleSwitch_Toggled", (string?)toggle.Attribute("Toggled"));
@@ -433,6 +467,18 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Model_import_gives_only_the_list_a_flexible_row_and_keeps_manual_input_above_footer()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
+        Assert.Contains("GridUnitType.Star", import, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetRow(modelList, 1);", import, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetRow(manualBox, 2);", import, StringComparison.Ordinal);
+        Assert.Contains("Content = contentGrid", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("MaxHeight = 300", import, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Import_defaults_fast_mode_off_without_overwriting_existing_models_or_removing_manual_toggle()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
@@ -483,11 +529,13 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("AddHandler(PointerWheelChangedEvent, new PointerEventHandler(ProviderSort_PointerWheelChanged)", initialize, StringComparison.Ordinal);
         Assert.Contains("item is (ProviderCard or ProviderCredentialRow) ? source : list", press, StringComparison.Ordinal);
         Assert.Contains("VisualTreeHelper.GetParent(scrollOrigin)", press, StringComparison.Ordinal);
-        Assert.Contains("Dragging: true, Item: ProviderCard, Scroller:", wheel, StringComparison.Ordinal);
+        Assert.Contains("Dragging: true, Item: ProviderCard or ProviderModelCard, Scroller:", wheel, StringComparison.Ordinal);
+        Assert.Contains("if (e.Handled ||", wheel, StringComparison.Ordinal);
+        Assert.Contains("e.Handled = true;", wheel, StringComparison.Ordinal);
         Assert.Contains("session.Pointer.PointerId != e.Pointer.PointerId", wheel, StringComparison.Ordinal);
         Assert.Contains("!properties.IsLeftButtonPressed || properties.IsHorizontalMouseWheel", wheel, StringComparison.Ordinal);
         Assert.Contains("!IsInsideSortViewport(viewer, point.Position)", wheel, StringComparison.Ordinal);
-        Assert.Contains("viewer.VerticalOffset - properties.MouseWheelDelta", wheel, StringComparison.Ordinal);
+        Assert.Contains("viewer.VerticalOffset - delta * dipsPerNotch", wheel, StringComparison.Ordinal);
         Assert.Contains("0, viewer.ScrollableHeight", wheel, StringComparison.Ordinal);
         Assert.Contains("viewer.ChangeView(null, offset, null, disableAnimation: true)", wheel, StringComparison.Ordinal);
     }
@@ -501,11 +549,13 @@ public sealed class ProviderDetailUiContractTests
         var update = ExtractMethod(source, "private void UpdateProviderSort(", "private bool IsProviderCardSortVisible(");
         var release = ExtractMethod(source, "private void ProviderSort_PointerReleased(", "private void ProviderSort_PointerCanceled(");
 
-        Assert.Contains("if (session.Item is ProviderCard && session.Dragging) return;", unload, StringComparison.Ordinal);
+        Assert.Contains("if (session.Item is (ProviderCard or ProviderModelCard) && session.Dragging) return;", unload, StringComparison.Ordinal);
         Assert.Contains("!args.InRecycleQueue", recycle, StringComparison.Ordinal);
         Assert.Contains("session.Preview.Release(recycled)", recycle, StringComparison.Ordinal);
-        Assert.Contains("session.Item is (ProviderCard or ProviderCredentialRow) && ReferenceEquals(session.Source, recycled)", recycle, StringComparison.Ordinal);
+        Assert.Contains("ReferenceEquals(session.Source, recycled)", recycle, StringComparison.Ordinal);
         Assert.Contains("ReleaseProviderSortSource(session)", recycle, StringComparison.Ordinal);
+        Assert.Contains("IsInsideSortViewport(session, pagePoint)", update, StringComparison.Ordinal);
+        Assert.Contains("ProviderCard or ProviderModelCard", update, StringComparison.Ordinal);
         Assert.Contains("!session.SourceAttached", update, StringComparison.Ordinal);
         Assert.Contains("ContainerFromIndex(sourceIndex) is FrameworkElement source", update, StringComparison.Ordinal);
         Assert.Contains("!IsProviderCardSortVisible(session)", update, StringComparison.Ordinal);

@@ -1,10 +1,26 @@
-# 国内主流模型 API 价格（2026-02 至今）
+# 模型 API 参考价格（2026-02 至今）
 
-内置到 `ModelPricePresets.cs` 的价格数据。单位：**每 1M tokens**，币种 CNY（Kimi K2.6 为 USD）。
-仅作添加模型时的初始建议值；用户可随时在模型编辑中修改，软件不会覆盖已配置价格。
-仅作添加模型时的初始建议值；用户可随时在模型编辑中修改，软件不会覆盖已配置价格。
+单位：**每 1M tokens**，未注明时为 CNY（OpenAI OAuth 和 Kimi K2.6 为 USD）。新建模型时可预填，无已保存价格时可用于估算，模型编辑中已配置的价格优先。
 
 > **成本统计汇率**：模型价格按其标注币种保存；统计聚合统一折算为人民币（CNY），固定使用 `1 USD = 6.8 CNY`。CNY 与历史编辑器中的 RMB 视为同一币种；其他未知币种不会擅自换算。
+
+## OpenAI OAuth（2026-12-13 核对）
+
+按 [OpenAI API 定价](https://developers.openai.com/api/docs/pricing)和下列官方模型页的 **Standard 短上下文**价格估算 API 等值成本，不是 ChatGPT 订阅价格或额度扣减规则。单一价格预设不包含 Fast、长上下文、缓存写入时长等差价。例如 GPT-6.3 Astra 的输入超过 272k 后适用长上下文价，不能直接用表内单价对账。
+
+| 模型 | 输入（USD） | 缓存读取（USD） | 输出（USD） | Codex 默认上下文 |
+|---|---:|---:|---:|---:|
+| [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) | 8 | 0.40 | 40 | 272k |
+| [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra) | 8 | 0.40 | 40 | 272k |
+| [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol) | 2 | 0.10 | 10 | 500k |
+| [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) | 1 | 0.05 | 5 | 500k |
+| [GPT-6.1 Sol](https://developers.openai.com/api/docs/models/gpt-6.1-sol) | 2 | 0.10 | 10 | 500k |
+| [GPT-6 Astra](https://developers.openai.com/api/docs/models/gpt-6-astra) | 10 | 1 | 50 | 272k |
+| [GPT-6 Sol](https://developers.openai.com/api/docs/models/gpt-6-sol) | 2 | 0.20 | 10 | 272k |
+| [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | 0.10 | 0.01 | 0.50 | 272k |
+| [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 | 0.02 | 1.20 | 272k |
+
+`CodexOAuthModelPresets` 仅按 OpenAI OAuth 和精确模型 ID 匹配，不给同名第三方路由套价，也不会向账号目录补入未返回的模型。导入候选中，GPT-5.6 系列仅保留 Luna；不删除已有条目。上下文及原生输入信息来自 Codex 0.177.4 账号目录快照，默认上下文并非最大窗口。输入信息不等于网关已开放相应转发能力，实际可用模型及权限以账号为准。
 
 ## DeepSeek（官方，2026-08 抓取）
 

@@ -263,6 +263,7 @@ public sealed partial class MainPage : Page
             homeBarShadow.Receivers.Add(HomeScrollViewer);
         }
         _recentRequests.CollectionChanged += (_, _) => UpdateRecentRequestsVisibility();
+        _defaultMainNavigationItems = RootNavView.MenuItems.OfType<NavigationViewItem>().ToArray();
         InitializeNavReorderMenus();
         _mainWindowVisible = (Application.Current as App)?.IsMainWindowVisible ?? true;
         _homeRefreshTimer.Tick += HomeRefreshTimer_Tick;
@@ -370,6 +371,35 @@ public sealed partial class MainPage : Page
         HomeContentStackPanel.Margin = new Thickness(horizontalMargin, topMargin, horizontalMargin, clearanceBottom);
     }
 
+    // When a keyboard jump crosses a long virtualized catalog, ItemsStackPanel can
+    // revise its extent and shift the focused field offscreen. Correct only that
+    // focus jump once; subsequent wheel and touch scrolling must remain free.
+    private WeakReference<FrameworkElement>? _providerKeyboardTarget;
+
+    private void ProviderDetailContent_GotFocus(object sender, RoutedEventArgs e)
+    {
+        _providerKeyboardTarget = e.OriginalSource is FrameworkElement { FocusState: FocusState.Keyboard } target &&
+            IsOutsideProviderViewport(target) ? new(target) : null;
+    }
+
+    private void ProviderDetail_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
+    {
+        if (e.IsIntermediate || _providerKeyboardTarget is not { } pending) return;
+        _providerKeyboardTarget = null;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (pending.TryGetTarget(out var target) && target.IsLoaded && target.FocusState == FocusState.Keyboard &&
+                IsProviderDetailVisible() && IsOutsideProviderViewport(target))
+                target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        });
+    }
+
+    private bool IsOutsideProviderViewport(FrameworkElement target)
+    {
+        var top = target.TransformToVisual(ProviderEditScrollViewer).TransformPoint(default).Y;
+        return top < 0 || top + target.ActualHeight > ProviderEditScrollViewer.ViewportHeight;
+    }
+
     private void ProviderDetailGrid_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         ApplyResponsiveLayout(e.NewSize.Width);
@@ -442,21 +472,16 @@ public sealed partial class MainPage : Page
             UpdateHomeFloatingActionBarLayout();
             if (ProvidersSectionState.IsLoaded)
             {
-                ProvidersSection.Margin = MainContentStackPanel.Margin;
+                var margin = MainContentStackPanel.Margin;
+                ProviderListPanel.Margin = margin;
+                ProviderDetailContent.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 12);
                 ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
                 ProviderDetailGrid.RowSpacing = narrow ? 12 : 0;
                 ProviderDetailGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
                 ProviderDetailGrid.ColumnDefinitions[1].Width = narrow
                     ? new GridLength(0)
                     : new GridLength(1, GridUnitType.Star);
-                ProviderDetailGrid.RowDefinitions[0].Height = narrow
-                    ? new GridLength(3, GridUnitType.Star)
-                    : new GridLength(1, GridUnitType.Star);
-                ProviderDetailGrid.RowDefinitions[1].Height = narrow
-                    ? new GridLength(2, GridUnitType.Star)
-                    : new GridLength(0);
-                Grid.SetRow(ProviderEditScrollViewer, 0);
-                Grid.SetColumn(ProviderEditScrollViewer, 0);
+                ProviderDetailGrid.RowDefinitions[1].Height = narrow ? GridLength.Auto : new GridLength(0);
                 Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
                 Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
 
@@ -1194,10 +1219,6 @@ private void UpdateGatewayStatus()
                     {
                         ProviderList.ScrollIntoView(Providers[0], ScrollIntoViewAlignment.Leading);
                     }
-                    else if (ProviderDetailPanel.Visibility == Visibility.Visible && ProviderModels.Count > 0)
-                    {
-                        ProviderModelList.ScrollIntoView(ProviderModels[0], ScrollIntoViewAlignment.Leading);
-                    }
                 }
                 else if (isStatistics)
                 {
@@ -1645,6 +1666,9 @@ private void UpdateGatewayStatus()
     // ---------- 侧边导航拖动排序（v0.8.9；v0.8.12 改编程式启动） ----------
 
     private const string NavOrderSettingKey = "Nav.ItemOrder";
+    private readonly NavigationViewItem[] _defaultMainNavigationItems;
+    private readonly SemaphoreSlim _navOrderWriteGate = new(1, 1);
+    private bool _resettingMainNavigationOrder;
     private NavigationViewItem? _draggingNavItem;
     private NavigationViewItem? _navPressItem;
     private Windows.Foundation.Point _navPressPosition;
@@ -1806,6 +1830,7 @@ private void UpdateGatewayStatus()
 
     private async Task MoveNavItemAsync(NavigationViewItem item, int toIndex, bool restoreKeyboardFocus)
     {
+        if (_resettingMainNavigationOrder) return;
         var items = RootNavView.MenuItems;
         var fromIndex = items.IndexOf(item);
         if (fromIndex < 0 || toIndex < 0 || toIndex >= items.Count || fromIndex == toIndex)
@@ -1830,8 +1855,52 @@ private void UpdateGatewayStatus()
         var tags = RootNavView.MenuItems
             .OfType<NavigationViewItem>()
             .Select(static item => item.Tag?.ToString() ?? string.Empty);
-        await _repository.SetAppSettingAsync(NavOrderSettingKey, string.Join("|", tags));
+        await PersistMainNavigationOrderAsync(string.Join("|", tags));
     }
+
+    private async Task PersistMainNavigationOrderAsync(string order)
+    {
+        await _navOrderWriteGate.WaitAsync();
+        try { await _repository.SetAppSettingAsync(NavOrderSettingKey, order); }
+        finally { _navOrderWriteGate.Release(); }
+    }
+
+    private void ResetMainNavigationOrder_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (sender is not Button button || _resettingMainNavigationOrder) return;
+        var items = RootNavView.MenuItems;
+        var restored = _defaultMainNavigationItems.Where(items.Contains)
+            .Cast<object>().Concat(items.Except(_defaultMainNavigationItems.Cast<object>())).ToArray();
+        _resettingMainNavigationOrder = true;
+        button.IsEnabled = false;
+        if (ResetMainNavigationOrderStatus is { } existingStatus) existingStatus.Visibility = Visibility.Collapsed;
+        try
+        {
+            // An empty setting follows the application's default even after a future upgrade.
+            await PersistMainNavigationOrderAsync(string.Empty);
+            if (!items.SequenceEqual(restored))
+            {
+                var selected = RootNavView.SelectedItem;
+                var wasRestoring = _restoringProviderNavigationSelection;
+                _restoringProviderNavigationSelection = true;
+                try
+                {
+                    items.Clear();
+                    foreach (var item in restored) items.Add(item);
+                    if (selected is not null && items.Contains(selected)) RootNavView.SelectedItem = selected;
+                }
+                finally { _restoringProviderNavigationSelection = wasRestoring; }
+            }
+
+            ResetMainNavigationOrderStatus.Text = "已恢复默认顺序";
+            ResetMainNavigationOrderStatus.Visibility = Visibility.Visible;
+        }
+        finally
+        {
+            button.IsEnabled = true;
+            _resettingMainNavigationOrder = false;
+        }
+    }, nameof(ResetMainNavigationOrder_Click), ShowAsyncEventFailure);
 
     private async Task RestoreNavOrderAsync()
     {
@@ -1850,7 +1919,7 @@ private void UpdateGatewayStatus()
             if (byTag.Count != items.Count || byTag.ContainsKey(string.Empty))
                 return;
 
-            var defaultTags = items.OfType<NavigationViewItem>()
+            var defaultTags = _defaultMainNavigationItems
                 .Select(static item => item.Tag!.ToString()!)
                 .ToArray();
             var restoredTags = MainNavigationOrder.Resolve(saved, defaultTags);
@@ -1867,7 +1936,7 @@ private void UpdateGatewayStatus()
 
             var persistedOrder = string.Join("|", restoredTags);
             if (!string.Equals(saved, persistedOrder, StringComparison.Ordinal))
-                await _repository.SetAppSettingAsync(NavOrderSettingKey, persistedOrder);
+                await PersistMainNavigationOrderAsync(persistedOrder);
         }
         catch (Exception)
         {
@@ -2143,6 +2212,43 @@ private void UpdateGatewayStatus()
         finally { _sidebarQuotaVisibilityLock.Release(); }
     }
 
+    private static void PopulateDefaultEffort(ComboBox combo, ReasoningEffort? selected)
+    {
+        combo.Items.Clear();
+        combo.Items.Add(new ComboBoxItem { Content = "不指定" });
+        foreach (var (effort, label) in ReasoningEffortLabels)
+            combo.Items.Add(new ComboBoxItem { Content = label, Tag = effort.ToString() });
+        combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+            item.Tag is string tag && ReasoningDefaults.Parse(tag) == selected) ?? combo.Items[0];
+    }
+
+    private static ReasoningEffort? ReadDefaultEffort(ComboBox combo)
+        => ReasoningDefaults.Parse((combo.SelectedItem as ComboBoxItem)?.Tag as string);
+
+    private void DefaultEffortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (sender is not ComboBox combo || combo.SelectedItem is not ComboBoxItem) return;
+        var vision = combo == VisionEffortCombo;
+        if (vision ? _updatingVisionModel : _updatingInspirationReviewModel) return;
+        var key = vision ? ReasoningDefaults.VisionSettingKey : ReasoningDefaults.ReviewSettingKey;
+        combo.IsEnabled = false;
+        try
+        {
+            await _repository.SetAppSettingAsync(key, ReadDefaultEffort(combo)?.ToString() ?? string.Empty);
+            if (vision) await AfterSaveAsync();
+        }
+        catch (Exception exception)
+        {
+            if (vision) await RefreshVisionModelComboAsync();
+            else await RefreshInspirationReviewModelComboAsync();
+            await ShowMessageAsync("未能保存设置", "默认推理等级未保存，请重试。", exception);
+        }
+        finally
+        {
+            combo.IsEnabled = true;
+        }
+    }, nameof(DefaultEffortCombo_SelectionChanged), ShowAsyncEventFailure);
+
     /// <summary>刷新识图候选；不可用的已保存值保留显示，不自动替换。</summary>
     private async Task RefreshVisionModelComboAsync()
     {
@@ -2179,6 +2285,8 @@ private void UpdateGatewayStatus()
             }
 
             VisionModelCombo.SelectedItem = selected ?? VisionModelCombo.Items[0];
+            PopulateDefaultEffort(VisionEffortCombo,
+                ReasoningDefaults.Parse(await _repository.GetAppSettingAsync(ReasoningDefaults.VisionSettingKey)));
 
             if (options.Length == 0)
             {
@@ -2486,11 +2594,8 @@ private void UpdateGatewayStatus()
             ProviderModels.Add(new ProviderModelCard(
                 providerModel,
                 namesByProviderId.GetValueOrDefault(providerModel.ProviderId, "已删除的供应商"),
-                providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth,
-                ModelContextWindowTiers.ResolveStored(
-                    providerModel.ContextWindowTokens,
-                    providerKind),
-                isBasalt: providerKind == ProviderKind.Basalt));
+                providerKind,
+                ModelContextWindowTiers.ResolveStored(providerModel.ContextWindowTokens, providerKind)));
         }
         _basaltRefreshPendingCards?.Invoke();
     }
@@ -2556,6 +2661,8 @@ private void UpdateGatewayStatus()
                 InspirationReviewModelCombo.SelectedItem = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
                     .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.OrdinalIgnoreCase));
 
+            PopulateDefaultEffort(InspirationReviewEffortCombo,
+                ReasoningDefaults.Parse(await _repository.GetAppSettingAsync(ReasoningDefaults.ReviewSettingKey)));
             InspirationReviewModelCombo.IsEnabled = modelIds.Length > 0;
             InspirationReviewModelHint.Text = modelIds.Length == 0 ? "没有可用的模型。" : isAvailable ? $"可用模型：{modelIds.Length} 个" : "当前设置的模型不可用，已保留原设置。";
             app?.SetInspirationReviewModelState(configured, isAvailable);
@@ -2812,6 +2919,7 @@ private void UpdateGatewayStatus()
 
             PopulateInspirationPriorityEngineCombo(settings.Engine);
             PopulateInspirationPriorityInternalModelCombo(settings.InternalModelId);
+            PopulateDefaultEffort(InspirationPriorityEffortCombo, settings.InternalDefaultReasoningEffort);
             PopulateInspirationPriorityBailianModelCombo(settings.BailianModelId);
 
             OpenAiDecisionModelTextBox.Text = settings.OpenAiModel;
@@ -2929,7 +3037,8 @@ private void UpdateGatewayStatus()
                 InspirationPriorityAutoApplySwitch.IsOn,
                 InspirationPriorityConfidenceThresholdNumberBox.Value,
                 internalModelId,
-                BailianModelId: bailianModelId).Normalize();
+                BailianModelId: bailianModelId,
+                InternalDefaultReasoningEffort: ReadDefaultEffort(InspirationPriorityEffortCombo)).Normalize();
             await _repository.SetAppSettingAsync(
                 InspirationPriorityDecisionSettings.SettingKey,
                 JsonSerializer.Serialize(settings));
@@ -4890,10 +4999,6 @@ private void UpdateGatewayStatus()
         {
             ApplyResponsiveLayout(ProviderDetailGrid.ActualWidth);
             ProviderEditScrollViewer.ChangeView(null, 0, null, disableAnimation: true);
-            if (ProviderModels.Count > 0)
-            {
-                ProviderModelList.ScrollIntoView(ProviderModels[0], ScrollIntoViewAlignment.Leading);
-            }
         });
         if (_snapshot is not null)
         {
@@ -9788,15 +9893,14 @@ private void UpdateGatewayStatus()
 
     private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(StoredProvider provider, ModelImportSession session)
     {
-        var manualBox = new TextBox { Header = "手动添加（可多个，逗号分隔；留空则从下方列表导入）", PlaceholderText = "model-a, model-b", Text = session.ManualText };
+        var manualBox = new TextBox { Header = "手动添加（多个模型 ID 用逗号分隔）", PlaceholderText = "model-a, model-b", Text = session.ManualText };
+        AutomationProperties.SetAutomationId(manualBox, "ProviderModelImportManualInput");
         var fetchButton = new Button { Content = "重新获取", HorizontalAlignment = HorizontalAlignment.Stretch };
         var statusText = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap };
         var modelList = new ListView
         {
             SelectionMode = ListViewSelectionMode.Multiple,
-            DisplayMemberPath = nameof(OAuthModelOption.DisplayName),
-            MinHeight = 160,
-            MaxHeight = 300
+            DisplayMemberPath = nameof(OAuthModelOption.DisplayName)
         };
         var catalogCredentialCombo = new ComboBox { Header = "获取模型使用的 API Key", HorizontalAlignment = HorizontalAlignment.Stretch };
         var usesManagedCredentials = provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle;
@@ -9983,21 +10087,28 @@ private void UpdateGatewayStatus()
         fetchButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await FetchIntoListAsync();
         }, "MainPage.FetchProviderModels", ShowAsyncEventFailure);
 
-        var contentPanel = new StackPanel { Spacing = 8 };
-        if (provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
-            contentPanel.Children.Add(catalogCredentialCombo);
-        contentPanel.Children.Add(fetchButton);
-        contentPanel.Children.Add(statusText);
-        contentPanel.Children.Add(modelList);
-        contentPanel.Children.Add(recoverButton);
-        contentPanel.Children.Add(recoverHint);
-        contentPanel.Children.Add(manualBox);
+        var heading = new StackPanel { Spacing = 8 };
+        if (usesManagedCredentials)
+            heading.Children.Add(catalogCredentialCombo);
+        heading.Children.Add(fetchButton);
+        heading.Children.Add(statusText);
+        heading.Children.Add(recoverButton);
+        heading.Children.Add(recoverHint);
 
-        var contentViewer = new ScrollViewer
-        {
-            HorizontalScrollMode = ScrollMode.Disabled,
-            Content = contentPanel
-        };
+        // Only the list scrolls. The text box stays immediately above the dialog commands.
+        var contentGrid = new Grid { RowSpacing = 8 };
+        contentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        contentGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        contentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        AutomationProperties.SetAutomationId(modelList, "ProviderModelImportList");
+        ScrollViewer.SetHorizontalScrollMode(modelList, ScrollMode.Disabled);
+        ScrollViewer.SetHorizontalScrollBarVisibility(modelList, ScrollBarVisibility.Disabled);
+        Grid.SetRow(modelList, 1);
+        Grid.SetRow(manualBox, 2);
+        contentGrid.Children.Add(heading);
+        contentGrid.Children.Add(modelList);
+        contentGrid.Children.Add(manualBox);
+
         dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -10005,7 +10116,7 @@ private void UpdateGatewayStatus()
             PrimaryButtonText = "导入并完成",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            Content = contentViewer
+            Content = contentGrid
         };
 
         dialog.PrimaryButtonClick += (sender, args) =>
@@ -10077,7 +10188,7 @@ private void UpdateGatewayStatus()
                         }
 
                         UpstreamProtocol? modelProtocol = null;
-                        int? contextTokens = ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(provider.Kind);
+                        int? contextTokens = ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(provider.Kind, model.Id);
                         var reasoningEfforts = ModelCapabilityEditorDefaults.GetProviderSpecificNewModelReasoningEfforts(provider.Kind)
                             ?? model.ReasoningEfforts;
                         var displayName = model.DisplayName;
@@ -10101,7 +10212,7 @@ private void UpdateGatewayStatus()
                                 initialCapabilities.With(Capability.Audio, CapabilityState.Unsupported)),
                             true,
                             sortOrder,
-                            ModelPricePresets.TryGet(model.Id) is { } preset
+                            ModelPricePresets.TryGet(model.Id, provider.Kind) is { } preset
                                 ? GatewayConfigurationJson.SerializePricing(preset)
                                 : null,
                             ReasoningEffortsJson: GatewayConfigurationJson.SerializeReasoningEfforts(reasoningEfforts),
@@ -10228,13 +10339,14 @@ private void UpdateGatewayStatus()
         }
 
         var buttons = grid.FindName("ProviderModelActionButtons") as FrameworkElement;
-        var toggle = grid.FindName("ProviderModelToggleContainer") as FrameworkElement;
+        var toggle = grid.FindName("ProviderModelActionToggles") as FrameworkElement;
         if (buttons is null || toggle is null)
         {
             return;
         }
 
-        var stacked = ModelCardInteractionRules.ShouldStackCardActionRow(e.NewSize.Width);
+        var hasFastMode = grid.FindName("ProviderModelFastModeGroup") is FrameworkElement { Visibility: Visibility.Visible };
+        var stacked = ModelCardInteractionRules.ShouldStackCardActionRow(e.NewSize.Width, hasFastMode);
         var targetToggleRow = stacked ? 1 : 0;
         var targetToggleCol = stacked ? 0 : 1;
         var targetToggleSpan = stacked ? 2 : 1;
@@ -10349,7 +10461,10 @@ private void UpdateGatewayStatus()
         }
         modelTypeEditor.Selector.SelectionChanged += (_, _) => UpdateModelEditorVisibility();
         UpdateModelEditorVisibility();
-        var pricingPanel = BuildPricingEditor(model);
+        var pricingPanel = BuildPricingEditor(model, provider?.Kind);
+        var pricingHint = provider?.Kind == ProviderKind.CodexOAuth
+            ? "API 参考价（每百万 Token）。预填值按标准短上下文计算，不代表 ChatGPT 订阅扣费。"
+            : "价格（每百万 Token，留空 = 未知；未知价格不计费）";
         var reasoningPolicyCombo = new ComboBox { Header = "Reasoning 参数处理", HorizontalAlignment = HorizontalAlignment.Stretch };
         reasoningPolicyCombo.Items.Add("透传（客户端发什么就发什么）");
         reasoningPolicyCombo.Items.Add("缺省补充（客户端未指定时加默认档）");
@@ -10365,7 +10480,7 @@ private void UpdateGatewayStatus()
                 modelTypeEditor.Root,
                 BuildToggleRow("音频输入", audioInputSwitch),
                 capabilitySection,
-                new TextBlock { Text = "价格（每百万 Token，留空 = 未知；未知价格不计费）", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = pricingHint, Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                 pricingPanel, reasoningPolicyCombo, performancePanel
             }
         };
@@ -13363,7 +13478,7 @@ private void UpdateGatewayStatus()
             GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson),
             model.Enabled,
             model.DisplayName,
-            GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (providerKind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId)),
+            GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (providerKind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId, providerKind)),
             model.PublicModelId,
             GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson),
             policy,
@@ -13775,9 +13890,9 @@ private void UpdateGatewayStatus()
             editor.VisionSwitch.IsOn);
     }
 
-    private static StackPanel BuildPricingEditor(StoredProviderModel model)
+    private static StackPanel BuildPricingEditor(StoredProviderModel model, ProviderKind? providerKind)
     {
-        var pricing = GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? ModelPricePresets.TryGet(model.UpstreamModelId);
+        var pricing = GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? ModelPricePresets.TryGet(model.UpstreamModelId, providerKind);
         var panel = new StackPanel { Spacing = 4 };
         var inputBox = new NumberBox { Header = "Input Price（/1M）", Minimum = 0, Value = pricing?.InputPerMillionTokens is { } v ? (double)v : double.NaN };
         var cachedBox = new NumberBox { Header = "Cached Input Price（/1M）", Minimum = 0, Value = pricing?.CachedReadPerMillionTokens is { } c ? (double)c : double.NaN };
@@ -13912,7 +14027,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
 {
     private static readonly SolidColorBrush TransparentBorderBrush = new(Microsoft.UI.Colors.Transparent);
     private readonly string _providerName;
-    private readonly bool _isOAuth;
+    private readonly ProviderKind _providerKind;
     private readonly bool _isBasalt;
     private readonly int _contextWindowTokens;
     private StoredProviderModel _source;
@@ -13926,21 +14041,20 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public ProviderModelCard(
         StoredProviderModel source,
         string providerName,
-        bool isOAuth,
-        int contextWindowTokens,
-        bool isBasalt = false)
+        ProviderKind providerKind,
+        int contextWindowTokens)
     {
         _source = source;
         _providerName = providerName;
-        _isOAuth = isOAuth;
+        _providerKind = providerKind;
         _contextWindowTokens = contextWindowTokens;
-        _isBasalt = isBasalt;
+        _isBasalt = providerKind == ProviderKind.Basalt;
     }
 
     public StoredProviderModel Source => _source;
     public bool IsBasalt => _isBasalt;
     public bool IsEnabledOn => _source.Enabled;
-    public Microsoft.UI.Xaml.Visibility FastModeVisibility => _isOAuth
+    public Microsoft.UI.Xaml.Visibility FastModeVisibility => _providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
     public bool UseFastMode => _source.UseFastMode;
@@ -13957,9 +14071,20 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         GatewayConfigurationJson.DeserializeModelTypes(_source.ModelTypesJson), _source.PrimaryModelType)
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
-    public string ContextText => _isBasalt && _basaltDraftContextTokens is int draftTokens && draftTokens > 0 && draftTokens != _contextWindowTokens
-        ? $"上下文：{draftTokens / 1000}k（待部署）"
-        : $"上下文：{(_isBasalt && _basaltDraftContextTokens is int initialTokens && initialTokens > 0 ? initialTokens : _contextWindowTokens) / 1000}k";
+    public string ContextText
+    {
+        get
+        {
+            if (_isBasalt && _basaltDraftContextTokens is int draftTokens && draftTokens > 0 && draftTokens != _contextWindowTokens)
+                return $"上下文：{draftTokens / 1000}k（待部署）";
+            var context = $"上下文：{_contextWindowTokens / 1000}k";
+            if (CodexOAuthModelPresets.TryGet(_providerKind, _source.UpstreamModelId) is not { } preset)
+                return context;
+            var inputs = preset.NativeAudio ? "文本、图片、音频" : "文本、图片";
+            var catalog = _contextWindowTokens == preset.ContextTokens ? string.Empty : $"（Codex 默认 {preset.ContextTokens / 1000}k）";
+            return $"{context}{catalog} · 原生输入：{inputs}";
+        }
+    }
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";
@@ -13967,11 +14092,12 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     {
         get
         {
-            var pricing = GatewayConfigurationJson.DeserializePricing(_source.PricingJson) ?? ModelPricePresets.TryGet(_source.UpstreamModelId);
+            var pricing = GatewayConfigurationJson.DeserializePricing(_source.PricingJson) ?? ModelPricePresets.TryGet(_source.UpstreamModelId, _providerKind);
             var compositeCost = CompositeModelCost.CalculateCnyPerHundredMillionTokens(pricing);
+            var label = _providerKind == ProviderKind.CodexOAuth ? "API 参考成本" : "综合成本";
             return compositeCost is { } cost
-                ? $"综合成本：¥{cost.ToString("N2", CultureInfo.CurrentCulture)} / 亿 Token"
-                : "综合成本：未知";
+                ? $"{label}：¥{cost.ToString("N2", CultureInfo.CurrentCulture)} / 亿 Token"
+                : $"{label}：未知";
         }
     }
     public Microsoft.UI.Xaml.Visibility PriceVisibility =>

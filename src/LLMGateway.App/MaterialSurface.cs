@@ -17,8 +17,10 @@ internal enum LiquidGlassLightLayer
 /// <summary>Shared fixed light for all liquid-glass surfaces. Alpha falls away from the upper left.</summary>
 internal static class LiquidGlassLighting
 {
-    internal const float Start = 0f;
-    internal const float End = 1f;
+    // A corner-to-corner linear projection illuminates the entire short side of a
+    // wide card. Normalize the axes independently and fade faster down the left.
+    internal const float RadiusX = 1f;
+    internal const float RadiusY = 0.8f;
 
     internal static (float Offset, Color Color)[] Stops(bool light, LiquidGlassLightLayer layer)
     {
@@ -30,15 +32,22 @@ internal static class LiquidGlassLighting
         };
         return
         [
-            (Start, Color.FromArgb((byte)near, 255, 255, 255)),
+            (0f, Color.FromArgb((byte)near, 255, 255, 255)),
             (0.43f, Color.FromArgb((byte)middle, 255, 255, 255)),
-            (End, Color.FromArgb((byte)far, 255, 255, 255))
+            (1f, Color.FromArgb((byte)far, 255, 255, 255))
         ];
     }
 
-    internal static LinearGradientBrush CreateXamlBrush(bool light, LiquidGlassLightLayer layer)
+    internal static RadialGradientBrush CreateXamlBrush(bool light, LiquidGlassLightLayer layer)
     {
-        var brush = new LinearGradientBrush { StartPoint = new Point(Start, Start), EndPoint = new Point(End, End) };
+        var brush = new RadialGradientBrush
+        {
+            MappingMode = BrushMappingMode.RelativeToBoundingBox,
+            Center = new Point(0, 0),
+            GradientOrigin = new Point(0, 0),
+            RadiusX = RadiusX,
+            RadiusY = RadiusY
+        };
         foreach (var (offset, color) in Stops(light, layer))
             brush.GradientStops.Add(new GradientStop { Offset = offset, Color = color });
         return brush;

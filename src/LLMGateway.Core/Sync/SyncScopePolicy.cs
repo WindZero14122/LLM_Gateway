@@ -10,6 +10,8 @@ public static class SyncScopePolicy
         "Nav.ItemOrder",
         "Search.Strategy",
         "Mcp.VisionModel",
+        ReasoningDefaults.VisionSettingKey,
+        ReasoningDefaults.ReviewSettingKey,
         "Inspiration.ReviewModel",
         "Codex.PortableContextEnabled",
         "Codex.SessionTitlePrefixEnabled",

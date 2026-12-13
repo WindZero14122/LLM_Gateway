@@ -419,13 +419,14 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             [oauthProvider],
             [firstParty],
             [ExposedModel.Race("oauth-fast-race", "OpenAI Race",
-                new RaceModelConfig(new RaceModelMember(firstParty.Id)))]);
+                new RaceModelConfig([new RaceModelMember(firstParty.Id)], defaultReasoningEffort: ReasoningEffort.High))]);
 
         using var response = await SendCodexCatalogRequestAsync();
         using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var race = document.RootElement.GetProperty("models").EnumerateArray()
             .Single(model => model.GetProperty("slug").GetString() == "oauth-fast-race");
 
+        Assert.Equal("high", race.GetProperty("default_reasoning_level").GetString());
         Assert.Equal("priority", Assert.Single(race.GetProperty("service_tiers").EnumerateArray())
             .GetProperty("id").GetString());
         Assert.Equal(new[] { "fast" }, race.GetProperty("additional_speed_tiers").EnumerateArray()
@@ -441,12 +442,13 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             [oauthProvider],
             [regularModel],
             [ExposedModel.Race("oauth-regular-race", "OpenAI Regular Race",
-                new RaceModelConfig(new RaceModelMember(regularModel.Id)))]);
+                new RaceModelConfig([new RaceModelMember(regularModel.Id)], defaultReasoningEffort: ReasoningEffort.Max))]);
 
         using var regularResponse = await SendCodexCatalogRequestAsync();
         using var regularDocument = JsonDocument.Parse(await regularResponse.Content.ReadAsStringAsync());
         var regularRace = regularDocument.RootElement.GetProperty("models").EnumerateArray()
             .Single(model => model.GetProperty("slug").GetString() == "oauth-regular-race");
+        Assert.Null(regularRace.GetProperty("default_reasoning_level").GetString());
         Assert.Empty(regularRace.GetProperty("service_tiers").EnumerateArray());
         Assert.Empty(regularRace.GetProperty("additional_speed_tiers").EnumerateArray());
     }

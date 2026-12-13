@@ -678,6 +678,7 @@ public sealed class RacePoolRow
     public bool EnableInternalReuse { get; set; }
     public int CompetitionFirstOutputTimeoutSeconds { get; set; } = 30;
     public int FallbackFirstOutputTimeoutSeconds { get; set; } = 30;
+    public ReasoningEffort? DefaultReasoningEffort { get; set; }
     public DateTime CreatedAtUtc { get; set; }
     public DateTime UpdatedAtUtc { get; set; }
 }

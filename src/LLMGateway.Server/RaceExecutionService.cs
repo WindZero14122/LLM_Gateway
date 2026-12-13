@@ -64,8 +64,12 @@ public sealed class RaceExecutionService(
         var startedAt = DateTimeOffset.UtcNow;
         var requestId = context.TraceIdentifier;
         var isStreaming = OpenAiRequestJson.IsStreamingRequest(rawJson);
+        var defaultEffort = context.Features.Get<RequestReasoningDefault>() is { } feature
+            ? feature.Effort : raceModel.RaceConfig.DefaultReasoningEffort;
         using (var request = JsonDocument.Parse(rawJson))
         {
+            if (defaultEffort is not null && RequestReasoningDefault.HasExplicitControl(request.RootElement))
+                defaultEffort = null;
             if (!request.RootElement.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array ||
                 messages.GetArrayLength() == 0 ||
                 (request.RootElement.TryGetProperty("stream", out var streaming) && streaming.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
@@ -86,7 +90,7 @@ public sealed class RaceExecutionService(
         foreach (var rejected in selection.Rejected.Take(128))
             Diagnostics.DiagnosticSession.Current?.Set("race.rejected." + rejected.Member.ProviderModelId, rejected.Reason);
         var caller = GatewayAuthenticationPartitionAccessor.Get(context);
-        var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId, caller);
+        var prepared = PrepareCandidates(selection.Candidates, rawJson, context.Request.Headers, requestId, caller, defaultEffort);
         if (prepared.Count == 0)
         {
             await RecordRejectedAsync(raceModel, isStreaming, startedAt, stopwatch, requestId, StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
@@ -545,7 +549,8 @@ public sealed class RaceExecutionService(
         string rawJson,
         IHeaderDictionary incomingHeaders,
         string requestId,
-        GatewayAuthenticationPartition? caller)
+        GatewayAuthenticationPartition? caller,
+        ReasoningEffort? defaultEffort)
     {
         var prepared = new List<PreparedCandidate>();
         foreach (var candidate in candidates)
@@ -558,9 +563,10 @@ public sealed class RaceExecutionService(
 
             try
             {
+                var wireEffort = RequestReasoningDefault.Resolve(defaultEffort, candidate.ProviderModel, provider.Kind);
                 if (_candidateTransport is not null)
                 {
-                    prepared.Add(new PreparedCandidate(candidate, provider, string.Empty, rawJson, null));
+                    prepared.Add(new PreparedCandidate(candidate, provider, string.Empty, rawJson, null, DefaultEffort: wireEffort));
                     continue;
                 }
                 var resolvedCredential = ProviderCredentialSelector.ResolveForExecution(
@@ -569,6 +575,7 @@ public sealed class RaceExecutionService(
                     provider);
                 var apiKey = resolvedCredential.ApiKey;
                 var requestJson = OpenAiRequestJson.ReplaceModelId(rawJson, candidate.UpstreamModelId);
+                requestJson = RequestReasoningDefault.Apply(requestJson, wireEffort);
                 // 竞投成员同样可能是 DeepSeek 官方源：工具循环的 reasoning_content 也要补齐，
                 // 否则该成员必然 400，等于白占一个候选位。
                 if (_runtimeConfiguration is { } runtime &&
@@ -625,6 +632,8 @@ public sealed class RaceExecutionService(
             if (_candidateTransport is not null)
             {
                 var request = JsonNode.Parse(rawJson)!.AsObject();
+                if (session.Candidate.DefaultEffort is { } effort)
+                    request["reasoning_effort"] = effort;
                 request["stream"] = isStreaming;
                 if (isStreaming) request["stream_options"] = new JsonObject { ["include_usage"] = true };
                 session.TransportResponse = await _candidateTransport.OpenAsync(session.Candidate.RaceCandidate.ProviderModel,
@@ -953,7 +962,8 @@ public sealed class RaceExecutionService(
         string RequestJson,
         IReadOnlyDictionary<string, string>? Headers,
         string? ProviderCredentialId = null,
-        int? ProviderCredentialRevision = null);
+        int? ProviderCredentialRevision = null,
+        string? DefaultEffort = null);
 
     /// <summary>Mutable outcome container filled while a candidate runs. Defaults: no HTTP response (0), not cancelled, unknown tokens.</summary>
     private sealed class CandidateOutcome

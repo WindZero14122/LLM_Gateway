@@ -198,9 +198,89 @@ public partial class App
             otherWindow.Close();
         }
 
+        await CheckWorkDialogMarkerAsync(root, mainMarker);
         await CheckFloatingBarMarkerAsync(root, mainMarker, bar);
         await CheckWindowedPopupMarkerAsync(root, mainMarker);
         await CheckNestedMenuMarkerAsync(root, mainMarker);
+    }
+
+    private async Task CheckWorkDialogMarkerAsync(Grid root, ElementMarker marker)
+    {
+        var input = new TextBox { Name = "ModelIdBox", Text = "fixture-secret-do-not-copy" };
+        var disabled = new ComboBox { Name = "ModelTypeCombo", IsEnabled = false, Width = 170, PlaceholderText = "Model type" };
+        var toggle = new ToggleSwitch { Name = "AudioInputSwitch" };
+        var caption = new TextBlock { Name = "ModelCaption", Text = "Model identifier" };
+        var nested = new ToggleSwitch { Name = "ReasoningSwitch" };
+        var reasoning = new Expander { Header = "Reasoning", IsExpanded = true, Content = nested };
+        var panel = new StackPanel
+        {
+            Spacing = 8, Children = { caption, input, disabled, toggle, new Border { Height = 600 }, reasoning }
+        };
+        var scroll = new ScrollViewer { Content = panel };
+        var dialog = new ContentDialog
+        {
+            Name = "EditModelDialog", Title = "Edit model", Content = scroll,
+            PrimaryButtonText = "Save", CloseButtonText = "Cancel", XamlRoot = root.XamlRoot
+        };
+        var invoked = 0;
+        dialog.PrimaryButtonClick += (_, _) => invoked++;
+        var behind = new Button
+        {
+            Name = "BehindModal", HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch
+        };
+        behind.Click += (_, _) => invoked++;
+        root.Children.Add(behind);
+        var showing = GatewayDialog.ShowWorkAsync(dialog, root.XamlRoot);
+        try
+        {
+            await UntilAsync(() => toggle.ActualHeight > 0 && Find<Button>(dialog, "PrimaryButton") is { ActualWidth: > 0 },
+                "Work dialog with editable and disabled controls opens");
+            input.Focus(FocusState.Programmatic);
+            await Task.Delay(350);
+            var footer = Find<Button>(dialog, "PrimaryButton")!;
+            Check(marker.HandlePreviewKeyDownForTest(VirtualKey.Z, true, true, false, dialog) &&
+                  !marker.TryPickPoint(new Point(3, 3), _ => invoked++) && marker.IsMarking,
+                "Outside the modal, the smoke layer and underlying window are not selectable");
+            foreach (var control in new FrameworkElement[] { input, disabled, toggle, footer, caption, nested })
+            {
+                if (control == nested)
+                {
+                    scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+                    await UntilAsync(() => scroll.VerticalOffset > 0 && nested.IsLoaded, "Scroll to the expanded reasoning controls");
+                }
+                var rect = control.TransformToVisual(null).TransformBounds(new Rect(0, 0, control.ActualWidth, control.ActualHeight));
+                var center = new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+                Check(marker.HandlePreviewKeyDownForTest(VirtualKey.Z, true, true, false, root) && marker.IsMarking,
+                    $"Ctrl+Shift+Z starts a modal selection for {control.Name}");
+                string? text = null;
+                Check(marker.PrepareSelectionForTest(center) && marker.TryPickPoint(center, json => text = json),
+                    $"Click picks {control.Name} with active modal overlay");
+                using var copied = JsonDocument.Parse(text!);
+                var result = copied.RootElement;
+                var bounds = result.GetProperty("windowDip");
+                Check(bounds.GetProperty("x").GetDouble() == rect.X && bounds.GetProperty("y").GetDouble() == rect.Y &&
+                      bounds.GetProperty("width").GetDouble() == rect.Width && bounds.GetProperty("height").GetDouble() == rect.Height &&
+                      result.GetProperty("name").GetString() == control.Name &&
+                      result.GetProperty("elementType").GetString() == control.GetType().Name &&
+                      result.GetProperty("hostKind").GetString() == "ContentDialog" &&
+                      result.GetProperty("ownerControl").GetString() == dialog.Name &&
+                      !text!.Contains(input.Text, StringComparison.Ordinal) && !marker.IsMarking,
+                    $"Precise modal selection of {control.Name}: {result.GetProperty("elementType").GetString()}");
+            }
+            Check(!toggle.IsOn && !nested.IsOn && invoked == 0 && !showing.IsCompleted, "Picking leaves modal and underlying actions untouched");
+            Check(marker.HandlePreviewKeyDownForTest(VirtualKey.Z, true, true, false, root) &&
+                  marker.HandlePreviewKeyDownForTest(VirtualKey.Escape, false, false, false, dialog) &&
+                  !marker.IsMarking && !showing.IsCompleted, "Escape cancels only the work dialog picker");
+        }
+        finally
+        {
+            marker.Cancel();
+            await Task.Delay(400);
+            dialog.Hide();
+            await showing.WaitAsync(TimeSpan.FromSeconds(4));
+            root.Children.Remove(behind);
+        }
     }
 
     private async Task CheckFloatingBarMarkerAsync(Grid root, ElementMarker marker, Border bar)

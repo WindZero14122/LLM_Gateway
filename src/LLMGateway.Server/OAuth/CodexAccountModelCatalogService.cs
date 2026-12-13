@@ -18,9 +18,10 @@ public sealed class CodexAccountModelCatalogService(
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        IReadOnlyList<CodexSiwcModel> models;
         try
         {
-            return await _siwcCatalog.GetModelsAsync(providerId, cancellationToken).ConfigureAwait(false);
+            models = await _siwcCatalog.GetModelsAsync(providerId, cancellationToken).ConfigureAwait(false);
         }
         catch (OAuthTokenException exception) when (exception.Code == "codex_siwc_catalog_login_required")
         {
@@ -36,7 +37,9 @@ public sealed class CodexAccountModelCatalogService(
             var discovered = await _codexClient.DiscoverCodexModelsAsync(
                 new OAuthAccountContext(lease.AccountId, null, lease.AccessToken, metadata),
                 cancellationToken).ConfigureAwait(false);
-            return discovered.Select(model => new CodexSiwcModel(model.UpstreamModelId, model.DisplayName)).ToArray();
+            models = discovered.Select(model => new CodexSiwcModel(model.UpstreamModelId, model.DisplayName)).ToArray();
         }
+
+        return models.Where(static model => !CodexOAuthModelPresets.IsRetired(model.Id)).ToArray();
     }
 }

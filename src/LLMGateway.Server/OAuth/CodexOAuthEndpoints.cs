@@ -468,7 +468,7 @@ public static class CodexOAuthEndpoints
             try
             {
                 pricing = GatewayConfigurationJson.DeserializePricing(model.PricingJson)
-                    ?? ModelPricePresets.TryGet(model.UpstreamModelId);
+                    ?? ModelPricePresets.TryGet(model.UpstreamModelId, ProviderKind.CodexOAuth);
             }
             catch (InvalidDataException)
             {

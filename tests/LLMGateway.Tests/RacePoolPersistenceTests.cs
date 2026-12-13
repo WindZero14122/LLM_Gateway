@@ -37,6 +37,50 @@ public sealed class RacePoolPersistenceTests : IDisposable
     }
 
     [Fact]
+    public async Task Reasoning_defaults_round_trip_and_only_runtime_settings_request_reload()
+    {
+        await SeedAsync();
+        var pool = CreatePool();
+        var exposed = new StoredExposedModel("exposed", "fast-pool", "Fast Pool", "Race", null, null, true, 4, "pool");
+        await _repository.SaveRacePoolAsync(pool, exposed);
+        Assert.Null(Assert.Single((await _repository.LoadAsync()).RacePools).DefaultReasoningEffort);
+        await using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = _directories.GetFilePath("gateway.db"),
+            Pooling = false
+        }.ToString());
+        await connection.OpenAsync();
+        await using var revision = connection.CreateCommand();
+        revision.CommandText = "SELECT SavedRevision FROM gateway_configuration_revision WHERE Id = 1";
+        async Task<long> ReadRevisionAsync() => (long)(await revision.ExecuteScalarAsync())!;
+
+        var before = await ReadRevisionAsync();
+        await using var update = connection.CreateCommand();
+        update.CommandText = "UPDATE race_pools SET DefaultReasoningEffort = $effort WHERE Id = 'pool'";
+        update.Parameters.AddWithValue("$effort", (int)ReasoningEffort.Low);
+        Assert.Equal(1, await update.ExecuteNonQueryAsync());
+        Assert.True(await ReadRevisionAsync() > before);
+        Assert.Equal(ReasoningEffort.Low, Assert.Single((await _repository.LoadAsync()).RacePools).DefaultReasoningEffort);
+        await _repository.UpsertRacePoolAsync(pool with { DefaultReasoningEffort = ReasoningEffort.XHigh });
+        var saved = Assert.Single((await _repository.LoadAsync()).RacePools);
+        Assert.Equal(ReasoningEffort.XHigh, saved.DefaultReasoningEffort);
+
+        before = await ReadRevisionAsync();
+        await _repository.SetAppSettingAsync(ReasoningDefaults.ReviewSettingKey, "Low");
+        Assert.Equal(before, await ReadRevisionAsync());
+        await _repository.SetAppSettingAsync(ReasoningDefaults.VisionSettingKey, "High");
+        var inserted = await ReadRevisionAsync();
+        Assert.True(inserted > before);
+        await _repository.SetAppSettingAsync(ReasoningDefaults.VisionSettingKey, "Medium");
+        Assert.True(await ReadRevisionAsync() > inserted);
+        var reopened = new SqliteGatewayConfigurationRepository(_directories);
+        Assert.Equal("Low", await reopened.GetAppSettingAsync(ReasoningDefaults.ReviewSettingKey));
+        Assert.Equal("Medium", await reopened.GetAppSettingAsync(ReasoningDefaults.VisionSettingKey));
+        await reopened.SaveRacePoolAsync(saved with { DefaultReasoningEffort = null }, exposed);
+        Assert.Null(Assert.Single((await _repository.LoadAsync()).RacePools).DefaultReasoningEffort);
+    }
+
+    [Fact]
     public async Task Invalid_member_reference_fails_without_saving_either_pool_or_mapping()
     {
         await SeedAsync();

@@ -48,6 +48,20 @@ public sealed class ImageRecognitionToolsTests
         Assert.Contains("\"image_url\"", fixture.UpstreamClient.LastRequest!.RawJson, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData("XHigh", "xhigh")]
+    [InlineData("bogus", null)]
+    public async Task DescribeImage_OnlyAppliesConfiguredVisionDefault(string? configured, string? expected)
+    {
+        await using var fixture = await TestFixture.CreateAsync(includeVision: true, defaultEffort: configured);
+        fixture.UpstreamClient.ResponseBody = SuccessBody(ValidJsonAnswer);
+        await fixture.Tools.DescribeImageAsync(TinyPngDataUrl);
+        using var request = System.Text.Json.JsonDocument.Parse(fixture.UpstreamClient.LastRequest!.RawJson);
+        Assert.Equal(expected is not null, request.RootElement.TryGetProperty("reasoning_effort", out var actual));
+        if (expected is not null) Assert.Equal(expected, actual.GetString());
+    }
+
     [Fact]
     public async Task DescribeImage_ConfiguredPublicId_IsUsed()
     {
@@ -152,7 +166,7 @@ public sealed class ImageRecognitionToolsTests
         public StubUpstreamClient UpstreamClient { get; } = new();
         public ImageRecognitionTools Tools { get; private set; } = null!;
 
-        public static async Task<TestFixture> CreateAsync(bool includeVision, string? configurePublicId = null)
+        public static async Task<TestFixture> CreateAsync(bool includeVision, string? configurePublicId = null, string? defaultEffort = null)
         {
             var fixture = new TestFixture();
             var protector = new TestProtector();
@@ -191,6 +205,8 @@ public sealed class ImageRecognitionToolsTests
                 await repository.SetAppSettingAsync("Mcp.VisionModel", configurePublicId);
             }
 
+            if (defaultEffort is not null)
+                await repository.SetAppSettingAsync(ReasoningDefaults.VisionSettingKey, defaultEffort);
             var quotaManager = new SearchQuotaManager();
             var snapshots = new GatewayRuntimeSnapshotStore(new HttpContextAccessor());
             fixture.Catalog = new GatewayCatalog(snapshots);

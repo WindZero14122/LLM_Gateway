@@ -19,6 +19,41 @@ public sealed class ModelCatalogPresetTests
         Assert.Contains("1M", architecture.ContextWindow, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("gpt-6.3-astra", 272_000, 8, 0.40, 40)]
+    [InlineData("gpt-6.2-astra", 272_000, 8, 0.40, 40)]
+    [InlineData("gpt-6.2-sol", 500_000, 2, 0.10, 10)]
+    [InlineData("gpt-6.1-terra", 500_000, 1, 0.05, 5)]
+    [InlineData("gpt-6.1-sol", 500_000, 2, 0.10, 10)]
+    [InlineData("gpt-6-astra", 272_000, 10, 1, 50)]
+    [InlineData("gpt-6-sol", 272_000, 2, 0.20, 10)]
+    [InlineData("gpt-6-luna", 272_000, 0.10, 0.01, 0.50)]
+    [InlineData("gpt-5.6-luna", 272_000, 0.20, 0.02, 1.20)]
+    public void Codex_uses_native_defaults_and_standard_short_context_reference_prices(
+        string id, int context, double input, double cached, double output)
+    {
+        const ProviderKind kind = ProviderKind.CodexOAuth;
+        Assert.Equal(context, ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(kind, id));
+        Assert.Equal(context, ModelContextWindowTiers.ResolveStored(context, kind));
+        Assert.Equal(id == "gpt-6.3-astra", CodexOAuthModelPresets.TryGet(kind, id)!.NativeAudio);
+        Assert.Equal(new ProviderModelPricing((decimal)input, (decimal)cached, null, (decimal)output, "USD"),
+            ModelPricePresets.TryGet(id, kind));
+        Assert.Null(ModelPricePresets.TryGet(id, ProviderKind.OpenAiCompatibleApiKey));
+        Assert.Null(ModelPricePresets.TryGet(id + "-custom", kind));
+        Assert.Null(ModelPricePresets.TryGet("other/" + id, kind));
+    }
+
+    [Fact]
+    public void Unrecognized_Codex_models_keep_generic_defaults_without_estimated_prices()
+    {
+        Assert.False(CodexOAuthModelPresets.IsRetired("gpt-5.60-sol"));
+        Assert.False(CodexOAuthModelPresets.IsRetired("gpt-5.6-luna-2026-01-01"));
+        Assert.Null(ModelPricePresets.TryGet("gpt-5.6-sol", ProviderKind.CodexOAuth));
+        Assert.Null(ModelPricePresets.TryGet("gpt-future", ProviderKind.CodexOAuth));
+        Assert.Equal(1_024_000, ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(ProviderKind.CodexOAuth, "gpt-future"));
+        Assert.Equal(1_024_000, ModelContextWindowTiers.ResolveStored(null, ProviderKind.CodexOAuth));
+    }
+
     [Fact]
     public void Unknown_architecture_does_not_invent_metadata()
     {

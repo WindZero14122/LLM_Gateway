@@ -156,7 +156,8 @@ public sealed class CodexSiwcCatalogClient
             foreach (var model in models.EnumerateArray())
             {
                 if (model.ValueKind != JsonValueKind.Object ||
-                    !string.Equals(ReadString(model, "visibility"), "list", StringComparison.Ordinal))
+                    !string.Equals(ReadString(model, "visibility"), "list", StringComparison.Ordinal) ||
+                    (model.TryGetProperty("supported_in_api", out var supported) && supported.ValueKind == JsonValueKind.False))
                 {
                     continue;
                 }

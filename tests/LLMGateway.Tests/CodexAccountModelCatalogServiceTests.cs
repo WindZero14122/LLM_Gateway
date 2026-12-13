@@ -56,6 +56,41 @@ public sealed class CodexAccountModelCatalogServiceTests : IDisposable
         Assert.Equal("https://api.openai.com/v1/models", Assert.Single(fixture.SiwcHandler.Requests).Uri!.AbsoluteUri);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Import_respects_account_visibility_and_retires_only_non_Luna_56_models(bool useSiwc)
+    {
+        const string catalog = """
+            {"models":[
+              {"slug":"gpt-5.6","visibility":"list"},
+              {"slug":"GPT-5.6-SOL","visibility":"list"},
+              {"slug":"gpt-5.6-astra","visibility":"list"},
+              {"slug":"gpt-5.6-terra","visibility":"list"},
+              {"slug":"gpt-5.6-luna","visibility":"list"},
+              {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list"},
+              {"slug":"hidden","visibility":"hide","supported_in_api":true},
+              {"slug":"unsupported","visibility":"list","supported_in_api":false},
+              {"slug":"other","visibility":"list"}
+            ]}
+            """;
+        using var fixture = await CreateFixtureAsync();
+        if (useSiwc)
+        {
+            var hostId = await fixture.Store.GetOrCreateHostIdAsync();
+            await fixture.Store.SaveAsync(CatalogCredential(hostId, "subject-1"));
+            fixture.SiwcHandler.Responder = (_, _) => Task.FromResult(JsonResponse(catalog));
+        }
+
+        using var legacyHandler = new RecordingHandler((_, _) => Task.FromResult(JsonResponse(catalog)));
+        var models = await fixture.CreateService(legacyHandler).GetModelsAsync("codex-provider");
+
+        Assert.Equal(new[] { "gpt-5.6-luna", "gpt-6.3-astra", "other" }, models.Select(model => model.Id));
+        Assert.Equal("GPT-6.3-Astra", models[1].DisplayName);
+        Assert.Equal(useSiwc ? 0 : 1, legacyHandler.Requests.Count);
+        Assert.Equal(useSiwc ? 1 : 0, fixture.SiwcHandler.Requests.Count);
+    }
+
     [Fact]
     public async Task SIWC_account_mismatch_does_not_fall_back()
     {

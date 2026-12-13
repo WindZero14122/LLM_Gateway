@@ -39,6 +39,7 @@ public sealed class GatewayRuntimeConfiguration(
         "DetailedRequestLogging",
         "Mcp.Enabled",
         "Mcp.VisionModel",
+        ReasoningDefaults.VisionSettingKey,
         ProjectMemoryEmbeddingModelSettingKey,
         .. VideoAnalysisSettings.SettingKeys,
         "Search.Enabled",
@@ -191,7 +192,7 @@ public sealed class GatewayRuntimeConfiguration(
             if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
             providerModels.Add(new ProviderModel(
                 model.Id, model.ProviderId, model.UpstreamModelId, capabilities, model.Enabled, model.DisplayName,
-                GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (acp || provider.Kind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId)),
+                GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (acp || provider.Kind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId, provider.Kind)),
                 model.PublicModelId,
                 GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson), reasoningHandling,
                 defaultEffort, model.Protocol, model.UseFastMode,
@@ -208,7 +209,8 @@ public sealed class GatewayRuntimeConfiguration(
                 member.ProviderModelId, member.Priority, member.IsEnabled, stage: member.Stage)).ToArray();
             if (members.Length == 0 && pool.Members.Any(member => nativeMediaModelIds.Contains(member.ProviderModelId))) continue;
             pools.Add(pool.Id, new RaceModelConfig(members, pool.AllowUnknownCapabilities, pool.FallbackMode,
-                pool.EnableInternalReuse, pool.CompetitionFirstOutputTimeoutSeconds, pool.FallbackFirstOutputTimeoutSeconds));
+                pool.EnableInternalReuse, pool.CompetitionFirstOutputTimeoutSeconds, pool.FallbackFirstOutputTimeoutSeconds,
+                pool.DefaultReasoningEffort));
         }
 
         var exposedModels = new List<ExposedModel>();
@@ -454,6 +456,9 @@ public sealed class GatewayRuntimeConfiguration(
     /// </summary>
     public string? McpVisionModelPublicId
         => CurrentSnapshot.McpVisionModelPublicId;
+
+    public ReasoningEffort? McpVisionDefaultReasoningEffort
+        => ReasoningDefaults.Parse(CurrentSnapshot.AppSettings.GetValueOrDefault(ReasoningDefaults.VisionSettingKey));
 
     public string? ProjectMemoryEmbeddingModelPublicId => CurrentSnapshot.ProjectMemoryEmbeddingModelPublicId;
 

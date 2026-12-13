@@ -28,13 +28,13 @@ public partial class App
             host.Children.Add(badge);
             root.Children.Add(host);
             await UntilAsync(() => active.Contains(card), "A late-loaded content card joins its own window's glass surfaces");
-            Check(card.BorderBrush is LinearGradientBrush && badge.Background == status && active.Count == 1,
+            Check(card.BorderBrush is RadialGradientBrush && badge.Background == status && active.Count == 1,
                 "Opt-in glass does not restyle nearby status badges");
             ContentCard.SetStatusFill(card, status);
             Check(active.Count == 0 && card.Background == status && card.BorderBrush is null,
                 "Disabled and failed rows retain their status fill instead of glass");
             ContentCard.SetStatusFill(card, null);
-            Check(active.Contains(card) && card.BorderBrush is LinearGradientBrush,
+            Check(active.Contains(card) && card.BorderBrush is RadialGradientBrush,
                 "Re-enabled and recycled rows regain glass");
             host.Children.Remove(card);
             await UntilAsync(() => active.Count == 0, "Unloaded content cards leave the active set");
@@ -46,9 +46,51 @@ public partial class App
         }
     }
 
+    private async Task CheckGlassRimPixelsAsync(Grid root)
+    {
+        var state = default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass };
+        var sample = new Border { BorderThickness = new Thickness(2), CornerRadius = new CornerRadius(4) };
+        root.Children.Add(sample);
+        try
+        {
+            foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light })
+            {
+                sample.RequestedTheme = theme;
+                MaterialSurface.Apply(sample, state, floating: false);
+                // Resize the same card, including the shallow 5.5:1 provider shape.
+                foreach (var (width, height) in new[] { (220, 40), (120, 120), (40, 220) })
+                {
+                    sample.Width = width;
+                    sample.Height = height;
+                    root.UpdateLayout();
+                    var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+                    await bitmap.RenderAsync(sample, width, height);
+                    var buffer = await bitmap.GetPixelsAsync();
+                    var pixels = new byte[buffer.Length];
+                    using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(buffer))
+                        reader.ReadBytes(pixels);
+                    // Premultiplied BGRA: the blue channel tracks the strength of the white rim.
+                    int Blue(int x, int y) => pixels[(y * bitmap.PixelWidth + x) * 4];
+                    int w = bitmap.PixelWidth, h = bitmap.PixelHeight;
+                    int top = Blue(w / 6, 0), left = Blue(0, h / 6);
+                    int right = Blue(w - 1, h / 6), bottom = Blue(w / 6, h - 1);
+                    int lowerLeft = Blue(0, h * 5 / 6), upperRight = Blue(w * 5 / 6, 0);
+                    Check(Math.Min(top, left) > Math.Max(Math.Max(bottom, right), Math.Max(lowerLeft, upperRight)) + 24,
+                        $"Upper-left rim {theme} {width}x{height}: top={top}, left={left}, bottom={bottom}, right={right}, lower-left={lowerLeft}, upper-right={upperRight}");
+                }
+            }
+        }
+        finally
+        {
+            MaterialSurface.Restore(sample);
+            root.Children.Remove(sample);
+        }
+    }
+
     private async Task CheckMaterialSurfaceAsync(Grid root)
     {
         await CheckContentCardLifecycleAsync(root);
+        await CheckGlassRimPixelsAsync(root);
         // x:Load sections have no Border before their first navigation.
         foreach (var style in new[] { WindowMaterialStyle.Mica, WindowMaterialStyle.FrostedGlass, WindowMaterialStyle.LiquidGlass })
         {
@@ -62,8 +104,8 @@ public partial class App
         {
             var gradient = LiquidGlassLighting.CreateXamlBrush(light, layer);
             var stops = gradient.GradientStops.ToArray();
-            Check(gradient.StartPoint.X == 0 && gradient.StartPoint.Y == 0 &&
-                  gradient.EndPoint.X == 1 && gradient.EndPoint.Y == 1 &&
+            Check(gradient.Center == default && gradient.GradientOrigin == default &&
+                  gradient.MappingMode == BrushMappingMode.RelativeToBoundingBox && gradient.RadiusX > gradient.RadiusY &&
                   stops[0].Color.A > stops[1].Color.A && stops[1].Color.A > stops[2].Color.A,
                 $"Liquid glass {layer} has one upper-left light, theme light={light}");
         }
@@ -81,7 +123,7 @@ public partial class App
         var cardState = default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass };
         MaterialSurface.Apply(card, cardState, floating: false);
         Check(card.Background is SolidColorBrush { Color.A: < 80 } && card.Opacity == 1 &&
-              card.BorderBrush is LinearGradientBrush && card.BorderThickness.Left == 1,
+              card.BorderBrush is RadialGradientBrush && card.BorderThickness.Left == 1,
             "In-flow liquid glass card reveals the background without fading text");
         MaterialSurface.Apply(card, cardState, floating: false, drawCardEdge: false);
         Check(card.Background is SolidColorBrush { Color.A: < 80 } && card.BorderBrush is null &&
@@ -90,7 +132,7 @@ public partial class App
         Check(card.Background == original && card.BorderBrush is null && card.BorderThickness.Left == 0,
             "Leaving the glass state restores the original card fill and border");
         MaterialSurface.Apply(card, cardState, topLeftEdgeOnly: true);
-        Check(card.BorderBrush is LinearGradientBrush &&
+        Check(card.BorderBrush is RadialGradientBrush &&
               card.BorderThickness.Left == 1 && card.BorderThickness.Top == 1 &&
               card.BorderThickness.Right == 0 && card.BorderThickness.Bottom == 0 &&
               ElementCompositionPreview.GetElementChildVisual(card) is null,
@@ -133,9 +175,11 @@ public partial class App
                     var host = (Microsoft.UI.Composition.ContainerVisual)ElementCompositionPreview.GetElementChildVisual(bar);
                     var shape = host.Children.OfType<Microsoft.UI.Composition.ShapeVisual>().Single();
                     Check(shape.Shapes.Count == 1 && host.Children.OfType<Microsoft.UI.Composition.SpriteVisual>().Any(v => v.Brush is Microsoft.UI.Composition.CompositionMaskBrush), "Curved rim samples artwork under the specular edge");
-                    var edge = (Microsoft.UI.Composition.CompositionLinearGradientBrush)
+                    var edge = (Microsoft.UI.Composition.CompositionRadialGradientBrush)
                         ((Microsoft.UI.Composition.CompositionSpriteShape)shape.Shapes.Single()).StrokeBrush;
-                    Check(edge.StartPoint == System.Numerics.Vector2.Zero && edge.EndPoint == System.Numerics.Vector2.One &&
+                    Check(edge.EllipseCenter == System.Numerics.Vector2.Zero && edge.GradientOriginOffset == System.Numerics.Vector2.Zero &&
+                          edge.MappingMode == Microsoft.UI.Composition.CompositionMappingMode.Relative &&
+                          edge.EllipseRadius == new System.Numerics.Vector2(LiquidGlassLighting.RadiusX, LiquidGlassLighting.RadiusY) &&
                           edge.ColorStops[0].Color.A > edge.ColorStops[1].Color.A &&
                           edge.ColorStops[1].Color.A > edge.ColorStops[2].Color.A,
                         "Composition edge uses the same fixed upper-left gradient");
