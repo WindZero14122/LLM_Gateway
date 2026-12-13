@@ -101,6 +101,8 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
 
         Assert.True(ModelCardInteractionRules.ShouldStackCardActionRow(220));
         Assert.False(ModelCardInteractionRules.ShouldStackCardActionRow(300));
+        Assert.True(ModelCardInteractionRules.ShouldStackCardActionRow(280, hasFastMode: true));
+        Assert.False(ModelCardInteractionRules.ShouldStackCardActionRow(300, hasFastMode: true));
         Assert.Equal("编辑模型 qwen4-35b-a3b-nvfp4，未运行 · 已启用",
             ModelCardInteractionRules.BuildCardAccessibleName("qwen4-35b-a3b-nvfp4", "未运行 · 已启用"));
     }
@@ -119,6 +121,11 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         var scroller = Assert.Single(stats.Elements(ui + "ScrollViewer"), x => (string?)x.Attribute(Xaml + "Name") == "StatisticsUsageScrollViewer");
         Assert.Equal("2", (string?)scroller.Attribute("Grid.Row"));
         Assert.Equal("StatisticsUsageScrollViewer_Loaded", (string?)scroller.Attribute("Loaded"));
+        // The native overlay scrollbar occupies the outer gutter, not the statistics frame.
+        Assert.Equal("0,0,-20,0", (string?)scroller.Attribute("Margin"));
+        var frame = Assert.Single(scroller.Elements(ui + "Frame"), x => (string?)x.Attribute(Xaml + "Name") == "UsageFrame");
+        Assert.Equal("0,0,20,0", (string?)frame.Attribute("Margin"));
+        Assert.Equal("Disabled", (string?)scroller.Attribute("HorizontalScrollMode"));
         var logs = Assert.Single(stats.Elements(ui + "Grid"), x => (string?)x.Attribute(Xaml + "Name") == "LogsSection");
         Assert.Equal("2", (string?)logs.Attribute("Grid.Row"));
         var logList = Assert.Single(logs.Descendants(ui + "ListView"), x => (string?)x.Attribute(Xaml + "Name") == "LogList");

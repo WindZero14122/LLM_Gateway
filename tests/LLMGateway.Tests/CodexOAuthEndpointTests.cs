@@ -113,8 +113,11 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         Assert.Contains("oauth_provider_missing", body, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task Quota_estimate_uses_current_model_price_and_quota_delta()
+    [Theory]
+    [InlineData("gpt-test", true)]
+    [InlineData("gpt-6.3-astra", true)]
+    [InlineData("gpt-6.3-astra", false)]
+    public async Task Quota_estimate_prefers_saved_price_then_API_reference_and_uses_quota_delta(string modelId, bool customPrice)
     {
         const string providerId = "codex-provider";
         const string accountId = providerId;
@@ -136,12 +139,12 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         await _repository.UpsertProviderModelAsync(new StoredProviderModel(
             providerModelId,
             providerId,
-            "gpt-test",
+            modelId,
             "GPT test",
             "{}",
             true,
             0,
-            GatewayConfigurationJson.SerializePricing(new ProviderModelPricing(12m, null, null, null, "CNY"))));
+            customPrice ? GatewayConfigurationJson.SerializePricing(new ProviderModelPricing(12m, null, null, null, "CNY")) : null));
 
         await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
             new OAuthAccount(
@@ -172,14 +175,14 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         await ledger.RecordAsync(new UsageRecord(
             "request-for-estimate",
             now.AddHours(-1),
-            "gpt-test",
+            modelId,
             false,
             200,
             100,
             [new UsageAttempt(
                 providerId,
                 providerModelId,
-                "gpt-test",
+                modelId,
                 200,
                 true,
                 false,
@@ -199,14 +202,15 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
 
         Assert.True(response.StatusCode == HttpStatusCode.OK, body);
         using var document = System.Text.Json.JsonDocument.Parse(body);
-        Assert.Equal(120m, document.RootElement.GetProperty("primary").GetProperty("estimatedCycleLimitCny").GetDecimal());
+        var expectedCostCny = customPrice ? 12m : 8m * CurrencyExchangeRates.UsdToCny;
+        Assert.Equal(expectedCostCny * 10m, document.RootElement.GetProperty("primary").GetProperty("estimatedCycleLimitCny").GetDecimal());
         Assert.Equal(10m, document.RootElement.GetProperty("primary").GetProperty("observedPercentDelta").GetDecimal());
         Assert.Equal("api_equivalent_reference", document.RootElement.GetProperty("primary").GetProperty("referenceType").GetString());
         Assert.False(document.RootElement.GetProperty("primary").GetProperty("isLowerBound").GetBoolean());
         Assert.Equal("complete", document.RootElement.GetProperty("primary").GetProperty("quality").GetString());
         Assert.Equal("高", document.RootElement.GetProperty("primary").GetProperty("confidence").GetString());
         Assert.True(document.RootElement.GetProperty("primary").GetProperty("observedInterval").TryGetProperty("fromUtc", out _));
-        Assert.Equal(240m, document.RootElement.GetProperty("secondary").GetProperty("estimatedCycleLimitCny").GetDecimal());
+        Assert.Equal(expectedCostCny * 20m, document.RootElement.GetProperty("secondary").GetProperty("estimatedCycleLimitCny").GetDecimal());
         Assert.Equal(
             "available",
             document.RootElement.GetProperty("primaryStatus").GetProperty("reasonCode").GetString());

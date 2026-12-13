@@ -11,7 +11,7 @@ internal static class GatewayDialog
     private static readonly DialogSerialGateCoordinator _showGate = new(exception =>
         App.WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, nameof(GatewayDialog)));
 
-    internal const double WorkDialogWidth = 760;
+    internal const double WorkDialogWidth = 660;
     internal const double WorkDialogHeight = 720;
     internal readonly record struct WorkDialogBounds(
         double Width,

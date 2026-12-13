@@ -259,6 +259,7 @@ public static class SyncImportWriter
                         EnableInternalReuse = pool.EnableInternalReuse,
                         CompetitionFirstOutputTimeoutSeconds = pool.CompetitionFirstOutputTimeoutSeconds,
                         FallbackFirstOutputTimeoutSeconds = pool.FallbackFirstOutputTimeoutSeconds,
+                        DefaultReasoningEffort = ReasoningDefaults.Normalize(pool.DefaultReasoningEffort),
                         CreatedAtUtc = DateTime.UtcNow,
                         UpdatedAtUtc = DateTime.UtcNow
                     };
@@ -272,6 +273,7 @@ public static class SyncImportWriter
                     pRow.EnableInternalReuse = pool.EnableInternalReuse;
                     pRow.CompetitionFirstOutputTimeoutSeconds = pool.CompetitionFirstOutputTimeoutSeconds;
                     pRow.FallbackFirstOutputTimeoutSeconds = pool.FallbackFirstOutputTimeoutSeconds;
+                    pRow.DefaultReasoningEffort = ReasoningDefaults.Normalize(pool.DefaultReasoningEffort);
                     pRow.UpdatedAtUtc = DateTime.UtcNow;
                 }
 

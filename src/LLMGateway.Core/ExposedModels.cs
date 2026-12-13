@@ -97,13 +97,16 @@ public sealed record RaceModelConfig
 
     public int FallbackFirstOutputTimeoutSeconds { get; }
 
+    public ReasoningEffort? DefaultReasoningEffort { get; }
+
     public RaceModelConfig(
         IEnumerable<RaceModelMember> members,
         bool allowUnknownCapabilities = false,
         RaceFallbackMode fallbackMode = RaceFallbackMode.Serial,
         bool enableInternalReuse = false,
         int competitionFirstOutputTimeoutSeconds = 30,
-        int fallbackFirstOutputTimeoutSeconds = 30)
+        int fallbackFirstOutputTimeoutSeconds = 30,
+        ReasoningEffort? defaultReasoningEffort = null)
     {
         ArgumentNullException.ThrowIfNull(members);
         var copied = members.ToArray();
@@ -128,6 +131,7 @@ public sealed record RaceModelConfig
         EnableInternalReuse = enableInternalReuse;
         CompetitionFirstOutputTimeoutSeconds = competitionFirstOutputTimeoutSeconds;
         FallbackFirstOutputTimeoutSeconds = fallbackFirstOutputTimeoutSeconds;
+        DefaultReasoningEffort = ReasoningDefaults.Normalize(defaultReasoningEffort);
         CompetitionMembers = Array.AsReadOnly(Members.Where(static member => member.Stage == RaceMemberStage.Competition).ToArray());
         FallbackMembers = Array.AsReadOnly(Members.Where(static member => member.Stage == RaceMemberStage.Fallback).ToArray());
     }

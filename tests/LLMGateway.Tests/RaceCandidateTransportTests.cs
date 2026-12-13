@@ -14,6 +14,7 @@ using LLMGateway.Providers;
 using LLMGateway.Providers.Antigravity;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Server;
+using LLMGateway.Server.Mcp;
 using LLMGateway.Server.OAuth;
 using LLMGateway.Server.Testing;
 using Microsoft.AspNetCore.Http;
@@ -594,11 +595,17 @@ public sealed class RaceCandidateTransportTests
         Assert.True(Assert.Single(record.Attempts, attempt => attempt.IsWinner).TimeToFirstMeaningfulOutputMilliseconds < 1_000);
     }
 
-    [Fact]
-    public async Task Nonstreaming_primary_disconnect_after_first_token_uses_fallback_and_one_logical_record()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(ReasoningEffort.High)]
+    public async Task Nonstreaming_primary_disconnect_after_first_token_uses_fallback_and_one_logical_record(
+        ReasoningEffort? poolEffort)
     {
-        var primary = CandidateModel("primary-model", "shared-provider");
-        var fallback = CandidateModel("fallback-model", "shared-provider");
+        var profile = CapabilityProfile.FromSupported(Capability.ToolCalling, Capability.Reasoning);
+        var primary = new ProviderModel("primary-model", "shared-provider", "primary-upstream",
+            profile, reasoningEfforts: [ReasoningEffort.High]);
+        var fallback = new ProviderModel("fallback-model", "shared-provider", "fallback-upstream",
+            profile, reasoningEfforts: [ReasoningEffort.Low]);
         var firstPoolChunkRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var harness = new RaceHarness(
             [
@@ -607,7 +614,7 @@ public sealed class RaceCandidateTransportTests
             ],
             competitionTimeoutSeconds: 1,
             fallbackTimeoutSeconds: 1,
-            firstPoolChunkRead: firstPoolChunkRead);
+            firstPoolChunkRead: firstPoolChunkRead, defaultEffort: poolEffort);
         var truncated = new SegmentedStream(
             [(Sse(ChatChunk("{\"content\":\"partial\"}")), TimeSpan.Zero)],
             throwAtEnd: true,
@@ -627,8 +634,10 @@ public sealed class RaceCandidateTransportTests
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
         using var response = System.Text.Json.JsonDocument.Parse(await ReadBodyAsync(context));
         Assert.Equal("fallback answer", response.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
-        Assert.Contains(harness.Upstream.Requests, request => ModelId(request) == primary.ModelId);
-        Assert.Contains(harness.Upstream.Requests, request => ModelId(request) == fallback.ModelId);
+        var primaryRequest = Assert.Single(harness.Upstream.Requests, request => ModelId(request) == primary.ModelId);
+        Assert.Equal(poolEffort is null ? null : "high", JsonNode.Parse(primaryRequest.RawJson)!["reasoning_effort"]?.GetValue<string>());
+        var fallbackRequest = Assert.Single(harness.Upstream.Requests, request => ModelId(request) == fallback.ModelId);
+        Assert.False(JsonNode.Parse(fallbackRequest.RawJson)!.AsObject().ContainsKey("reasoning_effort"));
         var record = Assert.Single(await harness.Ledger.GetRecentAsync());
         Assert.Equal(LogicalRequestStatus.Succeeded, record.FinalStatus);
         Assert.Contains(record.Attempts, attempt => attempt.ProviderModelId == "primary-model" && attempt.FailureReason == "incomplete_response");
@@ -711,6 +720,145 @@ public sealed class RaceCandidateTransportTests
         Assert.Equal("{\"q\":\"ok\"}", message.GetProperty("tool_calls")[0].GetProperty("function").GetProperty("arguments").GetString());
         Assert.Equal(LogicalRequestStatus.Succeeded, Assert.Single(await harness.Ledger.GetRecentAsync()).FinalStatus);
     }
+
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(ReasoningEffort.High, null, "high")]
+    [InlineData(ReasoningEffort.High, "none", "none")]
+    [InlineData(ReasoningEffort.High, "low", "low")]
+    public async Task Chat_pool_only_supplies_missing_effort(
+        ReasoningEffort? configured, string? requested, string? expected)
+    {
+        var provider = new Provider("chat", "Chat", "https://chat.example/v1");
+        var model = new ProviderModel("model", provider.Id, "upstream", new[] { Capability.TextGeneration, Capability.Reasoning });
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, defaultEffort: configured);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(ReasoningSuccess());
+        var request = JsonNode.Parse(ChatRequest())!.AsObject();
+        if (requested is not null) request["reasoning_effort"] = requested;
+
+        var context = NewContext();
+        await harness.Service.ForwardAsync(context, harness.Race, request.ToJsonString(), new CapabilityRequirements());
+
+        Assert.Equal(200, context.Response.StatusCode);
+        var sent = JsonNode.Parse(Assert.Single(harness.Upstream.Requests).RawJson)!.AsObject();
+        Assert.Equal(expected is not null, sent.ContainsKey("reasoning_effort"));
+        Assert.Equal(expected, sent["reasoning_effort"]?.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(null, "high")]
+    [InlineData("none", "none")]
+    [InlineData("low", "low")]
+    public async Task Responses_pool_honors_explicit_nested_effort_before_pool_default(string? requested, string expected)
+    {
+        var provider = new Provider("chat", "Chat", "https://chat.example/v1");
+        var model = new ProviderModel("model", provider.Id, "upstream", new[] { Capability.TextGeneration, Capability.Reasoning });
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, defaultEffort: ReasoningEffort.High);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(ReasoningSuccess());
+        var request = new JsonObject { ["model"] = "race", ["input"] = "hello", ["stream"] = false };
+        if (requested is not null) request["reasoning"] = new JsonObject { ["effort"] = requested };
+
+        var context = NewContext();
+        context.Items[typeof(GatewayAuthenticationPartition)] = GatewayAuthenticationPartition.ForLocalApiKey("race-test-key");
+        await harness.Relay.ForwardAsync(context, harness.Race, request.ToJsonString());
+
+        Assert.Equal(200, context.Response.StatusCode);
+        var sent = JsonNode.Parse(Assert.Single(harness.Upstream.Requests).RawJson)!;
+        Assert.Equal(expected, sent["reasoning_effort"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(null, null, "high")]
+    [InlineData(ReasoningEffort.Low, null, "low")]
+    [InlineData(ReasoningEffort.Low, "none", "none")]
+    public async Task Reusable_pool_orders_client_then_feature_then_pool(
+        ReasoningEffort? featureEffort, string? requested, string expected)
+    {
+        var provider = new Provider("chat", "Chat", "https://chat.example/v1");
+        var model = new ProviderModel("model", provider.Id, "upstream", new[] { Capability.TextGeneration, Capability.Reasoning });
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, defaultEffort: ReasoningEffort.High);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(ReasoningSuccess());
+        var request = JsonNode.Parse(ChatRequest())!.AsObject();
+        request["model"] = "race";
+        if (requested is not null) request["reasoning_effort"] = requested;
+
+        var result = await harness.Internal.ExecuteAsync(request.ToJsonString(), "review", defaultReasoningEffort: featureEffort);
+
+        Assert.True(result.IsSuccessStatusCode, result.Body);
+        var sent = JsonNode.Parse(Assert.Single(harness.Upstream.Requests).RawJson)!;
+        Assert.Equal(expected, sent["reasoning_effort"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public async Task Direct_internal_calls_keep_review_and_decision_efforts_separate()
+    {
+        var provider = new Provider("chat", "Chat", "https://chat.example/v1");
+        var model = new ProviderModel("model", provider.Id, "upstream",
+            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning), publicModelId: "direct");
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, defaultEffort: ReasoningEffort.Max);
+        harness.Upstream.Respond = (_, _) => Task.FromResult(Response(new MemoryStream(Encoding.UTF8.GetBytes(
+            """{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}""")), "application/json"));
+        var review = LLMGateway.Core.Inspirations.InspirationReviewRequestBuilder.BuildReviewJson("direct", "system", "review", []);
+        var decision = LLMGateway.Core.Inspirations.InspirationReviewRequestBuilder.BuildPriorityJson("direct", "system", "priority", []);
+        var first = await harness.Internal.ExecuteAsync(review, "review", defaultReasoningEffort: ReasoningEffort.High);
+        var second = await harness.Internal.ExecuteAsync(decision, "decision", defaultReasoningEffort: ReasoningEffort.Low);
+        var third = await harness.Internal.ExecuteAsync(review, "unset");
+
+        Assert.True(first.IsSuccessStatusCode, first.Body);
+        Assert.True(second.IsSuccessStatusCode, second.Body);
+        Assert.True(third.IsSuccessStatusCode, third.Body);
+        Assert.Collection(harness.Upstream.Requests,
+            item => Assert.Equal("high", JsonNode.Parse(item.RawJson)!["reasoning_effort"]!.GetValue<string>()),
+            item =>
+            {
+                var request = JsonNode.Parse(item.RawJson)!;
+                Assert.Equal("low", request["reasoning_effort"]!.GetValue<string>());
+                Assert.Equal("json_schema", request["response_format"]!["type"]!.GetValue<string>());
+            },
+            item => Assert.Null(JsonNode.Parse(item.RawJson)!["reasoning_effort"]));
+    }
+
+    [Theory]
+    [InlineData(ProviderKind.CodexOAuth, UpstreamProtocol.Responses, null)]
+    [InlineData(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.Responses, null)]
+    [InlineData(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.ChatCompletions, UpstreamProtocol.Responses)]
+    public async Task Direct_vision_routes_images_and_effort_through_the_responses_adapter(
+        ProviderKind kind, UpstreamProtocol protocol, UpstreamProtocol? protocolOverride)
+    {
+        const string png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        const string completed = """{"id":"resp-vision","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"{\"image_summary\":\"ok\"}"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}""";
+        var oauth = kind == ProviderKind.CodexOAuth;
+        var provider = new Provider("codex", "Vision", oauth ? "" : "https://vision.example/v1", kind, protocol: protocol);
+        var model = new ProviderModel("model", provider.Id, "gpt-vision",
+            CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Vision, Capability.Reasoning),
+            publicModelId: "public-vision", protocolOverride: protocolOverride);
+        var executor = new CapturingCodexExecutor { Completed = completed };
+        var adapter = new CodexChatCompletionsAdapter(executor, new CodexAccountResolver(new CodexRaceAccounts()));
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, codexAdapter: adapter);
+        var snapshot = harness.Runtime.CurrentSnapshot;
+        SetField(snapshot, "<AppSettings>k__BackingField", snapshot.AppSettings.SetItem(ReasoningDefaults.VisionSettingKey, "High"));
+        harness.Upstream.Respond = (_, _) => Task.FromResult(Response(
+            new MemoryStream(Encoding.UTF8.GetBytes(completed)), "application/json"));
+        var tools = new ImageRecognitionTools(harness.Runtime, harness.Catalog, harness.Upstream, harness.Ledger,
+            new TestHttpClientFactory(), harness.Internal);
+
+        var result = await tools.DescribeImageAsync(png);
+        Assert.Equal("ok", JsonNode.Parse(result)!["image_summary"]!.GetValue<string>());
+        if (oauth) Assert.Empty(harness.Upstream.Requests);
+        else Assert.EndsWith("/v1/responses", Assert.Single(harness.Upstream.Requests).Endpoint.AbsolutePath, StringComparison.Ordinal);
+        var sent = JsonNode.Parse(oauth ? executor.RawJson! : harness.Upstream.Requests[0].RawJson)!;
+        Assert.Equal(model.ModelId, sent["model"]!.GetValue<string>());
+        Assert.Equal("high", sent["reasoning"]!["effort"]!.GetValue<string>());
+        Assert.Contains(sent["input"]!.AsArray().SelectMany(item => item!["content"]!.AsArray()),
+            part => part!["image_url"]?.GetValue<string>() == png);
+        Assert.StartsWith("mcp-", Assert.Single(await harness.Ledger.GetRecentAsync()).RequestId, StringComparison.Ordinal);
+    }
+
+    private static UpstreamResponse ReasoningSuccess()
+        => Response(new MemoryStream(Concat(
+            Sse(ChatChunk("""{"content":"answer"}""")),
+            Sse(ChatChunk("{}", "stop", usage: true)),
+            Sse("[DONE]"))), "text/event-stream");
 
     private static string ChatRequest(bool streaming = false)
         => new JsonObject
@@ -895,7 +1043,8 @@ public sealed class RaceCandidateTransportTests
             GatewayRuntimeConfiguration? runtimeConfiguration = null,
             ProviderCredentialSelector? providerCredentialSelector = null,
             IUpstreamClient? upstreamClient = null,
-            CodexChatCompletionsAdapter? codexAdapter = null)
+            CodexChatCompletionsAdapter? codexAdapter = null,
+            ReasoningEffort? defaultEffort = null)
         {
             var catalog = new GatewayCatalog();
             foreach (var provider in members.Select(static member => member.Provider).DistinctBy(static provider => provider.Id))
@@ -911,7 +1060,11 @@ public sealed class RaceCandidateTransportTests
                 members.Select(static member => new RaceModelMember(member.Model.Id, member.Priority, stage: member.Stage)),
                 fallbackMode: RaceFallbackMode.Serial,
                 competitionFirstOutputTimeoutSeconds: competitionTimeoutSeconds,
-                fallbackFirstOutputTimeoutSeconds: fallbackTimeoutSeconds));
+                fallbackFirstOutputTimeoutSeconds: fallbackTimeoutSeconds,
+                enableInternalReuse: defaultEffort is not null,
+                defaultReasoningEffort: defaultEffort));
+            if (defaultEffort is not null)
+                catalog.UpsertExposedModel(Race);
             Ledger = new InMemoryUsageLedger();
             Upstream = new ConcurrentUpstreamClient();
             var candidateUpstream = upstreamClient ?? Upstream;
@@ -956,13 +1109,19 @@ public sealed class RaceCandidateTransportTests
             deferredProvider.CredentialSelector = providerCredentialSelector;
             Service = raceService;
             Relay = new RaceResponsesRelay(catalog, raceService);
+            Internal = new InternalModelExecutionService(catalog, deferredProvider);
+            Runtime = runtime;
+            Catalog = catalog;
         }
 
+        public GatewayRuntimeConfiguration Runtime { get; }
+        public GatewayCatalog Catalog { get; }
         public ExposedModel Race { get; }
         public InMemoryUsageLedger Ledger { get; }
         public ConcurrentUpstreamClient Upstream { get; }
         public RaceExecutionService Service { get; }
         public RaceResponsesRelay Relay { get; }
+        public InternalModelExecutionService Internal { get; }
 
     }
 
@@ -1192,6 +1351,8 @@ public sealed class RaceCandidateTransportTests
 
     private sealed class CapturingCodexExecutor : ICodexResponsesExecutor
     {
+        public string? RawJson { get; private set; }
+        public string? Completed { get; init; }
         public string? SessionId { get; private set; }
         public IReadOnlyDictionary<string, string>? Headers { get; private set; }
 
@@ -1206,7 +1367,8 @@ public sealed class RaceCandidateTransportTests
             SessionId = sessionId;
             Headers = forwardedHeaders;
             if (executionCapture is not null) executionCapture.UpstreamRequestSent = true;
-            const string completed = """{"id":"resp-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}""";
+            RawJson = rawJson;
+            var completed = Completed ?? """{"id":"resp-test","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}""";
             var response = new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = streaming

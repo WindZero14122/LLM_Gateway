@@ -78,7 +78,7 @@ public static class SyncSnapshotReader
                 membersByPool.TryGetValue(p.Id, out var pmList)
                     ? pmList.Select(pm => new PortableRacePoolMember(pm.Id, pm.PoolId, pm.ProviderModelId, pm.Priority, pm.IsEnabled, pm.Stage)).ToArray()
                     : Array.Empty<PortableRacePoolMember>(),
-                p.FallbackMode, p.EnableInternalReuse, p.CompetitionFirstOutputTimeoutSeconds, p.FallbackFirstOutputTimeoutSeconds)).ToArray();
+                p.FallbackMode, p.EnableInternalReuse, p.CompetitionFirstOutputTimeoutSeconds, p.FallbackFirstOutputTimeoutSeconds, p.DefaultReasoningEffort)).ToArray();
 
             var pSearch = search.Select(s => new PortableSearchProvider(
                 s.Id, s.Name, s.Kind, s.EndpointUrl, s.Priority, s.Weight, s.CostPerSearch, s.DailyLimit, s.MonthlyLimit, s.TotalLimit, s.RequestsPerMinute, s.CustomJsonConfig, s.Enabled, s.SortOrder)).ToArray();

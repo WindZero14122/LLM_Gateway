@@ -11,13 +11,14 @@ public sealed class CodexResponsesClientTests
     [InlineData("gpt-6.1-sol")]
     [InlineData("gpt-6.2-sol")]
     [InlineData("gpt-6.2-astra")]
+    [InlineData("gpt-6.3-astra")]
     public async Task Built_in_inference_sends_current_client_headers_and_exact_model_without_catalog_credentials(string modelId)
     {
         var handler = new CaptureHandler(request =>
         {
             Assert.Equal(CodexOAuthDefaults.ResponsesEndpoint, request.RequestUri);
-            Assert.Equal("0.169.1", request.Headers.GetValues("Version").Single());
-            Assert.Equal("codex_cli_rs/0.169.1", request.Headers.UserAgent.ToString());
+            Assert.Equal("0.177.4", request.Headers.GetValues("Version").Single());
+            Assert.Equal("codex_cli_rs/0.177.4", request.Headers.UserAgent.ToString());
             Assert.Equal("inference-only-token", request.Headers.Authorization!.Parameter);
             using var document = JsonDocument.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
             Assert.Equal(modelId, document.RootElement.GetProperty("model").GetString());

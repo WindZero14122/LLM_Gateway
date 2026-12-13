@@ -123,7 +123,8 @@ public static class GatewayConfigurationJson
                 member.Priority,
                 member.IsEnabled,
                 member.Name,
-                member.Stage.ToString())).ToArray());
+                member.Stage.ToString())).ToArray(),
+            configuration.DefaultReasoningEffort);
         return JsonSerializer.Serialize(persisted, Options);
     }
 
@@ -148,7 +149,7 @@ public static class GatewayConfigurationJson
             var fallbackMode = ParseRaceFallbackMode(persisted.FallbackMode);
             return new RaceModelConfig(members, persisted.AllowUnknownCapabilities, fallbackMode,
                 persisted.EnableInternalReuse, persisted.CompetitionFirstOutputTimeoutSeconds,
-                persisted.FallbackFirstOutputTimeoutSeconds);
+                persisted.FallbackFirstOutputTimeoutSeconds, persisted.DefaultReasoningEffort);
         }
         catch (JsonException)
         {
@@ -214,7 +215,7 @@ public static class GatewayConfigurationJson
         }
     }
 
-    private sealed record PersistedRaceConfiguration(bool AllowUnknownCapabilities, string? FallbackMode = null, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30, PersistedRaceMember[]? Members = null);
+    private sealed record PersistedRaceConfiguration(bool AllowUnknownCapabilities, string? FallbackMode = null, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30, PersistedRaceMember[]? Members = null, ReasoningEffort? DefaultReasoningEffort = null);
     private sealed record PersistedRaceMember(string ProviderModelId, int Priority, bool IsEnabled, string? Name, string? Stage = null);
     private sealed record PersistedPricing(decimal? InputPerMillionTokens, decimal? CachedReadPerMillionTokens, decimal? CacheWritePerMillionTokens, decimal? OutputPerMillionTokens, string? Currency);
     private sealed record PersistedTestResult(string Status, string Detail, string Source, DateTimeOffset TestedAtUtc, long? DurationMilliseconds, string? MetricJson);

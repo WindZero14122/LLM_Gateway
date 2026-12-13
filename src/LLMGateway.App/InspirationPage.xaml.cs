@@ -1,3 +1,4 @@
+using LLMGateway.Core;
 using LLMGateway.Core.Inspirations;
 using LLMGateway.App.Markdown;
 using LLMGateway.Infrastructure;
@@ -1699,7 +1700,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
             var requestBody = InspirationReviewRequestBuilder.BuildReviewJson(
                 modelId, reviewPrompt.SystemPrompt, reviewPrompt.UserPrompt, reviewImages);
-            var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-review-{id}-{Guid.NewGuid():N}");
+            var reviewEffort = ReasoningDefaults.Parse(await _settingsRepository!.GetAppSettingAsync(ReasoningDefaults.ReviewSettingKey));
+            var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-review-{id}-{Guid.NewGuid():N}",
+                defaultReasoningEffort: reviewEffort);
             var responseBody = execution.Body;
             if (!execution.IsSuccessStatusCode)
             {
@@ -1747,7 +1750,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                 var priorityRequestBody = InspirationReviewRequestBuilder.BuildPriorityJson(
                     targetDecisionModelId, priorityPrompt.SystemPrompt, priorityPrompt.UserPrompt, reviewImages);
                 var priorityExecution = await app.ExecuteInternalModelAsync(
-                    priorityRequestBody, $"inspiration-priority-{id}-{Guid.NewGuid():N}");
+                    priorityRequestBody, $"inspiration-priority-{id}-{Guid.NewGuid():N}",
+                    defaultReasoningEffort: prioritySettings.InternalDefaultReasoningEffort);
 
                 // 如果包含附图但目标模型不支持视觉导致 400，进行文本降级重试
                 if (!priorityExecution.IsSuccessStatusCode && reviewImages.Count > 0 &&
@@ -1756,7 +1760,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     priorityRequestBody = InspirationReviewRequestBuilder.BuildPriorityJson(
                         targetDecisionModelId, priorityPrompt.SystemPrompt, priorityPrompt.UserPrompt, Array.Empty<InspirationReviewImage>());
                     priorityExecution = await app.ExecuteInternalModelAsync(
-                        priorityRequestBody, $"inspiration-priority-fallback-{id}-{Guid.NewGuid():N}");
+                        priorityRequestBody, $"inspiration-priority-fallback-{id}-{Guid.NewGuid():N}",
+                        defaultReasoningEffort: prioritySettings.InternalDefaultReasoningEffort);
                 }
 
                 if (!priorityExecution.IsSuccessStatusCode)
@@ -2427,7 +2432,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
                     new { role = "user", content = userContent }
                 }
             });
-            var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-merge-{Guid.NewGuid():N}");
+            var reviewEffort = ReasoningDefaults.Parse(await _settingsRepository!.GetAppSettingAsync(ReasoningDefaults.ReviewSettingKey));
+            var execution = await app.ExecuteInternalModelAsync(requestBody, $"inspiration-merge-{Guid.NewGuid():N}",
+                defaultReasoningEffort: reviewEffort);
             var responseBody = execution.Body;
             if (!execution.IsSuccessStatusCode)
             {

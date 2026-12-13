@@ -74,6 +74,9 @@ public partial class App : Application
             editor.InlineBox.Value = 3; editor.ConcurrencyBox.Value = 2; editor.TimeoutBox.Value = 180;
             var scroll = (ScrollViewer)editor.Dialog.Content;
             var background = Find<Border>(editor.Dialog, "BackgroundElement") ?? throw new InvalidOperationException("Missing ContentDialog BackgroundElement");
+            Check(GatewayDialog.MeasureWorkDialog(1200, 900).Width == 660 &&
+                  GatewayDialog.MeasureWorkDialog(560, 480).Width == 512,
+                "Work dialogs use the narrower default and retain compact window margins");
             var bounds = GatewayDialog.MeasureWorkDialog(root.XamlRoot.Size.Width, root.XamlRoot.Size.Height);
             await CheckWorkDialogBoundsAsync(background, scroll, bounds, "初始");
             await CheckWorkDialogCenteredAsync(background, root, "初始");

@@ -119,13 +119,16 @@ public static class CodexModelCatalogEndpoint
                 model.ReasoningEfforts,
                 catalog.FindProviderById(model.ProviderId)?.Kind ?? default)).ToArray();
             var sharedEfforts = efforts[0].Where(effort => efforts.All(values => values.Contains(effort))).ToArray();
+            var poolDefault = pool.DefaultReasoningEffort is { } requested && members.All(model =>
+                RequestReasoningDefault.Resolve(requested, model, catalog.FindProviderById(model.ProviderId)?.Kind ?? default) is not null)
+                ? pool.DefaultReasoningEffort : null;
             var modalities = new List<string> { "text" };
             if (members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.Vision, model.Capabilities.GetState(Capability.Vision))))
                 modalities.Add("image");
             var allAntigravity = members.All(model =>
                 catalog.FindProviderById(model.ProviderId)?.Kind == ProviderKind.AntigravityOAuth);
             return new CodexCatalogModel(exposedModel.PublicModelId, exposedModel.Name, exposedModel.Description,
-                sharedEfforts, null, sharedEfforts.Length > 0,
+                sharedEfforts, poolDefault, sharedEfforts.Length > 0,
                 members.All(model => ModelCapabilityEditorDefaults.IsEnabled(Capability.ToolCalling, model.Capabilities.GetState(Capability.ToolCalling))),
                 modalities, members.Min(static model => model.ContextWindowTokens),
                 allAntigravity ? CodexInstructionTemplates.AntigravityCompact : string.Empty,

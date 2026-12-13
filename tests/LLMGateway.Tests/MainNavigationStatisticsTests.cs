@@ -66,6 +66,26 @@ public sealed class MainNavigationStatisticsTests
         Assert.Contains("await _running;", controller);
     }
 
+    [Fact]
+    public void Main_navigation_order_reset_is_in_window_settings_and_only_clears_main_order()
+    {
+        var app = Path.Combine(RepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        var window = Assert.Single(doc.Descendants(), e => (string?)e.Attribute(Xaml + "Name") == "SettingsWindowPanel");
+        var resetButton = Assert.Single(window.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "ResetMainNavigationOrderButton");
+        Assert.Equal("ResetMainNavigationOrder_Click", (string?)resetButton.Attribute("Click"));
+        var mcp = Assert.Single(doc.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "ConnectionsMcpTab");
+        Assert.Equal("MCP", (string?)mcp.Attribute("Text"));
+        Assert.Equal("mcp", (string?)mcp.Attribute("Tag"));
+
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("_defaultMainNavigationItems = RootNavView.MenuItems.OfType<NavigationViewItem>().ToArray();", source, StringComparison.Ordinal);
+        var reset = source[source.IndexOf("private void ResetMainNavigationOrder_Click", StringComparison.Ordinal)..source.IndexOf("private async Task RestoreNavOrderAsync()", StringComparison.Ordinal)];
+        Assert.Contains("await PersistMainNavigationOrderAsync(string.Empty);", reset, StringComparison.Ordinal);
+        Assert.Contains("RootNavView.SelectedItem = selected;", reset, StringComparison.Ordinal);
+        Assert.DoesNotContain("InspirationWindow", reset, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

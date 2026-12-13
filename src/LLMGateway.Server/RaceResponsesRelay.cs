@@ -52,7 +52,7 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         var routeKey = "race:" + pool.PublicModelId;
         var replayStore = portableContextEnabled ? _replayStores.Portable : _replayStores.RaceLegacy;
         var compactionTurn = CodexCompaction.IsCompactionTurn(rawResponsesJson);
-        var downstreamStreaming = IsStreaming(rawResponsesJson);
+        var downstreamStreaming = ReadRequestOptions(context, rawResponsesJson, pool.RaceConfig.DefaultReasoningEffort);
         var hasOpaqueAgentMessage = ResponsesRaceRelayPolicy.ContainsEncryptedAgentMessage(rawResponsesJson);
         // Native-only input must select its actual route before preparing replay.
         // Permission to retain native items does not make them Chat-compatible.
@@ -295,6 +295,10 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
         }
 
         var upstreamJson = ResponsesEndpoint.ReplaceModelId(portableRequest.UpstreamRequestJson, upstreamModelId);
+        var defaultEffort = context.Features.Get<RequestReasoningDefault>() is { } feature
+            ? feature.Effort : pool.RaceConfig!.DefaultReasoningEffort;
+        upstreamJson = RequestReasoningDefault.Apply(upstreamJson,
+            RequestReasoningDefault.Resolve(defaultEffort, selected.Model, selected.Provider.Kind), responses: true);
         var usage = new ResponsesEndpoint.UsageCapture
         {
             StoreCompletedReplay = (payload, streaming) => storeCompletedReplay && replayStore.TryStorePortableCompleted(
@@ -582,6 +586,8 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             GatewayAuthenticationPartitionAccessor.Get(source),
             responseBody: body);
         SyntheticHttpContextFactory.CopyHeaders(source.Request.Headers, synthetic, ForwardedHeaders);
+        if (source.Features.Get<RequestReasoningDefault>() is { } feature)
+            synthetic.Features.Set(feature);
         foreach (var header in CodexRoutingHeaders.Names)
         {
             if (!source.Request.Headers.TryGetValue(header, out var value) ||
@@ -599,9 +605,13 @@ public sealed class RaceResponsesRelay(GatewayCatalog catalog, RaceExecutionServ
             downstreamContext.Items[RaceExecutionService.UsageRecordedItemKey] = true;
     }
 
-    private static bool IsStreaming(string rawJson)
+    private static bool ReadRequestOptions(HttpContext context, string rawJson, ReasoningEffort? poolDefault)
     {
         using var document = JsonDocument.Parse(rawJson);
+        // Check the original request before either native recovery or Chat adaptation:
+        // a provider-specific reasoning mode may not survive a protocol conversion.
+        if (poolDefault is not null && RequestReasoningDefault.HasResponsesControl(document.RootElement))
+            context.Features.Set(new RequestReasoningDefault(null));
         return document.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True;
     }
 

@@ -22,7 +22,8 @@ public sealed class InternalModelExecutionService(GatewayCatalog catalog, IServi
     public async Task<InternalModelExecutionResult> ExecuteAsync(
         string rawJson,
         string requestId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        ReasoningEffort? defaultReasoningEffort = null)
     {
         ArgumentNullException.ThrowIfNull(rawJson);
         ArgumentException.ThrowIfNullOrWhiteSpace(requestId);
@@ -78,6 +79,16 @@ public sealed class InternalModelExecutionService(GatewayCatalog catalog, IServi
             return Error(StatusCodes.Status400BadRequest, "streaming_not_supported", "Internal model execution accepts non-streaming requests only.");
         }
 
+        if (defaultReasoningEffort is not null && approvedModel.DirectMapping is { } mapping &&
+            _catalog.FindById(mapping.ProviderModelId) is { } target &&
+            _catalog.FindProviderById(target.ProviderId) is { } provider)
+        {
+            rawJson = RequestReasoningDefault.Apply(rawJson,
+                RequestReasoningDefault.Resolve(defaultReasoningEffort, target, provider.Kind, mapping.ResolveModelId(target)));
+            if (Encoding.UTF8.GetByteCount(rawJson) > MaximumBodyBytes)
+                return Error(StatusCodes.Status413PayloadTooLarge, "request_too_large", "Request body exceeds the 20 MiB gateway limit.");
+        }
+
         await using var responseBody = new BoundedWriteMemoryStream(
             MaximumBodyBytes,
             static () => new ResponseTooLargeException());
@@ -87,6 +98,8 @@ public sealed class InternalModelExecutionService(GatewayCatalog catalog, IServi
             requestId,
             jsonBody: rawJson,
             responseBody: responseBody);
+        if (approvedModel.IsRace && defaultReasoningEffort is not null)
+            context.Features.Set(new RequestReasoningDefault(defaultReasoningEffort));
 
         try
         {

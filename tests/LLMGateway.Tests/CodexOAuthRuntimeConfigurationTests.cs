@@ -24,11 +24,14 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
 
         var models = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"));
 
-        Assert.Equal(new[] { "gpt-6.2-astra", "gpt-6.2-sol" }, models.Select(model => model.UpstreamModelId));
+        Assert.Equal(new[] { "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra" }, models.Select(model => model.UpstreamModelId));
+        var astra = models.Single(model => model.UpstreamModelId == "gpt-6.3-astra");
+        Assert.Equal("GPT-6.3-Astra", astra.DisplayName);
+        Assert.Equal(new[] { ReasoningEffort.Low, ReasoningEffort.Medium, ReasoningEffort.High, ReasoningEffort.XHigh, ReasoningEffort.Max }, astra.ReasoningEfforts);
         Assert.Contains("client_version=" + CodexOAuthDefaults.ModelsClientVersion, handler.LastRequestUri!.Query);
         Assert.Equal(handler.LastVersion, handler.LastClientVersion);
         Assert.Equal(CodexOAuthDefaults.ModelsClientVersion, handler.LastVersion);
-        Assert.True(System.Version.Parse(handler.LastVersion!) >= new System.Version(0, 166, 0));
+        Assert.True(System.Version.Parse(handler.LastVersion!) >= new System.Version(0, 177, 4));
         Assert.Equal("codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion, handler.LastUserAgent);
         Assert.Equal(CodexOAuthDefaults.ClientVersion, runtime.CompatibilityProfile.ClientVersion);
         Assert.Equal(CodexOAuthDefaults.UserAgent, runtime.CompatibilityProfile.UserAgent);
@@ -39,7 +42,8 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientVersion, "0.155.7");
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.UserAgent, "custom-client/0.155.7");
         await runtime.ReloadAsync();
-        await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"));
+        var customModels = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"));
+        Assert.Equal("gpt-6.1-sol", Assert.Single(customModels).UpstreamModelId);
         Assert.Equal("0.155.7", handler.LastVersion);
         Assert.Equal("custom-client/0.155.7", handler.LastUserAgent);
     }
@@ -218,12 +222,19 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
             LastOriginator = request.Headers.TryGetValues("originator", out var values) ? values.SingleOrDefault() : null;
             LastVersion = request.Headers.TryGetValues("Version", out var versions) ? versions.SingleOrDefault() : null;
             LastUserAgent = request.Headers.UserAgent.ToString();
-            var minimumModelVersion = new System.Version(0, 166, 0);
             LastClientVersion = ReadQueryParameter(request.RequestUri!, "client_version");
-            var requestVersion = System.Version.TryParse(LastClientVersion, out var parsedVersion) ? parsedVersion : new System.Version(0, 0);
-            var responseBody = requestVersion >= minimumModelVersion
-                ? "{\"models\":[{\"slug\":\"gpt-6.2-sol\",\"display_name\":\"GPT-6.2 Sol\"},{\"slug\":\"gpt-6.2-astra\",\"display_name\":\"GPT-6.2 Astra\"}]}"
-                : "{\"models\":[{\"slug\":\"gpt-6.1-sol\",\"display_name\":\"GPT-6.1 Sol\"}]}";
+            // Replay catalog snapshots, not a claim about the minimum supported version.
+            var responseBody = LastClientVersion == CodexOAuthDefaults.ModelsClientVersion
+                ? """
+                  {"models":[
+                    {"slug":"gpt-6.2-sol","display_name":"GPT-6.2 Sol"},
+                    {"slug":"gpt-6.2-astra","display_name":"GPT-6.2 Astra"},
+                    {"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","supported_in_api":true,
+                     "supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},
+                       {"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}]}
+                  ]}
+                  """
+                : """{"models":[{"slug":"gpt-6.1-sol","display_name":"GPT-6.1 Sol"}]}""";
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(responseBody)

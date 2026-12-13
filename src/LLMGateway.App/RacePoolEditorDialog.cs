@@ -22,6 +22,8 @@ public sealed partial class MainPage
         };
         var competitionTimeout = CreateTimeoutBox(pool?.CompetitionFirstOutputTimeoutSeconds ?? 30);
         var fallbackTimeout = CreateTimeoutBox(pool?.FallbackFirstOutputTimeoutSeconds ?? 30);
+        var effort = new ComboBox { Header = "默认推理等级（客户端未指定时）", HorizontalAlignment = HorizontalAlignment.Stretch };
+        PopulateDefaultEffort(effort, pool?.DefaultReasoningEffort);
         var fallbackMode = new RadioButtons
         {
             Items = { "串行", "竞争" },
@@ -37,6 +39,7 @@ public sealed partial class MainPage
 
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(publicId);
+        root.Children.Add(effort);
 
         var modePanel = new StackPanel { Spacing = 4 };
         modePanel.Children.Add(new TextBlock { Text = "保底方式", FontWeight = FontWeights.SemiBold });
@@ -96,7 +99,7 @@ public sealed partial class MainPage
                 var members = (pool?.Members ?? []).Select(static member => member with { IsEnabled = true }).ToArray();
                 var storedPool = new StoredRacePool(poolId, pool?.Name ?? downstreamId + "-pool", pool?.AllowUnknownCapabilities ?? true, members,
                     fallbackMode.SelectedIndex == 1 ? RaceFallbackMode.Race : RaceFallbackMode.Serial,
-                    pool?.EnableInternalReuse ?? false, competitionSeconds, fallbackSeconds);
+                    pool?.EnableInternalReuse ?? false, competitionSeconds, fallbackSeconds, ReadDefaultEffort(effort));
                 var exposed = existing is null
                     ? new StoredExposedModel("exposed-model-" + Guid.NewGuid().ToString("N"), downstreamId,
                         downstreamId,
@@ -354,7 +357,8 @@ public sealed partial class MainPage
                         stage: member.Stage));
                 var config = new RaceModelConfig(members, storedPool?.AllowUnknownCapabilities ?? false,
                     storedPool?.FallbackMode ?? RaceFallbackMode.Serial, storedPool?.EnableInternalReuse ?? false,
-                    storedPool?.CompetitionFirstOutputTimeoutSeconds ?? 30, storedPool?.FallbackFirstOutputTimeoutSeconds ?? 30);
+                    storedPool?.CompetitionFirstOutputTimeoutSeconds ?? 30, storedPool?.FallbackFirstOutputTimeoutSeconds ?? 30,
+                    storedPool?.DefaultReasoningEffort);
                 return ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled);
             }
 

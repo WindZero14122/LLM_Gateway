@@ -58,9 +58,15 @@ public sealed class ImageRecognitionTools(
             using var httpClient = httpClientFactory.CreateClient("McpMediaDownload");
             var (mime, bytes) = await MediaInput.ResolveAsync(image, httpClient, cancellationToken).ConfigureAwait(false);
             var template = VisionPromptTemplate.Template.Replace("{message}", prompt ?? string.Empty, StringComparison.Ordinal);
+            var defaultEffort = configuration.McpVisionDefaultReasoningEffort;
+            // OAuth providers have no API-key endpoint. Responses (including model
+            // overrides) also needs the proxy's image conversion and usage accounting.
+            var useInternalRoute = exposed.IsRace ||
+                provider!.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth ||
+                UpstreamProtocolResolver.Resolve(provider, model!) == UpstreamProtocol.Responses;
             var payload = JsonSerializer.Serialize(new
             {
-                model = exposed.IsRace ? publicModelId : upstreamModelId,
+                model = useInternalRoute ? publicModelId : upstreamModelId,
                 messages = new object[]
                 {
                     new
@@ -76,22 +82,23 @@ public sealed class ImageRecognitionTools(
                 max_tokens = DefaultMaxTokens,
                 stream = false
             });
-            if (exposed.IsRace)
+            if (useInternalRoute)
             {
                 var requestId = "mcp-" + Guid.NewGuid().ToString("N");
-                var result = await _internalModelExecutionService.ExecuteAsync(payload, requestId, cancellationToken).ConfigureAwait(false);
+                var result = await _internalModelExecutionService.ExecuteAsync(payload, requestId, cancellationToken, defaultEffort).ConfigureAwait(false);
                 if (!result.IsSuccessStatusCode)
                 {
                     throw new InvalidOperationException("upstream_http_" + result.StatusCode);
                 }
 
-                var raceOutput = ExtractJsonOutput(result.Body);
-                return raceOutput;
+                return ExtractJsonOutput(result.Body);
             }
 
             var directModel = model!;
             var directProvider = provider!;
             var directUpstreamModelId = upstreamModelId!;
+            payload = RequestReasoningDefault.Apply(payload,
+                RequestReasoningDefault.Resolve(defaultEffort, directModel, directProvider.Kind));
             payload = ProviderUpstreamRequestFactory.AdaptChatRequest(directProvider, payload);
 
         var stopwatch = Stopwatch.StartNew();

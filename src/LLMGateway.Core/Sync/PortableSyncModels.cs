@@ -59,7 +59,8 @@ public sealed record PortableRacePool(
     RaceFallbackMode FallbackMode,
     bool EnableInternalReuse,
     int CompetitionFirstOutputTimeoutSeconds,
-    int FallbackFirstOutputTimeoutSeconds);
+    int FallbackFirstOutputTimeoutSeconds,
+    ReasoningEffort? DefaultReasoningEffort = null);
 
 public sealed record PortableSearchProvider(
     string Id,

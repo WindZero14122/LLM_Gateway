@@ -360,6 +360,8 @@
                                 </Grid>
                                 <TextBlock Text="MCP 工具 describe_image 使用的模型。选“自动”时会使用第一个已启用的识图模型，客户端也可在参数中指定。" Opacity="0.68" TextWrapping="Wrap" />
                                 <ComboBox x:Name="VisionModelCombo" SelectionChanged="VisionModelCombo_SelectionChanged" Tapped="InteractiveControl_Tapped" HorizontalAlignment="Stretch" MinWidth="0" />
+                                <ComboBox x:Name="VisionEffortCombo" Header="默认推理等级"
+                                          SelectionChanged="DefaultEffortCombo_SelectionChanged" MinWidth="160" />
                                 <TextBlock x:Name="VisionModelHint" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
@@ -374,6 +376,8 @@
                                           PlaceholderText="选择已启用的网关模型"
                                           SelectionChanged="InspirationReviewModelCombo_SelectionChanged"
                                           HorizontalAlignment="Stretch" MinWidth="0" />
+                                <ComboBox x:Name="InspirationReviewEffortCombo" Header="默认推理等级"
+                                          SelectionChanged="DefaultEffortCombo_SelectionChanged" MinWidth="160" />
                                 <TextBlock x:Name="InspirationReviewModelHint" Opacity="0.68" TextWrapping="Wrap" />
                                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
                                 <TextBlock Text="优先级决策模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -399,6 +403,7 @@
                                                       Header="网关决策模型"
                                                       PlaceholderText="跟随上方评审模型（默认）"
                                                       HorizontalAlignment="Stretch" />
+                                            <ComboBox x:Name="InspirationPriorityEffortCombo" Header="默认推理等级" MinWidth="160" />
                                             <TextBlock Text="可选择任意已配置模型来评估 P0~P3 优先级。"
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                         </StackPanel>
@@ -632,7 +637,7 @@
                                          AutomationProperties.Name="连接分组"
                                          Loaded="ConnectionsTabs_Loaded"
                                          SelectionChanged="ConnectionsTabs_SelectionChanged">
-                                <SelectorBarItem Text="本机与 MCP" Tag="mcp" AutomationProperties.AutomationId="ConnectionsMcpTab" />
+                                <SelectorBarItem Text="MCP" Tag="mcp" AutomationProperties.AutomationId="ConnectionsMcpTab" />
                                 <SelectorBarItem Text="Codex" Tag="codex" AutomationProperties.AutomationId="ConnectionsCodexTab" />
                                 <SelectorBarItem Text="DSH" Tag="dsh" AutomationProperties.AutomationId="ConnectionsDshTab" />
                                 <SelectorBarItem Text="Microsoft To Do" Tag="todo" AutomationProperties.AutomationId="ConnectionsTodoTab" />
@@ -986,6 +991,18 @@
                                     <TextBlock Text="关闭托盘最小化后，点关闭按钮会退出网关。" Opacity="0.68" TextWrapping="Wrap" />
 
                                     <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                        <StackPanel Spacing="8">
+                                            <TextBlock Text="主窗口侧边栏" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                            <Button Content="恢复默认顺序" HorizontalAlignment="Left" Click="ResetMainNavigationOrder_Click"
+                                                    AutomationProperties.AutomationId="ResetMainNavigationOrderButton" />
+                                            <TextBlock x:Name="ResetMainNavigationOrderStatus" Visibility="Collapsed"
+                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                       AutomationProperties.AutomationId="ResetMainNavigationOrderStatus"
+                                                       AutomationProperties.LiveSetting="Polite" />
+                                        </StackPanel>
+                                    </Border>
+
+                                    <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
                                         <StackPanel Spacing="10">
                                             <TextBlock Text="外置侧边栏尺寸与位置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                             <TextBlock Text="拖动或调整大小后会自动保存；锁定时无法调整。也可以选择预设尺寸。" Opacity="0.68" TextWrapping="Wrap" />
@@ -1119,25 +1136,19 @@
 
                     <!-- ============ 供应商 ============ -->
                     <Grid x:Name="ProvidersSection"
-                          MaxWidth="1120"
                           HorizontalAlignment="Stretch"
-                          Margin="36,28,36,48"
-                          RowSpacing="12" x:Load="{x:Bind ProvidersSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProvidersSectionState.SectionVisibility, Mode=OneWay}">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <Grid>
-                            <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button x:Name="AddProviderButton" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
-                                <Button x:Name="ProviderDetailBackTopButton" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
-                            </StackPanel>
-                        </Grid>
-
-                        <!-- 列表视图 -->
-                        <Grid x:Name="ProviderListPanel" Grid.Row="1" RowSpacing="8">
-                            <ListView x:Name="ProviderList"
+                          x:Load="{x:Bind ProvidersSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProvidersSectionState.SectionVisibility, Mode=OneWay}">
+                        <!-- 列表页保留独立视口和固定标题。 -->
+                        <Grid x:Name="ProviderListPanel" MaxWidth="1120" Margin="36,28,36,48" RowSpacing="12">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid>
+                                <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <Button x:Name="AddProviderButton" HorizontalAlignment="Right" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
+                            </Grid>
+                            <ListView x:Name="ProviderList" Grid.Row="1"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"
@@ -1183,28 +1194,27 @@
                             </ListView>
                         </Grid>
 
-                        <!-- 详情视图：左 = 供应商编辑，右 = 已添加的模型 -->
-                        <Grid x:Name="ProviderDetailPanel" Grid.Row="1" RowSpacing="8" Visibility="Collapsed">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Button Grid.Row="0" x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
-                            <Grid x:Name="ProviderDetailGrid" Grid.Row="1" HorizontalAlignment="Stretch" ColumnSpacing="20" RowSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
+                        <!-- 详情页标题与两张卡片共享视口；留白随内容滚动。 -->
+                        <Grid x:Name="ProviderDetailPanel" Visibility="Collapsed">
+                          <ScrollViewer x:Name="ProviderEditScrollViewer" ViewChanged="ProviderDetail_ViewChanged"
+                                        HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"
+                                        VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
+                                        HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                           <StackPanel x:Name="ProviderDetailContent" GotFocus="ProviderDetailContent_GotFocus" MaxWidth="1120" Margin="36,28,36,12" Spacing="12">
+                            <Grid>
+                                <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <Button x:Name="ProviderDetailBackTopButton" HorizontalAlignment="Right" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
+                            </Grid>
+                            <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
+                            <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition x:Name="ProviderDetailEditColumn" Width="*" />
                                     <ColumnDefinition x:Name="ProviderDetailModelsColumn" Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="*" />
+                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="0" />
                                 </Grid.RowDefinitions>
-                                <ScrollViewer x:Name="ProviderEditScrollViewer"
-                                              Grid.Row="0"
-                                              Grid.Column="0"
-                                              VerticalScrollBarVisibility="Auto"
-                                              VerticalScrollMode="Auto"
-                                              HorizontalScrollBarVisibility="Disabled">
                                 <Border x:Name="ProviderEditPanel" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                     <StackPanel Spacing="8">
                                         <TextBlock Text="供应商编辑" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -1596,13 +1606,12 @@
                                          </StackPanel>
                                     </StackPanel>
                                 </Border>
-                                </ScrollViewer>
                                 <Border x:Name="ProviderDetailModelsPanel" Grid.Row="0" Grid.Column="1" Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
-                                  <Grid RowSpacing="8">
+                                  <Grid RowSpacing="8" VerticalAlignment="Top">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
-                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <TextBlock Grid.Row="0" x:Name="SystemOneModelCatalogHint" Text="SystemOne 不提供模型目录。默认建议 decision-model；请在添加模型中手动填写模型 ID。" TextWrapping="Wrap" Opacity="0.72" Visibility="Collapsed" />
                                     <Grid Grid.Row="1" x:Name="ProviderModelsHeader" ColumnSpacing="8">
@@ -1625,6 +1634,8 @@
                                                    Style="{ThemeResource CaptionTextBlockStyle}" Visibility="Collapsed" />
                                     </Grid>
                                     <ListView Grid.Row="2" x:Name="ProviderModelList"
+                                              ScrollViewer.VerticalScrollBarVisibility="Disabled"
+                                              ScrollViewer.VerticalScrollMode="Disabled"
                                               HorizontalAlignment="Stretch"
                                               ItemsSource="{x:Bind ProviderModels}"
                                               ContainerContentChanging="ProviderSort_ContainerContentChanging"
@@ -1632,6 +1643,12 @@
                                               CanReorderItems="False"
                                               SelectionMode="None"
                                               MinHeight="120">
+                                        <!-- Use the outer viewport for ItemsStackPanel virtualization, not an unbounded nested ScrollViewer. -->
+                                        <ListView.Template>
+                                            <ControlTemplate TargetType="ListView">
+                                                <ItemsPresenter />
+                                            </ControlTemplate>
+                                        </ListView.Template>
                                         <ListView.ItemContainerStyle>
                                             <Style TargetType="ListViewItem">
                                                 <Setter Property="Padding" Value="0" />
@@ -1673,14 +1690,16 @@
                                                                             <Button Content="{x:Bind DeleteButtonText, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteToolTip, Mode=OneWay}" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelDelete_Click" MinWidth="0" Padding="10,4" FontSize="12" />
                                                                             <Button Content="复制ID" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" MinWidth="0" Padding="10,4" FontSize="12" />
                                                                         </StackPanel>
-                                                                        <Border x:Name="ProviderModelToggleContainer" Grid.Row="0" Grid.Column="1" Background="Transparent" VerticalAlignment="Center" HorizontalAlignment="Right" Tag="{x:Bind Source, Mode=OneWay}" Tapped="ProviderModelToggleContainer_Tapped" ToolTipService.ToolTip="{x:Bind ToggleToolTip, Mode=OneWay}">
-                                                                            <ToggleSwitch HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind IsEnabledOn, Mode=OneWay}" IsEnabled="{x:Bind CanToggleEnabled, Mode=OneWay}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" Padding="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
-                                                                        </Border>
+                                                                        <StackPanel x:Name="ProviderModelActionToggles" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                                            <StackPanel x:Name="ProviderModelFastModeGroup" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
+                                                                                <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
+                                                                                <ToggleSwitch Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" Padding="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
+                                                                            </StackPanel>
+                                                                            <Border x:Name="ProviderModelToggleContainer" Background="Transparent" VerticalAlignment="Center" HorizontalAlignment="Right" Tag="{x:Bind Source, Mode=OneWay}" Tapped="ProviderModelToggleContainer_Tapped" ToolTipService.ToolTip="{x:Bind ToggleToolTip, Mode=OneWay}">
+                                                                                <ToggleSwitch HorizontalAlignment="Right" VerticalAlignment="Center" Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind IsEnabledOn, Mode=OneWay}" IsEnabled="{x:Bind CanToggleEnabled, Mode=OneWay}" Toggled="ProviderModelToggleSwitch_Toggled" MinWidth="0" Padding="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind StateControlName}" />
+                                                                            </Border>
+                                                                        </StackPanel>
                                                                     </Grid>
-                                                                    <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="{x:Bind FastModeVisibility}">
-                                                                        <TextBlock Text="Fast" VerticalAlignment="Center" ToolTipService.ToolTip="请求 OpenAI Fast 模式以加快响应，实际速度和额度消耗视模型与账号而定。" />
-                                                                        <ToggleSwitch Tag="{x:Bind Source, Mode=OneWay}" IsOn="{x:Bind Source.UseFastMode, Mode=OneWay}" Toggled="ProviderModelFastModeToggleSwitch_Toggled" MinWidth="0" OnContent="" OffContent="" AutomationProperties.Name="{x:Bind FastModeControlName}" />
-                                                                    </StackPanel>
                                                                 </StackPanel>
                                                         </StackPanel>
                                                     </Border>
@@ -1691,6 +1710,8 @@
                                   </Grid>
                                 </Border>
                             </Grid>
+                           </StackPanel>
+                          </ScrollViewer>
                         </Grid>
                     </Grid>
 
@@ -1725,11 +1746,11 @@
                         <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
                         <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
                     </SelectorBar>
-                    <ScrollViewer x:Name="StatisticsUsageScrollViewer" Grid.Row="2"
+                    <ScrollViewer x:Name="StatisticsUsageScrollViewer" Grid.Row="2" Margin="0,0,-20,0"
                                   Loaded="StatisticsUsageScrollViewer_Loaded"
                                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-                        <Frame x:Name="UsageFrame"
+                        <Frame x:Name="UsageFrame" Margin="0,0,20,0"
                                HorizontalAlignment="Stretch"
                                AutomationProperties.AutomationId="UsageFrame"
                                Navigated="UsageFrame_Navigated" />

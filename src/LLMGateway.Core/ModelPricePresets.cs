@@ -59,8 +59,13 @@ public static class ModelPricePresets
     /// 按模型 ID 匹配预设：优先精确匹配；否则尝试"供应商名/模型名"格式的后半段；
     /// 最后尝试最长前缀匹配（如 "deepseek-chat" 匹配 "deepseek-chat-202607"）。
     /// </summary>
-    public static ProviderModelPricing? TryGet(string? modelId)
+    public static ProviderModelPricing? TryGet(string? modelId, ProviderKind? providerKind = null)
     {
+        if (CodexOAuthModelPresets.TryGet(providerKind, modelId) is { } codex)
+        {
+            return codex.Pricing;
+        }
+
         if (string.IsNullOrWhiteSpace(modelId))
         {
             return null;

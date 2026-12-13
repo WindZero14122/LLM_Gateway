@@ -30,7 +30,7 @@ public sealed record StoredLocalApiKey(
     DateTime? LastUsedAtUtc,
     string? ProtectedRawKey = null);
 public sealed record StoredRacePoolMember(string Id, string PoolId, string ProviderModelId, int Priority, bool IsEnabled, RaceMemberStage Stage = RaceMemberStage.Competition);
-public sealed record StoredRacePool(string Id, string Name, bool AllowUnknownCapabilities, IReadOnlyList<StoredRacePoolMember> Members, RaceFallbackMode FallbackMode = RaceFallbackMode.Serial, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30);
+public sealed record StoredRacePool(string Id, string Name, bool AllowUnknownCapabilities, IReadOnlyList<StoredRacePoolMember> Members, RaceFallbackMode FallbackMode = RaceFallbackMode.Serial, bool EnableInternalReuse = false, int CompetitionFirstOutputTimeoutSeconds = 30, int FallbackFirstOutputTimeoutSeconds = 30, ReasoningEffort? DefaultReasoningEffort = null);
 public sealed record StoredSearchProvider(string Id, string Name, string Kind, string EndpointUrl, string ProtectedApiKey, int Priority, int Weight, decimal? CostPerSearch, int? DailyLimit, int? MonthlyLimit, long? TotalLimit, int? RequestsPerMinute, string? CustomJsonConfig, bool Enabled, int SortOrder);
 public sealed record StoredSearchQuota(string ProviderId, int UsedToday, int UsedThisMonth, long TotalUsed, string LastResetDate, int ConsecutiveFailures, DateTime? CircuitBreakerUntilUtc);
 public sealed record StoredProviderCredentialDispatchState(StoredProvider Provider, StoredProviderCredential? Credential);
@@ -864,6 +864,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         row.EnableInternalReuse = racePool.EnableInternalReuse;
         row.CompetitionFirstOutputTimeoutSeconds = racePool.CompetitionFirstOutputTimeoutSeconds;
         row.FallbackFirstOutputTimeoutSeconds = racePool.FallbackFirstOutputTimeoutSeconds;
+        row.DefaultReasoningEffort = ReasoningDefaults.Normalize(racePool.DefaultReasoningEffort);
         row.UpdatedAtUtc = now;
         if (db.Entry(row).State == EntityState.Detached) db.RacePools.Add(row);
         await db.RacePoolMembers
@@ -974,6 +975,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         poolRow.EnableInternalReuse = pool.EnableInternalReuse;
         poolRow.CompetitionFirstOutputTimeoutSeconds = pool.CompetitionFirstOutputTimeoutSeconds;
         poolRow.FallbackFirstOutputTimeoutSeconds = pool.FallbackFirstOutputTimeoutSeconds;
+        poolRow.DefaultReasoningEffort = ReasoningDefaults.Normalize(pool.DefaultReasoningEffort);
         poolRow.UpdatedAtUtc = now;
         if (db.Entry(poolRow).State == EntityState.Detached) db.RacePools.Add(poolRow);
         await db.RacePoolMembers.Where(row => row.PoolId == pool.Id).ExecuteDeleteAsync(cancellationToken).ConfigureAwait(false);
@@ -1405,7 +1407,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson, row.Protocol, row.UseFastMode, row.ContextWindowTokens, row.ModelTypesJson, row.PrimaryModelType);
     private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
     private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);
-    private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled, member.Stage)).ToArray(), row.FallbackMode, row.EnableInternalReuse, row.CompetitionFirstOutputTimeoutSeconds, row.FallbackFirstOutputTimeoutSeconds);
+    private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled, member.Stage)).ToArray(), row.FallbackMode, row.EnableInternalReuse, row.CompetitionFirstOutputTimeoutSeconds, row.FallbackFirstOutputTimeoutSeconds, ReasoningDefaults.Normalize(row.DefaultReasoningEffort));
     private static StoredSearchProvider ToStored(SearchProviderRow row) => new(row.Id, row.Name, row.Kind, row.EndpointUrl, row.ProtectedApiKey, row.Priority, row.Weight, row.CostPerSearch, row.DailyLimit, row.MonthlyLimit, row.TotalLimit, row.RequestsPerMinute, row.CustomJsonConfig, row.Enabled, row.SortOrder);
     private static StoredSearchQuota ToStored(SearchQuotaUsageRow row) => new(row.ProviderId, row.UsedToday, row.UsedThisMonth, row.TotalUsed, row.LastResetDate, row.ConsecutiveFailures, row.CircuitBreakerUntilUtc);
 }

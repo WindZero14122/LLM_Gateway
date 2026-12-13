@@ -93,12 +93,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     public Task<InternalModelExecutionResult> ExecuteInternalModelAsync(
         string rawJson,
         string requestId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        LLMGateway.Core.ReasoningEffort? defaultReasoningEffort = null)
     {
         var services = _gateway?.Services
             ?? throw new InvalidOperationException("The embedded gateway is not running.");
         return services.GetRequiredService<InternalModelExecutionService>()
-            .ExecuteAsync(rawJson, requestId, cancellationToken);
+            .ExecuteAsync(rawJson, requestId, cancellationToken, defaultReasoningEffort);
     }
 
     /// <summary>Exposes the embedded gateway services to host-local management pages while it is running.</summary>

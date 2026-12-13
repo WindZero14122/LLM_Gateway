@@ -776,8 +776,10 @@ internal sealed class ElementMarker
         {
             if (ReferenceEquals(popup, _overlay) || !popup.IsOpen || popup.Child is not UIElement child)
                 continue;
+            // ContentDialog is itself a popup. Everything below it (including
+            // WinUI's separate full-window smoke layer) is behind the modal.
             if (ReferenceEquals(child, scope))
-                continue;
+                break;
             if (TryHit(pointer, child, out hit) || TryHitSurfaceVisualTree(pointer, child, out hit))
             {
                 isFromPopup = true;
@@ -799,6 +801,7 @@ internal sealed class ElementMarker
     internal static bool TryHit(Point pointer, UIElement scope, out (FrameworkElement Element, FrameworkElement HitElement, Rect Bounds) hit)
     {
         hit = default;
+        var dialogContent = (scope as ContentDialog)?.Content;
         foreach (var visual in VisualTreeHelper.FindElementsInHostCoordinates(pointer, scope))
         {
             if (visual is not FrameworkElement leaf || ReferenceEquals(leaf, scope)) continue;
@@ -807,11 +810,13 @@ internal sealed class ElementMarker
             FrameworkElement? innerControl = null;
             FrameworkElement? compositeControl = null;
             FrameworkElement? backgroundSurface = null;
+            var inDialogContent = false;
             DependencyObject? current = leaf;
 
             // Hit testing can also return overlapping visuals outside the requested subtree.
             while (current is not null && !ReferenceEquals(current, scope))
             {
+                if (ReferenceEquals(current, dialogContent)) inDialogContent = true;
                 if (current is ComboBox or NumberBox or AutoSuggestBox or DatePicker or TimePicker)
                 {
                     compositeControl ??= (FrameworkElement)current;
@@ -830,17 +835,28 @@ internal sealed class ElementMarker
             }
 
             if (current is null) continue;
+            // The template fills the host even outside the visible modal card.
+            if (scope is ContentDialog && !inDialogContent && backgroundSurface is null) continue;
 
             FrameworkElement element;
             if (compositeControl is not null)
             {
                 element = compositeControl;
             }
+            else if (inDialogContent && innerControl is null or Expander &&
+                     dialogContent is FrameworkElement content &&
+                     FindDialogField(content, pointer) is { } field)
+            {
+                // Disabled fields and empty areas of templated controls can
+                // yield only the enclosing scroller/expander in native hits.
+                hit = (field, field, GetElementHostBounds(field));
+                return true;
+            }
             else if (innerControl is not null)
             {
                 element = innerControl;
             }
-            else if (scope is ContentDialog dialog && backgroundSurface is not null)
+            else if (scope is ContentDialog dialog && !inDialogContent && backgroundSurface is not null)
             {
                 // When clicking empty padding/chrome on the modal card, select the ContentDialog with card bounds.
                 var bgBounds = GetElementHostBounds(backgroundSurface);
@@ -866,6 +882,23 @@ internal sealed class ElementMarker
             }
         }
         return false;
+    }
+
+    private static FrameworkElement? FindDialogField(DependencyObject node, Point pointer)
+    {
+        // Respect the viewport: an off-screen row can overlap the footer in
+        // host coordinates even though a ScrollViewer clips that row.
+        if (node is FrameworkElement fe)
+        {
+            if (fe.Visibility != Visibility.Visible || fe.Opacity <= 0 || !GetElementHostBounds(fe).Contains(pointer))
+                return null;
+            if (fe is ComboBox or TextBox or PasswordBox or ToggleSwitch or ButtonBase or NumberBox or Slider or TextBlock)
+                return fe;
+        }
+        for (var i = VisualTreeHelper.GetChildrenCount(node) - 1; i >= 0; i--)
+            if (FindDialogField(VisualTreeHelper.GetChild(node, i), pointer) is { } field)
+                return field;
+        return null;
     }
 
     private static bool TryHitSurfaceVisualTree(
@@ -941,13 +974,10 @@ internal sealed class ElementMarker
         if (scope is not ContentDialog)
             return false;
 
-        if (string.Equals(leaf.Name, "SmokeLayerBorder", StringComparison.Ordinal))
-            return true;
-
         DependencyObject? current = leaf;
         while (current is not null && !ReferenceEquals(current, scope))
         {
-            if (current is FrameworkElement fe && string.Equals(fe.Name, "SmokeLayerBorder", StringComparison.Ordinal))
+            if (current is FrameworkElement { Name: "SmokeLayerBorder" or "SmokeLayerBackground" })
                 return true;
             current = VisualTreeHelper.GetParent(current);
         }

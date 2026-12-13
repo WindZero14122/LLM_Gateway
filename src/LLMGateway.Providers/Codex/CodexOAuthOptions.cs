@@ -13,9 +13,9 @@ public static class CodexOAuthDefaults
     public const string Originator = "codex_cli_rs";
     // The backend gates model availability by the client compatibility version.
     // Keep inference and discovery aligned: a newer catalog alone can expose
-    // models that the old inference profile cannot request. GPT-6.2 Sol/Astra
-    // require at least 0.166.0 in the official rust-v0.169.1 bundled catalog.
-    public const string ClientVersion = "0.169.1";
+    // models that the old inference profile cannot request. Codex 0.177.4
+    // lists gpt-6.3-astra for eligible accounts; keep the catalog account-driven.
+    public const string ClientVersion = "0.177.4";
     public const string UserAgent = "codex_cli_rs/" + ClientVersion;
     public const string ModelsClientVersion = ClientVersion;
     public const string ResponsesBeta = "responses=experimental";

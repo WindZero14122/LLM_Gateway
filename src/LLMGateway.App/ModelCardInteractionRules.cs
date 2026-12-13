@@ -57,8 +57,8 @@ public static class ModelCardInteractionRules
             !string.IsNullOrWhiteSpace(typeName) && AdditionalBlockedControlNames.Contains(typeName));
     }
 
-    public static bool ShouldStackCardActionRow(double availableWidth)
-        => double.IsFinite(availableWidth) && availableWidth > 0 && availableWidth < StackedActionRowWidthThreshold;
+    public static bool ShouldStackCardActionRow(double availableWidth, bool hasFastMode = false)
+        => double.IsFinite(availableWidth) && availableWidth > 0 && availableWidth < (hasFastMode ? 292.0 : StackedActionRowWidthThreshold);
 
     public static string BuildCardAccessibleName(string displayName, string stateText)
         => $"编辑模型 {displayName}，{stateText}";

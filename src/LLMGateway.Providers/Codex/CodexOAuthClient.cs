@@ -344,14 +344,14 @@ public sealed class CodexOAuthClient
         OAuthAccountContext account,
         string builtInClientVersion,
         string builtInUserAgent,
-        bool useModelCatalogProfile,
+        bool forAccountImport,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(account);
         EnsureConfigured(_configuration.OAuthOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(account.AccessToken);
 
-        var profile = useModelCatalogProfile ? _configuration.ModelCatalogProfile : _configuration.CompatibilityProfile;
+        var profile = forAccountImport ? _configuration.ModelCatalogProfile : _configuration.CompatibilityProfile;
         var responsesEndpoint = profile.Enabled ? profile.ResponsesEndpoint : CodexOAuthDefaults.ResponsesEndpoint;
         var originator = profile.Enabled ? profile.Originator : CodexOAuthDefaults.Originator;
         var userAgent = profile.Enabled ? profile.UserAgent : builtInUserAgent;
@@ -387,7 +387,7 @@ public sealed class CodexOAuthClient
         }
 
         var legacyBody = await ReadResponseBodyAsync(legacyResponse.Content, cancellationToken).ConfigureAwait(false);
-        return ParseLegacyModels(legacyBody);
+        return ParseLegacyModels(legacyBody, forAccountImport);
     }
 
     /// <summary>
@@ -651,7 +651,7 @@ public sealed class CodexOAuthClient
     // legacy ID/display-name property names and preserved all returned entries.
     // Keep it separate from the SIWC parser, whose contract requires
     // visibility=list and whose ordering follows the server response.
-    private static IReadOnlyList<DiscoveredOAuthModel> ParseLegacyModels(string body)
+    private static IReadOnlyList<DiscoveredOAuthModel> ParseLegacyModels(string body, bool forAccountImport)
     {
         try
         {
@@ -693,6 +693,13 @@ public sealed class CodexOAuthClient
                         _ => null
                     }
                     : null;
+                // Keep the raw compatibility catalog intact, but never suggest hidden or
+                // explicitly unavailable entries in the account import dialog.
+                if (forAccountImport && (supportedInApi == false ||
+                    (!string.IsNullOrWhiteSpace(visibility) && !string.Equals(visibility, "list", StringComparison.OrdinalIgnoreCase))))
+                {
+                    continue;
+                }
                 var reasoningEfforts = ParseReasoningEfforts(model);
                 var capabilities = reasoningEfforts is { Count: > 0 }
                     ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Streaming, Capability.Reasoning)

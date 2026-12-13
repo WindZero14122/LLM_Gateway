@@ -48,7 +48,7 @@ internal static class LiquidGlassSurface
         private readonly Visual? _previousChildVisual;
         private readonly CompositionRoundedRectangleGeometry _geometry;
         private readonly CompositionSpriteShape _shape;
-        private readonly CompositionLinearGradientBrush _gradient;
+        private readonly CompositionRadialGradientBrush _gradient;
         private bool _isLight;
         private bool _attached;
 
@@ -234,15 +234,17 @@ internal static class LiquidGlassSurface
             _shapeVisual.Size = new Vector2(width, height);
         }
 
-        private CompositionLinearGradientBrush CreateUpperLeftGradient()
+        private CompositionRadialGradientBrush CreateUpperLeftGradient()
         {
-            var brush = _compositor.CreateLinearGradientBrush();
-            brush.StartPoint = new Vector2(LiquidGlassLighting.Start);
-            brush.EndPoint = new Vector2(LiquidGlassLighting.End);
+            var brush = _compositor.CreateRadialGradientBrush();
+            brush.MappingMode = CompositionMappingMode.Relative;
+            brush.EllipseCenter = Vector2.Zero;
+            brush.GradientOriginOffset = Vector2.Zero;
+            brush.EllipseRadius = new Vector2(LiquidGlassLighting.RadiusX, LiquidGlassLighting.RadiusY);
             return brush;
         }
 
-        private void SetGradientColors(CompositionLinearGradientBrush brush, bool light, LiquidGlassLightLayer layer)
+        private void SetGradientColors(CompositionRadialGradientBrush brush, bool light, LiquidGlassLightLayer layer)
         {
             brush.ColorStops.Clear();
             foreach (var (offset, color) in LiquidGlassLighting.Stops(light, layer))
