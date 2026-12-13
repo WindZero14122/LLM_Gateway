@@ -28,8 +28,9 @@ internal sealed class SidebarPopupJoin : IDisposable
     private readonly Color _tint;
     private readonly bool _liquid;
     private readonly bool _light;
+    private readonly bool _translucentBrowserPanel;
 
-    internal SidebarPopupJoin(Border header, Border panel, MainWindowBackgroundRenderState state)
+    internal SidebarPopupJoin(Border header, Border panel, MainWindowBackgroundRenderState state, bool translucentBrowserPanel = false)
     {
         _header = header;
         _panel = panel;
@@ -48,6 +49,7 @@ internal sealed class SidebarPopupJoin : IDisposable
         _panelRadius = panel.CornerRadius;
         _light = header.ActualTheme == ElementTheme.Light;
         _liquid = state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass;
+        _translucentBrowserPanel = _liquid && translucentBrowserPanel;
 
         var radius = _headerRadius.TopLeft;
         header.CornerRadius = new CornerRadius(radius, radius, 0, 0);
@@ -98,7 +100,13 @@ internal sealed class SidebarPopupJoin : IDisposable
         {
             StartPoint = new Point(0, top ? 0 : 1),
             EndPoint = new Point(0, top ? 1 : 0),
-            GradientStops = { Stop(0, _tint.A), Stop(.25, 204), Stop(.75, 38), Stop(1, 0) }
+            GradientStops =
+            {
+                Stop(0, _translucentBrowserPanel && top ? (byte)88 : _tint.A),
+                Stop(.25, _translucentBrowserPanel && top ? (byte)63 : (byte)204),
+                Stop(.75, _translucentBrowserPanel && top ? (byte)20 : (byte)38),
+                Stop(1, 0)
+            }
         };
     }
 
