@@ -10,6 +10,14 @@ public partial class App
 {
     private async Task CheckMaterialSurfaceAsync(Grid root)
     {
+        // x:Load sections have no Border before their first navigation.
+        foreach (var style in new[] { WindowMaterialStyle.Mica, WindowMaterialStyle.FrostedGlass, WindowMaterialStyle.LiquidGlass })
+        {
+            var deferred = default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = style };
+            MaterialSurface.Apply(null, deferred, floating: false);
+            Check(true, $"An uncreated XAML card is ignored for {style}");
+        }
+
         var original = new SolidColorBrush(Microsoft.UI.Colors.Black);
         var button = new Button { Content = "Test" };
         var bar = new Border

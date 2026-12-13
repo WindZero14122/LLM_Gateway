@@ -12004,7 +12004,6 @@ private void UpdateGatewayStatus()
         LiquidGlassSurface.Apply(HomeBaseUrlActionGroup, liquid);
         LiquidGlassSurface.Apply(OpenExternalSidebarButton, liquid);
         LiquidGlassSurface.Apply(GatewayStartStopButton, liquid);
-        MaterialSurface.Apply(McpManagementCard, state, floating: false);
         foreach (var card in _materialCards)
             MaterialSurface.Apply(card, state, floating: false);
     }
