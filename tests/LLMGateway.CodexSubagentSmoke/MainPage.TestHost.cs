@@ -17,9 +17,12 @@ public sealed partial class MainPage
     private bool _codexIntegrationBusy;
     private bool _savingCodexUnifiedContext;
     private bool _codexUnifiedContextLoaded = true;
+    private bool _savingCodexConnectionMode;
+    private bool _savingCodexModelOrder;
+    private bool CanEditCodexConnectionMode => !CodexSyncState.IsBlocked();
 
     private Button CodexIntegrationApplyButton => CodexConnectionView.CodexIntegrationApplyButton;
-    private Button CodexIntegrationRestoreButton => CodexConnectionView.CodexIntegrationRestoreButton;
+    private Button CodexCatalogSyncButton => CodexConnectionView.CodexCatalogSyncButton;
     private TextBlock CodexIntegrationStatusText => CodexConnectionView.CodexIntegrationStatusText;
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
@@ -91,12 +94,26 @@ public sealed partial class MainPage
     public async Task RefreshSnapshotAndModelListForTestAsync()
     {
         _snapshot = await _repository.LoadAsync();
-        RefreshCodexSubagentModelListIfLoaded();
+        await RefreshCodexSubagentModelListIfLoadedAsync();
     }
+
+    public IReadOnlyList<CodexSubagentModelCandidate> ApprovedStatisticsRows { get; set; } = [];
+    private Task<IReadOnlyList<CodexSubagentModelCandidate>> GetStatisticsSubagentModelsAsync(
+        StoredGatewaySnapshot snapshot) => Task.FromResult(ApprovedStatisticsRows);
 
     public CodexSubagentOptions ReadChoiceForTest() => ReadCodexSubagentSelection();
     public void SetBusyForTest(bool busy) => SetCodexIntegrationBusy(busy);
+    public void SetSavingModeForTest(bool saving)
+    {
+        _savingCodexConnectionMode = saving;
+        SetCodexIntegrationBusy(_codexIntegrationBusy);
+    }
     public void SetSavingContextForTest(bool saving) => _savingCodexUnifiedContext = saving;
+    public void SetSavingOrderForTest(bool saving)
+    {
+        _savingCodexModelOrder = saving;
+        SetCodexIntegrationBusy(_codexIntegrationBusy);
+    }
     public void InvokeSaveHandlerForTest() => CodexSubagentApplyButton_Click(CodexSubagentApplyButton, new Microsoft.UI.Xaml.RoutedEventArgs());
     public Task FlushAutoSaveForTestAsync() => FlushCodexSubagentAutoSaveAsync();
     public bool AutoSaveFailedForTest => _subagentAutoSaveFailed;

@@ -20,6 +20,10 @@ public sealed partial class CodexConnectionPanel : UserControl
     public CodexConnectionPanel()
     {
         InitializeComponent();
+        CodexStatisticsModeButton.Checked += ConnectionMode_Checked;
+        CodexExternalModeButton.Checked += ConnectionMode_Checked;
+        ConnectionModePill.SizeChanged += (_, _) => UpdateConnectionActionsLayout();
+        CodexIntegrationApplyButton.SizeChanged += (_, _) => UpdateConnectionActionsLayout();
 
         // Populate Native context tiers
         CodexNativeContextComboBox.Items.Add(new ComboBoxItem
@@ -49,6 +53,55 @@ public sealed partial class CodexConnectionPanel : UserControl
             CodexUnifiedContextComboBox.IsEnabled = CodexUnifiedContextSwitch.IsEnabled && CodexUnifiedContextSwitch.IsOn;
         SizeChanged += (_, _) => UpdateLayoutForWidth();
         InitializeModelOrderDrag();
+    }
+
+    private bool _settingMode;
+    private CodexConnectionMode _selectedMode;
+
+    public event EventHandler? ModeChanged;
+
+    public CodexConnectionMode SelectedMode
+    {
+        get => _selectedMode;
+        set
+        {
+            var option = value switch
+            {
+                CodexConnectionMode.Statistics => CodexStatisticsModeButton,
+                CodexConnectionMode.External => CodexExternalModeButton,
+                _ => throw new ArgumentOutOfRangeException(nameof(value))
+            };
+            _settingMode = true;
+            try
+            {
+                _selectedMode = value;
+                option.IsChecked = true;
+            }
+            finally
+            {
+                _settingMode = false;
+            }
+        }
+    }
+
+    public void SetModeEnabled(bool enabled)
+    {
+        CodexStatisticsModeButton.IsEnabled = enabled;
+        CodexExternalModeButton.IsEnabled = enabled;
+    }
+
+    private void ConnectionMode_Checked(object sender, RoutedEventArgs args)
+    {
+        if (_settingMode) return;
+        _selectedMode = ReferenceEquals(sender, CodexStatisticsModeButton)
+            ? CodexConnectionMode.Statistics : CodexConnectionMode.External;
+        ModeChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void UpdateConnectionActionsLayout()
+    {
+        var needed = CodexIntegrationApplyButton.ActualWidth + ConnectionActions.Spacing + ConnectionModePill.ActualWidth;
+        ConnectionActions.Orientation = ActualWidth < needed ? Orientation.Vertical : Orientation.Horizontal;
     }
 
     private const double ModelOrderDragThreshold = 8;
@@ -398,7 +451,7 @@ public sealed partial class CodexConnectionPanel : UserControl
     private void UpdateLayoutForWidth()
     {
         var narrow = ActualWidth < 560;
-        ConnectionActions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+        UpdateConnectionActionsLayout();
         CodexNativeContextActions.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
 
         Grid.SetColumn(CodexNativeSubagentReasoningEffortComboBox, narrow ? 0 : 1);

@@ -44,6 +44,15 @@ public sealed class SqliteOAuthCredentialRepository : IOAuthCredentialRepository
         return rows.Select(ToDomain).ToArray();
     }
 
+    public async Task<IReadOnlyList<OAuthAccount>> ListCodexCatalogAccountsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var rows = await db.OAuthAccounts.AsNoTracking()
+            .Where(row => row.Kind == nameof(OAuthProviderKind.Codex))
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return rows.Select(ToDomain).ToArray();
+    }
+
     public async Task SaveAsync(OAuthAccount account, OAuthCredential credential, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(account);

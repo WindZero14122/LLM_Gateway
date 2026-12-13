@@ -20,7 +20,7 @@
 | [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna) | 0.10 | 0.01 | 0.50 | 272k |
 | [GPT-5.6 Luna](https://developers.openai.com/api/docs/models/gpt-5.6-luna) | 0.20 | 0.02 | 1.20 | 272k |
 
-`CodexOAuthModelPresets` 仅按 OpenAI OAuth 和精确模型 ID 匹配，不给同名第三方路由套价，也不会向账号目录补入未返回的模型。导入候选中，GPT-5.6 系列仅保留 Luna；不删除已有条目。上下文及原生输入信息来自 Codex 0.177.4 账号目录快照，默认上下文并非最大窗口。输入信息不等于网关已开放相应转发能力，实际可用模型及权限以账号为准。
+`CodexOAuthModelPresets` 仅按 OpenAI OAuth 和精确模型 ID 匹配，不给同名第三方路由套价，也不会向账号目录补入未返回的模型。导入候选中，GPT-5.6 系列仅保留 Luna；不删除已有条目。上下文及原生输入信息来自 Codex 0.177.4 账号目录快照，表内的 Codex 默认上下文并非最大窗口。网关新建 OpenAI OAuth 模型时统一预填 1024k（1,024,000 tokens），不改写已保存的设置，也不代表上游支持该长度。输入信息不等于网关已开放相应转发能力，实际可用模型及权限以账号为准。
 
 ## DeepSeek（官方，2026-08 抓取）
 

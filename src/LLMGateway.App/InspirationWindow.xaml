@@ -11,12 +11,15 @@
     </Window.SystemBackdrop>
     <Grid x:Name="WindowRoot" RowDefinitions="Auto,44,*"
           HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+        <Grid.Resources>
+            <Thickness x:Key="SidebarHeaderInsets">6,0,6,0</Thickness>
+        </Grid.Resources>
         <controls:MainWindowBackgroundSurface
             x:Name="BackgroundSurface"
             Grid.RowSpan="3"
             IsHitTestVisible="False" />
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
-        <Border x:Name="TabHeaderSurface" Grid.Row="1" Margin="6,0" CornerRadius="8"
+        <Border x:Name="TabHeaderSurface" Grid.Row="1" Margin="{StaticResource SidebarHeaderInsets}" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
           <Grid x:Name="TabHeader" ColumnDefinitions="*,Auto" ColumnSpacing="4"
                 Padding="6,0" Background="Transparent">
@@ -91,17 +94,22 @@
           </Grid>
         </Border>
         <Grid x:Name="ContentHost" Grid.Row="2">
-            <local:InspirationPage x:Name="PageContent" />
-            <local:SidebarFilesPage x:Name="FilesPageContent" Visibility="Collapsed" />
-            <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
-            <local:SidebarBrowserPage x:Name="BrowserPageContent" Visibility="Collapsed" />
-            <local:SidebarTerminalPage x:Name="TerminalPageContent" Visibility="Collapsed" />
+            <Grid x:Name="PageSlideHost">
+                <Grid.RenderTransform>
+                    <TranslateTransform x:Name="PageSlideTransform" />
+                </Grid.RenderTransform>
+                <local:InspirationPage x:Name="PageContent" />
+                <local:SidebarFilesPage x:Name="FilesPageContent" Visibility="Collapsed" />
+                <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
+                <local:SidebarBrowserPage x:Name="BrowserPageContent" Visibility="Collapsed" />
+                <local:SidebarTerminalPage x:Name="TerminalPageContent" Visibility="Collapsed" />
+            </Grid>
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">
                 <Border x:Name="ProjectPickerBorder" Padding="10" MaxHeight="520"
-                        HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="0,8,8,0"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Top" Margin="{StaticResource SidebarHeaderInsets}"
                         Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                        CornerRadius="8"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,0,1,1"
+                        CornerRadius="0,0,8,8"
                         PointerEntered="ProjectPickerBorder_PointerEntered"
                         PointerExited="ProjectPickerBorder_PointerExited">
                     <Border.RenderTransform>

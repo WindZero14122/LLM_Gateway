@@ -57,7 +57,7 @@
                       GotFocus="TopBarContainer_GotFocus" LostFocus="TopBarContainer_LostFocus" KeyDown="Page_KeyDown">
                     <Border x:Name="TopBarOverlay"
                             Background="{ThemeResource SidebarBrowserToolbarBackgroundBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="0,0,0,1"
+                            CornerRadius="0,0,12,12"
                             AutomationProperties.AutomationId="SidebarBrowserToolbar" AutomationProperties.Name="浏览器工具栏">
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="TopBarOverlayTransform" />

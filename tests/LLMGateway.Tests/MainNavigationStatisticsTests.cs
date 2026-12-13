@@ -10,6 +10,31 @@ public sealed class MainNavigationStatisticsTests
         ["home", "racepools", "connections", "providers", "project-memory", "skills", "search", "keys", "usage", "settings", "about"];
 
     [Fact]
+    public void Inline_navigation_keeps_the_native_toggle_and_a_full_width_scroll_extent()
+    {
+        var app = Path.Combine(RepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        XElement Named(string name) => Assert.Single(doc.Descendants(), e => (string?)e.Attribute(Xaml + "Name") == name);
+        var nav = Named("RootNavView");
+        Assert.Equal("Left", (string?)nav.Attribute("PaneDisplayMode"));
+        Assert.NotEqual("False", (string?)nav.Attribute("IsPaneToggleButtonVisible"));
+        foreach (var page in new[] { "Home", "Main" })
+        {
+            // Direct max-width children can leave the viewport when the navigation pane closes.
+            var viewport = Assert.Single(Named(page + "ScrollViewer").Elements());
+            Assert.Equal("Grid", viewport.Name.LocalName);
+            Assert.Null(viewport.Attribute("MaxWidth"));
+            Assert.Same(viewport, Named(page + "ContentStackPanel").Parent);
+        }
+
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("StabilizeInlineNavigation();", source);
+        Assert.Contains("(\"ClosedCompactLeft\", \"OpenInlineLeft\")", source);
+        Assert.Contains("(\"OpenInlineLeft\", \"ClosedCompactLeft\")", source);
+        Assert.DoesNotContain("states.Transitions.Clear()", source);
+    }
+
+    [Fact]
     public void Deferred_page_load_observes_startup_without_undoing_a_tray_stop()
     {
         var app = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "LLMGateway.App", "App.xaml.cs"));

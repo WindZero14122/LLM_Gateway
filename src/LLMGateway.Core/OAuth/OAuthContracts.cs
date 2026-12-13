@@ -236,6 +236,10 @@ public interface IOAuthCredentialRepository
 public interface ICodexOAuthAccountLookup
 {
     Task<IReadOnlyList<OAuthAccount>> ListProviderKeyedCodexAccountsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Discovery only. Also include legacy account-keyed registrations, never their credentials.</summary>
+    Task<IReadOnlyList<OAuthAccount>> ListCodexCatalogAccountsAsync(CancellationToken cancellationToken = default)
+        => ListProviderKeyedCodexAccountsAsync(cancellationToken);
 }
 
 /// <summary>Redacts OAuth/API secrets before values reach logs or diagnostics.</summary>

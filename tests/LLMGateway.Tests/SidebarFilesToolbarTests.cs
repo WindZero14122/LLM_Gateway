@@ -166,6 +166,14 @@ public sealed class SidebarFilesToolbarTests
 
         Assert.Contains("FilesToolbarContainer", names);
         Assert.Contains("FilesToolbarOverlay", names);
+        var overlay = Assert.Single(doc.Descendants(), e => (string?)e.Attribute(x + "Name") == "FilesToolbarOverlay");
+        Assert.Equal("0,0,12,12", (string?)overlay.Attribute("CornerRadius"));
+        Assert.Null(overlay.Attribute("BorderThickness"));
+        Assert.Null(overlay.Attribute("BorderBrush"));
+        Assert.Contains("FilesPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin)", windowCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.Resolve(FilesToolbarContainer.DesiredSize.Height", filesCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.Resolve(FilesToolbarContainer.ActualHeight", filesCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("FilesToolbarOverlay.Opacity", filesCode, StringComparison.Ordinal);
         Assert.Contains("ToolbarTitleText", names);
         Assert.Contains("ToolbarSubtitleText", names);
         Assert.Contains("PreviewBackButton", names);

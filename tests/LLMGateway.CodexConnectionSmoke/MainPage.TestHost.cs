@@ -15,6 +15,7 @@ public sealed partial class MainPage
     private readonly ContextSettingsFixtureRepository _repository;
     private readonly ContextSettingsFixtureIntegration _codexIntegrationManager = new();
     private bool _codexIntegrationBusy;
+    private CodexCatalogSyncState CodexSyncState => new(_codexIntegrationBusy, false, _savingCodexUnifiedContext, false, false);
     private ToggleSwitch CodexUnifiedContextSwitch => _panel.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => _panel.CodexUnifiedContextComboBox;
     private TextBlock CodexUnifiedContextStatusText => _panel.CodexUnifiedContextStatusText;
@@ -64,8 +65,10 @@ public sealed partial class MainPage
         return LoadCodexUnifiedContextSettingAsync();
     }
 
-    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync()
+    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(
+        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal)
     {
+        if (CodexSyncState.IsBlocked(origin)) return CodexCatalogSyncOutcome.Busy;
         CatalogSyncRequestCount++;
         if (!_codexIntegrationManager.IsApplied) return CodexCatalogSyncOutcome.NotConnected;
         CatalogSyncCount++;

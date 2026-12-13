@@ -109,12 +109,8 @@ internal static class SidebarFilesHeaderState
 
 internal sealed class SidebarFilesToolbarState
 {
-    public const double EntranceStartOffsetYDip = SidebarBrowserToolbarState.EntranceStartOffsetYDip;
-    public const double ExitEndOffsetYDip = SidebarBrowserToolbarState.ExitEndOffsetYDip;
     public static readonly TimeSpan DefaultDwellDelay = SidebarBrowserToolbarState.DefaultDwellDelay;
     public static readonly TimeSpan DefaultCollapseDelay = SidebarBrowserToolbarState.DefaultCollapseDelay;
-    public static readonly TimeSpan EntranceDuration = SidebarBrowserToolbarState.EntranceDuration;
-    public static readonly TimeSpan ExitDuration = SidebarBrowserToolbarState.ExitDuration;
     public static readonly TimeSpan ExitGuardMargin = SidebarBrowserToolbarState.ExitGuardMargin;
 
     private TimeSpan? _dwellDeadline;
@@ -133,17 +129,6 @@ internal sealed class SidebarFilesToolbarState
         bool hideImmediately,
         bool animationsEnabled)
         => SidebarBrowserToolbarState.ResolveTransitionAction(currentPhase, shouldBeOpen, hideImmediately, animationsEnabled);
-
-    public static SidebarBrowserToolbarAnimationFrame ResolveEntranceStartFrame(
-        SidebarBrowserToolbarVisualPhase previousPhase,
-        double currentOpacity,
-        double currentOffsetYDip)
-        => SidebarBrowserToolbarState.ResolveEntranceStartFrame(previousPhase, currentOpacity, currentOffsetYDip);
-
-    public static SidebarBrowserToolbarAnimationFrame ResolveExitStartFrame(
-        double currentOpacity,
-        double currentOffsetYDip)
-        => SidebarBrowserToolbarState.ResolveExitStartFrame(currentOpacity, currentOffsetYDip);
 
     public void SetManualVisibility(bool visible) => _manualVisibility = visible;
 

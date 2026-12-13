@@ -29,13 +29,16 @@ public sealed class ModelCatalogPresetTests
     [InlineData("gpt-6-sol", 272_000, 2, 0.20, 10)]
     [InlineData("gpt-6-luna", 272_000, 0.10, 0.01, 0.50)]
     [InlineData("gpt-5.6-luna", 272_000, 0.20, 0.02, 1.20)]
-    public void Codex_uses_native_defaults_and_standard_short_context_reference_prices(
-        string id, int context, double input, double cached, double output)
+    public void Codex_prefills_1024k_without_changing_native_metadata_saved_context_or_reference_prices(
+        string id, int nativeContext, double input, double cached, double output)
     {
         const ProviderKind kind = ProviderKind.CodexOAuth;
-        Assert.Equal(context, ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(kind, id));
-        Assert.Equal(context, ModelContextWindowTiers.ResolveStored(context, kind));
-        Assert.Equal(id == "gpt-6.3-astra", CodexOAuthModelPresets.TryGet(kind, id)!.NativeAudio);
+        var preset = Assert.IsType<CodexOAuthModelPreset>(CodexOAuthModelPresets.TryGet(kind, id));
+        Assert.Equal(1_024_000, ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(kind, id));
+        Assert.Null(ModelContextWindowTiers.GetProviderSpecificNewModelDefaultTokenCount(ProviderKind.OpenAiCompatibleApiKey, id));
+        Assert.Equal(nativeContext, preset.ContextTokens);
+        Assert.Equal(nativeContext, ModelContextWindowTiers.ResolveStored(nativeContext, kind));
+        Assert.Equal(id == "gpt-6.3-astra", preset.NativeAudio);
         Assert.Equal(new ProviderModelPricing((decimal)input, (decimal)cached, null, (decimal)output, "USD"),
             ModelPricePresets.TryGet(id, kind));
         Assert.Null(ModelPricePresets.TryGet(id, ProviderKind.OpenAiCompatibleApiKey));

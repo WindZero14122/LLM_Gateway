@@ -24,6 +24,63 @@ public sealed class ResponsesChatCompletionStreamAdapterTests
         Assert.Equal(3, adapter.Tokens.TotalTokens);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData("[DONE]")]
+    [InlineData("""{"type":"response.failed","response":{"usage":{"total_tokens":4}}}""")]
+    [InlineData("""{"type":"response.incomplete","response":{"usage":{"total_tokens":4}}}""")]
+    [InlineData("""{"type":"response.completed","response":{"status":"failed","usage":{"total_tokens":4}}}""")]
+    [InlineData("""{"type":"response.completed","response":{"error":{"code":"failed"},"usage":{"total_tokens":4}}}""")]
+    [InlineData("""{"type":"response.completed","usage":{"total_tokens":4}}""")]
+    [InlineData("""{"type":"response.completed","response":""")]
+    public void Untrusted_end_never_reports_success_or_usage(string? terminal)
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("m", requireTrustedTerminal: true, includeUsage: true);
+        adapter.Convert(new ServerSentEvent("""{"type":"response.in_progress","response":{"usage":{"total_tokens":42}}}"""));
+        var items = terminal is null ? adapter.Complete().ToArray() : adapter.Convert(new ServerSentEvent(terminal)).ToArray();
+        Assert.True(adapter.HasError);
+        Assert.False(adapter.Tokens.HasAnyValue);
+        Assert.Equal("error", Assert.Single(items, item => !item.IsDone).Event);
+        Assert.True(items[^1].IsDone);
+        Assert.Empty(adapter.Convert(new ServerSentEvent("""{"type":"response.completed","response":{"usage":{"total_tokens":4}}}""")));
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("""{"input_tokens":null,"output_tokens":"2","total_tokens":-1,"output_tokens_details":{"reasoning_tokens":{}}}""")]
+    public void Missing_or_malformed_usage_is_not_reported_as_zero(string usage)
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("m", requireTrustedTerminal: true, includeUsage: true);
+        adapter.Start();
+        var frames = adapter.Convert(new ServerSentEvent("{\"type\":\"response.completed\",\"response\":{\"usage\":" + usage + "}}"));
+        Assert.False(adapter.HasError);
+        Assert.False(adapter.Tokens.HasAnyValue);
+        Assert.Equal(2, frames.Count);
+        Assert.Contains("\"finish_reason\":\"stop\"", frames[0].Data);
+        Assert.True(frames[^1].IsDone);
+    }
+
+    [Fact]
+    public void Tool_calls_finish_before_partial_usage_and_repeated_terminals_are_ignored()
+    {
+        var adapter = new ResponsesChatCompletionStreamAdapter("m", requireTrustedTerminal: true, includeUsage: true);
+        adapter.Convert(new ServerSentEvent("""{"type":"response.output_item.added","item":{"type":"function_call","call_id":"call","name":"lookup"}}"""));
+        var terminal = new ServerSentEvent("""{"type":"response.completed","response":{"usage":{"input_tokens":8,"input_tokens_details":{"cached_tokens":0}}}}""");
+        var frames = adapter.Convert(terminal);
+        Assert.Equal(3, frames.Count);
+        Assert.Contains("\"finish_reason\":\"tool_calls\"", frames[0].Data);
+        using var doc = JsonDocument.Parse(frames[1].Data);
+        var usage = doc.RootElement.GetProperty("usage");
+        Assert.Equal(8, usage.GetProperty("prompt_tokens").GetInt32());
+        Assert.Equal(0, usage.GetProperty("prompt_tokens_details").GetProperty("cached_tokens").GetInt32());
+        Assert.Equal(2, usage.EnumerateObject().Count());
+        Assert.True(frames[^1].IsDone);
+        Assert.Empty(adapter.Convert(terminal));
+        Assert.Empty(adapter.Convert(new ServerSentEvent("[DONE]")));
+        Assert.Empty(adapter.Complete());
+    }
+
     [Fact]
     public void Function_call_events_keep_a_stable_tool_index()
     {

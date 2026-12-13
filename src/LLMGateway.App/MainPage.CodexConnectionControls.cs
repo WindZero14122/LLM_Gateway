@@ -1,4 +1,5 @@
-﻿using Microsoft.UI.Xaml.Controls;
+﻿using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 
 namespace LLMGateway.App;
 
@@ -18,9 +19,9 @@ public sealed partial class MainPage
         CodexSubagentApplyButton.IsEnabled = false;
         CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
         // Subscribe only after both XAML namescopes are fully constructed.
-        CodexIntegrationApplyButton.Click += CodexIntegrationApplyButton_Click;
-        CodexIntegrationRestoreButton.Click += CodexIntegrationRestoreButton_Click;
-        CodexPortableContextSwitch.Toggled += CodexPortableContextSwitch_Toggled;
+        CodexIntegrationApplyButton.Click += CodexPrimaryAction_Click;
+        CodexCatalogSyncButton.Click += CodexIntegrationApplyButton_Click;
+        CodexConnectionView.ModeChanged += CodexConnectionView_ModeChanged;
         CodexQuotaProtectionSwitch.Toggled += CodexQuotaProtectionSwitch_Toggled;
         CodexQuotaProtectionFiveHourThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
         CodexQuotaProtectionWeeklyThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
@@ -45,11 +46,19 @@ public sealed partial class MainPage
         CodexConnectionView.ModelOrderChanged += CodexConnectionView_ModelOrderChanged;
     }
 
+    private void CodexPrimaryAction_Click(object sender, RoutedEventArgs e)
+    {
+        // Dispatch the displayed intent; each command rechecks the file before applying it.
+        if (_showingCodexRestore)
+            CodexIntegrationRestoreButton_Click(sender, e);
+        else
+            CodexIntegrationApplyButton_Click(sender, e);
+    }
+
     private Button CodexIntegrationApplyButton => CodexConnectionView.CodexIntegrationApplyButton;
-    private Button CodexIntegrationRestoreButton => CodexConnectionView.CodexIntegrationRestoreButton;
+    private Button CodexCatalogSyncButton => CodexConnectionView.CodexCatalogSyncButton;
     private TextBlock CodexIntegrationStatusText => CodexConnectionView.CodexIntegrationStatusText;
     private InfoBar CodexApprovalDiagnosticBar => CodexConnectionView.CodexApprovalDiagnosticBar;
-    private ToggleSwitch CodexPortableContextSwitch => CodexConnectionView.CodexPortableContextSwitch;
     private ToggleSwitch CodexUnifiedContextSwitch => CodexConnectionView.CodexUnifiedContextSwitch;
     private ComboBox CodexUnifiedContextComboBox => CodexConnectionView.CodexUnifiedContextComboBox;
     private TextBlock CodexUnifiedContextStatusText => CodexConnectionView.CodexUnifiedContextStatusText;

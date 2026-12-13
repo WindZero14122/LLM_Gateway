@@ -341,7 +341,7 @@ public sealed partial class MainPage
 
     private static GatewayCatalog BuildInternalModelCatalog(StoredGatewaySnapshot snapshot)
     {
-        var providers = snapshot.Providers.Where(provider => !IsRetiredSenseNovaBuiltIn(provider)).ToArray();
+        var providers = snapshot.Providers.Where(InternalModelPickerCatalog.Includes).ToArray();
         var providerIds = providers.Select(static provider => provider.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var providerModels = snapshot.ProviderModels.Where(model => providerIds.Contains(model.ProviderId)).ToArray();
         var exposedModels = snapshot.ExposedModels
@@ -359,12 +359,12 @@ public sealed partial class MainPage
                     storedPool?.FallbackMode ?? RaceFallbackMode.Serial, storedPool?.EnableInternalReuse ?? false,
                     storedPool?.CompetitionFirstOutputTimeoutSeconds ?? 30, storedPool?.FallbackFirstOutputTimeoutSeconds ?? 30,
                     storedPool?.DefaultReasoningEffort);
-                return ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled);
+                return ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled, stableId: stored.Id);
             }
 
             var mappingId = string.IsNullOrWhiteSpace(stored.DirectProviderModelId) ? string.Empty : stored.DirectProviderModelId;
             return ExposedModel.Direct(stored.PublicModelId, stored.DisplayName,
-                new DirectModelMapping(mappingId.Length == 0 ? "missing-provider-model-" + stored.Id : mappingId, stored.Enabled), stored.Enabled);
+                new DirectModelMapping(mappingId.Length == 0 ? "missing-provider-model-" + stored.Id : mappingId, stored.Enabled), stored.Enabled, stableId: stored.Id);
         }).ToArray();
         var catalog = new GatewayCatalog();
         var providerKinds = providers.ToDictionary(static provider => provider.Id, static provider => provider.Kind, StringComparer.OrdinalIgnoreCase);
@@ -375,29 +375,6 @@ public sealed partial class MainPage
                 providerKinds.GetValueOrDefault(model.ProviderId, ProviderKind.OpenAiCompatibleApiKey))),
             exposedModels);
         return catalog;
-    }
-
-    private static bool IsVisionQualifiedInternalModel(ExposedModel exposed, StoredGatewaySnapshot snapshot)
-    {
-        var providerById = snapshot.Providers
-            .Where(provider => !IsRetiredSenseNovaBuiltIn(provider))
-            .ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
-        var modelById = snapshot.ProviderModels.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
-
-        bool IsEnabledVisionModel(string modelId, bool allowUnknown)
-        {
-            if (!modelById.TryGetValue(modelId, out var storedModel) || !storedModel.Enabled ||
-                !providerById.TryGetValue(storedModel.ProviderId, out var provider) || !provider.Enabled)
-                return false;
-            var capabilities = GatewayConfigurationJson.DeserializeCapabilities(storedModel.CapabilitiesJson);
-            return capabilities.IsCompatibleWith(Capability.Vision, allowUnknown);
-        }
-
-        if (exposed.DirectMapping is { IsEnabled: true } mapping)
-            return IsEnabledVisionModel(mapping.ProviderModelId, allowUnknown: false);
-        if (exposed.RaceConfig is not { EnableInternalReuse: true } race)
-            return false;
-        return race.Members.Any(member => member.IsEnabled && IsEnabledVisionModel(member.ProviderModelId, race.AllowUnknownCapabilities));
     }
 
     private static bool IsAvailableInternalModel(ExposedModel exposed, StoredGatewaySnapshot snapshot)

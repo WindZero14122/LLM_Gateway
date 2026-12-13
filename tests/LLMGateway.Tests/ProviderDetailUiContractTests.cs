@@ -439,6 +439,28 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Routing_effort_choices_load_independently_of_internal_model_availability()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        var init = ExtractMethod(code, "private async Task EnsureSelectedSectionInitializedAsync(", "private async Task LoadSettingsControlsAsync(");
+        var routing = ExtractMethod(init, "case \"racepools\":", "case \"connections\":");
+        Assert.Contains("LoadDefaultEffortAsync(VisionEffortCombo, ReasoningDefaults.VisionSettingKey)", routing);
+        Assert.Contains("LoadDefaultEffortAsync(InspirationReviewEffortCombo, ReasoningDefaults.ReviewSettingKey)", routing);
+
+        var loader = ExtractMethod(code, "private Task LoadDefaultEffortAsync(", "private static ReasoningEffort? ReadDefaultEffort(");
+        Assert.DoesNotContain("BuildInternalModelCatalog", loader);
+        Assert.DoesNotContain("SetAppSettingAsync", loader);
+        Assert.Contains("ReasoningDefaults.Parse(await _repository.GetAppSettingAsync(key))", loader);
+
+        var priority = ExtractMethod(code, "private async Task LoadInspirationPrioritySettingsAsync(", "private void SaveInspirationPrioritySettingsButton_Click(");
+        var effort = priority.IndexOf("PopulateDefaultEffort(InspirationPriorityEffortCombo, settings.InternalDefaultReasoningEffort)", StringComparison.Ordinal);
+        Assert.True(effort >= 0 && effort < priority.IndexOf("PopulateInspirationPriorityInternalModelCombo(", StringComparison.Ordinal));
+        Assert.Contains("PopulateDefaultEffort(InspirationPriorityEffortCombo, null)", priority);
+        Assert.Contains("PopulateDefaultEffort(effort, pool?.DefaultReasoningEffort)", File.ReadAllText(Path.Combine(app, "RacePoolEditorDialog.cs")));
+    }
+
+    [Fact]
     public void Model_selector_pages_refresh_their_own_model_combos()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));

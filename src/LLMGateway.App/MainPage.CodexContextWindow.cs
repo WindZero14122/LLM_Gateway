@@ -33,7 +33,7 @@ public sealed partial class MainPage
             CodexUnifiedContextSwitch.IsOn = settings.Enabled;
             CodexUnifiedContextComboBox.SelectedItem = CodexUnifiedContextComboBox.Items.Cast<ComboBoxItem>()
                 .First(item => (int)item.Tag == settings.TokenCount);
-            CodexUnifiedContextComboBox.IsEnabled = settings.Enabled && !_savingCodexUnifiedContext && !_codexIntegrationBusy;
+            CodexUnifiedContextComboBox.IsEnabled = settings.Enabled && !CodexSyncState.IsBlocked();
         }
         finally { _updatingCodexUnifiedContext = false; }
     }
@@ -52,7 +52,7 @@ public sealed partial class MainPage
 
     private async Task SaveCodexUnifiedContextAsync()
     {
-        if (!_codexUnifiedContextLoaded || _updatingCodexUnifiedContext || _savingCodexUnifiedContext || _codexIntegrationBusy ||
+        if (!_codexUnifiedContextLoaded || _updatingCodexUnifiedContext || CodexSyncState.IsBlocked() ||
             CodexUnifiedContextComboBox.SelectedItem is not ComboBoxItem { Tag: int tokenCount }) return;
 
         var requested = new CodexContextWindowSettings(CodexUnifiedContextSwitch.IsOn, tokenCount);
@@ -75,11 +75,12 @@ public sealed partial class MainPage
             CodexUnifiedContextStatusText.Visibility = Visibility.Visible;
             CodexUnifiedContextStatusText.Text = "设置已保存，正在同步模型目录…";
             await ReloadAsync();
-            var syncOutcome = await RefreshCodexCatalogAfterModelSaveAsync();
+            var syncOutcome = await RefreshCodexCatalogAfterModelSaveAsync(CodexCatalogSyncOrigin.UnifiedContext);
             CodexUnifiedContextStatusText.Text = syncOutcome switch
             {
                 CodexCatalogSyncOutcome.NotConnected => "已保存；连接 Codex 时会应用到模型目录。",
                 CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "已同步模型目录，请重启 Codex 生效（已打开的旧会话仍沿用旧上限）。",
+                CodexCatalogSyncOutcome.AppliedWithWarning => "模型目录已同步，请重启 Codex 生效。请查看连接页提示。",
                 _ => "已保存，但模型目录未同步，请点击「同步模型目录」重试。"
             };
         }

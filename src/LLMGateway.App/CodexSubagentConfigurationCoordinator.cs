@@ -7,12 +7,28 @@ namespace LLMGateway.App;
 /// <summary>Coordinates saved preferences with reversible Codex file writes.</summary>
 public sealed class CodexSubagentConfigurationCoordinator(
     CodexIntegrationManager integration,
-    IStoredGatewayConfigurationRepository repository)
+    IStoredGatewayConfigurationRepository repository,
+    Func<StoredGatewaySnapshot, Task<IReadOnlyList<CodexSubagentModelCandidate>>>? statisticsProjection = null)
 {
     public CodexSubagentOptions Options { get; private set; } = CodexSubagentOptions.Default;
     public bool IsLoaded { get; private set; }
     public Exception? LoadError { get; private set; }
     public bool PreferenceSavePending { get; private set; }
+
+    // Null means external mode. An empty statistics catalog must never fall
+    // back to the general Gateway picker, including when no projection exists.
+    internal async Task<IReadOnlyList<CodexSubagentModelCandidate>?> StatisticsCandidatesAsync(
+        StoredGatewaySnapshot snapshot)
+    {
+        var mode = snapshot.AppSettings is { } settings
+            ? settings.GetValueOrDefault(CodexConnectionModeSettings.SettingKey)
+            : await repository.GetAppSettingAsync(CodexConnectionModeSettings.SettingKey);
+        if (CodexConnectionModeSettings.Parse(mode) != CodexConnectionMode.Statistics) return null;
+        return statisticsProjection is null ? [] : await statisticsProjection(snapshot);
+    }
+
+    private Task<StoredGatewaySnapshot> LoadCatalogSnapshotAsync() =>
+        repository.LoadRuntimeSnapshotAsync([CodexConnectionModeSettings.SettingKey]);
 
     public async Task LoadAsync()
     {
@@ -83,7 +99,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
             {
                 try
                 {
-                    var snapshot = await repository.LoadAsync();
+                    var snapshot = await LoadCatalogSnapshotAsync();
+                    var statistics = await StatisticsCandidatesAsync(snapshot);
                     // Recover only metadata that points at a model present (or formerly
                     // present) in the Gateway catalog. The on-disk default_subagent_model
                     // may instead be a user-installed first-party slug, which must never
@@ -104,9 +121,9 @@ public sealed class CodexSubagentConfigurationCoordinator(
                     };
                     try
                     {
-                        normalized = ResolvePreference(Options, snapshot);
+                        normalized = ResolvePreference(Options, snapshot, statistics);
                     }
-                    catch (InvalidOperationException)
+                    catch (InvalidOperationException) when (statistics is null)
                     {
                         var legacy = string.IsNullOrWhiteSpace(Options.TargetExposedModelId) ||
                             string.Equals(Options.TargetExposedModelId, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase);
@@ -119,13 +136,13 @@ public sealed class CodexSubagentConfigurationCoordinator(
                                 string.Equals(model.DisplayName, Options.TargetPublicModelId, StringComparison.OrdinalIgnoreCase));
                         normalized = gatewayBacked ? imported : Options;
                     }
-                    var expected = ToSelection(normalized, snapshot);
+                    var expected = ToSelection(normalized, snapshot, statistics);
                     PreferenceSavePending = expected.FollowMainModel != managed.ModelFollowsMain ||
                         expected.FollowMainReasoning != managed.ReasoningFollowsMain ||
                         (!expected.FollowMainModel &&
-                         !SelectionMatchesManagedSlug(expected.ModelSlug, managed.ManagedModelSlug, snapshot)) ||
+                         !SelectionMatchesManagedSlug(expected.ModelSlug, managed.ManagedModelSlug, snapshot, statistics)) ||
                         !EffortMatches(expected.ReasoningEffort, managed.ManagedReasoningEffort);
-                    Options = ReconcileManagedDiskState(normalized, managed, snapshot);
+                    Options = ReconcileManagedDiskState(normalized, managed, snapshot, statistics);
                 }
                 catch (InvalidOperationException)
                 {
@@ -148,14 +165,16 @@ public sealed class CodexSubagentConfigurationCoordinator(
         EnsureLoaded();
         if (requested is null && PreferenceSavePending)
             throw new InvalidOperationException("Save the pending subagent preferences before synchronizing the catalog.");
-        var snapshot = await repository.LoadAsync();
+        var snapshot = await LoadCatalogSnapshotAsync();
         var requestedOptions = requested ?? Options;
+        var statistics = requestedOptions.ModelSource == CodexSubagentModelSource.Native || requestedOptions.EffectiveModelFollowsMain
+            ? null : await StatisticsCandidatesAsync(snapshot);
         var options = requestedOptions.ModelSource == CodexSubagentModelSource.Native
             ? requestedOptions
-            : ResolvePreference(requestedOptions, snapshot);
+            : ResolvePreference(requestedOptions, snapshot, statistics);
         ValidatePreference(options);
-        var selection = ToSelection(options, snapshot);
-        ValidateCatalogEffort(selection, catalogJson);
+        var selection = ToSelection(options, snapshot, statistics);
+        ValidateCatalogEffort(selection, catalogJson, exact: statistics is not null);
         if (connect)
             integration.Apply(protectedKey, catalogJson, port, selection);
         else
@@ -163,17 +182,44 @@ public sealed class CodexSubagentConfigurationCoordinator(
         await PersistAsync(Applied(options), configurationChanged: true);
     }
 
+    /// <summary>
+    /// A failed file commit still throws. Once the managed files have changed,
+    /// a preference write or view refresh failure cannot undo the catalog.
+    /// </summary>
+    internal async Task<(CodexCatalogSyncOutcome Outcome, Exception? Warning)> ApplyIntegrationAndRefreshAsync(
+        string protectedKey, string catalogJson, int port, bool connect, CodexSubagentOptions? requested,
+        Func<Task> refresh)
+    {
+        Exception? warning = null;
+        try
+        {
+            await ApplyIntegrationAsync(protectedKey, catalogJson, port, connect, requested);
+        }
+        catch (CodexSubagentPreferenceSaveException exception)
+        {
+            warning = exception;
+        }
+
+        try { await refresh(); }
+        catch (Exception exception) { warning ??= exception; }
+        return warning is null
+            ? (CodexCatalogSyncOutcome.SynchronizedAwaitingRestart, null)
+            : (CodexCatalogSyncOutcome.AppliedWithWarning, warning);
+    }
+
     public async Task SaveAsync(CodexSubagentOptions requested)
     {
         EnsureLoaded();
         var snapshot = requested.ModelSource == CodexSubagentModelSource.Native
             ? null
-            : await repository.LoadAsync();
+            : await LoadCatalogSnapshotAsync();
+        var statistics = snapshot is null || requested.EffectiveModelFollowsMain
+            ? null : await StatisticsCandidatesAsync(snapshot);
         if (!integration.GetStatus().IsApplied && requested.ModelSource != CodexSubagentModelSource.Native)
             throw new InvalidOperationException("Connect Codex before selecting a Gateway subagent model; disconnected subagents can use only first-party models.");
         var connection = integration.GetStatus();
         var options = connection.IsApplied && requested.ModelSource != CodexSubagentModelSource.Native
-            ? snapshot is null ? requested : ResolvePreference(requested, snapshot)
+            ? snapshot is null ? requested : ResolvePreference(requested, snapshot, statistics)
             : requested;
         ValidatePreference(options);
         if (connection.ConfigStatus == CodexUserConfigStatus.Invalid)
@@ -182,10 +228,10 @@ public sealed class CodexSubagentConfigurationCoordinator(
         {
             if (!connection.SupportFilesPresent)
                 throw new InvalidOperationException("Repair the Codex connection before applying subagent preferences.");
-            var selection = ToSelection(options, snapshot);
+            var selection = ToSelection(options, snapshot, statistics);
             if (options.ModelSource == CodexSubagentModelSource.Gateway)
             {
-                ValidateCatalogEffort(selection, File.ReadAllText(connection.CatalogPath));
+                ValidateCatalogEffort(selection, File.ReadAllText(connection.CatalogPath), exact: statistics is not null);
                 integration.ApplySubagent(new CodexSubagentTarget(
                     options.FollowMainAgent,
                     selection.ModelSlug,
@@ -248,6 +294,10 @@ public sealed class CodexSubagentConfigurationCoordinator(
     }
 
     public static CodexSubagentOptions ResolvePreference(CodexSubagentOptions options, StoredGatewaySnapshot snapshot)
+        => ResolvePreference(options, snapshot, null);
+
+    internal static CodexSubagentOptions ResolvePreference(CodexSubagentOptions options, StoredGatewaySnapshot snapshot,
+        IReadOnlyList<CodexSubagentModelCandidate>? statistics)
     {
         ValidatePreference(options);
         if (options.ModelSource == CodexSubagentModelSource.Native)
@@ -263,8 +313,10 @@ public sealed class CodexSubagentConfigurationCoordinator(
             };
         }
 
-        var candidates = CodexSubagentModelCatalog.Build(snapshot);
-        var matches = candidates.Where(candidate => CandidateMatchesPreference(candidate, options)).ToArray();
+        var candidates = statistics ?? CodexSubagentModelCatalog.Build(snapshot);
+        var matches = candidates.Where(candidate => statistics is not null
+            ? MatchesStatisticsChoice(candidate, options)
+            : CandidateMatchesPreference(candidate, options)).ToArray();
         if (matches.Length != 1)
             throw new InvalidOperationException("The selected subagent model is missing, disabled or ambiguous; select another model.");
         var model = matches[0];
@@ -275,6 +327,14 @@ public sealed class CodexSubagentConfigurationCoordinator(
             TargetPublicModelId = model.PublicModelId,
         };
     }
+
+    // An external public alias (even one named like a GPT model) is not an
+    // account-bound selection. Never silently substitute it for a direct row.
+    internal static bool MatchesStatisticsChoice(CodexSubagentModelCandidate candidate, CodexSubagentOptions options)
+        => string.IsNullOrWhiteSpace(options.TargetExposedModelId) &&
+           !string.IsNullOrWhiteSpace(options.TargetProviderModelId) &&
+           string.Equals(candidate.ProviderModelId, options.TargetProviderModelId, StringComparison.OrdinalIgnoreCase) &&
+           string.Equals(candidate.CatalogSlug, options.TargetPublicModelId, StringComparison.Ordinal);
 
     private static bool CandidateMatchesPreference(
         CodexSubagentModelCandidate candidate,
@@ -316,7 +376,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
 
     private static CodexSubagentSelection ToSelection(
         CodexSubagentOptions options,
-        StoredGatewaySnapshot? snapshot = null)
+        StoredGatewaySnapshot? snapshot,
+        IReadOnlyList<CodexSubagentModelCandidate>? statistics)
     {
         if (options.EffectiveModelFollowsMain && options.EffectiveReasoningFollowsMain)
             return CodexSubagentSelection.FollowMain with { NativeModelSlug = options.NativeModelSlug, NativeReasoningEffort = options.NativeReasoningEffort };
@@ -337,9 +398,11 @@ public sealed class CodexSubagentConfigurationCoordinator(
                 ModelSource: CodexSubagentModelSource.Native,
                 NativeModelSlug: options.NativeModelSlug,
                 NativeReasoningEffort: options.NativeReasoningEffort);
-        var catalogSlug = snapshot is null
-            ? CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId)
-            : ResolveCatalogSlug(options, snapshot);
+        var catalogSlug = statistics is not null
+            ? options.TargetPublicModelId!
+            : snapshot is null
+                ? CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId)
+                : ResolveCatalogSlug(options, snapshot);
         return new CodexSubagentSelection(CodexSubagentSelectionKind.Model,
             catalogSlug,
             options.EffectiveReasoningFollowsMain ? null : options.ReasoningEffort,
@@ -361,14 +424,14 @@ public sealed class CodexSubagentConfigurationCoordinator(
             : CodexModelIdAlias.ToCatalogSlug(options.TargetPublicModelId!, options.TargetExposedModelId);
     }
 
-    private static void ValidateCatalogEffort(CodexSubagentSelection selection, string catalogJson)
+    private static void ValidateCatalogEffort(CodexSubagentSelection selection, string catalogJson, bool exact)
     {
         if (selection.Kind is not (CodexSubagentSelectionKind.Model or CodexSubagentSelectionKind.NativeModel) ||
-            selection.ReasoningEffort is null) return;
+            (!exact && selection.ReasoningEffort is null)) return;
         using var catalog = JsonDocument.Parse(catalogJson);
         if (!catalog.RootElement.TryGetProperty("models", out var rows) || rows.ValueKind != JsonValueKind.Array)
             throw new InvalidOperationException("The selected subagent model is absent from the Codex catalog.");
-        var slug = selection.Kind == CodexSubagentSelectionKind.NativeModel
+        var slug = exact || selection.Kind == CodexSubagentSelectionKind.NativeModel
             ? selection.ModelSlug
             : ResolveCatalogSelectionSlug(selection.ModelSlug!, catalogJson);
         var matches = rows.EnumerateArray()
@@ -379,6 +442,7 @@ public sealed class CodexSubagentConfigurationCoordinator(
             .Take(2).ToArray();
         if (matches.Length != 1)
             throw new InvalidOperationException("The selected subagent model is absent from the Codex catalog.");
+        if (selection.ReasoningEffort is null) return;
         var model = matches[0];
         if (model.TryGetProperty("supported_reasoning_levels", out var levels) &&
             (levels.ValueKind != JsonValueKind.Array || !levels.EnumerateArray().Any(level =>
@@ -409,7 +473,8 @@ public sealed class CodexSubagentConfigurationCoordinator(
     private static CodexSubagentOptions ReconcileManagedDiskState(
         CodexSubagentOptions options,
         CodexSubagentConfigInspection managed,
-        StoredGatewaySnapshot snapshot)
+        StoredGatewaySnapshot snapshot,
+        IReadOnlyList<CodexSubagentModelCandidate>? statistics)
     {
         // config.toml is authoritative. This matters when the file write
         // succeeded but the metadata write failed, including after restart.
@@ -444,14 +509,14 @@ public sealed class CodexSubagentConfigurationCoordinator(
         }
 
         var managedSlug = managed.ManagedModelSlug;
-        var candidates = CodexSubagentModelCatalog.Build(snapshot);
+        var candidates = statistics ?? CodexSubagentModelCatalog.Build(snapshot);
         var matches = string.IsNullOrWhiteSpace(managedSlug)
             ? []
             : candidates.Where(c =>
                 string.Equals(c.CatalogSlug, managedSlug, StringComparison.Ordinal) ||
-                string.Equals(c.PublicModelId, managedSlug, StringComparison.OrdinalIgnoreCase) ||
+                (statistics is null && (string.Equals(c.PublicModelId, managedSlug, StringComparison.OrdinalIgnoreCase) ||
                 (!string.IsNullOrWhiteSpace(c.ExposedModelId) && string.Equals(CodexModelIdAlias.ToStableSlug(c.ExposedModelId), managedSlug, StringComparison.Ordinal)) ||
-                string.Equals(CodexModelIdAlias.ToSlug(c.PublicModelId), managedSlug, StringComparison.Ordinal))
+                string.Equals(CodexModelIdAlias.ToSlug(c.PublicModelId), managedSlug, StringComparison.Ordinal))))
                 .Take(2).ToArray();
         if (matches.Length == 1)
         {
@@ -485,12 +550,14 @@ public sealed class CodexSubagentConfigurationCoordinator(
     private static bool SelectionMatchesManagedSlug(
         string? selectionSlug,
         string? managedSlug,
-        StoredGatewaySnapshot snapshot)
+        StoredGatewaySnapshot snapshot,
+        IReadOnlyList<CodexSubagentModelCandidate>? statistics)
     {
         if (string.IsNullOrWhiteSpace(selectionSlug) || string.IsNullOrWhiteSpace(managedSlug))
             return false;
         if (string.Equals(selectionSlug, managedSlug, StringComparison.Ordinal))
             return true;
+        if (statistics is not null) return false;
         if (!CodexModelIdAlias.IsStableSlug(selectionSlug) ||
             !CodexModelIdAlias.TryExtractStableId(selectionSlug, out var stableId))
         {

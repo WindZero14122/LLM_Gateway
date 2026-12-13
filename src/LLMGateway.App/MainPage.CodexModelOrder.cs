@@ -75,7 +75,7 @@ public sealed partial class MainPage
 
     private void CodexModelOrderRefreshButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_savingCodexModelOrder) return;
+        if (CodexSyncState.IsBlocked()) return;
         await LoadCodexModelOrderAsync();
     }, nameof(CodexModelOrderRefreshButton_Click), ShowAsyncEventFailure);
 
@@ -109,7 +109,7 @@ public sealed partial class MainPage
     {
         var index = CodexModelOrderList.SelectedIndex;
         var target = index + delta;
-        if (_savingCodexModelOrder || index < 0 || target < 0 || target >= _codexModelOrderItems.Count) return;
+        if (CodexSyncState.IsBlocked() || index < 0 || target < 0 || target >= _codexModelOrderItems.Count) return;
         _codexModelOrderItems.Move(index, target);
         CodexModelOrderList.SelectedIndex = target;
         UpdateCodexModelOrderButtons();
@@ -118,7 +118,7 @@ public sealed partial class MainPage
     private void UpdateCodexModelOrderButtons()
     {
         var index = CodexModelOrderList.SelectedIndex;
-        var enabled = !_savingCodexModelOrder && !_updatingCodexModelOrder && !_codexIntegrationBusy;
+        var enabled = !CodexSyncState.IsBlocked() && !_updatingCodexModelOrder;
         CodexModelOrderList.IsEnabled = enabled;
         CodexModelOrderRefreshButton.IsEnabled = enabled;
         CodexModelOrderMoveUpButton.IsEnabled = enabled && index > 0;
@@ -129,7 +129,7 @@ public sealed partial class MainPage
 
     private async Task SaveCodexModelOrderAsync(string? serialized)
     {
-        if (_codexIntegrationBusy || _savingCodexModelOrder) return;
+        if (CodexSyncState.IsBlocked()) return;
         var requested = serialized ?? string.Empty;
         if (string.Equals(requested, _savedCodexModelOrder, StringComparison.Ordinal))
         {
@@ -138,7 +138,7 @@ public sealed partial class MainPage
         }
 
         _savingCodexModelOrder = true;
-        UpdateCodexModelOrderButtons();
+        SetCodexIntegrationBusy(_codexIntegrationBusy);
         var saved = false;
         try
         {
@@ -148,14 +148,15 @@ public sealed partial class MainPage
             await _repository.SetAppSettingAsync(CodexModelSelectorOrder.SettingKey, requested).ConfigureAwait(true);
             saved = true;
             _savedCodexModelOrder = requested;
-            var outcome = await RefreshCodexCatalogAfterModelSaveAsync().ConfigureAwait(true);
+            var outcome = await RefreshCodexCatalogAfterModelSaveAsync(CodexCatalogSyncOrigin.ModelOrder).ConfigureAwait(true);
             statusMessage = outcome switch
             {
                 CodexCatalogSyncOutcome.NotConnected => "顺序已保存，将在下次连接 Codex 时生效。",
                 CodexCatalogSyncOutcome.SynchronizedAwaitingRestart => "顺序已保存并同步，请重启 Codex 后生效。",
+                CodexCatalogSyncOutcome.AppliedWithWarning => "顺序已同步，请重启 Codex 生效。请查看连接页提示。",
                 _ => "顺序已保存，但模型目录未同步。请稍后点击“同步模型目录”。"
             };
-            if (outcome == CodexCatalogSyncOutcome.SynchronizedAwaitingRestart || catalogBeforeSync is null)
+            if (outcome.WasCatalogApplied() || catalogBeforeSync is null)
             {
                 await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
             }
@@ -183,7 +184,7 @@ public sealed partial class MainPage
         finally
         {
             _savingCodexModelOrder = false;
-            UpdateCodexModelOrderButtons();
+            SetCodexIntegrationBusy(_codexIntegrationBusy);
         }
     }
 

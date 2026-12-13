@@ -8,11 +8,11 @@ public static class ModelContextWindowTiers
     public const int DefaultTokenCount = 256_000;
     public const int OAuthNewModelDefaultTokenCount = 1_024_000;
 
+    // The editor preset is independent of the Codex catalog's native context metadata.
     public static int? GetProviderSpecificNewModelDefaultTokenCount(ProviderKind providerKind, string? modelId = null)
-        => CodexOAuthModelPresets.TryGet(providerKind, modelId)?.ContextTokens
-           ?? (providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
-               ? OAuthNewModelDefaultTokenCount
-               : (int?)null);
+        => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
+            ? OAuthNewModelDefaultTokenCount
+            : null;
 
     public static int ResolveStored(
         int? storedTokenCount,

@@ -91,7 +91,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         _toolbarTransitionTimer.IsRepeating = true;
         _toolbarTransitionTimer.Tick += ToolbarTransitionTimer_Tick;
         _toolbarExitGuardTimer = DispatcherQueue.CreateTimer();
-        _toolbarExitGuardTimer.Interval = SidebarBrowserToolbarState.ExitDuration + SidebarBrowserToolbarState.ExitGuardMargin;
+        _toolbarExitGuardTimer.Interval = SidebarTopSlide.ExitDuration + SidebarBrowserToolbarState.ExitGuardMargin;
         _toolbarExitGuardTimer.IsRepeating = false;
         _toolbarExitGuardTimer.Tick += ToolbarExitGuardTimer_Tick;
         _tabsPickerCloseTimer = DispatcherQueue.CreateTimer();
@@ -113,13 +113,29 @@ public sealed partial class SidebarBrowserPage : UserControl
         UpdateToolbarState();
     }
 
+    private Thickness _toolbarInsets;
+    internal event Action? ToolbarSurfaceVisibilityChanged;
+    internal bool IsToolbarSurfaceVisible => ToolbarPopup.IsOpen;
+
+    internal void AlignToolbarWithHeader(Thickness insets)
+    {
+        _toolbarInsets = insets;
+        ToolbarPopup.HorizontalOffset = _toolbarInsets.Left;
+        ToolbarPopup.Opened += (_, _) => ToolbarSurfaceVisibilityChanged?.Invoke();
+        ToolbarPopup.Closed += (_, _) => ToolbarSurfaceVisibilityChanged?.Invoke();
+    }
+
     private void BrowserLayer_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        TopBarContainer.Width = e.NewSize.Width;
+        TopBarContainer.Width = Math.Max(0, e.NewSize.Width - _toolbarInsets.Left - _toolbarInsets.Right);
+        TopBarContainer.Clip = new RectangleGeometry
+        {
+            Rect = new Windows.Foundation.Rect(0, 0, TopBarContainer.Width, e.NewSize.Height)
+        };
         TopBarContainer.MaxHeight = e.NewSize.Height;
         if (!ToolbarPopup.IsOpen)
         {
-            var availableRowWidth = e.NewSize.Width - 16.0;
+            var availableRowWidth = TopBarContainer.Width - 16.0;
             UpdateZoomLabelVisibility(availableRowWidth);
             UpdateViewModeLabelVisibility(availableRowWidth);
         }
@@ -153,7 +169,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_closed || QuickStartOverlay is null)
             return;
 
-        MaterialSurface.Apply(TopBarOverlay, state);
+        MaterialSurface.Apply(TopBarOverlay, state, drawCardEdge: false);
 
         if (state.UseTransparentContentBackdrop)
         {
@@ -844,24 +860,19 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void StartToolbarEntranceAnimation(SidebarBrowserToolbarVisualPhase previousPhase)
     {
         // Capture live animated properties before Stop() reverts them to local values.
-        var start = SidebarBrowserToolbarState.ResolveEntranceStartFrame(
-            previousPhase,
-            TopBarOverlay.Opacity,
-            TopBarOverlayTransform.Y);
+        TopBarContainer.Measure(new Windows.Foundation.Size(TopBarContainer.Width, BrowserLayer.ActualHeight));
+        var motion = SidebarTopSlide.Resolve(TopBarContainer.DesiredSize.Height, BrowserLayer.ActualHeight,
+            TopBarOverlayTransform.Y, opening: true, fromClosed: previousPhase == SidebarBrowserToolbarVisualPhase.Closed);
         var generation = StopToolbarAnimation();
 
         _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
         TopBarContainer.IsHitTestVisible = true;
-        TopBarOverlay.Opacity = start.Opacity;
-        TopBarOverlayTransform.Y = start.OffsetYDip;
+        TopBarOverlayTransform.Y = motion.From;
         if (!ToolbarPopup.IsOpen) ToolbarPopup.IsOpen = true;
 
         StartToolbarStoryboard(
-            start.Opacity,
-            1.0,
-            start.OffsetYDip,
-            0.0,
-            SidebarBrowserToolbarState.EntranceDuration,
+            motion,
+            SidebarTopSlide.EntranceDuration,
             EasingMode.EaseOut,
             generation,
             isClosing: false);
@@ -870,9 +881,8 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void StartToolbarExitAnimation()
     {
         // Capture live animated properties before Stop() reverts them to local values.
-        var start = SidebarBrowserToolbarState.ResolveExitStartFrame(
-            TopBarOverlay.Opacity,
-            TopBarOverlayTransform.Y);
+        var motion = SidebarTopSlide.Resolve(TopBarContainer.ActualHeight, BrowserLayer.ActualHeight,
+            TopBarOverlayTransform.Y, opening: false);
         var generation = StopToolbarAnimation();
 
         _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closing;
@@ -884,25 +894,18 @@ public sealed partial class SidebarBrowserPage : UserControl
         {
             return;
         }
-        TopBarOverlay.Opacity = start.Opacity;
-        TopBarOverlayTransform.Y = start.OffsetYDip;
+        TopBarOverlayTransform.Y = motion.From;
 
         StartToolbarStoryboard(
-            start.Opacity,
-            0.0,
-            start.OffsetYDip,
-            SidebarBrowserToolbarState.ExitEndOffsetYDip,
-            SidebarBrowserToolbarState.ExitDuration,
+            motion,
+            SidebarTopSlide.ExitDuration,
             EasingMode.EaseIn,
             generation,
             isClosing: true);
     }
 
     private void StartToolbarStoryboard(
-        double fromOpacity,
-        double toOpacity,
-        double fromOffsetY,
-        double toOffsetY,
+        SidebarTopSlide motion,
         TimeSpan durationSpan,
         EasingMode easingMode,
         long generation,
@@ -910,20 +913,10 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         var duration = new Duration(durationSpan);
 
-        var fade = new DoubleAnimation
-        {
-            From = fromOpacity,
-            To = toOpacity,
-            Duration = duration,
-            EasingFunction = new CubicEase { EasingMode = easingMode }
-        };
-        Storyboard.SetTarget(fade, TopBarOverlay);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-
         var slide = new DoubleAnimation
         {
-            From = fromOffsetY,
-            To = toOffsetY,
+            From = motion.From,
+            To = motion.To,
             Duration = duration,
             EnableDependentAnimation = true,
             EasingFunction = new CubicEase { EasingMode = easingMode }
@@ -932,7 +925,6 @@ public sealed partial class SidebarBrowserPage : UserControl
         Storyboard.SetTargetProperty(slide, "Y");
 
         var storyboard = new Storyboard();
-        storyboard.Children.Add(fade);
         storyboard.Children.Add(slide);
 
         EventHandler<object> completed = (sender, _) => CompleteToolbarAnimation(sender, generation, isClosing);
@@ -999,7 +991,6 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void ResetToolbarVisuals()
     {
-        TopBarOverlay.Opacity = 1.0;
         TopBarOverlayTransform.Y = 0.0;
         TopBarContainer.IsHitTestVisible = true;
     }

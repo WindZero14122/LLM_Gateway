@@ -19,8 +19,9 @@ public sealed partial class MainPage
 
     private readonly CodexIntegrationManager _codexIntegrationManager = new();
     private bool _codexIntegrationBusy;
-    private bool _updatingCodexPortableContext;
-    private bool _savingCodexPortableContext;
+    private bool _codexConnectionModeInitialized;
+    private CodexConnectionMode _savedCodexConnectionMode = CodexConnectionMode.External;
+    private bool _savingCodexConnectionMode;
     private bool _updatingCodexQuotaProtection;
     private bool _savingCodexQuotaProtection;
     private bool _codexQuotaProtectionSavePending;
@@ -29,60 +30,122 @@ public sealed partial class MainPage
     private bool _savingCodexModelOrder;
     private string? _savedCodexModelOrder;
 
-    private async Task LoadCodexPortableContextSettingAsync()
+    private bool CanEditCodexConnectionMode => _codexConnectionModeInitialized && !CodexSyncState.IsBlocked();
+
+    private async Task<IReadOnlyList<CodexSubagentModelCandidate>> GetStatisticsSubagentModelsAsync(
+        StoredGatewaySnapshot snapshot)
     {
-        _updatingCodexPortableContext = true;
-        try
-        {
-            var value = await _repository.GetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey).ConfigureAwait(true);
-            CodexPortableContextSwitch.IsOn = string.Equals(value, "true", StringComparison.Ordinal);
-            await LoadCodexUnifiedContextSettingAsync().ConfigureAwait(true);
-            await LoadCodexModelOrderAsync().ConfigureAwait(true);
-        }
-        finally
-        {
-            _updatingCodexPortableContext = false;
-        }
+        var approved = await CodexStatisticsCatalog.GetUsableModelsAsync(snapshot, _oauthRepository);
+        return CodexSubagentModelCatalog.FromStatistics(snapshot,
+            approved.Select(entry => (entry.ProviderId, entry.ProviderModelId, entry.Slug, entry.DisplayName)));
     }
 
-    private void CodexPortableContextSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private async Task LoadCodexConnectionModeSettingAsync()
     {
-        if (_updatingCodexPortableContext || _savingCodexPortableContext || sender is not ToggleSwitch toggle)
+        if (!_savingCodexConnectionMode)
         {
+            var value = await _repository.GetAppSettingAsync(CodexConnectionModeSettings.SettingKey).ConfigureAwait(true);
+            if (!_savingCodexConnectionMode)
+            {
+                _savedCodexConnectionMode = CodexConnectionModeSettings.Parse(value);
+                CodexConnectionView.SelectedMode = _savedCodexConnectionMode;
+                _codexConnectionModeInitialized = true;
+                CodexConnectionView.SetModeEnabled(CanEditCodexConnectionMode);
+            }
+        }
+
+        await LoadCodexUnifiedContextSettingAsync().ConfigureAwait(true);
+        await LoadCodexModelOrderAsync().ConfigureAwait(true);
+    }
+
+    private void CodexConnectionView_ModeChanged(object? sender, EventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        var requested = CodexConnectionView.SelectedMode;
+        if (!CanEditCodexConnectionMode)
+        {
+            CodexConnectionView.SelectedMode = _savedCodexConnectionMode;
             return;
         }
 
-        var requested = toggle.IsOn;
-        var previous = !requested;
-        _savingCodexPortableContext = true;
-        toggle.IsEnabled = false;
+        var previous = _savedCodexConnectionMode;
+        if (requested == previous) return;
+        _savingCodexConnectionMode = true;
+        SetCodexIntegrationBusy(_codexIntegrationBusy);
         try
         {
-            await _repository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, requested ? "true" : "false")
-                .ConfigureAwait(true);
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            _updatingCodexPortableContext = true;
+            var wasConnected = _codexIntegrationManager.GetStatus().IsApplied;
             try
             {
-                toggle.IsOn = previous;
+                if (requested == CodexConnectionMode.Statistics &&
+                    !await CodexStatisticsCatalog.HasUsableModelsAsync(_repository, _oauthRepository).ConfigureAwait(true))
+                {
+                    CodexConnectionView.SelectedMode = previous;
+                    await ShowMessageAsync("暂无可用的 GPT OAuth 模型",
+                        "请先启用 GPT OAuth 供应商、登录并添加可用的文本模型。连接模式未变。", null);
+                    return;
+                }
+
+                if (requested == CodexConnectionMode.Statistics && wasConnected && !((App)Application.Current).GatewayRunning)
+                {
+                    CodexConnectionView.SelectedMode = previous;
+                    await ShowMessageAsync("网关未启动", "先启动网关，再切换到统计模式并同步 Codex 的模型列表。", null);
+                    return;
+                }
+
+                await _repository.SetAppSettingAsync(
+                    CodexConnectionModeSettings.SettingKey,
+                    CodexConnectionModeSettings.Serialize(requested)).ConfigureAwait(true);
             }
-            finally
+            catch (Exception exception)
             {
-                _updatingCodexPortableContext = false;
+                CodexConnectionView.SelectedMode = previous;
+                await ShowMessageAsync("未能保存 Codex 模式", "请重试。", exception);
+                return;
             }
 
-            await ShowMessageAsync("未能保存设置", "无法保存跨模型上下文兼容设置，请重试。", exception);
+            _savedCodexConnectionMode = requested;
+            try
+            {
+                await AfterSaveAsync();
+                var sync = await RefreshCodexCatalogAfterModelSaveAsync(CodexCatalogSyncOrigin.ModeChange);
+                if (requested != CodexConnectionMode.Statistics || !wasConnected ||
+                    sync.WasCatalogApplied())
+                    return;
+            }
+            catch (Exception exception)
+            {
+                if (requested != CodexConnectionMode.Statistics || !wasConnected)
+                    throw;
+                System.Diagnostics.Debug.WriteLine("Codex connection mode sync: " + exception.GetType().Name);
+            }
+
+            // Codex rejects an explicitly empty catalog. Don't leave an old
+            // External selector in place while calling the switch successful.
+            try
+            {
+                await _repository.SetAppSettingAsync(
+                    CodexConnectionModeSettings.SettingKey,
+                    CodexConnectionModeSettings.Serialize(previous)).ConfigureAwait(true);
+            }
+            catch (Exception exception)
+            {
+                await ShowMessageAsync("Codex 模型列表未更新",
+                    "统计模式限制已保存，但目录尚未更新，也未能还原之前的模式。请先同步模型目录。", exception);
+                return;
+            }
+
+            _savedCodexConnectionMode = previous;
+            CodexConnectionView.SelectedMode = previous;
+            await AfterSaveAsync();
+            CodexIntegrationStatusText.Text = "模型列表未同步，已保留外接模式。请检查 GPT OAuth 连接后重试。";
+            await ShowMessageAsync("未能切换到统计模式", CodexIntegrationStatusText.Text, null);
         }
         finally
         {
-            _savingCodexPortableContext = false;
-            toggle.IsEnabled = true;
+            _savingCodexConnectionMode = false;
+            SetCodexIntegrationBusy(_codexIntegrationBusy);
         }
-    }, nameof(CodexPortableContextSwitch_Toggled), ShowAsyncEventFailure);
-
+    }, nameof(CodexConnectionView_ModeChanged), ShowAsyncEventFailure);
 
     private async Task LoadCodexQuotaProtectionSettingAsync()
     {
@@ -233,7 +296,7 @@ public sealed partial class MainPage
     internal SidebarCodexConnectionQuickState GetCodexConnectionQuickState()
     {
         var status = _codexIntegrationManager.GetStatus();
-        var isBusy = _codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext;
+        var isBusy = CodexSyncState.IsBlocked();
         var isReady = _isLoaded && _sectionsReady && _codexConnectionControlsInitialized && _codexSubagentSettingsInitialized;
         return SidebarCodexQuickControlRules.CreateConnectionState(status.ConfigStatus, isReady, isBusy);
     }
@@ -254,7 +317,7 @@ public sealed partial class MainPage
             return new(false, _codexIntegrationManager.GetStatus().IsApplied, "主窗口尚未就绪，请稍后重试。");
 
         await EnsureCodexConnectionControlsInitializedAsync();
-        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext)
+        if (CodexSyncState.IsBlocked())
             return new(false, _codexIntegrationManager.GetStatus().IsApplied, "Codex 配置正在保存或同步，请稍后重试。");
 
         if (connect)
@@ -264,8 +327,9 @@ public sealed partial class MainPage
                 useCurrentSubagentSelection: true,
                 interactiveDialogs: interactiveDialogs);
             var connected = _codexIntegrationManager.GetStatus().IsApplied;
-            return outcome == CodexCatalogSyncOutcome.SynchronizedAwaitingRestart && connected
-                ? new(true, true, "已连接，重启 Codex 生效。")
+            return outcome.WasCatalogApplied() && connected
+                ? new(true, true, outcome == CodexCatalogSyncOutcome.AppliedWithWarning
+                    ? CodexIntegrationStatusText.Text : "已连接，重启 Codex 生效。")
                 : new(false, connected, CodexConnectionFailureMessage(outcome));
         }
 
@@ -369,12 +433,21 @@ public sealed partial class MainPage
 
     private void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        if (CodexSyncState.IsBlocked()) return;
+        var connect = ReferenceEquals(sender, CodexIntegrationApplyButton);
         var status = _codexIntegrationManager.GetStatus();
-        await SynchronizeCodexIntegrationAsync(applyConfiguration: !status.IsApplied, useCurrentSubagentSelection: !status.IsApplied);
+        if (status.ConfigStatus == CodexUserConfigStatus.Invalid || status.IsApplied == connect)
+        {
+            RefreshCodexIntegrationStatus();
+            return;
+        }
+        await SynchronizeCodexIntegrationAsync(applyConfiguration: connect, useCurrentSubagentSelection: connect);
     }, nameof(CodexIntegrationApplyButton_Click), ShowAsyncEventFailure);
 
-    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync()
+    private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(
+        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal)
     {
+        if (CodexSyncState.IsBlocked(origin)) return CodexCatalogSyncOutcome.Busy;
         var status = _codexIntegrationManager.GetStatus();
         if (!status.IsApplied)
         {
@@ -405,7 +478,7 @@ public sealed partial class MainPage
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
-        return await SynchronizeCodexIntegrationAsync(applyConfiguration: false);
+        return await SynchronizeCodexIntegrationAsync(applyConfiguration: false, origin: origin);
     }
 
     private async Task<bool> WaitForGatewayReloadAsync(App app, CancellationToken cancellationToken = default)
@@ -455,9 +528,10 @@ public sealed partial class MainPage
     private async Task<CodexCatalogSyncOutcome> SynchronizeCodexIntegrationAsync(
         bool applyConfiguration,
         bool useCurrentSubagentSelection = false,
-        bool interactiveDialogs = true)
+        bool interactiveDialogs = true,
+        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal)
     {
-        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext)
+        if (CodexSyncState.IsBlocked(origin))
         {
             return CodexCatalogSyncOutcome.Busy;
         }
@@ -518,9 +592,10 @@ public sealed partial class MainPage
             return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
-        if (_codexIntegrationBusy || _savingCodexUnifiedContext || _savingCodexNativeContext)
+        if (CodexSyncState.IsBlocked(origin))
             return CodexCatalogSyncOutcome.Busy;
 
+        var catalogApplied = false;
         SetCodexIntegrationBusy(true);
         CodexIntegrationStatusText.Text = "正在同步 Codex 模型目录…";
         try
@@ -547,11 +622,23 @@ public sealed partial class MainPage
             var result = await syncService.SynchronizeAsync(app.GatewayPort, localApiKey, modelSelectorOrder: modelSelectorOrder);
             var catalogJson = await File.ReadAllTextAsync(result.CatalogPath);
 
-            await SubagentConfiguration.ApplyIntegrationAsync(
-                protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested);
-            await LoadCodexNativeContextAsync();
-            await RefreshCodexSubagentStatusAsync();
-            await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
+            var sync = await SubagentConfiguration.ApplyIntegrationAndRefreshAsync(
+                protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested, async () =>
+                {
+                    await LoadCodexNativeContextAsync();
+                    await RefreshCodexSubagentStatusAsync();
+                    await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
+                });
+            catalogApplied = sync.Outcome.WasCatalogApplied();
+            if (sync.Warning is { } warning)
+            {
+                CodexIntegrationStatusText.Text = warning is CodexSubagentPreferenceSaveException
+                    ? "模型目录已同步，重启 Codex 生效。请重试保存子代理偏好。"
+                    : "模型目录已同步，重启 Codex 生效。请重新打开连接页刷新显示。";
+                if (interactiveDialogs)
+                    await ShowMessageAsync("模型目录已同步", CodexIntegrationStatusText.Text, warning);
+                return sync.Outcome;
+            }
             if (applyConfiguration)
             {
                 CodexIntegrationStatusText.Text = $"已连接 Codex 并同步 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}），请重启 Codex 生效。";
@@ -561,15 +648,12 @@ public sealed partial class MainPage
                 CodexIntegrationStatusText.Text = $"已同步 {result.ModelCount} 个模型与子代理配置（Codex CLI {result.CliVersion}），请重启 Codex 刷新选择器；切换模型不改变已打开会话的供应商。";
             }
 
-            return CodexCatalogSyncOutcome.SynchronizedAwaitingRestart;
+            return sync.Outcome;
         }
-        catch (CodexSubagentPreferenceSaveException exception)
+        catch (Exception notificationError) when (catalogApplied)
         {
-            CodexIntegrationStatusText.Text = "已写入 Codex 配置，但网关内的子代理偏好未保存，请重试保存。";
-            await RefreshCodexSubagentStatusAsync();
-            if (interactiveDialogs)
-                await ShowMessageAsync("已写入配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
-            return CodexCatalogSyncOutcome.Failed;
+            System.Diagnostics.Debug.WriteLine("Codex sync warning: " + notificationError.GetType().Name);
+            return CodexCatalogSyncOutcome.AppliedWithWarning;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
@@ -583,7 +667,12 @@ public sealed partial class MainPage
         }
         finally
         {
-            SetCodexIntegrationBusy(false);
+            try { SetCodexIntegrationBusy(false); }
+            catch (Exception refreshError) when (catalogApplied)
+            {
+                // Never report a committed sync as a failed write during UI teardown.
+                System.Diagnostics.Debug.WriteLine("Codex controls refresh: " + refreshError.GetType().Name);
+            }
         }
     }
 

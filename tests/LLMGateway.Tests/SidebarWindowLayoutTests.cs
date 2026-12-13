@@ -198,12 +198,14 @@ public sealed class SidebarWindowLayoutTests
         var markup = XDocument.Load(Path.Combine(root, "src", "LLMGateway.App", "InspirationWindow.xaml"));
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var header = Assert.Single(markup.Descendants(), e => (string?)e.Attribute(xaml + "Name") == "TabHeaderSurface");
-        Assert.Equal("6,0", (string?)header.Attribute("Margin"));
+        Assert.Equal("{StaticResource SidebarHeaderInsets}", (string?)header.Attribute("Margin"));
+        var insets = Assert.Single(markup.Descendants(), e => (string?)e.Attribute(xaml + "Key") == "SidebarHeaderInsets");
+        Assert.Equal("6,0,6,0", insets.Value);
         var tabs = Assert.Single(header.Descendants(), e => (string?)e.Attribute(xaml + "Name") == "TabStripScrollViewer");
         Assert.Equal("Enabled", (string?)tabs.Attribute("HorizontalScrollMode"));
-        Assert.Contains("MaterialSurface.Apply(ProjectPickerBorder, state)", window, StringComparison.Ordinal);
-        Assert.Contains("MaterialSurface.Apply(TopBarOverlay, state)", browser, StringComparison.Ordinal);
-        Assert.Contains("MaterialSurface.Apply(FilesToolbarOverlay, state)", files, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false)", window, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(TopBarOverlay, state, drawCardEdge: false)", browser, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(FilesToolbarOverlay, state, drawCardEdge: false)", files, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(ImageCopiedToast, state)", inspiration, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(border, _appearanceState, floating: false)", inspiration, StringComparison.Ordinal);
         Assert.Contains("card.ApplyAppearanceState(state)", costs, StringComparison.Ordinal);
@@ -487,6 +489,12 @@ public sealed class SidebarWindowLayoutTests
         Assert.Contains(floatingBar, launcher.Ancestors());
         Assert.Equal("Right", (string?)floatingBar.Attribute("HorizontalAlignment"));
         Assert.Equal("Bottom", (string?)floatingBar.Attribute("VerticalAlignment"));
+        Assert.DoesNotContain(launcher.AncestorsAndSelf().TakeWhile(e => e != floatingBar.Parent),
+            element => element.Attribute("Translation") is not null);
+        var caster = Assert.Single(floatingBar.ElementsBeforeSelf(ui + "Border"),
+            border => (string?)border.Attribute(x + "Name") == "HomeFloatingActionShadow");
+        Assert.Equal("False", (string?)caster.Attribute("IsHitTestVisible"));
+        Assert.Empty(caster.Descendants(ui + "Button"));
 
         var primaryGroup = launcher.Parent!;
         Assert.Equal("HomePrimaryActionGroup", (string?)primaryGroup.Attribute(x + "Name"));

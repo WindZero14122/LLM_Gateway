@@ -368,7 +368,9 @@ public sealed class RaceExecutionService(
             if (stageSessions.Length == 0) return null;
             sessions.AddRange(stageSessions);
             foreach (var session in stageSessions) session.Cancellation.CancelAfter(TimeSpan.FromSeconds(firstOutputTimeoutSeconds));
-            var tasks = stageSessions.Select(session => RunToFirstMeaningfulOutputAsync(session, isStreaming || _candidateTransport is not null, winnerSource,
+            var internalStream = !isStreaming || context.Features.Get<IRaceStreamDeliveryFeature>() is not null;
+            var tasks = stageSessions.Select(session => RunToFirstMeaningfulOutputAsync(
+                session, isStreaming || _candidateTransport is not null, internalStream, winnerSource,
                 raceModel.PublicModelId, rawJson, context.Request.Headers, requestId, caller)).ToArray();
             candidateTasks.AddRange(tasks);
             var all = Task.WhenAll(tasks);
@@ -607,6 +609,7 @@ public sealed class RaceExecutionService(
     private async Task RunToFirstMeaningfulOutputAsync(
         CandidateSession session,
         bool isStreaming,
+        bool internalStream,
         TaskCompletionSource<RaceWinner> winnerSource,
         string publicModelId, string rawJson, IHeaderDictionary incomingHeaders, string requestId,
         GatewayAuthenticationPartition? caller)
@@ -635,7 +638,12 @@ public sealed class RaceExecutionService(
                 if (session.Candidate.DefaultEffort is { } effort)
                     request["reasoning_effort"] = effort;
                 request["stream"] = isStreaming;
-                if (isStreaming) request["stream_options"] = new JsonObject { ["include_usage"] = true };
+                // Responses adapters always capture usage for the ledger. For public Chat SSE
+                // preserve the caller's opt-in; only internal bridges need an artificial usage chunk.
+                var fromResponses = session.Candidate.Provider.Kind == ProviderKind.CodexOAuth ||
+                    UpstreamProtocolResolver.Resolve(session.Candidate.Provider, session.Candidate.RaceCandidate.ProviderModel) == UpstreamProtocol.Responses;
+                if (isStreaming && (internalStream || !fromResponses))
+                    request["stream_options"] = new JsonObject { ["include_usage"] = true };
                 session.TransportResponse = await _candidateTransport.OpenAsync(session.Candidate.RaceCandidate.ProviderModel,
                     publicModelId, request.ToJsonString(), incomingHeaders, requestId, requestCancellationToken,
                     session.Candidate.RaceCandidate.UpstreamModelId, caller).ConfigureAwait(false);

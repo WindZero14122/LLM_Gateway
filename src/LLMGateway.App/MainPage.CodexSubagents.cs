@@ -16,11 +16,12 @@ public sealed partial class MainPage
     private int _subagentAutoSaveRevision;
     private CodexSubagentOptions? _subagentDraft;
     private CodexSubagentConfigurationCoordinator? _subagentConfiguration;
+    private IReadOnlyList<CodexSubagentModelCandidate>? _statisticsSubagentCandidates;
     private IReadOnlyList<CodexNativeModel> _nativeSubagentModels = [];
     private bool _nativeSubagentCatalogLoaded;
     private string _subagentMode = "follow-all";
     private CodexSubagentConfigurationCoordinator SubagentConfiguration =>
-        _subagentConfiguration ??= new(_codexIntegrationManager, _repository);
+        _subagentConfiguration ??= new(_codexIntegrationManager, _repository, GetStatisticsSubagentModelsAsync);
     private CodexModelCatalogSyncService SubagentModelCatalogSync =>
         new(_dataDirectories, SharedHttpClient);
     private bool IsFollowModelMode => _subagentMode == "follow-all" || _subagentMode == "follow-model";
@@ -50,6 +51,7 @@ public sealed partial class MainPage
         {
             await SubagentConfiguration.LoadAsync();
             await EnsureNativeSubagentCatalogAsync();
+            _statisticsSubagentCandidates = await ReadStatisticsSubagentCandidatesAsync(_snapshot);
             PopulateSubagentModelComboBox();
             await RefreshCodexSubagentStatusAsync();
         }
@@ -79,12 +81,24 @@ public sealed partial class MainPage
         }
     }
 
+    private async Task<IReadOnlyList<CodexSubagentModelCandidate>?> ReadStatisticsSubagentCandidatesAsync(
+        StoredGatewaySnapshot? snapshot)
+    {
+        if (snapshot is null) return [];
+        try { return await SubagentConfiguration.StatisticsCandidatesAsync(snapshot); }
+        catch (Exception exception)
+        {
+            Debug.WriteLine("Codex subagent catalog unavailable: " + exception.GetType().Name);
+            return []; // Never substitute the external catalog on an eligibility read failure.
+        }
+    }
+
     private void PopulateSubagentModelComboBox()
     {
         var preference = _subagentDraft ?? SubagentConfiguration.Options;
         if (_snapshot is not null && preference.ModelSource != CodexSubagentModelSource.Native)
         {
-            try { preference = CodexSubagentConfigurationCoordinator.ResolvePreference(preference, _snapshot); }
+            try { preference = CodexSubagentConfigurationCoordinator.ResolvePreference(preference, _snapshot, _statisticsSubagentCandidates); }
             catch (InvalidOperationException) { /* Display the missing choice rather than substituting a model. */ }
         }
         SetSubagentMode(GetSubagentMode(preference));
@@ -103,13 +117,14 @@ public sealed partial class MainPage
     private void SetSubagentMode(string mode)
     {
         _subagentMode = mode;
+        var wasLoading = _loadingSubagentSettings;
         _loadingSubagentSettings = true;
         try
         {
             CodexSubagentModeComboBox.SelectedItem = CodexSubagentModeComboBox.Items.Cast<ComboBoxItem>()
                 .SingleOrDefault(item => string.Equals(item.Tag as string, _subagentMode, StringComparison.Ordinal));
         }
-        finally { _loadingSubagentSettings = false; }
+        finally { _loadingSubagentSettings = wasLoading; }
     }
 
     private void PopulateNativeSubagentModelChoices(string? selectedSlug)
@@ -223,7 +238,7 @@ public sealed partial class MainPage
 
         if (_snapshot is not null)
         {
-            foreach (var candidate in CodexSubagentModelCatalog.Build(_snapshot))
+            foreach (var candidate in _statisticsSubagentCandidates ?? CodexSubagentModelCatalog.Build(_snapshot))
             {
                 var label = candidate.EffectiveDisplayLabel;
                 var item = new ComboBoxItem
@@ -238,7 +253,9 @@ public sealed partial class MainPage
                         FollowReasoning: preference.EffectiveReasoningFollowsMain)
                 };
                 CodexSubagentModelComboBox.Items.Add(item);
-                if (!preference.EffectiveModelFollowsMain && CandidateMatchesPreference(candidate, preference))
+                if (!preference.EffectiveModelFollowsMain && (_statisticsSubagentCandidates is not null
+                    ? CodexSubagentConfigurationCoordinator.MatchesStatisticsChoice(candidate, preference)
+                    : CandidateMatchesPreference(candidate, preference)))
                     selectedItem = item;
             }
         }
@@ -249,6 +266,7 @@ public sealed partial class MainPage
             selectedItem = new ComboBoxItem
             {
                 Content = preferred is null ? "跟随主代理模型" : $"不可用：{preferred}",
+                IsEnabled = _statisticsSubagentCandidates is null,
                 Tag = new SubagentModelItem("不可用", preferred, null, [],
                     Source: CodexSubagentModelSource.Gateway, ExposedId: preference.TargetExposedModelId,
                     ProviderModelId: preference.TargetProviderModelId, IsAvailable: false,
@@ -445,9 +463,13 @@ public sealed partial class MainPage
         };
     }
 
-    private void RefreshCodexSubagentModelListIfLoaded()
+    private async Task RefreshCodexSubagentModelListIfLoadedAsync()
     {
         if (_loadingSubagentSettings || !SubagentConfiguration.IsLoaded) return;
+        var snapshot = _snapshot;
+        var statistics = await ReadStatisticsSubagentCandidatesAsync(snapshot);
+        if (_loadingSubagentSettings || !ReferenceEquals(snapshot, _snapshot)) return;
+        _statisticsSubagentCandidates = statistics;
         var nativeItem = (CodexNativeSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
         var nativeSlug = nativeItem?.ModelId;
         var nativeEffortItem = CodexNativeSubagentReasoningEffortComboBox.SelectedItem as ComboBoxItem;
@@ -482,7 +504,7 @@ public sealed partial class MainPage
         var connection = _codexIntegrationManager.GetStatus();
         var status = _codexIntegrationManager.GetSubagentStatus(Directory.GetCurrentDirectory());
         CodexSubagentStatusText.Text = !SubagentConfiguration.IsLoaded
-            ? "无法读取子代理设置，请检查配置后重试（仍可执行「恢复原配置」）。"
+            ? "无法读取子代理设置，请检查配置后重试（仍可执行「恢复」）。"
             : status.ConfigStatus == CodexSubagentConfigStatus.Invalid
                 ? "config.toml 中的子代理配置有冲突，请先处理冲突。"
                 : SubagentConfiguration.PreferenceSavePending
@@ -504,7 +526,7 @@ public sealed partial class MainPage
     {
         var connection = _codexIntegrationManager.GetStatus();
         var subagent = _codexIntegrationManager.GetSubagentStatus();
-        var editable = !_codexIntegrationBusy && !_savingCodexUnifiedContext && !_loadingSubagentSettings &&
+        var editable = !CodexSyncState.IsBlocked() && !_loadingSubagentSettings &&
             SubagentConfiguration.IsLoaded;
         CodexNativeSubagentModelComboBox.IsEnabled = editable;
         CodexNativeSubagentReasoningEffortComboBox.IsEnabled = editable;
@@ -659,7 +681,7 @@ public sealed partial class MainPage
 
     private async Task SaveCodexSubagentSelectionAsync(bool automatic)
     {
-        if (_codexIntegrationBusy || _savingCodexUnifiedContext || (automatic && _subagentAutoSaveRunning))
+        if (CodexSyncState.IsBlocked() || (automatic && _subagentAutoSaveRunning))
         {
             if (!automatic) return;
             _subagentAutoSaveRevision++;

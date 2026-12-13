@@ -12,20 +12,13 @@ internal enum SidebarProjectPickerTransitionAction
 {
     None = 0,
     ShowImmediate = 1,
-    AnimateReopen = 2,
+    AnimateOpen = 2,
     AnimateClose = 3,
     HideImmediate = 4
 }
 
-internal readonly record struct SidebarProjectPickerAnimationFrame(
-    double Opacity,
-    double OffsetYDip);
-
 internal static class SidebarProjectPickerState
 {
-    public const double ExitEndOffsetYDip = -8.0;
-    public static readonly TimeSpan ExitDuration = TimeSpan.FromMilliseconds(120);
-    public static readonly TimeSpan ReopenDuration = TimeSpan.FromMilliseconds(120);
     public static readonly TimeSpan ExitGuardMargin = TimeSpan.FromMilliseconds(150);
 
     public static bool IsLogicallyOpen(SidebarProjectPickerVisualPhase phase)
@@ -40,12 +33,10 @@ internal static class SidebarProjectPickerState
     {
         return currentPhase switch
         {
-            SidebarProjectPickerVisualPhase.Closing =>
+            SidebarProjectPickerVisualPhase.Closed or SidebarProjectPickerVisualPhase.Closing =>
                 animationsEnabled
-                    ? SidebarProjectPickerTransitionAction.AnimateReopen
+                    ? SidebarProjectPickerTransitionAction.AnimateOpen
                     : SidebarProjectPickerTransitionAction.ShowImmediate,
-            SidebarProjectPickerVisualPhase.Closed =>
-                SidebarProjectPickerTransitionAction.ShowImmediate,
             SidebarProjectPickerVisualPhase.Opening =>
                 animationsEnabled
                     ? SidebarProjectPickerTransitionAction.None
@@ -76,20 +67,4 @@ internal static class SidebarProjectPickerState
                 : SidebarProjectPickerTransitionAction.AnimateClose
         };
     }
-
-    public static SidebarProjectPickerAnimationFrame ResolveReopenStartFrame(
-        double currentOpacity,
-        double currentOffsetYDip)
-        => new(ClampOpacity(currentOpacity), ClampOffsetY(currentOffsetYDip));
-
-    public static SidebarProjectPickerAnimationFrame ResolveExitStartFrame(
-        double currentOpacity,
-        double currentOffsetYDip)
-        => new(ClampOpacity(currentOpacity), ClampOffsetY(currentOffsetYDip));
-
-    private static double ClampOpacity(double value)
-        => double.IsFinite(value) ? Math.Clamp(value, 0.0, 1.0) : 1.0;
-
-    private static double ClampOffsetY(double value)
-        => double.IsFinite(value) ? Math.Clamp(value, ExitEndOffsetYDip, 0.0) : 0.0;
 }

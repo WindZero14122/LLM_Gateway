@@ -48,6 +48,16 @@ public static class SidebarTabStripLogic
         SidebarTab.Terminal
     ];
 
+    internal static double PageSlideOffset(
+        SidebarTab[] order, SidebarTab previous, SidebarTab next, double width, bool animationsEnabled)
+    {
+        if (!animationsEnabled || previous == next || !double.IsFinite(width) || width <= 0) return 0;
+        var from = Array.IndexOf(order, previous);
+        var to = Array.IndexOf(order, next);
+        if (from < 0 || to < 0) return 0;
+        return Math.Sign(to - from) * Math.Min(width * 0.20, 96);
+    }
+
     public static string ToId(SidebarTab tab) => tab switch
     {
         SidebarTab.Inspiration => "inspiration",

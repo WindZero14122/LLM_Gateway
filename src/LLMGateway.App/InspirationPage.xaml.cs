@@ -8,6 +8,7 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices.WindowsRuntime;
 using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
@@ -277,11 +278,25 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private void ApplyTemplateCard(Border border)
     {
         if (!_hasAppearanceState) return;
-        // Review status is a live x:Bind on the card outline, not a decorative edge.
-        if (_reviewCardSurfaces.Contains(border))
-            MaterialSurface.Apply(border, _appearanceState, floating: false, preserveBoundBorder: true);
-        else
-            MaterialSurface.Apply(border, _appearanceState, floating: false);
+        MaterialSurface.Apply(border, _appearanceState, floating: false);
+        if (_reviewCardSurfaces.Contains(border) && border.Child is Grid card &&
+            card.FindName("ReviewStatusOutline") is Border outline && card.FindName("ReviewStatusGlow") is Image glow)
+        {
+            // Native glass owns the upper-left reflection. Only the soft inner rim conveys review status.
+            var glass = _appearanceState.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass;
+            outline.Visibility = glass ? Visibility.Collapsed : Visibility.Visible;
+            glow.Visibility = glass ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void ReviewGlowHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // A stretching square image must not participate in ListView row measurement.
+        if (sender is Canvas { Children.Count: 1 } canvas && canvas.Children[0] is Image rim)
+        {
+            rim.Width = e.NewSize.Width;
+            rim.Height = e.NewSize.Height;
+        }
     }
 
     private void InspirationCardSurface_Unloaded(object sender, RoutedEventArgs e)
@@ -2656,6 +2671,18 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
             : Item.Review.State is InspirationReviewState.Reviewed
                 ? ReviewedBorder
                 : UnreviewedBorder;
+    // Three shared status brushes, three tiny immutable nine-slices, never one effect surface per item.
+    private static readonly ConditionalWeakTable<SolidColorBrush, WriteableBitmap> StatusRims = new();
+    public WriteableBitmap CardGlowSource => StatusRims.GetValue(CardBorderBrush, static brush =>
+    {
+        var tint = brush.Color;
+        var pixels = InspirationCardPresentation.CreateStatusRim(tint.R, tint.G, tint.B);
+        var rim = new WriteableBitmap(InspirationCardPresentation.RimSize, InspirationCardPresentation.RimSize);
+        using (var stream = rim.PixelBuffer.AsStream())
+            stream.Write(pixels, 0, pixels.Length);
+        rim.Invalidate();
+        return rim;
+    });
     public SolidColorBrush PriorityBackground => Item.Priority switch
     {
         InspirationPriority.P0 => P0Background,
@@ -2725,6 +2752,7 @@ public sealed class InspirationCardViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(AttachmentCountDisplay));
         OnPropertyChanged(nameof(PriorityDisplay));
         OnPropertyChanged(nameof(CardBorderBrush));
+        OnPropertyChanged(nameof(CardGlowSource));
         OnPropertyChanged(nameof(PriorityBackground));
         OnPropertyChanged(nameof(PriorityForeground));
         OnPropertyChanged(nameof(ReviewingBackground));

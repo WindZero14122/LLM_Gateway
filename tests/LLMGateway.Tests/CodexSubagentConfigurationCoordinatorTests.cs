@@ -5,6 +5,7 @@ using LLMGateway.App;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Tests;
 
@@ -482,6 +483,133 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
         Assert.Equal(before, File.ReadAllText(status.ConfigPath));
         await coordinator.SaveAsync(Choice("model-a", "vendor/a") with { ReasoningEffort = null });
         Assert.Null(_integration.GetSubagentStatus().Inspection.ManagedReasoningEffort);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task Mode_sync_keeps_committed_files_despite_preference_or_view_failure(
+        bool failPreferenceWrite, bool failRefresh)
+    {
+        await InitializeAsync();
+        await AddModelAsync("model-a", "vendor/a");
+        var coordinator = await CreateCoordinatorAsync();
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("model-a", "vendor/a"), GatewayPort,
+            connect: true, Choice("model-a", "vendor/a"));
+        if (failPreferenceWrite)
+        {
+            coordinator = new CodexSubagentConfigurationCoordinator(_integration, CreateFailingWriteProxy(_repository));
+            await coordinator.LoadAsync();
+        }
+        var updatedCatalog = Catalog("model-a", "vendor/a", "model-b", "vendor/b");
+        var refreshes = 0;
+        var sync = await coordinator.ApplyIntegrationAndRefreshAsync(
+            ProtectedKey, updatedCatalog, GatewayPort, connect: false, requested: null, refresh: () =>
+            {
+                refreshes++;
+                return failRefresh ? Task.FromException(new IOException("fixture refresh")) : Task.CompletedTask;
+            });
+
+        Assert.Equal(1, refreshes);
+        Assert.True(JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(updatedCatalog),
+            JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(_integration.GetStatus().CatalogPath))));
+        Assert.True(sync.Outcome.WasCatalogApplied());
+        Assert.Equal(failPreferenceWrite || failRefresh
+            ? CodexCatalogSyncOutcome.AppliedWithWarning
+            : CodexCatalogSyncOutcome.SynchronizedAwaitingRestart, sync.Outcome);
+        Assert.Equal(failPreferenceWrite, coordinator.PreferenceSavePending);
+        if (failPreferenceWrite) Assert.IsType<CodexSubagentPreferenceSaveException>(sync.Warning);
+        else if (failRefresh) Assert.IsType<IOException>(sync.Warning);
+        else Assert.Null(sync.Warning);
+    }
+
+    [Fact]
+    public async Task Mode_sync_failure_before_commit_does_not_refresh_or_claim_catalog_was_applied()
+    {
+        await InitializeAsync();
+        await AddModelAsync("model-a", "vendor/a");
+        var coordinator = await CreateCoordinatorAsync();
+        var original = Catalog("model-a", "vendor/a");
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, original, GatewayPort, connect: true, Choice("model-a", "vendor/a"));
+        var before = File.ReadAllText(_integration.GetStatus().CatalogPath);
+        var refreshed = false;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ApplyIntegrationAndRefreshAsync(
+            ProtectedKey, Catalog("model-b", "vendor/b"), GatewayPort, connect: false, requested: null,
+            refresh: () => { refreshed = true; return Task.CompletedTask; }));
+        Assert.False(refreshed);
+        Assert.Equal(before, File.ReadAllText(_integration.GetStatus().CatalogPath));
+        Assert.False(CodexCatalogSyncOutcome.Failed.WasCatalogApplied());
+    }
+
+    [Fact]
+    public async Task Statistics_custom_choice_uses_exact_usable_account_and_rechecks_before_writing()
+    {
+        await InitializeAsync();
+        await AddModelAsync("public-row", "gpt-fixture");
+        var oauth = new SqliteOAuthCredentialRepository(new LocalAppDataDirectoryProvider("GatewayData", _root));
+        var expires = DateTimeOffset.UtcNow.AddHours(1);
+        var account = new OAuthAccount("z", "z", OAuthProviderKind.Codex, "test", null, null,
+            true, OAuthAccountState.Ready, expires, null, null, null, null, null, "{}");
+        foreach (var id in new[] { "a", "z" })
+        {
+            await _repository.UpsertProviderAsync(new StoredProvider(id, id, "", "", id == "z", 0, Kind: ProviderKind.CodexOAuth));
+            await _repository.UpsertProviderModelAsync(new StoredProviderModel(
+                "model-" + id, id, "gpt-fixture", "GPT Fixture", "{}", false, 0));
+        }
+        await oauth.SaveAsync(account, new OAuthCredential("z", new OAuthSecretProtector().Protect("fixture-only"),
+            null, null, "Bearer", expires, null, 1));
+        await _repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        var coordinator = new CodexSubagentConfigurationCoordinator(_integration, _repository, async snapshot =>
+        {
+            var approved = await CodexStatisticsCatalog.GetUsableModelsAsync(snapshot, oauth);
+            return CodexSubagentModelCatalog.FromStatistics(snapshot,
+                approved.Select(entry => (entry.ProviderId, entry.ProviderModelId, entry.Slug, entry.DisplayName)));
+        });
+        await coordinator.LoadAsync();
+        var candidate = Assert.Single((await coordinator.StatisticsCandidatesAsync(await _repository.LoadAsync()))!);
+        Assert.Equal("model-z", candidate.ProviderModelId);
+        Assert.StartsWith("llmgw_stats_", candidate.CatalogSlug);
+        var choice = Choice("public-row", "gpt-fixture") with
+        {
+            TargetExposedModelId = null, TargetProviderModelId = candidate.ProviderModelId,
+            TargetPublicModelId = candidate.CatalogSlug, ReasoningEffort = null
+        };
+        var catalog = JsonSerializer.Serialize(new { models = new[] { new { slug = candidate.CatalogSlug } } });
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, catalog, GatewayPort, connect: true, choice);
+        Assert.Equal(candidate.CatalogSlug, _integration.GetSubagentStatus().Inspection.ManagedModelSlug);
+        await coordinator.LoadAsync();
+        Assert.Equal("model-z", coordinator.Options.TargetProviderModelId);
+        await coordinator.SaveAsync(choice);
+        var before = File.ReadAllText(_integration.GetStatus().ConfigPath);
+        var preference = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.SaveAsync(Choice("public-row", "gpt-fixture")));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.SaveAsync(choice with { TargetPublicModelId = "gpt-fixture" }));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ApplyIntegrationAsync(
+            ProtectedKey, Catalog("public-row", "gpt-fixture"), GatewayPort, connect: false, choice));
+        await _repository.UpsertProviderAsync(new StoredProvider("z", "z", "", "", false, 0, Kind: ProviderKind.CodexOAuth));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.SaveAsync(choice));
+        await coordinator.LoadAsync();
+        Assert.Equal("model-z", coordinator.Options.TargetProviderModelId);
+        Assert.Equal(before, File.ReadAllText(_integration.GetStatus().ConfigPath));
+        Assert.Equal(preference, await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey));
+    }
+
+    [Fact]
+    public async Task Statistics_missing_projection_cannot_save_a_previously_valid_external_choice()
+    {
+        await InitializeAsync();
+        await AddModelAsync("model-a", "vendor/a");
+        var coordinator = await CreateCoordinatorAsync();
+        var choice = Choice("model-a", "vendor/a");
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, Catalog("model-a", "vendor/a"), GatewayPort, connect: true, choice);
+        await _repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        await coordinator.LoadAsync();
+        Assert.Equal("model-a", coordinator.Options.TargetExposedModelId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.SaveAsync(choice));
+        await _repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "external");
+        await coordinator.SaveAsync(choice);
     }
 
     private async Task InitializeAsync()

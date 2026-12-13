@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.Server;
 
@@ -15,14 +16,27 @@ public static class OpenAiGatewayEndpoints
     private static async Task GetModelsAsync(
         HttpContext context,
         GatewayAuthenticator authenticator,
-        GatewayCatalog catalog)
+        GatewayCatalog catalog,
+        GatewayRuntimeConfiguration runtime,
+        CodexAccountResolver accounts)
     {
         if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
         {
             return;
         }
 
-        var models = catalog.GetEnabledModels()
+        IEnumerable<ExposedModel> entries;
+        if (runtime.CodexConnectionMode == CodexConnectionMode.Statistics &&
+            CodexClientToken.GetAuthenticated(context) is { } token)
+        {
+            entries = (await CodexStatisticsCatalog.BuildAsync(runtime.CurrentSnapshot.Catalog, accounts,
+                token, context.RequestAborted).ConfigureAwait(false)).Select(entry => entry.Exposed);
+        }
+        else
+        {
+            entries = catalog.GetEnabledModels();
+        }
+        var models = entries
             .Select(model => new
             {
                 id = model.PublicModelId,
@@ -36,10 +50,22 @@ public static class OpenAiGatewayEndpoints
     private static async Task PostChatCompletionsAsync(
         HttpContext context,
         GatewayAuthenticator authenticator,
-        ChatCompletionProxy proxy)
+        ChatCompletionProxy proxy,
+        GatewayRuntimeConfiguration runtime)
     {
         if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
         {
+            return;
+        }
+
+        // The legacy chat router uses the public catalog and provider-account fallback.
+        // Statistics-only clients must use the exact-account Responses route instead.
+        if (runtime.CodexConnectionMode == CodexConnectionMode.Statistics &&
+            CodexClientToken.GetAuthenticated(context) is not null)
+        {
+            await Results.Json(OpenAiApiErrorResponse.Create(
+                "Use /v1/responses in Codex statistics mode.", "codex_responses_required", "invalid_request_error"),
+                statusCode: StatusCodes.Status403Forbidden).ExecuteAsync(context).ConfigureAwait(false);
             return;
         }
 

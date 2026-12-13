@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
@@ -27,9 +28,11 @@ public sealed class MainWindowBackgroundSurface : UserControl
     };
     private readonly Rectangle _liquidBaseRect = new() { IsHitTestVisible = false };
     private readonly Canvas _liquidCanvas = new() { IsHitTestVisible = false };
-    private readonly List<Ellipse> _orbs = new(5);
-    private readonly List<RadialGradientBrush> _orbBrushes = new(5);
-    private readonly List<CompositeTransform> _orbTransforms = new(5);
+    private const int OrbSize = LiquidRainbowFieldModel.TextureSize;
+    private const int DitherPixels = 512;
+    private readonly Canvas _ditherLayer = new() { IsHitTestVisible = false };
+    private WriteableBitmap? _ditherTile;
+    private readonly List<(Grid Host, Image From, Image To, MatrixTransform Transform)> _orbs = new(LiquidRainbowFieldModel.LobeCount);
     private readonly Rectangle _veilRect = new() { IsHitTestVisible = false };
     private readonly LinearGradientBrush _veilBrush = new();
 
@@ -120,6 +123,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _rootGrid.Children.Add(_scrimLayer);
         _rootGrid.Children.Add(_frostedGlassLayer);
         _rootGrid.Children.Add(_liquidGlassLayer);
+        _rootGrid.Children.Add(_ditherLayer);
         Content = _rootGrid;
 
         Loaded += OnLoaded;
@@ -207,6 +211,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
     private void DetachCore(bool clearAttachments)
     {
         _detached = true;
+        UpdateDitherLayer(false);
         _imageLoadGeneration++;
         StopAndResetLiquidAnimation();
         ReleaseLocalImageSource();
@@ -440,6 +445,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
     private void ApplyVisualState(MainWindowBackgroundRenderState state)
     {
         var previous = CurrentRenderState;
+        UpdateDitherLayer(state.ShowLiquidRainbow);
         CurrentRenderState = state;
 
         ApplyThemePalette(force: false);
@@ -645,6 +651,11 @@ public sealed class MainWindowBackgroundSurface : UserControl
             _isRenderingSubscribed = false;
         }
         _frameStopwatch.Stop();
+        // Dropping the mode (unlike temporarily pausing it) also releases
+        // the ten cached sprite bitmaps held by this surface.
+        foreach (var orb in _orbs)
+            _liquidCanvas.Children.Remove(orb.Host);
+        _orbs.Clear();
         _accumulatedPhaseSeconds = 0.0;
         _lastFrameStampSeconds = 0.0;
         _lastRenderElapsedSeconds = 0.0;
@@ -680,37 +691,25 @@ public sealed class MainWindowBackgroundSurface : UserControl
         if (width <= 0 || height <= 0)
             return;
 
-        var frame = LiquidRainbowFieldModel.Evaluate(phaseSeconds, IsLightTheme());
+        var isLight = IsLightTheme();
+        var frame = LiquidRainbowFieldModel.Evaluate(phaseSeconds, isLight);
+        // Mica has no in-app acrylic tint to soften the brightest overlaps.
+        // Attenuate just the moving bands, keeping the blue floor unchanged.
+        var intensity = !isLight && CurrentRenderState.EffectiveMaterialStyle == WindowMaterialStyle.Mica ? 0.90 : 1.0;
         UpdateBaseGradient(frame);
+        if (_orbs.Count == 0) CreateLobeVisuals(frame);
 
-        var maxDim = Math.Max(width, height);
         for (var i = 0; i < _orbs.Count && i < frame.Lobes.Length; i++)
         {
             var lobe = frame.Lobes[i];
             var orb = _orbs[i];
-            var diameter = Math.Max(140.0, maxDim * lobe.DiameterScale);
-            if (Math.Abs(orb.Width - diameter) > 0.5)
-            {
-                orb.Width = diameter;
-                orb.Height = diameter;
-            }
-
-            var left = (lobe.CenterXNorm * width) - (diameter * 0.5);
-            var top = (lobe.CenterYNorm * height) - (diameter * 0.5);
-            Canvas.SetLeft(orb, left);
-            Canvas.SetTop(orb, top);
-
-            var transform = _orbTransforms[i];
-            transform.ScaleX = lobe.ScaleX;
-            transform.ScaleY = lobe.ScaleY;
-            transform.Rotation = lobe.RotationDeg;
-            orb.Opacity = lobe.Opacity;
-
-            var stops = _orbBrushes[i].GradientStops;
-            stops[0].Color = Color.FromArgb(232, lobe.CoreColor.R, lobe.CoreColor.G, lobe.CoreColor.B);
-            stops[1].Color = Color.FromArgb(156, lobe.MidColor.R, lobe.MidColor.G, lobe.MidColor.B);
-            stops[2].Color = Color.FromArgb(62, lobe.EdgeColor.R, lobe.EdgeColor.G, lobe.EdgeColor.B);
-            stops[3].Color = Color.FromArgb(0, lobe.EdgeColor.R, lobe.EdgeColor.G, lobe.EdgeColor.B);
+            var p = lobe.Project(width, height);
+            orb.Transform.Matrix = new Matrix(
+                p.XX / OrbSize, p.XY / OrbSize, p.YX / OrbSize, p.YY / OrbSize,
+                p.X - (p.XX + p.YX) / 2, p.Y - (p.XY + p.YY) / 2);
+            orb.Host.Opacity = lobe.Opacity * intensity;
+            orb.From.Opacity = lobe.FromWeight;
+            orb.To.Opacity = lobe.Mix;
         }
 
         _veilRect.Width = width;
@@ -723,6 +722,30 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _veilBrush.GradientStops[2].Color = Color.FromArgb(148, frame.Veil.ColorB.R, frame.Veil.ColorB.G, frame.Veil.ColorB.B);
         _veilBrush.GradientStops[3].Color = Color.FromArgb(118, frame.Veil.ColorC.R, frame.Veil.ColorC.G, frame.Veil.ColorC.B);
         _veilBrush.GradientStops[4].Color = Color.FromArgb(0, frame.Veil.ColorC.R, frame.Veil.ColorC.G, frame.Veil.ColorC.B);
+    }
+
+    private void CreateLobeVisuals(LiquidRainbowFrame frame)
+    {
+        static Image Sprite(LiquidRgb color)
+        {
+            var bitmap = new WriteableBitmap(OrbSize, OrbSize);
+            using var buffer = bitmap.PixelBuffer.AsStream();
+            buffer.Write(LiquidRainbowFieldModel.CreateTexture(color));
+            bitmap.Invalidate();
+            return new Image { Source = bitmap, Stretch = Stretch.Fill, IsHitTestVisible = false };
+        }
+
+        foreach (var lobe in frame.Lobes)
+        {
+            var transform = new MatrixTransform();
+            var host = new Grid { Width = OrbSize, Height = OrbSize, RenderTransform = transform, IsHitTestVisible = false };
+            var from = Sprite(lobe.From);
+            var to = Sprite(lobe.To);
+            host.Children.Add(from);
+            host.Children.Add(to);
+            _liquidCanvas.Children.Insert(_orbs.Count, host);
+            _orbs.Add((host, from, to, transform));
+        }
     }
 
     private void UpdateBaseGradient(LiquidRainbowFrame frame)
@@ -749,37 +772,6 @@ public sealed class MainWindowBackgroundSurface : UserControl
     {
         _liquidRainbowLayer.Children.Add(_liquidBaseRect);
 
-        for (var i = 0; i < 5; i++)
-        {
-            var brush = new RadialGradientBrush
-            {
-                Center = new Point(0.5, 0.5),
-                GradientOrigin = new Point(0.5, 0.5),
-                RadiusX = 0.5,
-                RadiusY = 0.5
-            };
-            brush.GradientStops.Add(new GradientStop { Offset = 0.0 });
-            brush.GradientStops.Add(new GradientStop { Offset = 0.34 });
-            brush.GradientStops.Add(new GradientStop { Offset = 0.68 });
-            brush.GradientStops.Add(new GradientStop { Offset = 1.0 });
-
-            var transform = new CompositeTransform();
-            var orb = new Ellipse
-            {
-                Width = 420,
-                Height = 420,
-                Fill = brush,
-                RenderTransformOrigin = new Point(0.5, 0.5),
-                RenderTransform = transform,
-                IsHitTestVisible = false
-            };
-
-            _orbs.Add(orb);
-            _orbBrushes.Add(brush);
-            _orbTransforms.Add(transform);
-            _liquidCanvas.Children.Add(orb);
-        }
-
         _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.0 });
         _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.22 });
         _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.52 });
@@ -791,6 +783,44 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _liquidCanvas.Children.Add(_veilRect);
 
         _liquidRainbowLayer.Children.Add(_liquidCanvas);
+    }
+
+    // Static, viewport-anchored 8-bit dither. Premultiplied BGRA ranges from
+    // black to white at 3/255 alpha, with balanced pairs to suppress grain.
+    // Reuse one tile after the material blur, behind all content and text.
+    private static WriteableBitmap CreateDitherTile()
+    {
+        var tile = new WriteableBitmap(DitherPixels, DitherPixels);
+        using var buffer = tile.PixelBuffer.AsStream();
+        LiquidRainbowFieldModel.WriteDither(buffer, DitherPixels);
+        tile.Invalidate();
+        return tile;
+    }
+
+    private void UpdateDitherLayer(bool show)
+    {
+        if (!show || !_isLoaded || ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            _ditherLayer.Children.Clear();
+            _ditherTile = null;
+            return;
+        }
+
+        var size = DitherPixels / (XamlRoot?.RasterizationScale ?? 1);
+        var cols = (int)Math.Ceiling(ActualWidth / size);
+        var rows = (int)Math.Ceiling(ActualHeight / size);
+        _ditherTile ??= CreateDitherTile();
+        var tiles = _ditherLayer.Children;
+        while (tiles.Count > rows * cols) tiles.RemoveAt(tiles.Count - 1);
+        for (var i = 0; i < rows * cols; i++)
+        {
+            if (i == tiles.Count)
+                tiles.Add(new Image { Source = _ditherTile, Stretch = Stretch.Fill, IsHitTestVisible = false });
+            var image = (Image)tiles[i];
+            image.Width = image.Height = size;
+            Canvas.SetLeft(image, (i % cols) * size);
+            Canvas.SetTop(image, (i / cols) * size);
+        }
     }
 
     private void BuildLocalImageVisuals()
