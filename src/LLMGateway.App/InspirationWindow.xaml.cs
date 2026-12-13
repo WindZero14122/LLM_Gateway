@@ -230,6 +230,7 @@ public sealed partial class InspirationWindow : Window
         Closed += (_, _) =>
         {
             _windowClosed = true;
+            ClearPopupJoin();
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
             _projectPickerExitGuardTimer.Stop();
@@ -434,6 +435,7 @@ public sealed partial class InspirationWindow : Window
         if (_windowClosed)
             return;
 
+        ClearPopupJoin();
         WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
         BrowserPageContent.ApplyAppearanceState(state);
         FilesPageContent.ApplyAppearanceState(state);
@@ -441,11 +443,8 @@ public sealed partial class InspirationWindow : Window
         PageContent.ApplyAppearanceState(state);
         CostPageContent.ApplyAppearanceState(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
-        // A native three-sided rim can follow the square join and rounded base.
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
-        if (state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass)
-            ProjectPickerBorder.BorderBrush = LiquidGlassLighting.CreateXamlBrush(
-                ProjectPickerBorder.ActualTheme == ElementTheme.Light, LiquidGlassLightLayer.Edge);
+        UpdateHeaderCorners();
         foreach (var card in _projectCardSurfaces)
             MaterialSurface.Apply(card, state, floating: false);
     }
@@ -1703,11 +1702,26 @@ public sealed partial class InspirationWindow : Window
         return generation;
     }
 
+    private SidebarPopupJoin? _popupJoin;
+
+    private void ClearPopupJoin()
+    {
+        _popupJoin?.Dispose();
+        _popupJoin = null;
+    }
+
     private void UpdateHeaderCorners()
-        => TabHeaderSurface.CornerRadius = ProjectPickerPopup.Visibility == Visibility.Visible ||
-            BrowserPageContent.IsToolbarSurfaceVisible || FilesPageContent.IsToolbarSurfaceVisible
-            ? new CornerRadius(8, 8, 0, 0)
-            : new CornerRadius(8);
+    {
+        ClearPopupJoin();
+        if (_windowClosed) return;
+
+        var panel = ProjectPickerPopup.Visibility == Visibility.Visible ? ProjectPickerBorder
+            : BrowserPageContent.IsToolbarSurfaceVisible ? BrowserPageContent.ToolbarSurface
+            : FilesPageContent.IsToolbarSurfaceVisible ? FilesPageContent.ToolbarSurface
+            : null;
+        if (panel is not null)
+            _popupJoin = new SidebarPopupJoin(TabHeaderSurface, panel, BackgroundSurface.CurrentRenderState);
+    }
 
     private void OnPageLevelChanged(SidebarPageLevel pageLevel)
     {

@@ -41,6 +41,11 @@
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                       AutomationProperties.AutomationId="SkillsGrid"
                       AutomationProperties.Name="技能列表">
+                <GridView.Resources>
+                    <!-- Keep the card material steady; only the item hover overlay is removed. -->
+                    <SolidColorBrush x:Key="GridViewItemBackgroundPointerOver" Color="Transparent" />
+                    <SolidColorBrush x:Key="GridViewItemPointerOverBorderBrush" Color="Transparent" />
+                </GridView.Resources>
                 <GridView.Header>
                     <StackPanel x:Name="CatalogScrollHeader" Spacing="10" Margin="0,0,0,10">
                         <Grid x:Name="CatalogHeaderGrid" ColumnSpacing="12" RowSpacing="8">

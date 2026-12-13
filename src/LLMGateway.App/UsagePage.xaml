@@ -95,51 +95,65 @@
             </StackPanel>
         </Border>
     </Grid>
-    <Grid ColumnSpacing="12">
+    <Grid x:Name="UsageChartsGrid" RowSpacing="20">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
-            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="0" />
         </Grid.ColumnDefinitions>
-        <StackPanel Spacing="3">
-            <TextBlock Text="用量趋势" Style="{ThemeResource SubtitleTextBlockStyle}" />
-            <TextBlock x:Name="UsageTrendDescriptionText" Text="按本地时间汇总" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" />
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <StackPanel x:Name="UsageTrendPanel" Spacing="12">
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel Spacing="3">
+                    <TextBlock Text="用量趋势" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                    <TextBlock x:Name="UsageTrendDescriptionText" Text="按本地时间汇总" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                </StackPanel>
+                <ComboBox x:Name="UsageTrendMetricCombo" Grid.Column="1" MinWidth="110" VerticalAlignment="Center"
+                          AutomationProperties.Name="趋势指标" AutomationProperties.AutomationId="UsageTrendMetricCombo"
+                          SelectionChanged="UsageTrendMetricCombo_SelectionChanged" />
+            </Grid>
+            <ScrollViewer x:Name="UsageTrendViewport" SizeChanged="UsageTrendViewport_SizeChanged"
+                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
+                          HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" MinHeight="164">
+                <ItemsControl x:Name="UsageTrendList" ItemsSource="{x:Bind UsageTrendPoints}" MinHeight="154">
+                    <ItemsControl.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <VariableSizedWrapGrid Orientation="Vertical" MaximumRowsOrColumns="1"
+                                                   ItemHeight="154" ItemWidth="52" Loaded="UsageTrendSlots_Loaded" />
+                        </ItemsPanelTemplate>
+                    </ItemsControl.ItemsPanel>
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate x:DataType="local:UsageTrendRow">
+                            <Button HorizontalAlignment="Stretch" Height="154" Padding="0" BorderThickness="0" Background="Transparent"
+                                    ToolTipService.ToolTip="{x:Bind ToolTip}" AutomationProperties.Name="{x:Bind ToolTip}">
+                                <Grid RowSpacing="4">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="126" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid VerticalAlignment="Bottom" Height="126">
+                                        <Border Width="20" Height="{x:Bind BarHeight}" CornerRadius="3,3,0,0"
+                                                Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                                                VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                                                Visibility="{x:Bind BarVisibility}" />
+                                    </Grid>
+                                    <TextBlock Grid.Row="1" Text="{x:Bind Label}" Style="{ThemeResource CaptionTextBlockStyle}"
+                                               TextAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </Button>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </ScrollViewer>
         </StackPanel>
-        <ComboBox x:Name="UsageTrendMetricCombo" Grid.Column="1" MinWidth="140" VerticalAlignment="Center"
-                  AutomationProperties.Name="趋势指标" AutomationProperties.AutomationId="UsageTrendMetricCombo"
-                  SelectionChanged="UsageTrendMetricCombo_SelectionChanged" />
+        <controls:UsageHeatmapView x:Name="UsageHeatmap" Grid.Row="1" />
     </Grid>
-    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled"
-                  HorizontalScrollMode="Enabled" VerticalScrollMode="Disabled" MinHeight="164">
-        <ItemsControl x:Name="UsageTrendList" ItemsSource="{x:Bind UsageTrendPoints}" MinHeight="154">
-            <ItemsControl.ItemsPanel>
-                <ItemsPanelTemplate>
-                    <StackPanel Orientation="Horizontal" />
-                </ItemsPanelTemplate>
-            </ItemsControl.ItemsPanel>
-            <ItemsControl.ItemTemplate>
-                <DataTemplate x:DataType="local:UsageTrendRow">
-                    <Button Width="52" Height="154" Padding="2" BorderThickness="0" Background="Transparent"
-                            ToolTipService.ToolTip="{x:Bind ToolTip}" AutomationProperties.Name="{x:Bind ToolTip}">
-                        <Grid RowSpacing="4">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="126" />
-                                <RowDefinition Height="Auto" />
-                            </Grid.RowDefinitions>
-                            <Grid VerticalAlignment="Bottom" Height="126">
-                                <Border Width="20" Height="{x:Bind BarHeight}" CornerRadius="3,3,0,0"
-                                        Background="{ThemeResource SystemControlHighlightAccentBrush}"
-                                        VerticalAlignment="Bottom" HorizontalAlignment="Center"
-                                        Visibility="{x:Bind BarVisibility}" />
-                            </Grid>
-                            <TextBlock Grid.Row="1" Text="{x:Bind Label}" Style="{ThemeResource CaptionTextBlockStyle}"
-                                       TextAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        </Grid>
-                    </Button>
-                </DataTemplate>
-            </ItemsControl.ItemTemplate>
-        </ItemsControl>
-    </ScrollViewer>
-    <controls:UsageHeatmapView x:Name="UsageHeatmap" />
 
     <Grid ColumnSpacing="12">
         <Grid.ColumnDefinitions>

@@ -105,6 +105,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     }
 
     internal event Action? ToolbarSurfaceVisibilityChanged;
+    internal Border ToolbarSurface => FilesToolbarOverlay;
     internal bool IsToolbarSurfaceVisible => FilesToolbarContainer.Visibility == Visibility.Visible;
 
     internal void AlignToolbarWithHeader(Thickness insets)

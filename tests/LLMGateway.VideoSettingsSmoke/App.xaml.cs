@@ -46,6 +46,12 @@ public partial class App : Application
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
             _window.Activate();
             await UntilAsync(() => root.XamlRoot is not null, "窗口载入");
+            if (arguments.Contains("--dropdown-glass", StringComparer.Ordinal))
+            {
+                await CheckDropdownGlassAsync(root);
+                Finish(null);
+                return;
+            }
             var catalog = CreateCatalog();
             if (reportIndex < 0 || arguments.Contains("--interactive", StringComparer.Ordinal))
             {

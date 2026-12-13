@@ -919,8 +919,44 @@ public sealed partial class UsagePage : Page
         }
     }
 
+    private void ApplyChartLayout(double availableWidth)
+    {
+        var sideBySide = UsageChartLayout.FitsSideBySide(availableWidth);
+        if ((Grid.GetColumn(UsageHeatmap) == 1) == sideBySide)
+        {
+            return;
+        }
+
+        UsageChartsGrid.ColumnDefinitions[1].Width = new GridLength(sideBySide ? UsageChartLayout.CalendarWidth : 0);
+        UsageChartsGrid.ColumnSpacing = sideBySide ? UsageChartLayout.Gap : 0;
+        UsageChartsGrid.RowSpacing = sideBySide ? 0 : 20;
+        Grid.SetRow(UsageHeatmap, sideBySide ? 0 : 1);
+        Grid.SetColumn(UsageHeatmap, sideBySide ? 1 : 0);
+    }
+
+    private void UsageTrendSlots_Loaded(object sender, RoutedEventArgs e)
+        => UpdateTrendSlotWidth((VariableSizedWrapGrid)sender, UsageTrendViewport.ActualWidth);
+
+    private void UsageTrendViewport_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (UsageTrendList.ItemsPanelRoot is VariableSizedWrapGrid panel)
+        {
+            UpdateTrendSlotWidth(panel, e.NewSize.Width);
+        }
+    }
+
+    private static void UpdateTrendSlotWidth(VariableSizedWrapGrid panel, double viewport)
+    {
+        var slot = UsageChartLayout.TrendSlot(viewport);
+        if (panel.ItemWidth != slot)
+        {
+            panel.ItemWidth = slot;
+        }
+    }
+
     private void ApplyUsageMetricLayout(double availableWidth)
     {
+        ApplyChartLayout(availableWidth);
         var mainColumns = availableWidth >= 930 ? 4 : availableWidth >= 580 ? 2 : 1;
         var secondaryColumns = availableWidth >= 930 ? 3 : availableWidth >= 580 ? 2 : 1;
         var compactGroups = availableWidth < 800;

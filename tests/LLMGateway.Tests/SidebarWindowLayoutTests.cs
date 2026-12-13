@@ -183,6 +183,28 @@ public sealed class SidebarWindowLayoutTests
         Assert.DoesNotContain("SidebarAddProjectButton", allAutomationIds);
     }
 
+    [Theory]
+    [InlineData(44, 55.5)] // compact file toolbar
+    [InlineData(44, 221)]  // project picker
+    [InlineData(44, 470)]  // expanded browser toolbar
+    [InlineData(43.2, 78.4)]
+    public void Joined_rims_share_a_light_origin_and_equal_falloff_at_the_seam(double header, double panel)
+    {
+        var metrics = Assert.IsType<SidebarJoinMetrics>(SidebarJoinMetrics.Measure(header, panel, 0.8));
+        Assert.Equal(-header, metrics.PanelOriginY * panel, 5);
+        Assert.Equal(metrics.HeaderRadiusY * header, metrics.PanelRadiusY * panel, 5);
+        Assert.Equal(1 / metrics.HeaderRadiusY, -metrics.PanelOriginY / metrics.PanelRadiusY, 5);
+        Assert.Equal(1 / 0.8, (1 - metrics.PanelOriginY) / metrics.PanelRadiusY, 5);
+    }
+
+    [Theory]
+    [InlineData(0, 44)]
+    [InlineData(44, 0)]
+    [InlineData(44, double.NaN)]
+    [InlineData(double.PositiveInfinity, 44)]
+    public void Joined_rim_waits_for_valid_measurements(double header, double panel)
+        => Assert.Null(SidebarJoinMetrics.Measure(header, panel, 0.8));
+
     [Fact]
     public void Sidebar_custom_material_is_applied_to_navigation_overlays_and_page_cards()
     {
@@ -528,6 +550,9 @@ public sealed class SidebarWindowLayoutTests
         Assert.Equal(floatingBar, actions.Parent);
         var portControls = Assert.Single(primaryGroup.ElementsBeforeSelf(), element => element.Name == ui + "Border");
         Assert.Equal("HomeBaseUrlActionGroup", (string?)portControls.Attribute(x + "Name"));
+        Assert.Equal((string?)launcher.Attribute("Height"), (string?)portControls.Attribute("Height"));
+        Assert.All(portControls.Descendants(ui + "Button"), button =>
+            Assert.Equal("Stretch", (string?)button.Attribute("VerticalAlignment")));
         Assert.Contains(portControls.Descendants(ui + "Button"),
             button => (string?)button.Attribute("Click") == "ChangeGatewayPortButton_Click");
         Assert.Contains(portControls.Descendants(ui + "Button"),
@@ -538,6 +563,9 @@ public sealed class SidebarWindowLayoutTests
             scroller => (string?)scroller.Attribute(x + "Name") == "HomeScrollViewer");
 
         var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("HomeBaseUrlActionGroup.Height = actionHeight;", source, StringComparison.Ordinal);
+        Assert.Contains("OpenExternalSidebarButton.Height = actionHeight;", source, StringComparison.Ordinal);
+        Assert.Contains("GatewayStartStopButton.Height = actionHeight;", source, StringComparison.Ordinal);
         var handler = source.IndexOf("private void OpenExternalSidebarButton_Click(", StringComparison.Ordinal);
         var next = source.IndexOf("private void GatewayStartStopButton_Click(", StringComparison.Ordinal);
         Assert.True(handler >= 0 && next > handler);

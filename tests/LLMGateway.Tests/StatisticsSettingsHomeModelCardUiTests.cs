@@ -7,19 +7,15 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
 {
     private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
-    [Fact]
-    public void Statistics_header_collapses_only_with_headroom_and_restores_reliably_at_top()
-    {
-        Assert.False(StatisticsHeaderScrollRules.ComputeNextCollapsed(false, 0, 200, 48));
-        Assert.False(StatisticsHeaderScrollRules.ComputeNextCollapsed(false, 12, 200, 48));
-        // Insufficient scrollable headroom must not collapse and trigger bounce loop.
-        Assert.False(StatisticsHeaderScrollRules.ComputeNextCollapsed(false, 24, 52, 48));
-        Assert.True(StatisticsHeaderScrollRules.ComputeNextCollapsed(false, 24, 120, 48));
-        // Hysteresis keeps collapsed header collapsed until near top.
-        Assert.True(StatisticsHeaderScrollRules.ComputeNextCollapsed(true, 10, 120, 48));
-        Assert.False(StatisticsHeaderScrollRules.ComputeNextCollapsed(true, 1.5, 120, 48));
-        Assert.False(StatisticsHeaderScrollRules.ComputeNextCollapsed(true, 30, 0, 48));
-    }
+    [Theory]
+    [InlineData("overview", "overview")]
+    [InlineData("race", "race")]
+    [InlineData("search", "search")]
+    [InlineData("logs", "logs")]
+    [InlineData("unknown", "overview")]
+    [InlineData(null, "overview")]
+    public void Statistics_scroll_offsets_are_scoped_to_known_tabs(string? tab, string expected)
+        => Assert.Equal(expected, StatisticsHeaderScrollRules.NormalizeTabKey(tab));
 
     [Fact]
     public void Settings_category_rules_normalize_and_gate_appearance_preview()
@@ -108,31 +104,33 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
     }
 
     [Fact]
-    public void Statistics_xaml_pins_selector_bar_collapses_title_and_unsubscribes_on_unload()
+    public void Statistics_title_tabs_and_content_share_one_bounded_virtualizing_viewport()
     {
-        var root = FindRepositoryRoot();
-        var doc = XDocument.Load(Path.Combine(root, "src", "LLMGateway.App", "MainPage.xaml"));
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
         var ui = doc.Root!.Name.Namespace;
         var stats = Assert.Single(doc.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "StatisticsSection");
-        var titleHost = Assert.Single(stats.Elements(ui + "Border"), x => (string?)x.Attribute(Xaml + "Name") == "StatisticsTitleHost");
-        Assert.Equal("0", (string?)titleHost.Attribute("Grid.Row"));
-        var tabs = Assert.Single(stats.Elements(ui + "SelectorBar"), x => (string?)x.Attribute(Xaml + "Name") == "StatisticsTabs");
-        Assert.Equal("1", (string?)tabs.Attribute("Grid.Row"));
-        var scroller = Assert.Single(stats.Elements(ui + "ScrollViewer"), x => (string?)x.Attribute(Xaml + "Name") == "StatisticsUsageScrollViewer");
-        Assert.Equal("2", (string?)scroller.Attribute("Grid.Row"));
-        Assert.Equal("StatisticsUsageScrollViewer_Loaded", (string?)scroller.Attribute("Loaded"));
-        // The native overlay scrollbar occupies the outer gutter, not the statistics frame.
-        Assert.Equal("0,0,-20,0", (string?)scroller.Attribute("Margin"));
-        var frame = Assert.Single(scroller.Elements(ui + "Frame"), x => (string?)x.Attribute(Xaml + "Name") == "UsageFrame");
-        Assert.Equal("0,0,20,0", (string?)frame.Attribute("Margin"));
-        Assert.Equal("Disabled", (string?)scroller.Attribute("HorizontalScrollMode"));
-        var logs = Assert.Single(stats.Elements(ui + "Grid"), x => (string?)x.Attribute(Xaml + "Name") == "LogsSection");
-        Assert.Equal("2", (string?)logs.Attribute("Grid.Row"));
-        var logList = Assert.Single(logs.Descendants(ui + "ListView"), x => (string?)x.Attribute(Xaml + "Name") == "LogList");
-        Assert.Equal("LogList_Loaded", (string?)logList.Attribute("Loaded"));
+        Assert.Equal("36,0,36,0", (string?)stats.Attribute("Margin"));
+        Assert.Equal("StatisticsSection_SizeChanged", (string?)stats.Attribute("SizeChanged"));
+        var list = Assert.Single(stats.Elements(ui + "ListView"));
+        Assert.Equal("LogList", (string?)list.Attribute(Xaml + "Name"));
+        Assert.Equal("LogList_Loaded", (string?)list.Attribute("Loaded"));
+        Assert.Empty(list.Elements(ui + "ListView.ItemsPanel")); // Keep native ItemsStackPanel virtualization.
+        Assert.Empty(stats.Descendants(ui + "ScrollViewer"));
+        Assert.Equal("0,0,-20,0", (string?)list.Attribute("Margin"));
+        Assert.Equal("0,28,20,48", (string?)list.Attribute("Padding"));
 
-        var mainCode = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var scrollCode = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "MainPage.StatisticsScroll.cs"));
+        var header = Assert.Single(list.Elements(ui + "ListView.Header"));
+        var content = Assert.Single(header.Elements(ui + "StackPanel"));
+        Assert.Equal(["StatisticsTitleHost", "StatisticsTabs", "UsageFrame", "LogsSection"],
+            content.Elements().Select(x => (string?)x.Attribute(Xaml + "Name")));
+
+        var mainCode = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        var scrollCode = File.ReadAllText(Path.Combine(app, "MainPage.StatisticsScroll.cs"));
+        Assert.DoesNotContain("LogList.ScrollIntoView", mainCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("StatisticsTitleHost.Visibility", scrollCode, StringComparison.Ordinal);
+        Assert.Contains("new Thickness(margin.Left, 0, margin.Right, 0)", scrollCode, StringComparison.Ordinal);
+        Assert.Contains("new Thickness(0, margin.Top, gutter, margin.Bottom)", scrollCode, StringComparison.Ordinal);
         Assert.Contains("DetachStatisticsScrollViewers();", mainCode, StringComparison.Ordinal);
         Assert.Contains("SaveCurrentStatisticsTabScrollOffset(_statisticsSubview);", mainCode, StringComparison.Ordinal);
         Assert.Contains("-= ActiveStatisticsScrollViewer_ViewChanged;", scrollCode, StringComparison.Ordinal);

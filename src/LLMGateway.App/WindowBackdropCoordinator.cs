@@ -144,34 +144,37 @@ internal static class WindowBackdropCoordinator
         ArgumentNullException.ThrowIfNull(dialog);
         ArgumentNullException.ThrowIfNull(resolvePreferences);
 
+        return WatchAppearance(dialog, root, (light, highContrast, transparency) =>
+        {
+            var (materialStyle, backgroundMode) = resolvePreferences();
+            ApplySharedDialogAppearance(dialog, Application.Current?.Resources,
+                new DialogAppearanceInput(materialStyle, backgroundMode, light, highContrast, transparency));
+        });
+    }
+
+    internal static IDisposable WatchAppearance(
+        FrameworkElement surface, XamlRoot? root, Action<bool, bool, bool> apply)
+    {
         var accessibilitySettings = AppearanceSettingsSubscriptions.Read<AccessibilitySettings?>(() => new(), null);
         var uiSettings = AppearanceSettingsSubscriptions.Read<UISettings?>(() => new(), null);
         var active = true;
 
         void ApplyCurrent()
         {
-            if (!active) return;
-            var (materialStyle, backgroundMode) = resolvePreferences();
-            ApplySharedDialogAppearance(
-                dialog,
-                Application.Current?.Resources,
-                new DialogAppearanceInput(
-                    materialStyle,
-                    backgroundMode,
-                    ResolveIsLightTheme(dialog, root),
-                    ReadIsHighContrast(accessibilitySettings),
-                    ReadTransparencyEnabled(uiSettings)));
+            if (active)
+                apply(ResolveIsLightTheme(surface, root), ReadIsHighContrast(accessibilitySettings),
+                    ReadTransparencyEnabled(uiSettings));
         }
 
         ApplyCurrent();
 
         TypedEventHandler<FrameworkElement, object> themeChanged = (_, _) =>
-            UiAsyncEventGuard.RunSafe(ApplyCurrent, "DialogAppearance.ActualThemeChanged");
+            UiAsyncEventGuard.RunSafe(ApplyCurrent, "SurfaceAppearance.ActualThemeChanged");
         var listeners = new AppearanceSettingsSubscriptions(() =>
-            dialog.DispatcherQueue?.TryEnqueue(() =>
-                UiAsyncEventGuard.RunSafe(ApplyCurrent, "DialogAppearance.SettingsChanged")));
+            surface.DispatcherQueue?.TryEnqueue(() =>
+                UiAsyncEventGuard.RunSafe(ApplyCurrent, "SurfaceAppearance.SettingsChanged")));
 
-        dialog.ActualThemeChanged += themeChanged;
+        surface.ActualThemeChanged += themeChanged;
         try
         {
             if (uiSettings is not null)
@@ -198,13 +201,13 @@ internal static class WindowBackdropCoordinator
         {
             active = false;
             try { listeners.Dispose(); }
-            finally { dialog.ActualThemeChanged -= themeChanged; }
+            finally { surface.ActualThemeChanged -= themeChanged; }
         }
     }
 
-    private static bool ResolveIsLightTheme(ContentDialog dialog, XamlRoot? root)
+    private static bool ResolveIsLightTheme(FrameworkElement surface, XamlRoot? root)
     {
-        var theme = dialog.ActualTheme;
+        var theme = surface.ActualTheme;
         if (theme == ElementTheme.Default && root?.Content is FrameworkElement rootElement)
             theme = rootElement.ActualTheme;
         if (theme == ElementTheme.Default && Application.Current is not null)

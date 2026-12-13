@@ -13,9 +13,6 @@ namespace LLMGateway.App.Controls;
 
 public sealed partial class UsageHeatmapView : UserControl
 {
-    private const int WeekdayLabelWidth = 28;
-    private const int CellPitch = 13;
-    private const int CellSize = 10;
     private const string DateFormat = "yyyy-MM-dd";
     private readonly Dictionary<DateOnly, Button> _dateButtons = [];
     private IReadOnlyDictionary<DateOnly, UsageHeatmapDay> _daysByDate = new Dictionary<DateOnly, UsageHeatmapDay>();
@@ -179,6 +176,15 @@ public sealed partial class UsageHeatmapView : UserControl
         }
 
         _compactHeader = compact;
+        LegendLevels.RowSpacing = compact ? 6 : 0;
+        for (var index = 0; index < LegendLevels.Children.Count; index++)
+        {
+            var level = (FrameworkElement)LegendLevels.Children[index];
+            Grid.SetColumnSpan(level, compact ? 2 : 1);
+            Grid.SetColumn(level, compact ? index % 2 * 2 : index);
+            Grid.SetRow(level, compact ? index / 2 : 0);
+        }
+
         if (compact)
         {
             HeatmapHeaderGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
@@ -231,16 +237,16 @@ public sealed partial class UsageHeatmapView : UserControl
         var dayCount = lastDay.DayNumber - gridStart.DayNumber + 1;
         var weekCount = (int)Math.Ceiling(dayCount / 7d);
 
-        CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(WeekdayLabelWidth) });
+        CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(UsageChartLayout.WeekdayLabelWidth) });
         for (var week = 0; week < weekCount; week++)
         {
-            CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(CellPitch) });
+            CalendarGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(UsageChartLayout.WeekPitch) });
         }
 
-        CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
+        CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(24) });
         for (var weekday = 0; weekday < 7; weekday++)
         {
-            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(CellPitch) });
+            CalendarGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(16) });
         }
 
         AddMonthLabels(gridStart, weekCount);
@@ -328,7 +334,8 @@ public sealed partial class UsageHeatmapView : UserControl
             {
                 Text = firstOfMonth.ToString("MMM", CultureInfo.CurrentCulture),
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Opacity = 0.75,
+                FontSize = 14,
+                Opacity = 0.8,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 0, 0, 2)
@@ -349,7 +356,8 @@ public sealed partial class UsageHeatmapView : UserControl
             {
                 Text = labels[weekday],
                 Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
-                Opacity = 0.72,
+                FontSize = 13,
+                Opacity = 0.76,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Left,
                 Margin = new Thickness(0, 0, 5, 0)
@@ -365,12 +373,14 @@ public sealed partial class UsageHeatmapView : UserControl
         var button = new Button
         {
             Style = (Style)Resources["UsageHeatmapCellButtonStyle"],
-            Width = CellSize,
-            Height = CellSize,
-            MinWidth = CellSize,
-            MinHeight = CellSize,
+            Width = UsageChartLayout.DaySize,
+            Height = UsageChartLayout.DaySize,
+            MinWidth = UsageChartLayout.DaySize,
+            MinHeight = UsageChartLayout.DaySize,
             Padding = new Thickness(0),
-            Margin = new Thickness(1.5, 0, 1.5, 0),
+            Margin = new Thickness(1, 0, 1, 0),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(3),
             IsTabStop = false,

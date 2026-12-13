@@ -37,6 +37,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Windows.ApplicationModel.DataTransfer;
 
@@ -294,8 +295,8 @@ public sealed partial class MainPage : Page
     private void ProjectMemorySection_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         ProjectMemorySection.Padding = e.NewSize.Width >= WidePageMarginThreshold
-            ? new Thickness(28, 20, 28, 20)
-            : new Thickness(16, 14, 16, 16);
+            ? new Thickness(28, 20, 28, 0)
+            : new Thickness(16, 14, 16, 0);
     }
 
     internal FrameworkElement? VisibleHomeActionBar
@@ -341,6 +342,8 @@ public sealed partial class MainPage : Page
         HomeHeaderActions.ColumnSpacing = ultraCompact ? 6 : compact ? 6 : 10;
         HomeHeaderActions.RowSpacing = ultraCompact ? 6 : 8;
         HomePrimaryActionGroup.Spacing = ultraCompact ? 6 : compact ? 8 : 10;
+        var actionHeight = ultraCompact ? 42.0 : compact ? 48.0 : 56.0;
+        HomeBaseUrlActionGroup.Height = actionHeight;
 
         if (CopyApiBaseUrlButton is not null)
         {
@@ -353,15 +356,14 @@ public sealed partial class MainPage : Page
         }
         if (OpenExternalSidebarButton is not null)
         {
-            OpenExternalSidebarButton.Height = ultraCompact ? 42 : compact ? 48 : 56;
+            OpenExternalSidebarButton.Height = actionHeight;
             OpenExternalSidebarButton.Padding = ultraCompact ? new Thickness(10, 0, 10, 0) : new Thickness(14, 0, 14, 0);
         }
         if (GatewayStartStopButton is not null)
         {
-            var size = ultraCompact ? 42.0 : compact ? 48.0 : 56.0;
-            GatewayStartStopButton.Width = size;
-            GatewayStartStopButton.Height = size;
-            GatewayStartStopButton.MinWidth = size;
+            GatewayStartStopButton.Width = actionHeight;
+            GatewayStartStopButton.Height = actionHeight;
+            GatewayStartStopButton.MinWidth = actionHeight;
         }
 
         Grid.SetColumnSpan(HomeBaseUrlActionGroup, stackGroups ? 2 : 1);
@@ -427,6 +429,10 @@ public sealed partial class MainPage : Page
     private bool _responsiveAppliedWideMargin;
     private NavigationViewItem? _lastNavigationItem;
 
+    private static Thickness MainContentMargin(bool wide) => wide
+        ? new Thickness(36, 28, 36, 48)
+        : new Thickness(16, 20, 16, 32);
+
     private void ApplyResponsiveLayout(double width)
     {
         var detailWidth = width > 0
@@ -472,14 +478,12 @@ public sealed partial class MainPage : Page
             var narrow = _responsiveNarrow;
             var compact = _responsiveCompact;
 
-            MainContentStackPanel.Margin = _responsiveWideMargin
-                ? new Thickness(36, 28, 36, 48)
-                : new Thickness(16, 20, 16, 32);
+            MainContentStackPanel.Margin = MainContentMargin(_responsiveWideMargin);
             UpdateHomeFloatingActionBarLayout();
             if (ProvidersSectionState.IsLoaded)
             {
                 var margin = MainContentStackPanel.Margin;
-                ProviderListPanel.Margin = margin;
+                ProviderListPanel.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 0);
                 ProviderDetailContent.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 12);
                 ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
                 ProviderDetailGrid.RowSpacing = narrow ? 12 : 0;
@@ -502,11 +506,6 @@ public sealed partial class MainPage : Page
                 ProviderModelsHeader.MinHeight = compact ? 0 : 44;
                 ProviderCredentialImportActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
                 ProviderCredentialBulkActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-            }
-
-            if (UsageSectionState.IsLoaded && StatisticsSection is { } statisticsSection)
-            {
-                statisticsSection.Margin = MainContentStackPanel.Margin;
             }
 
             if (SkillsSectionState.IsLoaded)
@@ -543,14 +542,17 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private SplitView? _inlinePane;
+    private long _inlinePaneToken;
+    private Storyboard? _inlineMotion;
+
     private void StabilizeInlineNavigation()
     {
-        // WinUI resizes the inline content to its final width first, then translates
-        // it by the pane delta. This briefly pushes right-aligned controls offscreen.
-        // Keep the native toggle and states; skip only these two layout transitions.
+        // Replace only inline transitions: WinUI translates an already resized page,
+        // pushing its right edge offscreen. Animate the occupied width instead.
         if (FindVisualDescendantByName(RootNavView, "RootSplitView") is not SplitView split ||
             VisualTreeHelper.GetChildrenCount(split) == 0 ||
-            VisualTreeHelper.GetChild(split, 0) is not FrameworkElement root)
+            VisualTreeHelper.GetChild(split, 0) is not Grid root || root.ColumnDefinitions.Count < 2)
             return;
 
         var states = VisualStateManager.GetVisualStateGroups(root)
@@ -563,6 +565,71 @@ public sealed partial class MainPage : Page
                 or ("OpenInlineLeft", "ClosedCompactLeft"))
                 states.Transitions.RemoveAt(i);
         }
+
+        _inlinePane = split;
+        _inlinePaneToken = split.RegisterPropertyChangedCallback(SplitView.IsPaneOpenProperty,
+            (_, _) => AnimateInlinePane(split, root, IsNavigationMotionEnabled()));
+    }
+
+    private static bool IsNavigationMotionEnabled()
+    {
+        try { return new Windows.UI.ViewManagement.UISettings().AnimationsEnabled; }
+        catch (System.Runtime.InteropServices.COMException) { return false; }
+    }
+
+    private void AnimateInlinePane(SplitView split, Grid root, bool animationsEnabled)
+    {
+        // Sample the laid-out width before stopping: a second click reverses from
+        // the current frame, not from the previous animation's destination.
+        var from = root.ColumnDefinitions[0].ActualWidth;
+        _inlineMotion?.Stop();
+        _inlineMotion = null;
+        if (!animationsEnabled || split.DisplayMode != SplitViewDisplayMode.CompactInline || from <= 0)
+            return;
+
+        var target = split.IsPaneOpen ? split.OpenPaneLength : split.CompactPaneLength;
+        var distance = Math.Abs(from - target);
+        var span = split.OpenPaneLength - split.CompactPaneLength;
+        if (distance < 0.5 || span <= 0) return;
+        var duration = TimeSpan.FromMilliseconds(220 * Math.Clamp(distance / span, 0.45, 1));
+        var storyboard = new Storyboard();
+        void Animate(DependencyObject element, string property, double? start = null, double? end = null)
+        {
+            var motion = new DoubleAnimation
+            {
+                From = start ?? from,
+                To = end ?? target,
+                Duration = duration,
+                EnableDependentAnimation = true,
+                FillBehavior = FillBehavior.Stop,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut }
+            };
+            Storyboard.SetTarget(motion, element);
+            Storyboard.SetTargetProperty(motion, property);
+            storyboard.Children.Add(motion);
+        }
+        if (split.IsPaneOpen)
+        {
+            Animate(split, nameof(SplitView.OpenPaneLength));
+            if (FindVisualDescendantByName(RootNavView, "PaneToggleButtonGrid") is { } header)
+                Animate(header, nameof(FrameworkElement.MaxWidth));
+        }
+        else
+        {
+            // CompactPaneLength also sets the icon column. Never animate it:
+            // constrain the two widths instead and reveal the same area of the
+            // native clip, whose right edge is already at the compact width.
+            Animate(root.ColumnDefinitions[0], nameof(ColumnDefinition.MinWidth));
+            if (split.Pane is FrameworkElement pane &&
+                FindVisualDescendantByName(root, "PaneRoot")?.Clip?.Transform is CompositeTransform clip)
+            {
+                Animate(pane, nameof(FrameworkElement.MinWidth));
+                Animate(clip, nameof(CompositeTransform.ScaleX), 1 + distance / split.OpenPaneLength, 1);
+            }
+        }
+
+        _inlineMotion = storyboard;
+        _inlineMotion.Begin();
     }
 
     private void Page_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -624,6 +691,10 @@ public sealed partial class MainPage : Page
 
     private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        _inlinePane?.UnregisterPropertyChangedCallback(SplitView.IsPaneOpenProperty, _inlinePaneToken);
+        _inlinePane = null;
+        _inlineMotion?.Stop();
+        _inlineMotion = null;
         if (XamlRoot is { } root) ContentCard.RemoveHost(root);
         DeactivateUsagePage();
         DetachStatisticsScrollViewers();
@@ -1292,12 +1363,13 @@ private void UpdateGatewayStatus()
         {
             UsageSectionState.SetVisible(sectionVisible);
             LogsSectionState.SetVisible(showLogs);
-            if (sectionVisible && StatisticsTabs is { } tabs && StatisticsUsageScrollViewer is { } usageScroll &&
-                LogsSection is { } logsPanel)
+            if (sectionVisible && StatisticsTabs is { } tabs && UsageFrame is { } usageFrame &&
+                LogsSection is { } logsPanel && LogList is { } list)
             {
-                StatisticsSection.Margin = MainContentStackPanel.Margin;
-                usageScroll.Visibility = showLogs ? Visibility.Collapsed : Visibility.Visible;
+                ApplyStatisticsViewportInsets();
+                usageFrame.Visibility = showLogs ? Visibility.Collapsed : Visibility.Visible;
                 logsPanel.Visibility = showLogs ? Visibility.Visible : Visibility.Collapsed;
+                list.ItemsSource = showLogs ? Logs : null;
                 var selection = tabs.Items.FirstOrDefault(item => Equals(item.Tag, _statisticsSubview));
                 if (selection is not null && !ReferenceEquals(tabs.SelectedItem, selection))
                     tabs.SelectedItem = selection;
@@ -1306,11 +1378,6 @@ private void UpdateGatewayStatus()
         finally
         {
             _synchronizingStatisticsTabs = wasSynchronizing;
-        }
-
-        if (sectionVisible)
-        {
-            SyncStatisticsHeaderStateFromActiveScrollHost();
         }
 
         if (!sectionVisible || showLogs)
@@ -3512,10 +3579,6 @@ private void UpdateGatewayStatus()
             _logs.ReplaceAll(entries);
             _recentRequests.ReplaceAll(entries.Take(20));
             LogsEmptyHint.Visibility = entries.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (entries.Length > 0)
-            {
-                LogList.ScrollIntoView(entries[0], ScrollIntoViewAlignment.Leading);
-            }
         }
         catch (Exception exception)
         {
@@ -3978,6 +4041,7 @@ private void UpdateGatewayStatus()
 
     private void ProviderList_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        if (e.Handled || AddProviderButton.FocusState != FocusState.Unfocused) return;
         if (e.Key != Windows.System.VirtualKey.Enter && e.Key != Windows.System.VirtualKey.Space) return;
         if (sender is not ListView { SelectedItem: not null } list) return;
         e.Handled = true;

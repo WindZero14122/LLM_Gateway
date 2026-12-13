@@ -96,11 +96,7 @@
 
         <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="MemoryStatusBar" />
 
-        <Grid Grid.Row="2">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MaxWidth="720" />
-            </Grid.ColumnDefinitions>
-        <Border x:Name="ProjectSummaryCard" local:ContentCard.IsSurface="True" Padding="14,12" CornerRadius="8"
+        <Border x:Name="ProjectSummaryCard" Grid.Row="2" local:ContentCard.IsSurface="True" Padding="14,12" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                 Visibility="Collapsed"
@@ -179,7 +175,6 @@
                 </StackPanel>
             </Grid>
         </Border>
-        </Grid>
 
         <Grid Grid.Row="3">
             <StackPanel x:Name="LoadingStatePanel"

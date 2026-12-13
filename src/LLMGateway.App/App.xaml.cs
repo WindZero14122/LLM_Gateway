@@ -238,6 +238,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 values => _configurationRepository.SetAppSettingsAsync(values),
                 MainWindowBackgroundImageStore,
                 exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "MainWindowBackgroundSettings"));
+            MainWindowBackgroundPreferences.Changed += () =>
+                DropdownGlass.SetPreferences(MainWindowBackgroundPreferences.MaterialStyle, MainWindowBackgroundPreferences.Mode);
             GatewayDialog.AttachDialogAppearance = (dialog, root) =>
                 WindowBackdropCoordinator.AttachSharedDialogAppearance(
                     dialog,

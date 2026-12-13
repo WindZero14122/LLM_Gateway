@@ -51,6 +51,35 @@ public partial class App : Application
                 return;
             }
 
+            if (arguments.Contains("--catalog-hover", StringComparer.Ordinal))
+            {
+                frame.Navigate(typeof(SkillsPage));
+                var page = (SkillsPage)frame.Content;
+                var grid = Control<GridView>(page, "SkillsGrid");
+                await UntilAsync(() => grid.ContainerFromIndex(0) is GridViewItem { IsLoaded: true }, "First skill card realized");
+                var card = (GridViewItem)grid.ContainerFromIndex(0);
+                foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light })
+                {
+                    page.RequestedTheme = theme;
+                    await UntilAsync(() => card.ActualTheme == theme, $"Catalog follows {theme} theme");
+                    var presenter = FindDescendant<Microsoft.UI.Xaml.Controls.Primitives.ListViewItemPresenter>(card, _ => true)
+                        ?? throw new InvalidOperationException("Skill card has no item presenter.");
+                    Check(presenter.PointerOverBackground is SolidColorBrush { Color.A: 0 } &&
+                          presenter.PointerOverBorderBrush is null or SolidColorBrush { Color.A: 0 },
+                          $"{theme}: no whole-card hover fill or rim");
+                    Check(grid.IsItemClickEnabled && card.UseSystemFocusVisuals &&
+                          presenter.PressedBackground is SolidColorBrush { Color.A: > 0 } &&
+                          FindDescendant<Border>(card, ContentCard.GetIsSurface) is not null,
+                          $"{theme}: skill cards retain item clicks, keyboard focus, press and material");
+                    var pill = FindDescendant<Button>(card, button => button.IsEnabled);
+                    Check(pill is not null && VisualStateManager.GoToState(pill, "PointerOver", false) &&
+                          VisualStateManager.GoToState(pill, "Normal", false),
+                          $"{theme}: harness button still supports its own hover state");
+                }
+                Finish(null);
+                return;
+            }
+
             if (arguments.Contains("--catalog-layout", StringComparer.Ordinal))
             {
                 ResetFixturesForRound();

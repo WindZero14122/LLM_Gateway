@@ -25,6 +25,20 @@ public enum SidebarResizeResult
     Locked
 }
 
+// Both borders use local, normalized brush coordinates. The light is anchored
+// to the upper left of the combined header + flyout, even after a remeasure.
+internal readonly record struct SidebarJoinMetrics(double HeaderRadiusY, double PanelOriginY, double PanelRadiusY)
+{
+    internal static SidebarJoinMetrics? Measure(double headerHeight, double panelHeight, double relativeRadius)
+    {
+        if (!(headerHeight > 0 && panelHeight > 0) || !double.IsFinite(headerHeight + panelHeight))
+            return null;
+
+        var radius = relativeRadius * (headerHeight + panelHeight);
+        return new(radius / headerHeight, -headerHeight / panelHeight, radius / panelHeight);
+    }
+}
+
 public static class SidebarWindowLayout
 {
     public const int MinimumWidthDip = 352;

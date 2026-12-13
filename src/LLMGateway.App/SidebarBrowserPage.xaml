@@ -62,8 +62,8 @@
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="TopBarOverlayTransform" />
                         </Border.RenderTransform>
-                        <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
-                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4" Margin="8,8,8,0">
+                        <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6" Padding="1,0,1,1">
+                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4" Margin="7,8,7,0">
                                 <Button x:Name="TabsButton" Click="TabsButton_Click"
                                         PointerEntered="TabsButton_PointerEntered"
                                         PointerExited="TabsButton_PointerExited"
@@ -104,14 +104,14 @@
                                     <SymbolIcon Symbol="Pin" />
                                 </ToggleButton>
                             </Grid>
-                            <AutoSuggestBox x:Name="AddressBox" Grid.Row="1" Margin="8,0" HorizontalAlignment="Stretch" PlaceholderText="输入网址或搜索"
+                            <AutoSuggestBox x:Name="AddressBox" Grid.Row="1" Margin="7,0" HorizontalAlignment="Stretch" PlaceholderText="输入网址或搜索"
                                             QuerySubmitted="AddressBox_QuerySubmitted" TextChanged="AddressBox_TextChanged"
                                             SuggestionChosen="AddressBox_SuggestionChosen"
                                             GotFocus="AddressBox_GotFocus" LostFocus="AddressBox_LostFocus"
                                             PreviewKeyDown="AddressBox_PreviewKeyDown" KeyDown="AddressBox_KeyDown"
                                             AutomationProperties.AutomationId="SidebarBrowserAddressBox" AutomationProperties.Name="网页地址或搜索内容" />
 
-                            <Grid x:Name="FindBar" Grid.Row="2" Margin="8,0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4"
+                            <Grid x:Name="FindBar" Grid.Row="2" Margin="7,0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4"
                                   Visibility="Collapsed">
                                 <TextBox x:Name="FindBox" PlaceholderText="查找网页内容" KeyDown="FindBox_KeyDown" TextChanged="FindBox_TextChanged"
                                          AutomationProperties.AutomationId="SidebarBrowserFindBox" />
@@ -122,7 +122,7 @@
                             </Grid>
                             <StackPanel x:Name="BrowserActions"
                                         Grid.Row="3"
-                                        Padding="8,0,8,8"
+                                        Padding="7,0,7,7"
                                         Spacing="2"
                                         AutomationProperties.AutomationId="SidebarBrowserActions"
                                         AutomationProperties.Name="浏览器操作" />

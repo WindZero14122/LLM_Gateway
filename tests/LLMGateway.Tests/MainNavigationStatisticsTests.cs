@@ -35,6 +35,27 @@ public sealed class MainNavigationStatisticsTests
     }
 
     [Fact]
+    public void Inline_navigation_replaces_the_content_slide_with_reversible_width_motion()
+    {
+        var source = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var motion = source[source.IndexOf("private void StabilizeInlineNavigation()", StringComparison.Ordinal)
+            ..source.IndexOf("private void Page_Loaded(", StringComparison.Ordinal)];
+        Assert.Contains("RegisterPropertyChangedCallback(SplitView.IsPaneOpenProperty", motion);
+        Assert.Contains("root.ColumnDefinitions[0].ActualWidth", motion);
+        Assert.Contains("UISettings().AnimationsEnabled", motion);
+        Assert.Contains("!animationsEnabled", motion);
+        Assert.Contains("_inlineMotion?.Stop()", motion);
+        Assert.Contains("nameof(SplitView.OpenPaneLength)", motion);
+        Assert.DoesNotContain("nameof(SplitView.CompactPaneLength)", motion);
+        Assert.Contains("nameof(ColumnDefinition.MinWidth)", motion);
+        Assert.Contains("Animate(pane, nameof(FrameworkElement.MinWidth))", motion);
+        Assert.Contains("FillBehavior.Stop", motion);
+        Assert.Contains("_inlineMotion.Begin()", motion);
+        Assert.DoesNotContain("TranslateX", motion);
+        Assert.Contains("UnregisterPropertyChangedCallback(SplitView.IsPaneOpenProperty", source);
+    }
+
+    [Fact]
     public void Deferred_page_load_observes_startup_without_undoing_a_tray_stop()
     {
         var app = File.ReadAllText(Path.Combine(RepositoryRoot(), "src", "LLMGateway.App", "App.xaml.cs"));
@@ -182,7 +203,7 @@ public sealed class MainNavigationStatisticsTests
         Assert.Equal("StatisticsDiagnosticsExpander_Expanding", Value(expander, "Expanding"));
         Assert.Contains(Named(markup, "DiagnosticsLookupPanel"), expander.Descendants());
         Assert.DoesNotContain(Named(markup, "LogList"), expander.Descendants());
-        Assert.Equal("{x:Bind Logs}", Value(Named(markup, "LogList"), "ItemsSource"));
+        Assert.Contains("list.ItemsSource = showLogs ? Logs : null;", ReadMainPageSource(), StringComparison.Ordinal);
         Assert.Contains(logPanel.Descendants(), node =>
             Value(node, "AutomationProperties.AutomationId") == "StatisticsRefreshLogs" &&
             Value(node, "Click") == "RefreshLogsButton_Click");
