@@ -115,6 +115,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private Thickness _toolbarInsets;
     internal event Action? ToolbarSurfaceVisibilityChanged;
+    internal Border ToolbarSurface => TopBarOverlay;
     internal bool IsToolbarSurfaceVisible => ToolbarPopup.IsOpen;
 
     internal void AlignToolbarWithHeader(Thickness insets)
@@ -303,6 +304,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private void InitializeFlyouts()
     {
         var presenterStyle = new Style(typeof(FlyoutPresenter));
+        presenterStyle.Setters.Add(new Setter(DropdownGlass.EnabledProperty, true));
         presenterStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(6)));
         presenterStyle.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 220.0));
         presenterStyle.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 310.0));
@@ -358,7 +360,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
         _lastActionsLayoutMode = mode;
         BrowserActions.Spacing = isCompact ? 4 : 2;
-        BrowserActions.Padding = isCompact ? new Thickness(8, 0, 8, 6) : new Thickness(8, 0, 8, 8);
+        BrowserActions.Padding = isCompact ? new Thickness(7, 0, 7, 5) : new Thickness(7, 0, 7, 7);
 
         foreach (var child in BrowserActions.Children)
         {

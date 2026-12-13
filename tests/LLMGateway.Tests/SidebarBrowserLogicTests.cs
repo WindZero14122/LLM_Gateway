@@ -1010,7 +1010,10 @@ public sealed class SidebarBrowserLogicTests
         Assert.Equal("0", (string?)topRow.Attribute("Grid.Row"));
         Assert.Equal("*,Auto,Auto,Auto,Auto,Auto", (string?)topRow.Attribute("ColumnDefinitions"));
         Assert.Equal("4", (string?)topRow.Attribute("ColumnSpacing"));
-        Assert.Equal("8,8,8,0", (string?)topRow.Attribute("Margin"));
+        // Keep 8 DIP on each side: the outer 1 DIP is reserved for the
+        // joined rim and is exchanged for border thickness in liquid glass.
+        Assert.Equal("1,0,1,1", (string?)topRow.Parent!.Attribute("Padding"));
+        Assert.Equal("7,8,7,0", (string?)topRow.Attribute("Margin"));
 
         Assert.True((string?)tabsButton.Attribute("Grid.Column") is null or "0");
         Assert.Equal("Stretch", (string?)tabsButton.Attribute("HorizontalAlignment"));

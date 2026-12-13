@@ -87,34 +87,62 @@
         <InfoBar x:Name="ErrorInfoBar" IsOpen="False" IsClosable="False" Severity="Error"
                  Title="无法读取热力图" Message="请重试刷新热力图。" />
 
-        <Grid ColumnSpacing="18" RowSpacing="10">
+        <Grid ColumnSpacing="10" RowSpacing="6">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <TextBlock Text="较少" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
-            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                <Border x:Name="LegendLevel1" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
-                <TextBlock x:Name="LegendText1" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
-            </StackPanel>
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4">
-                <Border x:Name="LegendLevel2" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
-                <TextBlock x:Name="LegendText2" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
-            </StackPanel>
-            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="4">
-                <Border x:Name="LegendLevel3" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
-                <TextBlock x:Name="LegendText3" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
-            </StackPanel>
-            <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="4">
-                <Border x:Name="LegendLevel4" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
-                <TextBlock x:Name="LegendText4" VerticalAlignment="Center" Style="{ThemeResource CaptionTextBlockStyle}" />
-            </StackPanel>
-            <TextBlock Grid.Column="5" Text="未来日期灰显；无请求 / 用量未知以边框状态区分" VerticalAlignment="Center"
-                       HorizontalAlignment="Right" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" />
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBlock Text="较少" VerticalAlignment="Top" FontSize="13" />
+            <Grid x:Name="LegendLevels" Grid.Column="1" ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <Grid Grid.Column="0" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="LegendLevel1" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
+                    <TextBlock x:Name="LegendText1" Grid.Column="1" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap" />
+                </Grid>
+                <Grid Grid.Column="1" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="LegendLevel2" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
+                    <TextBlock x:Name="LegendText2" Grid.Column="1" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap" />
+                </Grid>
+                <Grid Grid.Column="2" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="LegendLevel3" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
+                    <TextBlock x:Name="LegendText3" Grid.Column="1" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap" />
+                </Grid>
+                <Grid Grid.Column="3" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <Border x:Name="LegendLevel4" Width="13" Height="13" CornerRadius="3" BorderThickness="1" />
+                    <TextBlock x:Name="LegendText4" Grid.Column="1" VerticalAlignment="Center" FontSize="13" TextWrapping="Wrap" />
+                </Grid>
+            </Grid>
+            <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="未来日期灰显；无请求 / 用量未知以边框状态区分"
+                       TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" />
         </Grid>
 
         <TextBlock x:Name="SelectedDayDetails" Text="选择一天查看 Token 用量与请求数。" TextWrapping="Wrap"

@@ -37,6 +37,29 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Provider_catalog_scrolls_to_window_bottom_in_default_and_responsive_layouts()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var xaml = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        XElement Named(string name) => Assert.Single(xaml.Descendants(), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == name);
+
+        var panel = Named("ProviderListPanel");
+        var list = Named("ProviderList");
+        var ui = xaml.Root!.Name.Namespace;
+        Assert.Equal("36,28,36,0", (string?)panel.Attribute("Margin"));
+        Assert.Null(panel.Element(ui + "Grid.RowDefinitions"));
+        Assert.Null(list.Attribute("Grid.Row"));
+        Assert.Same(panel, list.Parent);
+        var header = Assert.Single(list.Elements(ui + "ListView.Header"));
+        Assert.Contains(header, Named("AddProviderButton").Ancestors());
+        Assert.Empty(list.Ancestors(ui + "ScrollViewer"));
+
+        var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("ProviderListPanel.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 0);", code);
+    }
+
+    [Fact]
     public void Basalt_has_an_inline_editor_and_uses_the_shared_model_toolbar_slot()
     {
         var root = FindRepositoryRoot();

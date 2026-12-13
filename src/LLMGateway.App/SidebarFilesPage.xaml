@@ -108,13 +108,12 @@
             <Border x:Name="FilesToolbarOverlay"
                     Background="{ThemeResource SidebarFilesToolbarBackgroundBrush}"
                     CornerRadius="0,0,12,12"
-                    Padding="10,8,10,8"
                     AutomationProperties.AutomationId="SidebarFilesToolbar"
                     AutomationProperties.Name="文件工具栏">
                 <Border.RenderTransform>
                     <TranslateTransform x:Name="FilesToolbarTransform" />
                 </Border.RenderTransform>
-                <Grid RowDefinitions="Auto,Auto" RowSpacing="6">
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="6" Padding="10,8,10,8">
                     <Grid x:Name="ToolbarRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
                         <Button x:Name="PreviewBackButton" Grid.Column="0" Click="PreviewBackButton_Click"
                                 Width="30" Height="30" Padding="0" VerticalAlignment="Center" Visibility="Collapsed"

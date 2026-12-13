@@ -95,13 +95,15 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var memorySection = new Grid
             {
                 Name = "ProjectMemorySection",
-                Padding = new Thickness(28, 20, 28, 20),
+                Padding = new Thickness(28, 20, 28, 0),
                 Background = Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out var surfaceBrush) &&
                              surfaceBrush is Microsoft.UI.Xaml.Media.Brush themeBrush
                     ? themeBrush
                     : new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.ColorHelper.FromArgb(0xFF, 0x20, 0x20, 0x20)),
                 Visibility = Visibility.Visible
             };
+            memorySection.SizeChanged += (_, e) => memorySection.Padding = e.NewSize.Width >= 900
+                ? new Thickness(28, 20, 28, 0) : new Thickness(16, 14, 16, 0);
             var frame = new Frame { Name = "ProjectMemoryFrame" };
             frame.Content = page;
             memorySection.Children.Add(frame);
@@ -161,7 +163,8 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             void CheckSummary(string label)
             {
                 var right = Left(projectSummaryCard) + projectSummaryCard.ActualWidth;
-                Check(projectSummaryCard.ActualWidth <= 721 && Math.Abs(Left(projectSummaryCard) - Left(memorySectionCard)) < 1 &&
+                Check(Math.Abs(right - Left(memorySectionCard) - memorySectionCard.ActualWidth) < 1 &&
+                      Math.Abs(Left(projectSummaryCard) - Left(memorySectionCard)) < 1 &&
                       Math.Abs(Top(projectSummaryName) + projectSummaryName.ActualHeight / 2 -
                                (Top(editProjectButton) + editProjectButton.ActualHeight / 2)) <= 1 &&
                       Math.Abs(Top(editProjectButton) - Top(archiveProjectButton)) < 1 &&
@@ -170,20 +173,26 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                       Left(editProjectButton) + editProjectButton.ActualWidth <= Left(archiveProjectButton) &&
                       Left(archiveProjectButton) + archiveProjectButton.ActualWidth <= right &&
                       right <= page.ActualWidth && Top(projectSummaryFoldersList) > Top(archiveProjectButton),
-                    $"{label}项目卡左对齐限宽，操作位于标题行右侧，路径在下方 ({projectSummaryCard.ActualWidth:F0} DIP)");
+                    $"{label}项目卡与记忆卡两侧对齐，操作位于标题行右侧，路径在下方 ({projectSummaryCard.ActualWidth:F0} DIP)");
             }
 
             async Task CheckPageScrollAsync(string label)
             {
                 await UntilAsync(() => contentScroll.ScrollableHeight > 0 && footer.ActualHeight > 0, $"{label}整页可滚动");
-                var start = Top(projectCombo);
+                var viewportBottom = contentScroll.TransformToVisual(root).TransformPoint(new(0, contentScroll.ActualHeight)).Y;
+                Check(Math.Abs(viewportBottom - root.ActualHeight) < 1, $"{label}项目滚动视口延伸至窗口底部");
+                contentScroll.ChangeView(null, 0, null, true);
+                await UntilAsync(() => contentScroll.VerticalOffset < 0.5 && Top(projectCombo) > 0, $"{label}从页首测量");
+                var controls = new FrameworkElement[] { projectCombo, projectSummaryCard, search };
+                var starts = controls.Select(Top).ToArray();
                 contentScroll.ChangeView(null, contentScroll.ScrollableHeight, null, true);
                 await UntilAsync(() => Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) < 1 &&
                     Top(footer) >= 0 && Top(footer) + footer.ActualHeight <= page.ActualHeight + 1,
                     $"{label}可完整看到正文末尾和更新时间");
-                Check(Top(projectCombo) < 0 && Top(projectSummaryCard) < 0 && Top(search) < 0 &&
-                      Math.Abs(start - Top(projectCombo) - contentScroll.VerticalOffset) < 1.5,
-                    $"{label}标题、项目操作和筛选随内容一起移出");
+                Check(Top(projectCombo) < 0 && Top(projectSummaryCard) < 0 &&
+                      controls.Select((control, i) => starts[i] - Top(control)).All(distance =>
+                          Math.Abs(distance - contentScroll.VerticalOffset) < 1.5),
+                    $"{label}标题、项目操作和筛选与整页等距滚动（{contentScroll.VerticalOffset:F1} DIP）");
                 await Capture(memorySection, label + "-bottom");
                 contentScroll.ChangeView(null, 0, null, true);
                 await UntilAsync(() => contentScroll.VerticalOffset == 0 && Top(projectCombo) > 0, $"{label}返回页首");
@@ -506,7 +515,7 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
                 "窄窗口多目录概览有界且记忆操作与滚动区可达");
             await Capture(memorySection, "compact-many-folders");
             CheckSummary("多目录");
-            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(460, 500));
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(436, 500));
             await UntilAsync(() => page.ActualWidth < 400 && page.ActualHeight < 500 &&
                                   editProjectButton.Padding.Left == 6, "极窄矮窗口操作紧凑排列");
             await Capture(memorySection, "short-many-folders");

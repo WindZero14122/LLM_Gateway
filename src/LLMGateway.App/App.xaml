@@ -36,6 +36,15 @@
                 <Setter Property="Background" Value="{ThemeResource GatewayDialogBackgroundBrush}" />
                 <Setter Property="BorderBrush" Value="{ThemeResource GatewayDialogBorderBrush}" />
             </Style>
+            <Style TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}">
+                <Setter Property="local:DropdownGlass.Enabled" Value="True" />
+            </Style>
+            <Style TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
+                <Setter Property="local:DropdownGlass.Enabled" Value="True" />
+            </Style>
+            <Style TargetType="AutoSuggestBox" BasedOn="{StaticResource DefaultAutoSuggestBoxStyle}">
+                <Setter Property="local:DropdownGlass.Enabled" Value="True" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

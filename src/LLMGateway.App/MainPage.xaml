@@ -260,14 +260,14 @@
                                 <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <Border x:Name="HomeBaseUrlActionGroup" Grid.Row="0" Grid.Column="0" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" VerticalAlignment="Center">
+                            <Border x:Name="HomeBaseUrlActionGroup" Grid.Row="0" Grid.Column="0" Height="56" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" VerticalAlignment="Center">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="Auto" />
                                         <ColumnDefinition Width="1" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <Button x:Name="CopyApiBaseUrlButton"
+                                    <Button x:Name="CopyApiBaseUrlButton" VerticalAlignment="Stretch"
                                             Grid.Column="0"
                                             Content="复制 Base URL"
                                             Click="CopyApiBaseUrlButton_Click"
@@ -279,7 +279,7 @@
                                             Height="24"
                                             VerticalAlignment="Center"
                                             Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                                    <Button x:Name="ChangeGatewayPortButton"
+                                    <Button x:Name="ChangeGatewayPortButton" VerticalAlignment="Stretch"
                                             Grid.Column="2"
                                             Click="ChangeGatewayPortButton_Click"
                                             Background="Transparent"
@@ -1190,16 +1190,8 @@
                           HorizontalAlignment="Stretch"
                           x:Load="{x:Bind ProvidersSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProvidersSectionState.SectionVisibility, Mode=OneWay}">
                         <!-- 列表页保留独立视口和固定标题。 -->
-                        <Grid x:Name="ProviderListPanel" MaxWidth="1120" Margin="36,28,36,48" RowSpacing="12">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <Grid>
-                                <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <Button x:Name="AddProviderButton" HorizontalAlignment="Right" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
-                            </Grid>
-                            <ListView x:Name="ProviderList" Grid.Row="1"
+                        <Grid x:Name="ProviderListPanel" MaxWidth="1120" Margin="36,28,36,0">
+                            <ListView x:Name="ProviderList"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
                                       ItemsSource="{x:Bind Providers}"
@@ -1211,6 +1203,12 @@
                                       CanReorderItems="False"
                                       SelectionMode="Single"
                                       MinHeight="120">
+                                <ListView.Header>
+                                    <Grid Margin="0,0,0,12">
+                                        <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                        <Button x:Name="AddProviderButton" HorizontalAlignment="Right" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
+                                    </Grid>
+                                </ListView.Header>
                                 <ListView.Resources>
                                     <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
                                     <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="Transparent" />
@@ -1767,110 +1765,92 @@
                     </Grid>
 
                 <!-- ============ 统计 ============ -->
-                <Grid x:Name="StatisticsSection"
+                <Grid x:Name="StatisticsSection" SizeChanged="StatisticsSection_SizeChanged"
                       MaxWidth="1120"
                       HorizontalAlignment="Stretch"
-                      Margin="36,28,36,48"
-                      RowSpacing="0"
+                      Margin="36,0,36,0"
                       x:Load="{x:Bind UsageSectionState.IsLoaded, Mode=OneWay}"
                       Visibility="{x:Bind UsageSectionState.SectionVisibility, Mode=OneWay}">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <Border x:Name="StatisticsTitleHost" Grid.Row="0" Margin="0,0,0,8">
-                        <TextBlock x:Name="StatisticsTitleText"
-                                   AutomationProperties.AutomationId="StatisticsHeaderTitle"
-                                   Text="统计"
-                                   Style="{ThemeResource TitleTextBlockStyle}" />
-                    </Border>
-                    <SelectorBar x:Name="StatisticsTabs"
-                                 Grid.Row="1"
-                                 Margin="0,0,0,12"
-                                 AutomationProperties.AutomationId="UsageViewSelectorBar"
-                                 AutomationProperties.Name="统计页面"
-                                 Loaded="StatisticsTabs_Loaded"
-                                 SelectionChanged="StatisticsTabs_SelectionChanged">
-                        <SelectorBarItem Text="总览" Tag="overview" AutomationProperties.AutomationId="UsageOverviewTab" />
-                        <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
-                        <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
-                        <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
-                    </SelectorBar>
-                    <ScrollViewer x:Name="StatisticsUsageScrollViewer" Grid.Row="2" Margin="0,0,-20,0"
-                                  Loaded="StatisticsUsageScrollViewer_Loaded"
-                                  VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
-                                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-                        <Frame x:Name="UsageFrame" Margin="0,0,20,0"
-                               HorizontalAlignment="Stretch"
-                               AutomationProperties.AutomationId="UsageFrame"
-                               Navigated="UsageFrame_Navigated" />
-                    </ScrollViewer>
-                    <Grid x:Name="LogsSection" Grid.Row="2"
-                          HorizontalAlignment="Stretch"
-                          AutomationProperties.AutomationId="StatisticsRequestLogPanel"
-                          RowSpacing="12" Visibility="Collapsed">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="*" />
-                        </Grid.RowDefinitions>
-                        <StackPanel Grid.Row="0" Spacing="12">
-                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
-                                <TextBlock Text="查看请求状态、用量及诊断记录。正文记录默认关闭。"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
-                                <Button Grid.Column="1" Content="刷新" Click="RefreshLogsButton_Click"
-                                        AutomationProperties.AutomationId="StatisticsRefreshLogs" />
-                            </Grid>
-                             <Expander x:Name="StatisticsDiagnosticsExpander"
-                                       Header="按追溯码诊断" IsExpanded="False"
-                                       HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                       AutomationProperties.AutomationId="StatisticsDiagnosticsExpander"
-                                       Expanding="StatisticsDiagnosticsExpander_Expanding">
-                                 <ScrollViewer MaxHeight="250"
-                                               VerticalScrollBarVisibility="Auto"
-                                               VerticalScrollMode="Auto"
-                                               HorizontalScrollBarVisibility="Disabled">
-                                     <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
-                                 </ScrollViewer>
-                             </Expander>
-                             <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
-                                      Title="暂无请求日志"
-                                      Message="客户端发起请求后，记录会显示在这里。" />
-                        </StackPanel>
-                        <ListView Grid.Row="1" x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120" Loaded="LogList_Loaded">
-                            <ListView.ItemTemplate>
-<DataTemplate x:DataType="local:RequestLogEntry">
-                                    <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" local:ContentCard.StatusFill="{Binding CardStatusFill}">
-                                        <StackPanel Spacing="6">
-                                            <Grid ColumnSpacing="12">
+                    <!-- One native viewport: the shared header scrolls with each view, and only log rows are virtualized. -->
+                    <ListView x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList"
+                              SelectionMode="None" TabNavigation="Local" Loaded="LogList_Loaded"
+                              Margin="0,0,-20,0" Padding="0,28,20,48"
+                              ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListView.Header>
+                            <StackPanel HorizontalAlignment="Stretch">
+                                <Border x:Name="StatisticsTitleHost" Margin="0,0,0,8">
+                                    <TextBlock x:Name="StatisticsTitleText"
+                                               AutomationProperties.AutomationId="StatisticsHeaderTitle"
+                                               Text="统计"
+                                               Style="{ThemeResource TitleTextBlockStyle}" />
+                                </Border>
+                                <SelectorBar x:Name="StatisticsTabs"
+                                             Margin="0,0,0,12"
+                                             AutomationProperties.AutomationId="UsageViewSelectorBar"
+                                             AutomationProperties.Name="统计页面"
+                                             Loaded="StatisticsTabs_Loaded"
+                                             SelectionChanged="StatisticsTabs_SelectionChanged">
+                                    <SelectorBarItem Text="总览" Tag="overview" AutomationProperties.AutomationId="UsageOverviewTab" />
+                                    <SelectorBarItem Text="竞争池" Tag="race" AutomationProperties.AutomationId="UsageRaceTab" />
+                                    <SelectorBarItem Text="搜索" Tag="search" AutomationProperties.AutomationId="UsageSearchTab" />
+                                    <SelectorBarItem Text="请求日志" Tag="logs" AutomationProperties.AutomationId="UsageRequestLogsTab" />
+                                </SelectorBar>
+                                <Frame x:Name="UsageFrame" HorizontalAlignment="Stretch"
+                                       AutomationProperties.AutomationId="UsageFrame"
+                                       Navigated="UsageFrame_Navigated" />
+                                <StackPanel x:Name="LogsSection" Spacing="12" Margin="0,0,0,12" Visibility="Collapsed"
+                                            AutomationProperties.AutomationId="StatisticsRequestLogPanel">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="查看请求状态、用量及诊断记录。正文记录默认关闭。"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Content="刷新" Click="RefreshLogsButton_Click"
+                                                AutomationProperties.AutomationId="StatisticsRefreshLogs" />
+                                    </Grid>
+                                    <Expander x:Name="StatisticsDiagnosticsExpander"
+                                              Header="按追溯码诊断" IsExpanded="False"
+                                              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                              AutomationProperties.AutomationId="StatisticsDiagnosticsExpander"
+                                              Expanding="StatisticsDiagnosticsExpander_Expanding">
+                                        <controls:DiagnosticsPanel x:Name="DiagnosticsLookupPanel" />
+                                    </Expander>
+                                    <InfoBar x:Name="LogsEmptyHint" IsOpen="True" IsClosable="False" Severity="Informational"
+                                             Title="暂无请求日志"
+                                             Message="客户端发起请求后，记录会显示在这里。" />
+                                </StackPanel>
+                            </StackPanel>
+                        </ListView.Header>
+                        <ListView.ItemTemplate>
+                            <DataTemplate x:DataType="local:RequestLogEntry">
+                                <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" local:ContentCard.StatusFill="{Binding CardStatusFill}">
+                                    <StackPanel Spacing="6">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind TimeText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" VerticalAlignment="Center" />
+                                            <Grid Grid.Column="1" ColumnSpacing="8">
                                                 <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
                                                     <ColumnDefinition Width="Auto" />
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="{x:Bind TimeText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" VerticalAlignment="Center" />
-                                                <Grid Grid.Column="1" ColumnSpacing="8">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
-                                                    <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
-                                                </Grid>
-                                                <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                <TextBlock Text="{x:Bind ModelText}" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" MaxLines="2" ToolTipService.ToolTip="{x:Bind ModelToolTip}" />
+                                                <TextBlock Grid.Column="1" Text="{x:Bind StatusText}" Style="{ThemeResource CaptionTextBlockStyle}" VerticalAlignment="Center" />
                                             </Grid>
-                                            <TextBlock Text="{x:Bind UsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-                                </DataTemplate>
-</ListView.ItemTemplate>
-                        </ListView>
-                    </Grid>
+                                            <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <TextBlock Text="{x:Bind UsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </DataTemplate>
+                        </ListView.ItemTemplate>
+                    </ListView>
                 </Grid>
 
                 <!-- ============ 项目记忆 ============ -->
                 <Grid x:Name="ProjectMemorySection"
-                      Padding="28,20,28,20"
+                      Padding="28,20,28,0"
                       HorizontalAlignment="Stretch"
                       VerticalAlignment="Stretch"
                       SizeChanged="ProjectMemorySection_SizeChanged" x:Load="{x:Bind ProjectMemorySectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProjectMemorySectionState.SectionVisibility, Mode=OneWay}">
