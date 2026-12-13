@@ -194,7 +194,13 @@ public sealed class SidebarWindowLayoutTests
         var costs = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarCostPage.xaml.cs"));
         var quotaCard = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarCostQuotaCard.xaml.cs"));
 
-        Assert.Contains("MaterialSurface.Apply(TabHeaderSurface, state)", window, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true)", window, StringComparison.Ordinal);
+        var markup = XDocument.Load(Path.Combine(root, "src", "LLMGateway.App", "InspirationWindow.xaml"));
+        XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var header = Assert.Single(markup.Descendants(), e => (string?)e.Attribute(xaml + "Name") == "TabHeaderSurface");
+        Assert.Equal("6,0", (string?)header.Attribute("Margin"));
+        var tabs = Assert.Single(header.Descendants(), e => (string?)e.Attribute(xaml + "Name") == "TabStripScrollViewer");
+        Assert.Equal("Enabled", (string?)tabs.Attribute("HorizontalScrollMode"));
         Assert.Contains("MaterialSurface.Apply(ProjectPickerBorder, state)", window, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(TopBarOverlay, state)", browser, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(FilesToolbarOverlay, state)", files, StringComparison.Ordinal);

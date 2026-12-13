@@ -29,7 +29,7 @@ public sealed partial class MainWindow : Window
         {
             var state = BackgroundSurface.CurrentRenderState;
             return (state.EffectiveMaterialStyle.ToString(), state.EffectiveMode.ToString());
-        });
+        }, floatingSurfaceProvider: () => CurrentPage?.VisibleHomeActionBar);
         BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
         BackgroundSurface.Attach(app.MainWindowBackgroundPreferences, app.MainWindowBackgroundImageStore, isPreviewMode: false);
         WindowBackdropCoordinator.Apply(this, BackgroundSurface.CurrentRenderState.EffectiveBackdrop);

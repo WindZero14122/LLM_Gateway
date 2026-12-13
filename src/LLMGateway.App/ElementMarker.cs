@@ -25,6 +25,7 @@ internal sealed class ElementMarker
     private readonly FrameworkElement _root;
     private readonly ElementMarkerSettings _settings;
     private readonly Func<(string? MaterialStyle, string? BackgroundMode)>? _appearanceProvider;
+    private readonly Func<FrameworkElement?>? _floatingSurfaceProvider;
     private readonly ElementMarkerSessionState _session = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
     private readonly List<ContentDialog> _activeDialogs = new();
@@ -53,12 +54,14 @@ internal sealed class ElementMarker
     internal event Action<bool>? ActiveChanged;
 
     private ElementMarker(Window window, FrameworkElement root, ElementMarkerSettings settings,
-        Func<(string? MaterialStyle, string? BackgroundMode)>? appearanceProvider)
+        Func<(string? MaterialStyle, string? BackgroundMode)>? appearanceProvider,
+        Func<FrameworkElement?>? floatingSurfaceProvider)
     {
         _window = window;
         _root = root;
         _settings = settings;
         _appearanceProvider = appearanceProvider;
+        _floatingSurfaceProvider = floatingSurfaceProvider;
         _settings.Changed += SettingsChanged;
         _timer = window.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(40);
@@ -81,11 +84,12 @@ internal sealed class ElementMarker
     }
 
     internal static ElementMarker? Attach(Window window, ElementMarkerSettings settings,
-        Func<(string? MaterialStyle, string? BackgroundMode)>? appearanceProvider = null)
+        Func<(string? MaterialStyle, string? BackgroundMode)>? appearanceProvider = null,
+        Func<FrameworkElement?>? floatingSurfaceProvider = null)
     {
         if (window.Content is not FrameworkElement root) return null;
         GatewayDialog.AttachElementMarker = AttachDialog;
-        return new ElementMarker(window, root, settings, appearanceProvider);
+        return new ElementMarker(window, root, settings, appearanceProvider, floatingSurfaceProvider);
     }
 
     // Both windows are created on the app UI thread; this also clears an overlay
@@ -491,12 +495,7 @@ internal sealed class ElementMarker
                 return;
 
             var hostPointer = ResolveHostPointer(canvas, e);
-            _pressedTarget = _selectionPath.Count > _selectionIndex &&
-                             _selectionPath[_selectionIndex].Bounds.Contains(hostPointer)
-                ? _selectionPath[_selectionIndex]
-                : TryFindTargetWithSource(hostPointer, out var hit, out var origin, out var isFromPopup)
-                    ? new PressedTargetSnapshot(hit.Element, hit.HitElement, hit.Bounds, origin, isFromPopup)
-                    : null;
+            _pressedTarget = ResolvePressedTarget(hostPointer);
             _pressedPointerId = e.Pointer.PointerId;
             if (!canvas.CapturePointer(e.Pointer))
             {
@@ -565,12 +564,19 @@ internal sealed class ElementMarker
     }
 
     private bool HandleClickAt(Point pointer, Action<string>? clipboardWriter = null)
+        => CommitClickAt(pointer, ResolvePressedTarget(pointer), clipboardWriter);
+
+    private PressedTargetSnapshot? ResolvePressedTarget(Point pointer)
     {
-        PressedTargetSnapshot? selected = _selectionPath.Count > _selectionIndex &&
-                                           _selectionPath[_selectionIndex].Bounds.Contains(pointer)
-            ? _selectionPath[_selectionIndex]
-            : null;
-        return CommitClickAt(pointer, selected, clipboardWriter);
+        // A scroller's previous bounds can still contain a newly hit floating control.
+        // Keep a wheel-selected ancestor only while the original leaf is still under the pointer.
+        if (!TryFindTargetWithSource(pointer, out var hit, out var origin, out var isFromPopup))
+            return null;
+        if (_selectionIndex > 0 && _selectionIndex < _selectionPath.Count &&
+            ReferenceEquals(_selectionPath[0].Element, hit.Element) &&
+            _selectionPath[_selectionIndex].Bounds.Contains(pointer))
+            return _selectionPath[_selectionIndex];
+        return new PressedTargetSnapshot(hit.Element, hit.HitElement, hit.Bounds, origin, isFromPopup);
     }
 
     private bool CommitClickAt(
@@ -772,12 +778,20 @@ internal sealed class ElementMarker
                 continue;
             if (ReferenceEquals(child, scope))
                 continue;
-            if (TryHit(pointer, child, out hit) || TryHitPopupVisualTreeFallback(pointer, child, out hit))
+            if (TryHit(pointer, child, out hit) || TryHitSurfaceVisualTree(pointer, child, out hit))
             {
                 isFromPopup = true;
                 return true;
             }
         }
+
+        // WinUI can omit the entire Z-translated bar from the root's native hit list.
+        // Inspect just the visible foreground subtree, never through popups or dialogs.
+        if (ReferenceEquals(scope, _root) &&
+            _floatingSurfaceProvider?.Invoke() is { IsLoaded: true, Visibility: Visibility.Visible, IsHitTestVisible: true } surface &&
+            ReferenceEquals(surface.XamlRoot, root) && GetElementHostBounds(surface).Contains(pointer) &&
+            TryHitSurfaceVisualTree(pointer, surface, out hit))
+            return true;
 
         return TryHit(pointer, scope, out hit);
     }
@@ -854,13 +868,13 @@ internal sealed class ElementMarker
         return false;
     }
 
-    private static bool TryHitPopupVisualTreeFallback(
+    private static bool TryHitSurfaceVisualTree(
         Point pointer,
-        UIElement popupRoot,
+        UIElement surfaceRoot,
         out (FrameworkElement Element, FrameworkElement HitElement, Rect Bounds) hit)
     {
         hit = default;
-        var match = FindDeepestMatchingElement(pointer, popupRoot, isPopupChild: true);
+        var match = FindDeepestMatchingElement(pointer, surfaceRoot);
         if (match is null)
             return false;
 
@@ -875,7 +889,6 @@ internal sealed class ElementMarker
     private static (FrameworkElement Element, FrameworkElement HitElement, int Depth)? FindDeepestMatchingElement(
         Point pointer,
         DependencyObject node,
-        bool isPopupChild,
         int depth = 0,
         FrameworkElement? enclosingComposite = null,
         FrameworkElement? enclosingInner = null)
@@ -899,7 +912,6 @@ internal sealed class ElementMarker
             var candidate = FindDeepestMatchingElement(
                 pointer,
                 child,
-                isPopupChild,
                 depth + 1,
                 enclosingComposite,
                 enclosingInner);
@@ -915,8 +927,8 @@ internal sealed class ElementMarker
             var bounds = GetElementHostBounds(currentFe);
             if (bounds.Width > 0 && bounds.Height > 0 && bounds.Contains(pointer))
             {
-                var target = enclosingComposite ?? enclosingInner ?? (isPopupChild ? currentFe : null);
-                if (target is not null && target.ActualWidth > 0 && target.ActualHeight > 0)
+                var target = enclosingComposite ?? enclosingInner ?? currentFe;
+                if (target.ActualWidth > 0 && target.ActualHeight > 0)
                     best = (target, currentFe, depth);
             }
         }

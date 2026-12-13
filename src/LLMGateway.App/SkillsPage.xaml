@@ -360,7 +360,7 @@
                                 <Border Padding="12,10"
                                         MinHeight="148"
                                         CornerRadius="8"
-                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                         BorderThickness="1">
                                     <Border.ContextFlyout>
@@ -510,7 +510,7 @@
                             MaxWidth="440"
                             Padding="28,24"
                             CornerRadius="10"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1"
                             AutomationProperties.AutomationId="CatalogEmptyPanel">
@@ -564,7 +564,7 @@
                         Grid.Row="1"
                         Padding="14,12"
                         CornerRadius="8"
-                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="1"
                         AutomationProperties.AutomationId="DetailSummaryCard">
@@ -612,7 +612,7 @@
                             </Grid>
                         </StackPanel>
 
-                        <Border x:Name="HarnessConfigCard"
+                        <Border x:Name="HarnessConfigCard" local:ContentCard.IsSurface="True"
                                 Grid.Column="1"
                                 Padding="12,10"
                                 CornerRadius="6"
@@ -700,7 +700,7 @@
                         <Border x:Name="FilesSidebarCard"
                                 Padding="8"
                                 CornerRadius="8"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1">
                             <Grid RowDefinitions="Auto,*" RowSpacing="6">
@@ -760,7 +760,7 @@
                         <Border x:Name="PreviewCard"
                                 Grid.Column="1"
                                 CornerRadius="8"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 BorderThickness="1">
                             <Grid RowDefinitions="Auto,Auto,*">
@@ -879,7 +879,7 @@
                     <!-- Edit Mode: Distraction-Free SKILL.md Editor -->
                     <Border x:Name="EditWorkspace"
                             CornerRadius="8"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1"
                             Visibility="Collapsed">

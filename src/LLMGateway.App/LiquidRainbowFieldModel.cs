@@ -61,8 +61,8 @@ internal static class LiquidRainbowFieldModel
         LiquidRgb DarkFrom,
         LiquidRgb DarkTo);
 
-    // Palettes inspired by Google Neural Expressive (Gemini): luminous sapphire,
-    // electric violet/indigo, vivid aqua/cyan, warm rose/magenta, and soft coral/amber.
+    // Tune the sRGB endpoints directly so saturated channels still move throughout
+    // the cycle. Jade and amber flank the cooler blue/violet and warmer rose fields.
     private static readonly LobeSpec[] Specs =
     [
         new(
@@ -70,41 +70,41 @@ internal static class LiquidRainbowFieldModel
             PeriodSeconds: 7.2, PhaseOffset: 0.2, DiameterScale: 0.94,
             BaseScaleX: 1.06, BaseScaleY: 0.96, ScaleAmp: 0.14,
             BaseRotDeg: 10.0, RotAmpDeg: 22.0,
-            BaseOpacity: 0.88, OpacityAmp: 0.10, HueCycleSeconds: 9.4,
-            LightFrom: new(44, 126, 252), LightTo: new(88, 104, 250),
-            DarkFrom: new(48, 128, 255), DarkTo: new(98, 96, 255)),
+            BaseOpacity: 0.96, OpacityAmp: 0.02, HueCycleSeconds: 9.4,
+            LightFrom: new(12, 135, 255), LightTo: new(80, 86, 252),
+            DarkFrom: new(10, 118, 254), DarkTo: new(81, 58, 247)),
         new(
             BaseX: 0.76, BaseY: 0.24, AmpX: 0.24, AmpY: 0.26,
             PeriodSeconds: 8.9, PhaseOffset: 1.6, DiameterScale: 1.02,
             BaseScaleX: 0.96, BaseScaleY: 1.08, ScaleAmp: 0.15,
             BaseRotDeg: -14.0, RotAmpDeg: 24.0,
-            BaseOpacity: 0.84, OpacityAmp: 0.12, HueCycleSeconds: 11.1,
-            LightFrom: new(144, 88, 250), LightTo: new(226, 78, 184),
-            DarkFrom: new(148, 86, 255), DarkTo: new(232, 74, 178)),
+            BaseOpacity: 0.93, OpacityAmp: 0.03, HueCycleSeconds: 11.1,
+            LightFrom: new(144, 73, 251), LightTo: new(250, 57, 166),
+            DarkFrom: new(135, 42, 248), DarkTo: new(240, 32, 150)),
         new(
-            BaseX: 0.52, BaseY: 0.54, AmpX: 0.28, AmpY: 0.22,
-            PeriodSeconds: 10.6, PhaseOffset: 3.1, DiameterScale: 0.88,
+            BaseX: 0.52, BaseY: 0.47, AmpX: 0.28, AmpY: 0.22,
+            PeriodSeconds: 10.6, PhaseOffset: 3.1, DiameterScale: 0.93,
             BaseScaleX: 1.08, BaseScaleY: 1.02, ScaleAmp: 0.13,
             BaseRotDeg: 16.0, RotAmpDeg: 26.0,
-            BaseOpacity: 0.78, OpacityAmp: 0.12, HueCycleSeconds: 8.7,
-            LightFrom: new(22, 206, 212), LightTo: new(64, 152, 255),
-            DarkFrom: new(24, 212, 218), DarkTo: new(58, 148, 255)),
+            BaseOpacity: 0.92, OpacityAmp: 0.03, HueCycleSeconds: 8.7,
+            LightFrom: new(8, 222, 139), LightTo: new(10, 178, 249),
+            DarkFrom: new(5, 190, 119), DarkTo: new(6, 161, 246)),
         new(
-            BaseX: 0.22, BaseY: 0.78, AmpX: 0.26, AmpY: 0.20,
+            BaseX: 0.19, BaseY: 0.78, AmpX: 0.26, AmpY: 0.20,
             PeriodSeconds: 12.3, PhaseOffset: 4.5, DiameterScale: 0.92,
             BaseScaleX: 1.02, BaseScaleY: 0.94, ScaleAmp: 0.14,
             BaseRotDeg: -12.0, RotAmpDeg: 20.0,
-            BaseOpacity: 0.80, OpacityAmp: 0.11, HueCycleSeconds: 10.5,
-            LightFrom: new(244, 98, 168), LightTo: new(176, 102, 252),
-            DarkFrom: new(242, 84, 166), DarkTo: new(168, 92, 252)),
+            BaseOpacity: 0.96, OpacityAmp: 0.02, HueCycleSeconds: 10.5,
+            LightFrom: new(255, 84, 69), LightTo: new(250, 49, 154),
+            DarkFrom: new(255, 66, 66), DarkTo: new(239, 30, 159)),
         new(
-            BaseX: 0.78, BaseY: 0.74, AmpX: 0.24, AmpY: 0.24,
-            PeriodSeconds: 9.7, PhaseOffset: 5.4, DiameterScale: 0.86,
+            BaseX: 0.80, BaseY: 0.74, AmpX: 0.24, AmpY: 0.24,
+            PeriodSeconds: 9.7, PhaseOffset: 5.4, DiameterScale: 0.91,
             BaseScaleX: 0.96, BaseScaleY: 1.06, ScaleAmp: 0.14,
             BaseRotDeg: 8.0, RotAmpDeg: 22.0,
-            BaseOpacity: 0.72, OpacityAmp: 0.14, HueCycleSeconds: 12.0,
-            LightFrom: new(252, 160, 96), LightTo: new(244, 108, 164),
-            DarkFrom: new(248, 148, 86), DarkTo: new(236, 92, 158))
+            BaseOpacity: 0.85, OpacityAmp: 0.03, HueCycleSeconds: 12.0,
+            LightFrom: new(255, 204, 30), LightTo: new(255, 104, 49),
+            DarkFrom: new(255, 138, 12), DarkTo: new(251, 76, 33))
     ];
 
     internal static LiquidRainbowFrame Evaluate(double elapsedSeconds, bool isLightTheme)
@@ -117,14 +117,14 @@ internal static class LiquidRainbowFieldModel
         var baseShiftB = 0.5 + 0.5 * Math.Cos(t * (2.0 * Math.PI / 17.0));
 
         var baseStart = isLightTheme
-            ? LerpColor(new(230, 240, 255), new(236, 232, 255), baseShiftA)
-            : LerpColor(new(9, 15, 34), new(16, 12, 38), baseShiftA);
+            ? LerpColor(new(203, 245, 255), new(221, 227, 255), baseShiftA)
+            : LerpColor(new(2, 6, 48), new(12, 4, 54), baseShiftA);
         var baseMid = isLightTheme
-            ? LerpColor(new(224, 244, 252), new(244, 232, 252), baseShiftB)
-            : LerpColor(new(11, 20, 42), new(22, 14, 42), baseShiftB);
+            ? LerpColor(new(225, 248, 245), new(255, 234, 246), baseShiftB)
+            : LerpColor(new(7, 36, 30), new(17, 25, 36), baseShiftB);
         var baseEnd = isLightTheme
-            ? LerpColor(new(244, 234, 252), new(252, 238, 244), baseShiftA)
-            : LerpColor(new(19, 12, 34), new(26, 14, 30), baseShiftB);
+            ? LerpColor(new(255, 214, 192), new(255, 236, 176), baseShiftA)
+            : LerpColor(new(44, 7, 17), new(50, 12, 6), baseShiftB);
 
         var lobes = new LiquidLobeState[Specs.Length];
         for (var i = 0; i < Specs.Length; i++)
@@ -145,13 +145,11 @@ internal static class LiquidRainbowFieldModel
             var hueBlend = 0.5 + 0.5 * Math.Sin(t * (1.3 * 2.0 * Math.PI / spec.HueCycleSeconds) + spec.PhaseOffset);
             var fromColor = isLightTheme ? spec.LightFrom : spec.DarkFrom;
             var toColor = isLightTheme ? spec.LightTo : spec.DarkTo;
-            var core = Saturate(LerpColor(fromColor, toColor, hueBlend));
-            var mid = isLightTheme
-                ? LerpColor(core, new(255, 255, 255), 0.10)
-                : LerpColor(core, baseMid, 0.19);
-            var edge = isLightTheme
-                ? LerpColor(core, baseMid, 0.34)
-                : LerpColor(core, baseStart, 0.46);
+            // Let the radial alpha stops soften the edges. Mixing in too much of
+            // the base here desaturates the broad overlaps between adjacent hues.
+            var core = LerpColor(fromColor, toColor, hueBlend);
+            var mid = LerpColor(core, baseMid, 0.02);
+            var edge = LerpColor(core, baseMid, 0.08);
 
             lobes[i] = new LiquidLobeState(
                 CenterXNorm: cx,
@@ -175,7 +173,7 @@ internal static class LiquidRainbowFieldModel
             StartY: sy,
             EndX: 1.0 - sx,
             EndY: 1.0 - sy,
-            Opacity: isLightTheme ? 0.34 : 0.30,
+            Opacity: 0.11,
             ColorA: isLightTheme
                 ? LerpColor(new(72, 152, 255), new(34, 214, 214), veilColorMix)
                 : LerpColor(new(56, 136, 255), new(28, 206, 214), veilColorMix),
@@ -183,17 +181,10 @@ internal static class LiquidRainbowFieldModel
                 ? LerpColor(new(156, 102, 252), new(232, 92, 184), veilColorMix)
                 : LerpColor(new(152, 92, 255), new(226, 78, 174), veilColorMix),
             ColorC: isLightTheme
-                ? LerpColor(new(248, 128, 172), new(252, 174, 110), veilColorMix)
-                : LerpColor(new(240, 102, 166), new(246, 152, 94), veilColorMix));
+                ? LerpColor(new(255, 96, 109), new(255, 199, 52), veilColorMix)
+                : LerpColor(new(252, 76, 95), new(252, 168, 32), veilColorMix));
 
         return new LiquidRainbowFrame(baseStart, baseMid, baseEnd, lobes, veil);
-    }
-
-    private static LiquidRgb Saturate(LiquidRgb color)
-    {
-        var luma = 0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B;
-        byte Channel(byte value) => (byte)Math.Clamp(Math.Round(luma + (value - luma) * 1.25), 0, 255);
-        return new(Channel(color.R), Channel(color.G), Channel(color.B));
     }
 
     internal static LiquidRgb LerpColor(LiquidRgb from, LiquidRgb to, double factor)

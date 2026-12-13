@@ -84,6 +84,9 @@ public sealed partial class MainPage
         return outcome;
     }
 
+    private void ShowAsyncEventFailure(Exception error) =>
+        Messages.Add(("UI event failure", error.GetType().Name, error));
+
     private Task ShowMessageAsync(string title, string detail, Exception error)
     {
         Messages.Add((title, detail, error));

@@ -33,6 +33,7 @@ public sealed partial class InspirationWindow : Window
     private ISidebarPageNavigation? _navigationPage;
     private readonly IProjectScopeAwarePage _projectScopePage;
     private readonly ObservableCollection<ProjectPickerCard> _projectCards = new();
+    private readonly HashSet<Border> _projectCardSurfaces = [];
     private DispatcherQueueTimer? _projectPickerCloseTimer;
     private readonly DispatcherQueueTimer _projectPickerExitGuardTimer;
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
@@ -428,9 +429,23 @@ public sealed partial class InspirationWindow : Window
         TerminalPageContent.ApplyAppearanceState(state);
         PageContent.ApplyAppearanceState(state);
         CostPageContent.ApplyAppearanceState(state);
-        MaterialSurface.Apply(TabHeaderSurface, state);
+        MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state);
+        foreach (var card in _projectCardSurfaces)
+            MaterialSurface.Apply(card, state, floating: false);
         LiquidGlassSurface.SetLensSource(ProjectPickerBorder, BackgroundSurface.LensSource);
+    }
+
+    private void ProjectCardSurface_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (!_windowClosed && sender is Border card && _projectCardSurfaces.Add(card))
+            MaterialSurface.Apply(card, BackgroundSurface.CurrentRenderState, floating: false);
+    }
+
+    private void ProjectCardSurface_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Border card && _projectCardSurfaces.Remove(card))
+            MaterialSurface.Restore(card);
     }
 
     private void UpdateBackgroundHostState()

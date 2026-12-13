@@ -49,7 +49,14 @@ public partial class App
         targetSurface.Child = targetButton;
         root.Children.Add(targetSurface);
 
-        var mainMarker = ElementMarker.Attach(_window!, settings)!;
+        var bar = new Border
+        {
+            Name = "HomeFloatingActionBar", Translation = new System.Numerics.Vector3(0, 0, 32),
+            HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(16, 0, 24, 20), Padding = new Thickness(8), CornerRadius = new CornerRadius(12),
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Black)
+        };
+        var mainMarker = ElementMarker.Attach(_window!, settings, floatingSurfaceProvider: () => bar)!;
         var panel = new ElementMarkerSettingsControl { Margin = new Thickness(24) };
         var otherRoot = new Grid { Children = { panel } };
         var otherWindow = new Window { Content = otherRoot };
@@ -191,8 +198,92 @@ public partial class App
             otherWindow.Close();
         }
 
+        await CheckFloatingBarMarkerAsync(root, mainMarker, bar);
         await CheckWindowedPopupMarkerAsync(root, mainMarker);
         await CheckNestedMenuMarkerAsync(root, mainMarker);
+    }
+
+    private async Task CheckFloatingBarMarkerAsync(Grid root, ElementMarker marker, Border bar)
+    {
+        var invoked = 0;
+        var buttons = new[]
+        {
+            new Button { Name = "CopyApiBaseUrlButton", Content = "Copy", Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) },
+            new Button { Name = "ChangeGatewayPortButton", Content = new SymbolIcon(Symbol.Setting) },
+            new Button { Name = "OpenExternalSidebarButton", Content = "Sidebar" },
+            new Button { Name = "GatewayStartStopButton", Content = "Start" }
+        };
+        var actions = new StackPanel { Name = "HomeHeaderActions", Orientation = Orientation.Horizontal, Spacing = 10 };
+        foreach (var button in buttons)
+        {
+            button.Click += (_, _) => invoked++;
+            actions.Children.Add(button);
+        }
+        var backdrop = new Border { Name = "BehindBar", Background = new SolidColorBrush(Microsoft.UI.Colors.Black), Height = 1200 };
+        var scroll = new ScrollViewer { Name = "HomeScrollViewer", Content = backdrop };
+        var shadow = new ThemeShadow();
+        shadow.Receivers.Add(scroll);
+        bar.Shadow = shadow;
+        bar.Child = actions;
+        var section = new Grid { Name = "HomeSection", Children = { scroll, bar } };
+        root.Children.Add(section);
+        try
+        {
+            MaterialSurface.Apply(bar, default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass });
+            await UntilAsync(() => bar.IsLoaded && buttons.All(b => b.ActualWidth > 0), "Floating bar above scrolled content loads");
+            root.UpdateLayout();
+            var bounds = bar.TransformToVisual(null).TransformBounds(new Rect(0, 0, bar.ActualWidth, bar.ActualHeight));
+            var padding = new Point(bounds.Left + 4, bounds.Top + bounds.Height / 2);
+            var outside = new Point(bounds.Left - 15, padding.Y);
+            foreach (var button in buttons)
+            {
+                var center = button.TransformToVisual(null).TransformPoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
+                Check(marker.InvokeMarkShortcut(root) && marker.PrepareSelectionForTest(center),
+                    $"Hover above the scroller previews a target for {button.Name}");
+                var overlay = VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot)
+                    .Select(p => p.Child).OfType<Canvas>().Single();
+                var outline = overlay.Children.OfType<Border>().First();
+                var rect = button.TransformToVisual(null).TransformBounds(new Rect(0, 0, button.ActualWidth, button.ActualHeight));
+                Check(Canvas.GetLeft(outline) == rect.X && Canvas.GetTop(outline) == rect.Y &&
+                      outline.Width == rect.Width && outline.Height == rect.Height,
+                    $"Marker outlines {button.Name} at its exact bounds");
+                string? copied = null;
+                Check(marker.PrepareSelectionForTest(outside) && marker.TryPickPoint(center, json => copied = json),
+                    "Click after a fast move from content onto the bar copies once");
+                using var doc = JsonDocument.Parse(copied!);
+                Check(doc.RootElement.GetProperty("name").GetString() == button.Name && !marker.IsMarking && invoked == 0,
+                    $"Floating click selects {button.Name} and does not invoke it");
+            }
+            var first = buttons[0].TransformToVisual(null).TransformPoint(new Point(16, 16));
+            string? parent = null;
+            Check(marker.InvokeMarkShortcut(root) && marker.PrepareSelectionForTest(first) &&
+                  marker.CycleSelectionForTest(120) && marker.CycleSelectionForTest(120) &&
+                  marker.TryPickPoint(first, json => parent = json),
+                "Wheel up reaches floating bar through the action group");
+            using var copiedBar = JsonDocument.Parse(parent!);
+            Check(copiedBar.RootElement.GetProperty("name").GetString() == bar.Name &&
+                  copiedBar.RootElement.GetProperty("windowDip").GetProperty("x").GetDouble() == bounds.X,
+                "Wheel selects the floating surface at its actual bounds");
+            CheckPick(padding, bar.Name);
+            CheckPick(outside, backdrop.Name);
+            bar.Visibility = Visibility.Collapsed;
+            CheckPick(padding, backdrop.Name);
+
+            void CheckPick(Point point, string name)
+            {
+                string? json = null;
+                Check(marker.InvokeMarkShortcut(root) && marker.TryPickPoint(point, result => json = result),
+                    $"Floating bar {bar.Visibility}: marker copies a target at {point}");
+                using var picked = JsonDocument.Parse(json!);
+                Check(picked.RootElement.GetProperty("name").GetString() == name, $"Picker resolves {name}");
+            }
+        }
+        finally
+        {
+            marker.Cancel();
+            MaterialSurface.Restore(bar);
+            root.Children.Remove(section);
+        }
     }
 
     private async Task CheckNestedMenuMarkerAsync(Grid root, ElementMarker marker)

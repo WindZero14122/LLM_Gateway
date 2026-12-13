@@ -21,6 +21,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
 
     internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
     {
+        QuotaReference.ApplyAppearanceState(state);
         MaterialSurface.Apply(CodexConnectionCard, state, floating: false);
         MaterialSurface.Apply(CodexQuotaProtectionCard, state, floating: false);
     }

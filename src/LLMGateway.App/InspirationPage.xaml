@@ -23,7 +23,7 @@
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                     BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="1"
                     Tag="{x:Bind Item, Mode=OneWay}" Tapped="InspirationCard_Tapped"
-                    Loaded="InspirationCardSurface_Loaded">
+                    Loaded="InspirationCardSurface_Loaded" Unloaded="InspirationCardSurface_Unloaded">
                 <Border.ContextFlyout>
                     <MenuFlyout>
                         <MenuFlyoutItem Text="手动 AI 评审" Tag="{x:Bind Item, Mode=OneWay}" Click="ReviewButton_Click" />
@@ -238,7 +238,7 @@
                                 <Border Padding="8" Margin="0,0,0,6" CornerRadius="8"
                                         Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                        Loaded="InspirationMergeCardSurface_Loaded">
+                                        Loaded="InspirationMergeCardSurface_Loaded" Unloaded="InspirationCardSurface_Unloaded">
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="{x:Bind Title}" FontSize="12" FontWeight="SemiBold"
                                                    TextWrapping="Wrap" />

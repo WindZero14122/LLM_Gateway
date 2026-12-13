@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -6,11 +5,6 @@ using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
-using Microsoft.UI.Xaml.Input;
-
-
-using Windows.UI.ViewManagement;
-using Windows.UI;
 
 namespace LLMGateway.App;
 
@@ -52,17 +46,14 @@ internal static class LiquidGlassSurface
         private readonly ShapeVisual _shapeVisual;
         private readonly ContainerVisual _hostVisual;
         private readonly Visual? _previousChildVisual;
-        private readonly UISettings? _uiSettings;
         private readonly CompositionRoundedRectangleGeometry _geometry;
         private readonly CompositionSpriteShape _shape;
         private readonly CompositionLinearGradientBrush _gradient;
         private bool _isLight;
-        private long _lastPointerUpdateTicks;
         private bool _attached;
 
         internal SurfaceState(FrameworkElement owner)
         {
-            _uiSettings = AppearanceSettingsSubscriptions.Read<UISettings?>(() => new UISettings(), null);
             var ownerVisual = ElementCompositionPreview.GetElementVisual(owner);
             _compositor = ownerVisual.Compositor;
             _previousChildVisual = ElementCompositionPreview.GetElementChildVisual(owner);
@@ -73,7 +64,7 @@ internal static class LiquidGlassSurface
             _shape = _compositor.CreateSpriteShape(_geometry);
             _shape.Offset = new Vector2(0.75f, 0.75f);
             _shape.StrokeThickness = 1.5f;
-            _gradient = _compositor.CreateLinearGradientBrush();
+            _gradient = CreateUpperLeftGradient();
             _shape.StrokeBrush = _gradient;
             _shapeVisual = _compositor.CreateShapeVisual();
             _shapeVisual.Shapes.Add(_shape);
@@ -111,7 +102,9 @@ internal static class LiquidGlassSurface
                 var rim = _compositor.CreateSpriteShape(_geometry);
                 rim.Offset = _shape.Offset;
                 rim.StrokeThickness = 4;
-                rim.StrokeBrush = _compositor.CreateColorBrush(Microsoft.UI.Colors.White);
+                var alpha = CreateUpperLeftGradient();
+                SetGradientColors(alpha, _isLight, LiquidGlassLightLayer.Refraction);
+                rim.StrokeBrush = alpha;
                 _outline = _compositor.CreateShapeVisual();
                 _outline.Shapes.Add(rim);
                 _mask = _compositor.CreateVisualSurface();
@@ -121,7 +114,7 @@ internal static class LiquidGlassSurface
                 masked.Mask = _compositor.CreateSurfaceBrush(_mask);
                 _lens = _compositor.CreateSpriteVisual();
                 _lens.Brush = masked;
-                _lens.Opacity = 0.72f;
+                _lens.Opacity = 0.46f;
                 owner.LayoutUpdated += UpdateSample;
                 UpdateSample(null, null);
             }
@@ -183,7 +176,7 @@ internal static class LiquidGlassSurface
             if (_isLight != isLight || _gradient.ColorStops.Count == 0)
             {
                 _isLight = isLight;
-                SetGradientColors(isLight, highlighted: false);
+                SetGradientColors(_gradient, isLight, LiquidGlassLightLayer.Edge);
             }
 
             UpdateSize(owner);
@@ -193,12 +186,6 @@ internal static class LiquidGlassSurface
             _attached = true;
             ElementCompositionPreview.SetElementChildVisual(owner, _hostVisual);
             owner.SizeChanged += OnSizeChanged;
-            owner.PointerEntered += OnPointerEntered;
-            owner.PointerMoved += OnPointerMoved;
-            owner.PointerExited += OnPointerExited;
-            owner.PointerPressed += OnPointerPressed;
-            owner.PointerReleased += OnPointerReleased;
-            owner.PointerCanceled += OnPointerCanceled;
             owner.ActualThemeChanged += OnActualThemeChanged;
         }
 
@@ -208,12 +195,6 @@ internal static class LiquidGlassSurface
             {
                 ReleaseLens();
                 owner.SizeChanged -= OnSizeChanged;
-                owner.PointerEntered -= OnPointerEntered;
-                owner.PointerMoved -= OnPointerMoved;
-                owner.PointerExited -= OnPointerExited;
-                owner.PointerPressed -= OnPointerPressed;
-                owner.PointerReleased -= OnPointerReleased;
-                owner.PointerCanceled -= OnPointerCanceled;
                 owner.ActualThemeChanged -= OnActualThemeChanged;
                 if (_previousChildVisual is not null)
                     _hostVisual.Children.Remove(_previousChildVisual);
@@ -235,57 +216,6 @@ internal static class LiquidGlassSurface
                 Refresh(owner);
         }
 
-        private void OnPointerEntered(object sender, PointerRoutedEventArgs args)
-        {
-            SetGradientColors(_isLight, highlighted: true);
-            _shape.StrokeThickness = 1.8f;
-            UpdatePointer(sender, args, force: true);
-        }
-
-        private void OnPointerMoved(object sender, PointerRoutedEventArgs args) => UpdatePointer(sender, args, force: false);
-
-        private void OnPointerExited(object sender, PointerRoutedEventArgs args)
-        {
-            SetGradientColors(_isLight, highlighted: false);
-            _shape.StrokeThickness = 1.5f;
-            SetGradientDirection(new Vector2(0, 0), new Vector2(1, 1));
-        }
-
-        private void OnPointerPressed(object sender, PointerRoutedEventArgs args)
-        {
-            SetGradientColors(_isLight, highlighted: true);
-            _shape.StrokeThickness = 2.25f;
-        }
-
-        private void OnPointerReleased(object sender, PointerRoutedEventArgs args)
-        {
-            SetGradientColors(_isLight, highlighted: true);
-            _shape.StrokeThickness = 1.8f;
-        }
-
-        private void OnPointerCanceled(object sender, PointerRoutedEventArgs args) => OnPointerExited(sender, args);
-
-        private void UpdatePointer(object sender, PointerRoutedEventArgs args, bool force)
-        {
-            if (sender is not FrameworkElement owner || owner.ActualWidth <= 0 || owner.ActualHeight <= 0)
-                return;
-
-
-            var now = Stopwatch.GetTimestamp();
-            if (!force && Stopwatch.GetElapsedTime(_lastPointerUpdateTicks, now).TotalMilliseconds < 28)
-                return;
-            _lastPointerUpdateTicks = now;
-            if (_uiSettings is null || !AppearanceSettingsSubscriptions.Read(() => _uiSettings.AnimationsEnabled, false))
-                return;
-
-            var point = args.GetCurrentPoint(owner).Position;
-            var x = (float)Math.Clamp(point.X / owner.ActualWidth, 0, 1);
-            var y = (float)Math.Clamp(point.Y / owner.ActualHeight, 0, 1);
-            var center = new Vector2(x, y);
-            var halfSpan = new Vector2(0.34f, 0.34f);
-            SetGradientDirection(Vector2.Max(Vector2.Zero, center - halfSpan), Vector2.Min(Vector2.One, center + halfSpan));
-        }
-
         private void UpdateSize(FrameworkElement owner)
         {
             var width = (float)Math.Max(0, owner.ActualWidth);
@@ -304,27 +234,19 @@ internal static class LiquidGlassSurface
             _shapeVisual.Size = new Vector2(width, height);
         }
 
-        private void SetGradientColors(bool isLight, bool highlighted)
+        private CompositionLinearGradientBrush CreateUpperLeftGradient()
         {
-            _gradient.ColorStops.Clear();
-            var bright = highlighted ? (byte)255 : (byte)(isLight ? 184 : 112);
-            var color = isLight
-                ? Color.FromArgb(bright, 255, 255, 255)
-                : Color.FromArgb(bright, 226, 242, 255);
-            _gradient.ColorStops.Add(_compositor.CreateColorGradientStop(0, Color.FromArgb(0, 255, 255, 255)));
-            _gradient.ColorStops.Add(_compositor.CreateColorGradientStop(0.18f, color));
-            _gradient.ColorStops.Add(_compositor.CreateColorGradientStop(0.42f,
-                Color.FromArgb(highlighted ? (byte)146 : (byte)32, 112, 202, 255)));
-            _gradient.ColorStops.Add(_compositor.CreateColorGradientStop(0.68f,
-                Color.FromArgb(highlighted ? (byte)220 : (byte)(isLight ? 82 : 48), 255, 255, 255)));
-            _gradient.ColorStops.Add(_compositor.CreateColorGradientStop(1, Color.FromArgb(0, 255, 255, 255)));
+            var brush = _compositor.CreateLinearGradientBrush();
+            brush.StartPoint = new Vector2(LiquidGlassLighting.Start);
+            brush.EndPoint = new Vector2(LiquidGlassLighting.End);
+            return brush;
         }
 
-        private void SetGradientDirection(Vector2 start, Vector2 end)
+        private void SetGradientColors(CompositionLinearGradientBrush brush, bool light, LiquidGlassLightLayer layer)
         {
-            _gradient.StartPoint = start;
-            _gradient.EndPoint = end;
+            brush.ColorStops.Clear();
+            foreach (var (offset, color) in LiquidGlassLighting.Stops(light, layer))
+                brush.ColorStops.Add(_compositor.CreateColorGradientStop(offset, color));
         }
-
     }
 }

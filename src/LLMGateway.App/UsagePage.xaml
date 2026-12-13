@@ -47,25 +47,25 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <Border Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Padding="14" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="3">
                 <TextBlock Text="估算成本 · CNY" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageCostText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
             </StackPanel>
         </Border>
-        <Border Grid.Column="1" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Grid.Column="1" Padding="14" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="3">
                 <TextBlock Text="逻辑请求" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageRequestCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
             </StackPanel>
         </Border>
-        <Border Grid.Column="2" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Grid.Column="2" Padding="14" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="3">
                 <TextBlock Text="成功率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageSuccessCountText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
             </StackPanel>
         </Border>
-        <Border Grid.Column="3" Padding="14" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Grid.Column="3" Padding="14" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="3">
                 <TextBlock Text="输入 / 输出 Token" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageTokensText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -78,19 +78,19 @@
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="*" />
         </Grid.ColumnDefinitions>
-        <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="2">
                 <TextBlock Text="缓存命中率 / 节省（CNY）" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageCacheText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
             </StackPanel>
         </Border>
-        <Border Grid.Column="1" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Grid.Column="1" Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="2">
                 <TextBlock Text="平均首字延迟 / 耗时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageDurationText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
             </StackPanel>
         </Border>
-        <Border Grid.Column="2" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border Grid.Column="2" Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
             <StackPanel Spacing="2">
                 <TextBlock Text="上游尝试" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                 <TextBlock x:Name="UsageAttemptCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -238,7 +238,7 @@
                   MinHeight="40">
         <ItemsControl.ItemTemplate>
             <DataTemplate x:DataType="local:RaceStatRow">
-                <Border Padding="12" Margin="0,0,0,6" HorizontalAlignment="Stretch" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                <Border Padding="12" Margin="0,0,0,6" HorizontalAlignment="Stretch" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                     <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -288,25 +288,25 @@
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Border Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                 <StackPanel Spacing="2">
                     <TextBlock Text="搜索请求数" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <TextBlock x:Name="SearchRequestCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
                 </StackPanel>
             </Border>
-            <Border Grid.Column="1" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Border Grid.Column="1" Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                 <StackPanel Spacing="2">
                     <TextBlock Text="成功率" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <TextBlock x:Name="SearchSuccessRateText" Text="0.0%" Style="{ThemeResource SubtitleTextBlockStyle}" />
                 </StackPanel>
             </Border>
-            <Border Grid.Column="2" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Border Grid.Column="2" Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                 <StackPanel Spacing="2">
                     <TextBlock Text="平均耗时" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <TextBlock x:Name="SearchAverageDurationText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
                 </StackPanel>
             </Border>
-            <Border Grid.Column="3" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Border Grid.Column="3" Padding="12" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                 <StackPanel Spacing="2">
                     <TextBlock Text="结果数" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                     <TextBlock x:Name="SearchResultCountText" Text="0" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -320,7 +320,7 @@
                       MinHeight="60">
             <ItemsControl.ItemTemplate>
                 <DataTemplate x:DataType="local:SearchRequestGroupRow">
-                    <Border Padding="12" Margin="0,0,0,6" HorizontalAlignment="Stretch" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <Border Padding="12" Margin="0,0,0,6" HorizontalAlignment="Stretch" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
                         <Grid ColumnSpacing="8" HorizontalAlignment="Stretch">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />

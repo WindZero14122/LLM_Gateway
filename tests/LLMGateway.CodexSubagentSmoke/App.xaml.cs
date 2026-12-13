@@ -1,6 +1,5 @@
 using System.Text.Json;
 using LLMGateway.App.Controls;
-using LLMGateway.App;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
@@ -8,7 +7,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
-namespace LLMGateway.CodexSubagentSmoke;
+namespace LLMGateway.App;
 
 public partial class App : Application
 {
@@ -37,6 +36,11 @@ public partial class App : Application
             new { slug = CodexModelIdAlias.ToCatalogSlug(PublicB, StableB), display_name = "Model B", supported_reasoning_levels = new[] { new { effort = "low" }, new { effort = "medium" }, new { effort = "high" } } }
         }
     });
+
+    // The isolated smoke has no sidebar or production diagnostic sink.
+    internal void PublishCodexConnectionState(MainPage source) { }
+    internal static void WriteDiagnosticLog(Server.Logging.GatewayLogEvent kind, Exception? error, string? component = null) =>
+        System.Diagnostics.Trace.WriteLine($"{kind} {component}: {error?.GetType().Name}");
 
     public App()
     {

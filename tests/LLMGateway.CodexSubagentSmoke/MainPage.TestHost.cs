@@ -165,6 +165,12 @@ public sealed partial class MainPage
         SetCodexIntegrationBusy(false);
     }
 
+    private void ShowAsyncEventFailure(Exception error) =>
+        Messages.Add(("UI event failure", error.GetType().Name, error));
+
+    // Model reordering is exercised separately by CodexConnectionSmoke.
+    private void UpdateCodexModelOrderButtons() { }
+
     private Task ShowMessageAsync(string title, string detail, Exception? error)
     {
         Messages.Add((title, detail, error));

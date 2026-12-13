@@ -13,7 +13,7 @@ public sealed class AppearanceSettingsControl : UserControl
     private readonly MainWindowBackgroundSurface _previewSurface = new();
     private readonly Border _previewCardBorder = new()
     {
-        Height = 148,
+        Height = 112,
         CornerRadius = new CornerRadius(8),
         BorderThickness = new Thickness(1)
     };
@@ -38,7 +38,7 @@ public sealed class AppearanceSettingsControl : UserControl
         BorderThickness = new Thickness(1),
         VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly TextBlock _previewBadgeText = new() { FontSize = 11 };
+    private readonly TextBlock _previewBadgeText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
 
     private readonly RadioButtons _modeSelector = new()
     {
@@ -59,11 +59,6 @@ public sealed class AppearanceSettingsControl : UserControl
     {
         Content = MainWindowBackgroundPolicy.LocalImageOptionLabel,
         Tag = MainWindowBackgroundMode.LocalImage
-    };
-    private readonly TextBlock _modeDescriptionText = new()
-    {
-        Opacity = 0.72,
-        TextWrapping = TextWrapping.Wrap
     };
 
     private readonly RadioButtons _materialSelector = new()
@@ -86,17 +81,13 @@ public sealed class AppearanceSettingsControl : UserControl
         Content = MainWindowBackgroundPolicy.LiquidGlassStyleLabel,
         Tag = WindowMaterialStyle.LiquidGlass
     };
-    private readonly TextBlock _materialDescriptionText = new()
-    {
-        Opacity = 0.72,
-        TextWrapping = TextWrapping.Wrap
-    };
 
     private readonly StackPanel _localImagePanel = new()
     {
         Spacing = 8,
         Visibility = Visibility.Collapsed
     };
+    private readonly StackPanel _imageButtons = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
     private readonly Button _chooseImageButton = new() { Content = "选择图片…" };
     private readonly Button _clearImageButton = new()
     {
@@ -105,6 +96,13 @@ public sealed class AppearanceSettingsControl : UserControl
     };
     private readonly TextBlock _currentImageText = new() { TextWrapping = TextWrapping.Wrap };
 
+    private readonly Expander _usageExpander = new()
+    {
+        Header = "使用说明",
+        IsExpanded = false,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+        HorizontalContentAlignment = HorizontalAlignment.Stretch
+    };
     private readonly TextBlock _statusText = new()
     {
         TextWrapping = TextWrapping.Wrap,
@@ -185,57 +183,53 @@ public sealed class AppearanceSettingsControl : UserControl
 
     private void BuildLayout()
     {
-        var root = new StackPanel { Spacing = 10 };
+        var root = new StackPanel { Spacing = 12 };
 
-        var header = new TextBlock
-        {
-            Text = MainWindowBackgroundPolicy.SettingsHeader
-        };
-        if (TryGetResource<Style>("BodyStrongTextBlockStyle", out var strongStyle))
-            header.Style = strongStyle;
+        var options = new StackPanel { Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
+        options.Children.Add(_modeSelector);
+        options.Children.Add(_materialSelector);
 
-        root.Children.Add(header);
-        root.Children.Add(new TextBlock
-        {
-            Text = MainWindowBackgroundPolicy.SettingsSubtitle,
-            Opacity = 0.68,
-            TextWrapping = TextWrapping.Wrap
-        });
-
+        // Move the live preview between cells without detaching its animation host.
+        var editor = new Grid();
+        editor.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        editor.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        editor.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        editor.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        editor.Children.Add(options);
         _previewCardBorder.Child = BuildPreviewContent();
-        root.Children.Add(_previewCardBorder);
-        root.Children.Add(_modeSelector);
-        root.Children.Add(_modeDescriptionText);
+        Grid.SetRow(_previewCardBorder, 1);
+        editor.Children.Add(_previewCardBorder);
+        root.Children.Add(editor);
 
-        _localImagePanel.Children.Add(BuildImageButtonsRow());
+        _imageButtons.Children.Add(_chooseImageButton);
+        _imageButtons.Children.Add(_clearImageButton);
+        _localImagePanel.Children.Add(_imageButtons);
         _localImagePanel.Children.Add(_currentImageText);
-        _localImagePanel.Children.Add(new TextBlock
-        {
-            Text = MainWindowBackgroundPolicy.BoundedImageHint,
-            Opacity = 0.68,
-            TextWrapping = TextWrapping.Wrap
-        });
         root.Children.Add(_localImagePanel);
 
-        root.Children.Add(_materialSelector);
-        root.Children.Add(_materialDescriptionText);
-
+        // Errors and recovery actions must stay visible while help is collapsed.
         root.Children.Add(_statusText);
         root.Children.Add(_retryButton);
-
+        _usageExpander.Content = BuildUsageNotes();
+        root.Children.Add(_usageExpander);
         Content = root;
     }
 
-    private StackPanel BuildImageButtonsRow()
+    private static StackPanel BuildUsageNotes()
     {
-        var imageButtons = new StackPanel
+        var notes = new StackPanel { Spacing = 8 };
+        foreach (var text in new[]
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8
-        };
-        imageButtons.Children.Add(_chooseImageButton);
-        imageButtons.Children.Add(_clearImageButton);
-        return imageButtons;
+            "选好后，主窗口和侧边栏会一起变化。外观设置和背景图片只保存在这台电脑上。",
+            "系统云母跟随 Windows 主题，毛玻璃会模糊背景，液态玻璃更通透，边缘带有高光。",
+            "窗口隐藏或最小化时，液态彩虹会暂停。关闭系统动画后，彩虹会保持静止。",
+            "本地图片会自动裁剪以铺满窗口。切换到其他背景不会删除已选图片。",
+            MainWindowBackgroundPolicy.BoundedImageHint
+        })
+        {
+            notes.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap });
+        }
+        return notes;
     }
 
     private Grid BuildPreviewContent()
@@ -249,7 +243,7 @@ public sealed class AppearanceSettingsControl : UserControl
 
         var miniTitle = new TextBlock
         {
-            Text = "LLM Gateway",
+            Text = "效果预览",
             FontSize = 11,
             Margin = new Thickness(10, 6, 10, 2)
         };
@@ -278,36 +272,9 @@ public sealed class AppearanceSettingsControl : UserControl
         Grid.SetColumn(_previewNavMockup, 0);
         bodyGrid.Children.Add(_previewNavMockup);
 
-        var cardStack = new StackPanel { Spacing = 6 };
-        var topRow = new Grid { ColumnSpacing = 8 };
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var previewTitle = new TextBlock
-        {
-            Text = "窗口效果预览",
-            FontSize = 12,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        if (TryGetResource<Style>("BodyStrongTextBlockStyle", out var strongStyle))
-            previewTitle.Style = strongStyle;
-        Grid.SetColumn(previewTitle, 0);
-        topRow.Children.Add(previewTitle);
-
         _previewBadge.Child = _previewBadgeText;
-        Grid.SetColumn(_previewBadge, 1);
-        topRow.Children.Add(_previewBadge);
-
-        cardStack.Children.Add(topRow);
-        cardStack.Children.Add(new TextBlock
-        {
-            Text = "主窗口与侧边栏同步应用背景与材质，保留清晰对比度。",
-            FontSize = 11,
-            Opacity = 0.78,
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        _previewContentCard.Child = cardStack;
+        _previewBadge.HorizontalAlignment = HorizontalAlignment.Left;
+        _previewContentCard.Child = _previewBadge;
         Grid.SetColumn(_previewContentCard, 1);
         bodyGrid.Children.Add(_previewContentCard);
 
@@ -332,11 +299,11 @@ public sealed class AppearanceSettingsControl : UserControl
             if (!_rendering)
                 RenderStatusAndPreviewBadge();
         };
-        SizeChanged += (_, e) => UpdateSelectorColumns(e.NewSize.Width);
+        SizeChanged += (_, e) => UpdateLayoutForWidth(e.NewSize.Width);
         Loaded += (_, _) =>
         {
             _isLoaded = true;
-            UpdateSelectorColumns(ActualWidth);
+            UpdateLayoutForWidth(ActualWidth);
             RefreshThemeResources();
             _previewSurface.SetHostState(_isHostVisible, isWindowMinimized: false, isWindowOffscreen: false);
             Render();
@@ -350,12 +317,22 @@ public sealed class AppearanceSettingsControl : UserControl
         ActualThemeChanged += (_, _) => RefreshThemeResources();
     }
 
-    private void UpdateSelectorColumns(double width)
+    private void UpdateLayoutForWidth(double width)
     {
         if (width <= 0)
             return;
 
-        var columns = width < 380 ? 1 : 3;
+        const double previewWidth = 260;
+        const double gap = 16;
+        const double threeColumnsWidth = 380;
+        var sideBySide = width >= threeColumnsWidth + previewWidth + gap;
+        Grid.SetColumn(_previewCardBorder, sideBySide ? 1 : 0);
+        Grid.SetRow(_previewCardBorder, sideBySide ? 0 : 1);
+        _previewCardBorder.Width = sideBySide ? previewWidth : double.NaN;
+        _previewCardBorder.Margin = sideBySide ? new Thickness(gap, 0, 0, 0) : new Thickness(0, 12, 0, 0);
+
+        _imageButtons.Orientation = width < 250 ? Orientation.Vertical : Orientation.Horizontal;
+        var columns = width >= threeColumnsWidth ? 3 : width >= 260 ? 2 : 1;
         if (_modeSelector.MaxColumns != columns)
             _modeSelector.MaxColumns = columns;
         if (_materialSelector.MaxColumns != columns)
@@ -377,6 +354,10 @@ public sealed class AppearanceSettingsControl : UserControl
         AutomationProperties.SetAutomationId(_chooseImageButton, "ChooseBackgroundImageButton");
         AutomationProperties.SetAutomationId(_clearImageButton, "ClearBackgroundImageButton");
         AutomationProperties.SetAutomationId(_retryButton, "RetryAppearanceLoadButton");
+        AutomationProperties.SetAutomationId(_localImagePanel, "BackgroundImageActions");
+        AutomationProperties.SetAutomationId(_usageExpander, "AppearanceUsageExpander");
+        AutomationProperties.SetName(_usageExpander, "使用说明");
+        AutomationProperties.SetAutomationId(_statusText, "AppearanceSettingsStatus");
         AutomationProperties.SetLiveSetting(_statusText, AutomationLiveSetting.Polite);
     }
 
@@ -449,6 +430,11 @@ public sealed class AppearanceSettingsControl : UserControl
 
         _draftLocalImageSelected = false;
         _previewSurface.SetOverrideMode(null);
+        // Leaving an empty image selection for the saved mode is a no-op in
+        // SetModeAsync. Refresh the panel even when no Changed event will fire.
+        if (selectedMode == settings.Mode)
+            Render();
+
         _ = UiAsyncEventGuard.RunSafeAsync(() => settings.SetModeAsync(selectedMode), "AppearanceSettings.ChangeMode");
     }
 
@@ -549,10 +535,7 @@ public sealed class AppearanceSettingsControl : UserControl
             _chooseImageButton.IsEnabled = controlsEnabled;
             _clearImageButton.IsEnabled = controlsEnabled;
 
-            _modeDescriptionText.Text = MainWindowBackgroundPolicy.GetModeDescription(uiMode);
-            _materialDescriptionText.Text = MainWindowBackgroundPolicy.GetMaterialStyleDescription(settings.MaterialStyle);
-
-            var showImagePanel = uiMode == MainWindowBackgroundMode.LocalImage || settings.HasStoredImage;
+            var showImagePanel = uiMode == MainWindowBackgroundMode.LocalImage;
             _localImagePanel.Visibility = showImagePanel ? Visibility.Visible : Visibility.Collapsed;
             _clearImageButton.Visibility = settings.HasStoredImage ? Visibility.Visible : Visibility.Collapsed;
 
@@ -598,10 +581,6 @@ public sealed class AppearanceSettingsControl : UserControl
         else if (state.FallbackReason == MainWindowBackgroundFallbackReason.MissingImage && settings.Mode == MainWindowBackgroundMode.LocalImage)
         {
             message = MainWindowBackgroundPolicy.MissingImageFallbackNotice;
-        }
-        else if (state.EffectiveMode == MainWindowBackgroundEffectiveMode.LiquidRainbow && !state.ShouldAnimateLiquidRainbow && _isHostVisible && _isLoaded)
-        {
-            message = MainWindowBackgroundPolicy.ReducedMotionNotice;
         }
         else
         {

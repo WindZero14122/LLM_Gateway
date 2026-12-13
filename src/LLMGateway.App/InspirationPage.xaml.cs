@@ -62,6 +62,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private App? _subscribedApp;
     private MainWindowBackgroundRenderState _appearanceState;
     private bool _hasAppearanceState;
+    private readonly HashSet<Border> _reviewCardSurfaces = [];
+    private readonly HashSet<Border> _mergeCardSurfaces = [];
     private bool _pageLoaded;
     private bool _shutDown;
     private DateTime _lastArchivePurgeUtc = DateTime.MinValue;
@@ -253,18 +255,38 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         MaterialSurface.Apply(EditReviewResultSurface, state, floating: false);
         MaterialSurface.Apply(MergePromptSurface, state, floating: false);
         MaterialSurface.Apply(ImageCopiedToast, state);
+        foreach (var border in _reviewCardSurfaces)
+            ApplyTemplateCard(border);
+        foreach (var border in _mergeCardSurfaces)
+            ApplyTemplateCard(border);
     }
 
     private void InspirationCardSurface_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_hasAppearanceState && sender is Border border)
-            MaterialSurface.Apply(border, _appearanceState, floating: false);
+        if (sender is Border border && _reviewCardSurfaces.Add(border))
+            ApplyTemplateCard(border);
     }
 
     private void InspirationMergeCardSurface_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_hasAppearanceState && sender is Border border)
+        if (sender is Border border && _mergeCardSurfaces.Add(border))
+            ApplyTemplateCard(border);
+    }
+
+    private void ApplyTemplateCard(Border border)
+    {
+        if (!_hasAppearanceState) return;
+        // Review status is a live x:Bind on the card outline, not a decorative edge.
+        if (_reviewCardSurfaces.Contains(border))
+            MaterialSurface.Apply(border, _appearanceState, floating: false, preserveBoundBorder: true);
+        else
             MaterialSurface.Apply(border, _appearanceState, floating: false);
+    }
+
+    private void InspirationCardSurface_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is Border border && (_reviewCardSurfaces.Remove(border) || _mergeCardSurfaces.Remove(border)))
+            MaterialSurface.Restore(border);
     }
 
     public void ClearAutoReviewTracking(IEnumerable<string> itemIds)

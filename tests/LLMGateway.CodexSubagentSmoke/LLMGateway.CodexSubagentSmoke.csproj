@@ -18,6 +18,13 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
     <ProjectReference Include="../../src/LLMGateway.Core/LLMGateway.Core.csproj" />
     <ProjectReference Include="../../src/LLMGateway.Infrastructure/LLMGateway.Infrastructure.csproj" />
+    <Compile Include="../../src/LLMGateway.App/ContentCard.cs" Link="ContentCard.cs" />
+    <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="UiAsyncEventGuard.cs" />
+    <Compile Include="../../src/LLMGateway.Server/Logging/GatewayLogPrivacy.cs" Link="GatewayLogPrivacy.cs" />
+    <Compile Include="../../src/LLMGateway.App/CardDragHitTest.cs" Link="CardDragHitTest.cs" />
+    <Compile Include="../../src/LLMGateway.App/CodexModelOrderDragRules.cs" Link="CodexModelOrderDragRules.cs" />
+    <Compile Include="../../src/LLMGateway.App/RacePoolDragRules.cs" Link="RacePoolDragRules.cs" />
+    <Compile Include="../../src/LLMGateway.App/ReorderPreviewAnimator.cs" Link="ReorderPreviewAnimator.cs" />
     <Page Include="../../src/LLMGateway.App/Controls/CodexConnectionPanel.xaml" Link="Controls/CodexConnectionPanel.xaml" />
     <Compile Include="../../src/LLMGateway.App/Controls/CodexConnectionPanel.xaml.cs" Link="Controls/CodexConnectionPanel.xaml.cs" />
     <Compile Include="../../src/LLMGateway.App/MainPage.CodexSubagents.cs" Link="MainPage.CodexSubagents.cs" />

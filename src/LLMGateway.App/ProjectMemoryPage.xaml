@@ -92,7 +92,7 @@
 
         <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="MemoryStatusBar" />
 
-        <Border x:Name="ProjectSummaryCard" Grid.Row="2" Padding="14,12" CornerRadius="8"
+        <Border x:Name="ProjectSummaryCard" local:ContentCard.IsSurface="True" Grid.Row="2" Padding="14,12" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                 Visibility="Collapsed"
@@ -204,7 +204,7 @@
                         HorizontalAlignment="Center" />
             </StackPanel>
 
-            <Border x:Name="NoProjectsCard"
+            <Border x:Name="NoProjectsCard" local:ContentCard.IsSurface="True"
                     VerticalAlignment="Top"
                     Padding="24,28"
                     CornerRadius="8"
@@ -236,7 +236,7 @@
                 </StackPanel>
             </Border>
 
-            <Border x:Name="MemorySectionCard"
+            <Border x:Name="MemorySectionCard" local:ContentCard.IsSurface="True"
                     Padding="14,12"
                     CornerRadius="8"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
@@ -328,7 +328,7 @@
                                     <RowDefinition Height="0" />
                                 </Grid.RowDefinitions>
 
-                                <Border x:Name="ListCard" Padding="10" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                <Border x:Name="ListCard" local:ContentCard.IsSurface="True" Padding="10" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                         AutomationProperties.AutomationId="MemoryListCard" Visibility="Collapsed">
                                     <Grid RowSpacing="8" RowDefinitions="*,Auto">
@@ -344,7 +344,7 @@
                                             </ListView.ItemContainerStyle>
                                             <ListView.ItemTemplate>
                                                 <DataTemplate x:DataType="local:ProjectMemoryListItem">
-                                                    <Border Padding="10,8" CornerRadius="{ThemeResource ControlCornerRadius}" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                                    <Border local:ContentCard.IsSurface="True" Padding="10,8" CornerRadius="{ThemeResource ControlCornerRadius}" Background="{ThemeResource LayerFillColorDefaultBrush}">
                                                         <StackPanel Spacing="5">
                                                             <TextBlock Text="{x:Bind ContentPreview}" TextWrapping="Wrap" MaxLines="3" FontWeight="SemiBold" />
                                                             <Grid ColumnSpacing="6">
@@ -411,7 +411,7 @@
                                             HorizontalAlignment="Center" />
                                 </StackPanel>
 
-                                <Border x:Name="DetailsCard" Grid.Column="1" Padding="16" CornerRadius="{ThemeResource OverlayCornerRadius}"
+                                <Border x:Name="DetailsCard" local:ContentCard.IsSurface="True" Grid.Column="1" Padding="16" CornerRadius="{ThemeResource OverlayCornerRadius}"
                                         Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                         AutomationProperties.AutomationId="MemoryDetailsCard"

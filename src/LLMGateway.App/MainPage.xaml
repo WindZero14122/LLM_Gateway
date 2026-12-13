@@ -127,7 +127,7 @@
                                         <TextBlock x:Name="TodaySuccessRateText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                     </StackPanel>
                                 </Border>
-                                <Border Grid.Column="0" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                <Border Grid.Column="0" AutomationProperties.AutomationId="HomeTodayTotalCard" Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                     <StackPanel Spacing="2">
                                         <TextBlock Text="总量" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                         <TextBlock x:Name="TodayTotalTokenText" Text="未知" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -170,7 +170,7 @@
                                     </StackPanel>
                                 </Border>
                             </Grid>
-                            <Border Padding="12" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                            <Border Padding="12" AutomationProperties.AutomationId="HomeRecentRequestsCard" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                 <StackPanel Spacing="8">
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
@@ -193,7 +193,7 @@
                                               BorderThickness="0">
                                         <ListView.ItemTemplate>
                                             <DataTemplate x:DataType="local:RequestLogEntry">
-                                                <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground}">
+                                                <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" local:ContentCard.StatusFill="{Binding CardStatusFill}">
                                                     <StackPanel Spacing="6">
                                                         <Grid ColumnSpacing="12">
                                                             <Grid.ColumnDefinitions>
@@ -386,7 +386,7 @@
                                           MinWidth="220" />
 
                                 <!-- 引擎配置卡片：根据所选引擎动态切换专属选项 -->
-                                <Border Padding="14" CornerRadius="8"
+                                <Border Padding="14" CornerRadius="8" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded"
                                         Background="{ThemeResource LayerFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                         BorderThickness="1"
@@ -614,7 +614,7 @@
                                     <Button x:Name="SearchTestButton" Grid.Column="1" Content="搜索测试" Style="{ThemeResource AccentButtonStyle}" Click="SearchTestButton_Click" />
                                 </Grid>
                                 <TextBlock x:Name="SearchTestStatusText" Text="准备就绪" Opacity="0.75" FontSize="13" />
-                                <Border x:Name="SearchTestResultBorder" Visibility="Collapsed" Padding="12" CornerRadius="6" Background="{ThemeResource LayerFillColorDefaultBrush}">
+                                <Border x:Name="SearchTestResultBorder" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" Visibility="Collapsed" Padding="12" CornerRadius="6" Background="{ThemeResource LayerFillColorDefaultBrush}">
                                     <ScrollViewer MaxHeight="260">
                                         <TextBlock x:Name="SearchTestResultText" TextWrapping="Wrap" FontFamily="Consolas, Segoe UI, Microsoft YaHei" FontSize="12" />
                                     </ScrollViewer>
@@ -640,15 +640,6 @@
                         </StackPanel>
 
                         <StackPanel x:Name="ConnectionsMcpGroup" Spacing="12">
-                        <!-- 本机地址 -->
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="本机地址" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="SettingsApiBaseUrlText" TextWrapping="Wrap" />
-                                <TextBlock Text="在客户端填写此地址和 Local API Key 即可调用网关模型。" Opacity="0.68" TextWrapping="Wrap" />
-                            </StackPanel>
-                        </Border>
-
                         <!-- MCP 管理与下游 Harness 连接配置 -->
                         <Border x:Name="McpManagementCard"
                                 Padding="16"
@@ -1255,7 +1246,7 @@
                                                 </ListView.ItemContainerStyle>
                                                 <ListView.ItemTemplate>
                                                     <DataTemplate x:DataType="local:ProviderCredentialRow">
-                                                        <Border Padding="10,8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                        <Border Padding="10,8" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                                           <Grid ColumnDefinitions="Auto,*">
                                                             <Border Width="32" Margin="0,0,4,0" Background="Transparent" ManipulationMode="None"
                                                                     Visibility="{x:Bind DragHandleVisibility, Mode=OneWay}"
@@ -1397,7 +1388,7 @@
                                                         Click="BasaltDeployToggleButton_Click" />
                                             </StackPanel>
                                         </Grid>
-                                        <Border x:Name="BasaltManagedSettingsPanel" AutomationProperties.AutomationId="BasaltManagedSettings" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
+                                        <Border x:Name="BasaltManagedSettingsPanel" AutomationProperties.AutomationId="BasaltManagedSettings" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" Visibility="Collapsed">
                                             <StackPanel Spacing="10">
                                                 <TextBlock Text="Basalt 托管配置" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
                                                 <ContentControl x:Name="BasaltManagedEditorHost" HorizontalContentAlignment="Stretch" IsTabStop="False" />
@@ -1409,7 +1400,7 @@
                                             <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
                                             <TextBlock Text="适用于 Responses 直连（含 Codex）、竞争池和测试，排队不计入供应商超时。保存后生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
-                                        <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                        <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                             <StackPanel Spacing="4">
                                                 <TextBlock Text="API 性能 · 近 7 天" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                                 <TextBlock x:Name="ProviderPerformanceRequestText" Text="成功率：读取中…" TextWrapping="Wrap" />
@@ -1442,9 +1433,9 @@
                                             </Grid>
                                             <StackPanel x:Name="QuotaPlansPanel" Spacing="12" Visibility="Collapsed">
                                             <StackPanel x:Name="AntigravityQuotaPanel" Spacing="8" Visibility="Collapsed">
-                                                <local:OAuthQuotaReferenceView x:Name="AntigravityQuotaReferenceView" />
+                                                <local:OAuthQuotaReferenceView x:Name="AntigravityQuotaReferenceView" Loaded="QuotaReferenceView_Loaded" />
                                             </StackPanel>
-                                            <Border x:Name="ProviderBalancePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Visibility="Collapsed">
+                                            <Border x:Name="ProviderBalancePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" Visibility="Collapsed">
                                                 <StackPanel Spacing="8">
                                                     <Grid ColumnSpacing="8">
                                                         <Grid.ColumnDefinitions>
@@ -1462,7 +1453,7 @@
                                                     </StackPanel>
                                                 </StackPanel>
                                             </Border>
-                                                <Border x:Name="QuotaFiveHourCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Border x:Name="QuotaFiveHourCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>
@@ -1506,7 +1497,7 @@
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Border>
-                                                <Border x:Name="QuotaWeekCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Border x:Name="QuotaWeekCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>
@@ -1550,7 +1541,7 @@
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Border>
-                                                <Border x:Name="QuotaMonthCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}">
+                                                <Border x:Name="QuotaMonthCard" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                                     <StackPanel Spacing="8">
                                                         <Grid ColumnSpacing="8">
                                                             <Grid.ColumnDefinitions>
@@ -1663,7 +1654,7 @@
                                                                 AutomationProperties.Name="{x:Bind CardAccessibleName, Mode=OneWay}"
                                                                 AutomationProperties.HelpText="按 Enter 或空格编辑模型"
                                                                 KeyDown="ProviderModelCard_KeyDown">
-                                                    <Border Padding="12" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
+                                                    <Border x:Name="ProviderModelCardSurface" Padding="12" HorizontalAlignment="Stretch" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="{x:Bind CardBorderThickness, Mode=OneWay}" Tapped="ProviderModelCard_Tapped" Loaded="ProviderSortHandle_Loaded" Unloaded="ProviderSortHandle_Unloaded">
                                                         <StackPanel Spacing="4" MinWidth="0">
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
@@ -1777,7 +1768,7 @@
                         <ListView Grid.Row="1" x:Name="LogList" AutomationProperties.AutomationId="StatisticsRequestLogList" ItemsSource="{x:Bind Logs}" SelectionMode="None" MinHeight="120" Loaded="LogList_Loaded">
                             <ListView.ItemTemplate>
 <DataTemplate x:DataType="local:RequestLogEntry">
-                                    <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" Background="{x:Bind CardBackground, Mode=OneWay}">
+                                    <Border Padding="12" Margin="0,0,0,6" CornerRadius="8" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" local:ContentCard.StatusFill="{Binding CardStatusFill}">
                                         <StackPanel Spacing="6">
                                             <Grid ColumnSpacing="12">
                                                 <Grid.ColumnDefinitions>

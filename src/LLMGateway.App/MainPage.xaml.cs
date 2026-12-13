@@ -295,6 +295,9 @@ public sealed partial class MainPage : Page
             : new Thickness(16, 14, 16, 16);
     }
 
+    internal FrameworkElement? VisibleHomeActionBar
+        => HomeSection?.Visibility == Visibility.Visible ? HomeFloatingActionBar : null;
+
     private void HomeSection_SizeChanged(object sender, SizeChangedEventArgs e)
         => UpdateHomeFloatingActionBarLayout();
 
@@ -517,6 +520,7 @@ public sealed partial class MainPage : Page
         }
 
         _isLoaded = true;
+        ContentCard.RegisterHost(XamlRoot, TrackContentCard);
         if (_latestWindowAppearanceState is { } pendingAppearanceState)
         {
             ApplyWindowAppearanceState(pendingAppearanceState, _lensSource);
@@ -566,6 +570,7 @@ public sealed partial class MainPage : Page
 
     private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        if (XamlRoot is { } root) ContentCard.RemoveHost(root);
         DeactivateUsagePage();
         DetachStatisticsScrollViewers();
         CancelProviderReorder();
@@ -785,8 +790,6 @@ private void UpdateGatewayStatus()
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(port);
         if (KeysSectionState.IsLoaded)
             UpdateLocalApiUsageHint();
-        if (ConnectionsSectionState.IsLoaded)
-            SettingsApiBaseUrlText.Text = apiBaseUrl;
         if (LogsSectionState.IsLoaded && LogsEmptyHint is { } logsHint)
             logsHint.Message = $"客户端向 {apiBaseUrl} 发起请求后，记录会显示在这里。";
         if (AboutSectionState.IsLoaded && AboutApiBaseText is { } aboutAddress)
@@ -3765,7 +3768,7 @@ private void UpdateGatewayStatus()
                 : "输出速度：暂无样本";
         }
 
-        return new Border
+        var panel = new Border
         {
             Padding = new Thickness(12),
             CornerRadius = new CornerRadius(8),
@@ -3782,6 +3785,8 @@ private void UpdateGatewayStatus()
                 }
             }
         };
+        ContentCard.SetIsSurface(panel, true);
+        return panel;
     }
 
     private void ProviderList_ItemClick(object sender, ItemClickEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -11987,25 +11992,44 @@ private void UpdateGatewayStatus()
 
     private void MaterialCard_Loaded(object sender, RoutedEventArgs args)
     {
-        if (sender is Border card && _materialCards.Add(card) && _latestWindowAppearanceState is { } state)
-            MaterialSurface.Apply(card, state, floating: false);
+        if (sender is Border card) TrackContentCard(card, true);
     }
 
     private void MaterialCard_Unloaded(object sender, RoutedEventArgs args)
     {
-        if (sender is Border card) _materialCards.Remove(card);
+        if (sender is Border card) TrackContentCard(card, false);
+    }
+
+    private void TrackContentCard(Border card, bool active)
+    {
+        if (!active)
+        {
+            if (!_materialCards.Remove(card)) return;
+            MaterialSurface.Restore(card);
+            return;
+        }
+        if (!_materialCards.Add(card)) return;
+        if (_latestWindowAppearanceState is { } state) ApplyCardMaterial(card, state);
+    }
+
+    private void ApplyCardMaterial(Border card, MainWindowBackgroundRenderState state)
+        => MaterialSurface.Apply(card, state, floating: false,
+            drawCardEdge: !ReferenceEquals(card, HomeBaseUrlActionGroup),
+            preserveBoundBorder: card.Name == "ProviderModelCardSurface");
+
+    private void QuotaReferenceView_Loaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is OAuthQuotaReferenceView view && _latestWindowAppearanceState is { } state)
+            view.ApplyAppearanceState(state);
     }
 
     private void ApplyPageMaterials(MainWindowBackgroundRenderState state)
     {
         MaterialSurface.Apply(HomeFloatingActionBar, state);
         LiquidGlassSurface.SetLensSource(HomeFloatingActionBar, _lensSource);
-        var liquid = state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass;
-        LiquidGlassSurface.Apply(HomeBaseUrlActionGroup, liquid);
-        LiquidGlassSurface.Apply(OpenExternalSidebarButton, liquid);
-        LiquidGlassSurface.Apply(GatewayStartStopButton, liquid);
+        AntigravityQuotaReferenceView?.ApplyAppearanceState(state);
         foreach (var card in _materialCards)
-            MaterialSurface.Apply(card, state, floating: false);
+            ApplyCardMaterial(card, state);
     }
 
     private MainWindowBackgroundRenderState? _latestWindowAppearanceState;
@@ -14166,13 +14190,13 @@ private IEnumerable<string> BuildDetailParts(bool includeStreaming = true)
     }
 
     /// <summary>失败请求整卡淡红底（15% 语义红，深浅主题下都可辨识）。</summary>
-    public Microsoft.UI.Xaml.Media.Brush CardBackground
+    public Microsoft.UI.Xaml.Media.Brush? CardStatusFill
     {
         get
         {
             if (record.FinalStatusCode is >= 200 and < 300)
             {
-                return (Microsoft.UI.Xaml.Media.Brush)Microsoft.UI.Xaml.Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+                return null;
             }
 
             return new Microsoft.UI.Xaml.Media.SolidColorBrush(new Windows.UI.Color { A = 0x26, R = 0xC4, G = 0x2B, B = 0x1C });
