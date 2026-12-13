@@ -12,8 +12,10 @@ internal static class MaterialSurface
     private sealed record Original(Brush? Background);
     private static readonly ConditionalWeakTable<Border, Original> Originals = new();
 
-    internal static void Apply(Border border, MainWindowBackgroundRenderState state, bool floating = true)
+    internal static void Apply(Border? border, MainWindowBackgroundRenderState state, bool floating = true)
     {
+        if (border is null) return;
+
         var style = state.EffectiveMaterialStyle;
         var liquid = style == WindowMaterialStyle.LiquidGlass;
         if (style == WindowMaterialStyle.Mica)

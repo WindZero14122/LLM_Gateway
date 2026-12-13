@@ -40,14 +40,19 @@ public sealed partial class MainPage
     public ObservableCollection<McpCredentialRow> McpCredentialItems => _mcpCredentialItems;
     private int McpToolCount => McpLocalGroups.Sum(group => group.Tools.Count) + McpProjectTools.Count;
 
-    private void McpManagementCard_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private void McpManagementCard_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_mcpManagementLoaded)
-            return;
+        // The Connections section is created on demand. Register the actual card only after it loads.
+        MaterialCard_Loaded(sender, e);
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (_mcpManagementLoaded)
+                return;
 
-        _mcpManagementLoaded = true;
-        await RefreshMcpManagementAsync();
-    }, nameof(McpManagementCard_Loaded), ShowAsyncEventFailure);
+            _mcpManagementLoaded = true;
+            await RefreshMcpManagementAsync();
+        }, nameof(McpManagementCard_Loaded), ShowAsyncEventFailure);
+    }
 
     private void McpManagementRefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {

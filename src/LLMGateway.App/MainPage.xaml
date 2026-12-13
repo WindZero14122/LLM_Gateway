@@ -655,6 +655,7 @@
                                 CornerRadius="8"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 Loaded="McpManagementCard_Loaded"
+                                Unloaded="MaterialCard_Unloaded"
                                 SizeChanged="McpManagementCard_SizeChanged"
                                 AutomationProperties.AutomationId="McpManagementCard"
                                 AutomationProperties.Name="MCP 管理">
