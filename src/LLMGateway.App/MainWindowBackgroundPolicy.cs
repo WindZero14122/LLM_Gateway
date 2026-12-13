@@ -202,11 +202,11 @@ internal static class MainWindowBackgroundPolicy
                 var scrimOpacity = (input.IsLightTheme, style) switch
                 {
                     (true, WindowMaterialStyle.Mica) => 0.30,
-                    (true, WindowMaterialStyle.FrostedGlass) => 0.26,
-                    (true, WindowMaterialStyle.LiquidGlass) => 0.22,
+                    (true, WindowMaterialStyle.FrostedGlass) => 0.22,
+                    (true, WindowMaterialStyle.LiquidGlass) => 0.18,
                     (false, WindowMaterialStyle.Mica) => 0.28,
-                    (false, WindowMaterialStyle.FrostedGlass) => 0.24,
-                    _ => 0.20
+                    (false, WindowMaterialStyle.FrostedGlass) => 0.20,
+                    _ => 0.16
                 };
 
                 return new MainWindowBackgroundRenderState(

@@ -24,6 +24,7 @@ internal sealed class ElementMarker
     private readonly Window _window;
     private readonly FrameworkElement _root;
     private readonly ElementMarkerSettings _settings;
+    private readonly Func<(string? MaterialStyle, string? BackgroundMode)>? _appearanceProvider;
     private readonly ElementMarkerSessionState _session = new();
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _timer;
     private readonly List<ContentDialog> _activeDialogs = new();
@@ -33,7 +34,10 @@ internal sealed class ElementMarker
     private Canvas? _overlayCanvas;
     private Border? _outline;
     private TextBlock? _hint;
+    private TextBlock? _targetHint;
     private UIElement? _targetScope;
+    private readonly List<PressedTargetSnapshot> _selectionPath = new(8);
+    private int _selectionIndex;
     private uint? _pressedPointerId;
     private PressedTargetSnapshot? _pressedTarget;
     private long _suppressDialogCloseUntilTicks;
@@ -41,17 +45,20 @@ internal sealed class ElementMarker
 
     private readonly record struct PressedTargetSnapshot(
         FrameworkElement Element,
+        FrameworkElement HitElement,
         Rect Bounds,
         NativePoint Origin,
         bool IsFromPopup);
 
     internal event Action<bool>? ActiveChanged;
 
-    private ElementMarker(Window window, FrameworkElement root, ElementMarkerSettings settings)
+    private ElementMarker(Window window, FrameworkElement root, ElementMarkerSettings settings,
+        Func<(string? MaterialStyle, string? BackgroundMode)>? appearanceProvider)
     {
         _window = window;
         _root = root;
         _settings = settings;
+        _appearanceProvider = appearanceProvider;
         _settings.Changed += SettingsChanged;
         _timer = window.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(40);
@@ -73,11 +80,12 @@ internal sealed class ElementMarker
         };
     }
 
-    internal static ElementMarker? Attach(Window window, ElementMarkerSettings settings)
+    internal static ElementMarker? Attach(Window window, ElementMarkerSettings settings,
+        Func<(string? MaterialStyle, string? BackgroundMode)>? appearanceProvider = null)
     {
         if (window.Content is not FrameworkElement root) return null;
         GatewayDialog.AttachElementMarker = AttachDialog;
-        return new ElementMarker(window, root, settings);
+        return new ElementMarker(window, root, settings, appearanceProvider);
     }
 
     // Both windows are created on the app UI thread; this also clears an overlay
@@ -342,6 +350,13 @@ internal sealed class ElementMarker
             TextWrapping = TextWrapping.Wrap
         };
         _hint = hint;
+        var targetHint = new TextBlock
+        {
+            Foreground = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 180, 220, 255)),
+            TextWrapping = TextWrapping.Wrap,
+            MaxLines = 3
+        };
+        _targetHint = targetHint;
         var badge = new Border
         {
             IsHitTestVisible = false,
@@ -349,7 +364,7 @@ internal sealed class ElementMarker
             Padding = new Thickness(10, 5, 10, 5),
             CornerRadius = new CornerRadius(4),
             MaxWidth = Math.Max(80, _xamlRoot.Size.Width - 24),
-            Child = hint
+            Child = new StackPanel { Spacing = 4, Children = { hint, targetHint } }
         };
         Canvas.SetLeft(badge, 12);
         Canvas.SetTop(badge, 48);
@@ -357,6 +372,7 @@ internal sealed class ElementMarker
         canvas.Children.Add(badge);
 
         canvas.PointerMoved += OverlayCanvas_PointerMoved;
+        canvas.PointerWheelChanged += OverlayCanvas_PointerWheelChanged;
         canvas.PointerPressed += OverlayCanvas_PointerPressed;
         canvas.PointerReleased += OverlayCanvas_PointerReleased;
         canvas.PointerCanceled += OverlayCanvas_PointerCanceled;
@@ -434,6 +450,36 @@ internal sealed class ElementMarker
             UpdatePreview(ResolveHostPointer(canvas, e));
         }, "ElementMarker.PointerMoved", _ => Stop());
 
+    private void OverlayCanvas_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+        => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (!IsMarking || sender is not Canvas canvas || _selectionPath.Count == 0) return;
+            e.Handled = true;
+            var delta = e.GetCurrentPoint(canvas).Properties.MouseWheelDelta;
+            if (delta != 0) CycleSelection(delta > 0 ? 1 : -1);
+        }, "ElementMarker.PointerWheelChanged", _ => Stop());
+
+    internal bool CycleSelectionForTest(int wheelDelta)
+        => wheelDelta != 0 && CycleSelection(wheelDelta > 0 ? 1 : -1);
+
+    internal bool PrepareSelectionForTest(Point pointer)
+    {
+        if (!TryFindTargetWithSource(pointer, out var hit, out var origin, out var isFromPopup)) return false;
+        BuildSelectionPath(hit.Element, hit.HitElement, pointer, origin, isFromPopup);
+        RenderSelectedTarget();
+        return _selectionPath.Count > 0;
+    }
+
+    private bool CycleSelection(int direction)
+    {
+        if (_selectionPath.Count == 0) return false;
+        var next = Math.Clamp(_selectionIndex + direction, 0, _selectionPath.Count - 1);
+        if (next == _selectionIndex) return false;
+        _selectionIndex = next;
+        RenderSelectedTarget();
+        return true;
+    }
+
     private void OverlayCanvas_PointerPressed(object sender, PointerRoutedEventArgs e)
         => UiAsyncEventGuard.RunSafe(() =>
         {
@@ -445,9 +491,12 @@ internal sealed class ElementMarker
                 return;
 
             var hostPointer = ResolveHostPointer(canvas, e);
-            _pressedTarget = TryFindTargetWithSource(hostPointer, out var hit, out var origin, out var isFromPopup)
-                ? new PressedTargetSnapshot(hit.Element, hit.Bounds, origin, isFromPopup)
-                : null;
+            _pressedTarget = _selectionPath.Count > _selectionIndex &&
+                             _selectionPath[_selectionIndex].Bounds.Contains(hostPointer)
+                ? _selectionPath[_selectionIndex]
+                : TryFindTargetWithSource(hostPointer, out var hit, out var origin, out var isFromPopup)
+                    ? new PressedTargetSnapshot(hit.Element, hit.HitElement, hit.Bounds, origin, isFromPopup)
+                    : null;
             _pressedPointerId = e.Pointer.PointerId;
             if (!canvas.CapturePointer(e.Pointer))
             {
@@ -516,7 +565,13 @@ internal sealed class ElementMarker
     }
 
     private bool HandleClickAt(Point pointer, Action<string>? clipboardWriter = null)
-        => CommitClickAt(pointer, pressedTarget: null, clipboardWriter);
+    {
+        PressedTargetSnapshot? selected = _selectionPath.Count > _selectionIndex &&
+                                           _selectionPath[_selectionIndex].Bounds.Contains(pointer)
+            ? _selectionPath[_selectionIndex]
+            : null;
+        return CommitClickAt(pointer, selected, clipboardWriter);
+    }
 
     private bool CommitClickAt(
         Point pointer,
@@ -526,10 +581,9 @@ internal sealed class ElementMarker
         if (!IsMarking || _xamlRoot is null) return false;
 
         var hasTarget = TryFindTargetWithSource(pointer, out var hit, out var origin, out var isFromPopup);
-        if (pressedTarget is { } captured &&
-            (!hasTarget || (captured.IsFromPopup && !isFromPopup && captured.Bounds.Contains(pointer))))
+        if (pressedTarget is { } captured && captured.Bounds.Contains(pointer))
         {
-            hit = (captured.Element, captured.Bounds);
+            hit = (captured.Element, captured.HitElement, captured.Bounds);
             origin = captured.Origin;
             hasTarget = true;
         }
@@ -537,10 +591,21 @@ internal sealed class ElementMarker
         var outcome = _session.OnPrimaryClick(hasTarget, () =>
         {
             var b = hit.Bounds;
+            var prefs = _appearanceProvider?.Invoke() ?? default;
+            var owner = _activeDialogs.Count > 0 ? _activeDialogs[^1] : _targetScope as FrameworkElement;
+            var fromPopup = pressedTarget?.IsFromPopup ?? isFromPopup;
+            var metadata = ElementMarkerMetadata.Create(
+                hit.Element,
+                hit.HitElement,
+                _window,
+                prefs.MaterialStyle,
+                prefs.BackgroundMode,
+                _activeDialogs.Count > 0 ? "ContentDialog" : fromPopup ? "Popup" : "WindowContent",
+                owner is null ? null : string.IsNullOrWhiteSpace(owner.Name) ? owner.GetType().Name : owner.Name);
             var json = ElementMarkerCoordinates.ToClipboardJson(
                 hit.Element.GetType().Name,
                 b.X, b.Y, b.Width, b.Height,
-                _xamlRoot.RasterizationScale, origin.X, origin.Y);
+                _xamlRoot.RasterizationScale, origin.X, origin.Y, metadata);
             return TryWriteClipboard(json, clipboardWriter);
         });
 
@@ -599,16 +664,70 @@ internal sealed class ElementMarker
             canvas.Width = _xamlRoot.Size.Width;
             canvas.Height = _xamlRoot.Size.Height;
         }
-        if (!TryFindTarget(pointer, out var hit, out _))
+        if (!TryFindTargetWithSource(pointer, out var hit, out var origin, out var isFromPopup))
         {
+            _selectionPath.Clear();
+            _selectionIndex = 0;
+            if (_targetHint is not null) _targetHint.Text = string.Empty;
             _outline.Visibility = Visibility.Collapsed;
             return;
         }
-        _outline.Width = hit.Bounds.Width;
-        _outline.Height = hit.Bounds.Height;
-        Canvas.SetLeft(_outline, hit.Bounds.X);
-        Canvas.SetTop(_outline, hit.Bounds.Y);
+        var previousElement = _selectionPath.Count > 0 ? _selectionPath[0].Element : null;
+        var previousIndex = _selectionIndex;
+        BuildSelectionPath(hit.Element, hit.HitElement, pointer, origin, isFromPopup);
+        _selectionIndex = ReferenceEquals(previousElement, hit.Element)
+            ? Math.Clamp(previousIndex, 0, _selectionPath.Count - 1)
+            : 0;
+        RenderSelectedTarget();
+    }
+
+    private void BuildSelectionPath(FrameworkElement selected, FrameworkElement hitElement, Point pointer, NativePoint origin, bool isFromPopup)
+    {
+        _selectionPath.Clear();
+        var scope = _activeDialogs.Count > 0 ? _activeDialogs[^1] : _targetScope;
+        DependencyObject? current = selected;
+        while (current is FrameworkElement element && _selectionPath.Count < 12)
+        {
+            if (element.ActualWidth > 0 && element.ActualHeight > 0 && element.Visibility == Visibility.Visible)
+            {
+                var bounds = GetElementHostBounds(element);
+                if (bounds.Width > 0 && bounds.Height > 0 && bounds.Contains(pointer) &&
+                    (ReferenceEquals(element, selected) || IsUsefulSelectionAncestor(element)))
+                    _selectionPath.Add(new PressedTargetSnapshot(element, hitElement, bounds, origin, isFromPopup));
+            }
+            if (ReferenceEquals(current, scope)) break;
+            current = VisualTreeHelper.GetParent(current);
+        }
+        _selectionIndex = 0;
+    }
+
+    private static bool IsUsefulSelectionAncestor(FrameworkElement element)
+        => !string.IsNullOrWhiteSpace(element.Name) ||
+           element is Border or Grid or StackPanel or Page or ContentDialog or Control;
+
+    private void RenderSelectedTarget()
+    {
+        if (_outline is null || _selectionPath.Count == 0) return;
+        _selectionIndex = Math.Clamp(_selectionIndex, 0, _selectionPath.Count - 1);
+        var target = _selectionPath[_selectionIndex];
+        _outline.Width = target.Bounds.Width;
+        _outline.Height = target.Bounds.Height;
+        Canvas.SetLeft(_outline, target.Bounds.X);
+        Canvas.SetTop(_outline, target.Bounds.Y);
         _outline.Visibility = Visibility.Visible;
+        if (_targetHint is not null)
+        {
+            var name = target.Element.Name;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                var parent = _selectionPath.Skip(_selectionIndex + 1).FirstOrDefault(item => !string.IsNullOrWhiteSpace(item.Element.Name));
+                name = parent.Element?.Name is { Length: > 0 } parentName ? $"位于 {parentName}" : "未命名";
+            }
+            var id = ElementMarkerMetadata.SafeAutomationId(target.Element);
+            _targetHint.Text = string.IsNullOrWhiteSpace(id) || id == name
+                ? $"{target.Element.GetType().Name} · {name} · {target.Bounds.Width:0.#} × {target.Bounds.Height:0.#} DIP"
+                : $"{target.Element.GetType().Name} · {name} · {id} · {target.Bounds.Width:0.#} × {target.Bounds.Height:0.#} DIP";
+        }
     }
 
     private bool TryGetCursorPointer(out Point pointer, out NativePoint origin)
@@ -625,12 +744,12 @@ internal sealed class ElementMarker
         return true;
     }
 
-    private bool TryFindTarget(Point pointer, out (FrameworkElement Element, Rect Bounds) hit, out NativePoint origin)
+    private bool TryFindTarget(Point pointer, out (FrameworkElement Element, FrameworkElement HitElement, Rect Bounds) hit, out NativePoint origin)
         => TryFindTargetWithSource(pointer, out hit, out origin, out _);
 
     private bool TryFindTargetWithSource(
         Point pointer,
-        out (FrameworkElement Element, Rect Bounds) hit,
+        out (FrameworkElement Element, FrameworkElement HitElement, Rect Bounds) hit,
         out NativePoint origin,
         out bool isFromPopup)
     {
@@ -663,7 +782,7 @@ internal sealed class ElementMarker
         return TryHit(pointer, scope, out hit);
     }
 
-    internal static bool TryHit(Point pointer, UIElement scope, out (FrameworkElement Element, Rect Bounds) hit)
+    internal static bool TryHit(Point pointer, UIElement scope, out (FrameworkElement Element, FrameworkElement HitElement, Rect Bounds) hit)
     {
         hit = default;
         foreach (var visual in VisualTreeHelper.FindElementsInHostCoordinates(pointer, scope))
@@ -713,7 +832,7 @@ internal sealed class ElementMarker
                 var bgBounds = GetElementHostBounds(backgroundSurface);
                 if (bgBounds.Width > 0 && bgBounds.Height > 0 && bgBounds.Contains(pointer))
                 {
-                    hit = (dialog, bgBounds);
+                    hit = (dialog, leaf, bgBounds);
                     return true;
                 }
                 element = leaf;
@@ -728,7 +847,7 @@ internal sealed class ElementMarker
             if (bounds.Width > 0 && bounds.Height > 0 &&
                 pointer.X >= bounds.Left && pointer.X <= bounds.Right && pointer.Y >= bounds.Top && pointer.Y <= bounds.Bottom)
             {
-                hit = (element, bounds);
+                hit = (element, leaf, bounds);
                 return true;
             }
         }
@@ -738,7 +857,7 @@ internal sealed class ElementMarker
     private static bool TryHitPopupVisualTreeFallback(
         Point pointer,
         UIElement popupRoot,
-        out (FrameworkElement Element, Rect Bounds) hit)
+        out (FrameworkElement Element, FrameworkElement HitElement, Rect Bounds) hit)
     {
         hit = default;
         var match = FindDeepestMatchingElement(pointer, popupRoot, isPopupChild: true);
@@ -749,11 +868,11 @@ internal sealed class ElementMarker
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return false;
 
-        hit = (match.Value.Element, bounds);
+        hit = (match.Value.Element, match.Value.HitElement, bounds);
         return true;
     }
 
-    private static (FrameworkElement Element, int Depth)? FindDeepestMatchingElement(
+    private static (FrameworkElement Element, FrameworkElement HitElement, int Depth)? FindDeepestMatchingElement(
         Point pointer,
         DependencyObject node,
         bool isPopupChild,
@@ -772,7 +891,7 @@ internal sealed class ElementMarker
                 enclosingInner ??= fe;
         }
 
-        (FrameworkElement Element, int Depth)? best = null;
+        (FrameworkElement Element, FrameworkElement HitElement, int Depth)? best = null;
         var count = VisualTreeHelper.GetChildrenCount(node);
         for (var index = count - 1; index >= 0; index--)
         {
@@ -798,7 +917,7 @@ internal sealed class ElementMarker
             {
                 var target = enclosingComposite ?? enclosingInner ?? (isPopupChild ? currentFe : null);
                 if (target is not null && target.ActualWidth > 0 && target.ActualHeight > 0)
-                    best = (target, depth);
+                    best = (target, currentFe, depth);
             }
         }
 
@@ -847,6 +966,8 @@ internal sealed class ElementMarker
         if (_overlayCanvas is not null)
         {
             _overlayCanvas.PointerMoved -= OverlayCanvas_PointerMoved;
+            _overlayCanvas.PointerWheelChanged -= OverlayCanvas_PointerWheelChanged;
+            _overlayCanvas.PointerWheelChanged -= OverlayCanvas_PointerWheelChanged;
             _overlayCanvas.PointerPressed -= OverlayCanvas_PointerPressed;
             _overlayCanvas.PointerReleased -= OverlayCanvas_PointerReleased;
             _overlayCanvas.PointerCanceled -= OverlayCanvas_PointerCanceled;
@@ -858,6 +979,12 @@ internal sealed class ElementMarker
         _overlay = null;
         _outline = null;
         _hint = null;
+        _targetHint = null;
+        _selectionPath.Clear();
+        _selectionIndex = 0;
+        _targetHint = null;
+        _selectionPath.Clear();
+        _selectionIndex = 0;
         _targetScope = null;
         if (_isMarkingState)
         {

@@ -79,6 +79,7 @@ public sealed partial class MainPage
 
     private void ProviderSortHandle_Loaded(object sender, RoutedEventArgs e)
     {
+        if (sender is Border card && card.Background is not SolidColorBrush { Color.A: 0 }) MaterialCard_Loaded(sender, e);
         if (sender is not UIElement handle || _providerSortHandles.ContainsKey(handle)) return;
         PointerEventHandler pressed = (_, args) => ProviderSort_Press(handle, args);
         _providerSortHandles.Add(handle, pressed);
@@ -87,6 +88,7 @@ public sealed partial class MainPage
 
     private void ProviderSortHandle_Unloaded(object sender, RoutedEventArgs e)
     {
+        MaterialCard_Unloaded(sender, e);
         if (sender is not UIElement handle || !_providerSortHandles.Remove(handle, out var pressed)) return;
         handle.RemoveHandler(PointerPressedEvent, pressed);
         if (_providerSort is { } session && ReferenceEquals(session.Handle, handle))

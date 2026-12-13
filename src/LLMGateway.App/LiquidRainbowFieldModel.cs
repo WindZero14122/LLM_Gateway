@@ -130,28 +130,28 @@ internal static class LiquidRainbowFieldModel
         for (var i = 0; i < Specs.Length; i++)
         {
             var spec = Specs[i];
-            var omega = 2.0 * Math.PI / spec.PeriodSeconds;
+            var omega = 1.6 * 2.0 * Math.PI / spec.PeriodSeconds;
             var angle = t * omega + spec.PhaseOffset;
             var secondary = t * (omega * 0.63) + spec.PhaseOffset * 1.37;
 
-            var cx = spec.BaseX + spec.AmpX * (0.72 * Math.Sin(angle) + 0.28 * Math.Cos(secondary));
-            var cy = spec.BaseY + spec.AmpY * (0.72 * Math.Cos(angle * 0.85 + 0.4) + 0.28 * Math.Sin(secondary));
+            var cx = spec.BaseX + 1.1 * spec.AmpX * (0.72 * Math.Sin(angle) + 0.28 * Math.Cos(secondary));
+            var cy = spec.BaseY + 1.1 * spec.AmpY * (0.72 * Math.Cos(angle * 0.85 + 0.4) + 0.28 * Math.Sin(secondary));
 
             var scaleX = spec.BaseScaleX + spec.ScaleAmp * Math.Sin(angle * 1.15 + 0.8);
             var scaleY = spec.BaseScaleY + spec.ScaleAmp * Math.Cos(angle * 0.95 + 1.4);
             var rot = spec.BaseRotDeg + spec.RotAmpDeg * Math.Sin(angle * 0.75);
             var opacity = Math.Clamp(spec.BaseOpacity + spec.OpacityAmp * Math.Sin(secondary + 0.5), 0.55, 0.98);
 
-            var hueBlend = 0.5 + 0.5 * Math.Sin(t * (2.0 * Math.PI / spec.HueCycleSeconds) + spec.PhaseOffset);
+            var hueBlend = 0.5 + 0.5 * Math.Sin(t * (1.3 * 2.0 * Math.PI / spec.HueCycleSeconds) + spec.PhaseOffset);
             var fromColor = isLightTheme ? spec.LightFrom : spec.DarkFrom;
             var toColor = isLightTheme ? spec.LightTo : spec.DarkTo;
-            var core = LerpColor(fromColor, toColor, hueBlend);
+            var core = Saturate(LerpColor(fromColor, toColor, hueBlend));
             var mid = isLightTheme
-                ? LerpColor(core, new(255, 255, 255), 0.16)
-                : LerpColor(core, baseMid, 0.28);
+                ? LerpColor(core, new(255, 255, 255), 0.10)
+                : LerpColor(core, baseMid, 0.19);
             var edge = isLightTheme
-                ? LerpColor(core, baseMid, 0.42)
-                : LerpColor(core, baseStart, 0.55);
+                ? LerpColor(core, baseMid, 0.34)
+                : LerpColor(core, baseStart, 0.46);
 
             lobes[i] = new LiquidLobeState(
                 CenterXNorm: cx,
@@ -166,7 +166,7 @@ internal static class LiquidRainbowFieldModel
                 EdgeColor: edge);
         }
 
-        var veilAngle = t * (2.0 * Math.PI / 13.0);
+        var veilAngle = t * 1.6 * (2.0 * Math.PI / 13.0);
         var sx = 0.18 + 0.22 * Math.Sin(veilAngle);
         var sy = 0.12 + 0.20 * Math.Cos(veilAngle * 0.8);
         var veilColorMix = 0.5 + 0.5 * Math.Sin(t * (2.0 * Math.PI / 9.5) + 1.1);
@@ -187,6 +187,13 @@ internal static class LiquidRainbowFieldModel
                 : LerpColor(new(240, 102, 166), new(246, 152, 94), veilColorMix));
 
         return new LiquidRainbowFrame(baseStart, baseMid, baseEnd, lobes, veil);
+    }
+
+    private static LiquidRgb Saturate(LiquidRgb color)
+    {
+        var luma = 0.2126 * color.R + 0.7152 * color.G + 0.0722 * color.B;
+        byte Channel(byte value) => (byte)Math.Clamp(Math.Round(luma + (value - luma) * 1.25), 0, 255);
+        return new(Channel(color.R), Channel(color.G), Channel(color.B));
     }
 
     internal static LiquidRgb LerpColor(LiquidRgb from, LiquidRgb to, double factor)

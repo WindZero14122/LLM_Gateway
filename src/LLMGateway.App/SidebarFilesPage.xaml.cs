@@ -60,6 +60,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private bool _flyoutOpen;
     private bool _elementSelectionActive;
     private bool _closed;
+    private MainWindowBackgroundRenderState _appearanceState;
+    private bool _hasAppearanceState;
     private Storyboard? _toolbarAnimationStoryboard;
     private EventHandler<object>? _toolbarAnimationCompletedHandler;
     private SidebarBrowserToolbarVisualPhase _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
@@ -92,7 +94,12 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _toolbarExitGuardTimer.IsRepeating = false;
         _toolbarExitGuardTimer.Tick += ToolbarExitGuardTimer_Tick;
 
-        Loaded += (_, _) => UpdateActivation();
+        Loaded += (_, _) =>
+        {
+            if (_hasAppearanceState)
+                MaterialSurface.Apply(FilesToolbarOverlay, _appearanceState);
+            UpdateActivation();
+        };
         Unloaded += (_, _) => StopLifetime();
         UpdateHeaderPresentation();
     }
@@ -101,6 +108,14 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     public event Action<SidebarPageLevel>? PageLevelChanged;
     internal event Action? OpenMainWindowRequested;
+
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        _appearanceState = state;
+        _hasAppearanceState = true;
+        if (FilesToolbarOverlay is not null)
+            MaterialSurface.Apply(FilesToolbarOverlay, state);
+    }
 
     public Task NavigateToPrimaryPageAsync()
     {

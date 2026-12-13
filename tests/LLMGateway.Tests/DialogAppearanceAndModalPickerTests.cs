@@ -100,6 +100,29 @@ public sealed class DialogAppearanceAndModalPickerTests
     }
 
     [Fact]
+    public void Liquid_glass_dialog_has_a_clearer_surface_than_frosted_glass()
+    {
+        foreach (var isLight in new[] { false, true })
+        {
+            var liquid = DialogAppearancePolicy.Resolve(new DialogAppearanceInput(
+                WindowMaterialStyle.LiquidGlass,
+                MainWindowBackgroundMode.LiquidRainbow,
+                isLight,
+                IsHighContrast: false,
+                SystemTransparencyEnabled: true));
+            var frosted = DialogAppearancePolicy.Resolve(new DialogAppearanceInput(
+                WindowMaterialStyle.FrostedGlass,
+                MainWindowBackgroundMode.LiquidRainbow,
+                isLight,
+                IsHighContrast: false,
+                SystemTransparencyEnabled: true));
+
+            Assert.True(liquid.TintOpacity < frosted.TintOpacity);
+            Assert.True(liquid.LuminosityOpacity < frosted.LuminosityOpacity);
+        }
+    }
+
+    [Fact]
     public void Shared_dialog_style_and_modal_picker_protections_are_wired_in_sources()
     {
         var repoRoot = FindRepositoryRoot();

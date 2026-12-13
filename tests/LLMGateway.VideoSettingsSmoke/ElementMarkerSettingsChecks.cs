@@ -32,11 +32,22 @@ public partial class App
         {
             Content = "Marker click target",
             HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(40, 120, 0, 0)
+            VerticalAlignment = VerticalAlignment.Top
         };
+        AutomationProperties.SetAutomationId(targetButton, "Dynamic_User_Content_123");
         targetButton.Click += (_, _) => targetButtonClicks++;
-        root.Children.Add(targetButton);
+        var targetSurface = new Border
+        {
+            Name = "MarkerTargetSurface",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(40, 120, 0, 0),
+            Padding = new Thickness(8)
+        };
+        AutomationProperties.SetAutomationId(targetSurface, "MarkerTargetSurface");
+        AutomationProperties.SetName(targetSurface, "首页快捷操作栏");
+        targetSurface.Child = targetButton;
+        root.Children.Add(targetSurface);
 
         var mainMarker = ElementMarker.Attach(_window!, settings)!;
         var panel = new ElementMarkerSettingsControl { Margin = new Thickness(24) };
@@ -128,7 +139,7 @@ public partial class App
                 Check(mainMarker.Cancel() && !mainMarker.IsMarking, "Cancel removes the dialog marker without closing the modal");
                 // Allow the Escape cancellation guard to finish before initiating a distinct close gesture.
                 await Task.Delay(400);
-                close.Invoke();
+                ((IInvokeProvider)new ButtonAutomationPeer(Find<Button>(dialog, "CloseButton")!).GetPattern(PatternInterface.Invoke)).Invoke();
                 await showing.WaitAsync(TimeSpan.FromSeconds(5));
                 Check(!mainMarker.IsMarking, "Native dialog closes normally after leaving marker mode");
 
@@ -141,16 +152,32 @@ public partial class App
                 var buttonCenter = targetButton.TransformToVisual(null).TransformPoint(
                     new Windows.Foundation.Point(targetButton.ActualWidth / 2, targetButton.ActualHeight / 2));
                 string? copiedJson = null;
-                Check(mainMarker.TryPickPoint(buttonCenter, json => copiedJson = json) && !mainMarker.IsMarking,
-                    "Clicking valid native button copies coordinates and exits marking mode");
+                Check(ElementMarker.TryHit(buttonCenter, root, out var rawHit) && rawHit.Element == targetButton,
+                    "Button template resolves to the containing button");
+                Check(mainMarker.PrepareSelectionForTest(buttonCenter) &&
+                      mainMarker.CycleSelectionForTest(120) &&
+                      mainMarker.CycleSelectionForTest(-120) &&
+                      mainMarker.CycleSelectionForTest(120) &&
+                      mainMarker.TryPickPoint(buttonCenter, json => copiedJson = json) && !mainMarker.IsMarking,
+                    "Scrolling to parent selects and copies the containing surface");
                 Check(targetButtonClicks == 0, "Element marker consumes click without activating underlying button");
                 using var doc = JsonDocument.Parse(copiedJson ?? throw new InvalidOperationException("No clipboard JSON captured."));
                 Check(doc.RootElement.GetProperty("app").GetString() == "LLM Gateway" &&
-                      doc.RootElement.GetProperty("elementType").GetString() == "Button" &&
+                      doc.RootElement.GetProperty("elementType").GetString() == "Border" &&
+                      doc.RootElement.GetProperty("name").GetString() == "MarkerTargetSurface" &&
+                      doc.RootElement.GetProperty("automationId").GetString() == "MarkerTargetSurface" &&
+                      doc.RootElement.GetProperty("automationName").GetString() == "首页快捷操作栏" &&
+                      doc.RootElement.GetProperty("hitElement").GetProperty("type").GetString() == rawHit.HitElement.GetType().Name &&
+                      doc.RootElement.GetProperty("selectedElement").GetProperty("type").GetString() == "Border" &&
+                      doc.RootElement.GetProperty("elementPath").GetString()!.Contains("MarkerTargetSurface", StringComparison.Ordinal) &&
+                      doc.RootElement.GetProperty("descendantControls").EnumerateArray().Any(node =>
+                          node.GetProperty("type").GetString() == "Button" &&
+                          node.GetProperty("automationId").ValueKind == JsonValueKind.Null) &&
+                      doc.RootElement.GetProperty("hostKind").GetString() == "WindowContent" &&
                       doc.RootElement.TryGetProperty("windowDip", out _) &&
                       doc.RootElement.TryGetProperty("screenPx", out _) &&
                       doc.RootElement.GetProperty("scale").GetDouble() > 0,
-                    "Copied JSON preserves existing schema and coordinate units");
+                    "Copied JSON includes safe control identity, descendants, host and existing coordinates");
             }
             finally
             {
@@ -160,7 +187,7 @@ public partial class App
         }
         finally
         {
-            root.Children.Remove(targetButton);
+            root.Children.Remove(targetSurface);
             otherWindow.Close();
         }
 
@@ -209,6 +236,7 @@ public partial class App
                 using var copied = JsonDocument.Parse(json!);
                 var dip = copied.RootElement.GetProperty("windowDip");
                 Check(copied.RootElement.GetProperty("elementType").GetString() == "MenuFlyoutItem" &&
+                      copied.RootElement.GetProperty("hostKind").GetString() == "Popup" &&
                       dip.GetProperty("x").GetDouble() == bounds.X && dip.GetProperty("y").GetDouble() == bounds.Y &&
                       invocations == 0 && zoomMenu.IsOpen, $"Picker selects zoom item {item.Text} above the toolbar without invoking it");
             }
@@ -257,6 +285,7 @@ public partial class App
             var scale = root.XamlRoot.RasterizationScale;
             Check(ClientToScreen(hwnd, ref origin), "Marker test resolves the owning window's screen origin");
             Check(copy.RootElement.GetProperty("elementType").GetString() == "Button" &&
+                  copy.RootElement.GetProperty("hostKind").GetString() == "Popup" &&
                   dip.GetProperty("x").GetDouble() == bounds.X && dip.GetProperty("y").GetDouble() == bounds.Y &&
                   Math.Abs(pixels.GetProperty("left").GetInt32() - (origin.X + bounds.Left * scale)) <= 1 &&
                   Math.Abs(pixels.GetProperty("top").GetInt32() - (origin.Y + bounds.Top * scale)) <= 1,

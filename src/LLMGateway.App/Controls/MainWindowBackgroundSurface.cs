@@ -108,6 +108,11 @@ public sealed class MainWindowBackgroundSurface : UserControl
     internal Func<bool>? AnimationsEnabledOverride { get; set; }
     internal Func<bool>? HighContrastOverride { get; set; }
     internal MainWindowBackgroundRenderState CurrentRenderState { get; private set; }
+    internal FrameworkElement? LensSource => CurrentRenderState.ShowLiquidGlassOverlay
+        ? CurrentRenderState.ShowLiquidRainbow ? _liquidRainbowLayer
+        : CurrentRenderState.ShowLocalImage ? _localImageLayer : null
+        : null;
+
     internal event Action<MainWindowBackgroundRenderState>? RenderStateChanged;
 
     public MainWindowBackgroundSurface()
@@ -688,6 +693,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
 
         var frame = LiquidRainbowFieldModel.Evaluate(phaseSeconds, IsLightTheme());
         UpdateBaseGradient(frame);
+        UpdateLiquidGlassReflection(phaseSeconds);
 
         var maxDim = Math.Max(width, height);
         for (var i = 0; i < _orbs.Count && i < frame.Lobes.Length; i++)
@@ -749,6 +755,17 @@ public sealed class MainWindowBackgroundSurface : UserControl
         baseBrush.GradientStops[0].Color = Color.FromArgb(255, frame.BaseStart.R, frame.BaseStart.G, frame.BaseStart.B);
         baseBrush.GradientStops[1].Color = Color.FromArgb(255, frame.BaseMid.R, frame.BaseMid.G, frame.BaseMid.B);
         baseBrush.GradientStops[2].Color = Color.FromArgb(255, frame.BaseEnd.R, frame.BaseEnd.G, frame.BaseEnd.B);
+    }
+
+    private void UpdateLiquidGlassReflection(double phaseSeconds)
+    {
+        if (!CurrentRenderState.ShowLiquidGlassOverlay || _liquidGlassSheenRect.Fill is not LinearGradientBrush sheen)
+            return;
+
+        var sweep = 0.18 * Math.Sin(phaseSeconds * 0.42);
+        sheen.StartPoint = new Point(0.12 + sweep, 0.0);
+        sheen.EndPoint = new Point(0.94 + sweep, 1.0);
+        _liquidGlassTopHighlight.Opacity = 0.72 + (0.18 * (0.5 + 0.5 * Math.Sin(phaseSeconds * 0.7)));
     }
 
     private void BuildLiquidRainbowVisuals()
@@ -841,16 +858,16 @@ public sealed class MainWindowBackgroundSurface : UserControl
             new Point(1, 1),
             isLight
                 ? [
-                    (0.0, Color.FromArgb(56, 255, 255, 255)),
-                    (0.28, Color.FromArgb(22, 236, 246, 255)),
+                    (0.0, Color.FromArgb(44, 255, 255, 255)),
+                    (0.28, Color.FromArgb(30, 236, 246, 255)),
                     (0.65, Color.FromArgb(0, 255, 255, 255)),
-                    (1.0, Color.FromArgb(26, 212, 232, 255))
+                    (1.0, Color.FromArgb(34, 168, 220, 255))
                   ]
                 : [
-                    (0.0, Color.FromArgb(30, 255, 255, 255)),
-                    (0.28, Color.FromArgb(12, 196, 224, 255)),
+                    (0.0, Color.FromArgb(38, 255, 255, 255)),
+                    (0.28, Color.FromArgb(22, 196, 224, 255)),
                     (0.65, Color.FromArgb(0, 255, 255, 255)),
-                    (1.0, Color.FromArgb(18, 168, 210, 255))
+                    (1.0, Color.FromArgb(26, 118, 194, 255))
                   ]);
 
         _liquidGlassEdgeBorder.BorderBrush = CreateLinearGradient(
@@ -858,14 +875,14 @@ public sealed class MainWindowBackgroundSurface : UserControl
             new Point(1, 1),
             isLight
                 ? [
-                    (0.0, Color.FromArgb(145, 255, 255, 255)),
-                    (0.5, Color.FromArgb(44, 220, 234, 255)),
-                    (1.0, Color.FromArgb(95, 255, 255, 255))
+                    (0.0, Color.FromArgb(198, 255, 255, 255)),
+                    (0.5, Color.FromArgb(56, 96, 190, 255)),
+                    (1.0, Color.FromArgb(142, 255, 255, 255))
                   ]
                 : [
-                    (0.0, Color.FromArgb(72, 255, 255, 255)),
-                    (0.5, Color.FromArgb(24, 180, 212, 255)),
-                    (1.0, Color.FromArgb(52, 255, 255, 255))
+                    (0.0, Color.FromArgb(126, 255, 255, 255)),
+                    (0.5, Color.FromArgb(38, 76, 164, 255)),
+                    (1.0, Color.FromArgb(88, 255, 255, 255))
                   ]);
 
         _liquidGlassTopHighlight.Fill = CreateLinearGradient(
@@ -874,8 +891,8 @@ public sealed class MainWindowBackgroundSurface : UserControl
             isLight
                 ? [
                     (0.0, Color.FromArgb(0, 255, 255, 255)),
-                    (0.22, Color.FromArgb(140, 255, 255, 255)),
-                    (0.78, Color.FromArgb(140, 255, 255, 255)),
+                    (0.22, Color.FromArgb(172, 255, 255, 255)),
+                    (0.78, Color.FromArgb(172, 255, 255, 255)),
                     (1.0, Color.FromArgb(0, 255, 255, 255))
                   ]
                 : [

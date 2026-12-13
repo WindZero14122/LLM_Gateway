@@ -6,15 +6,15 @@
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#C60E1014" />
+                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="Transparent" />
                     <SolidColorBrush x:Key="TerminalInputSurfaceBrush" Color="Transparent" />
-                    <SolidColorBrush x:Key="TerminalForegroundBrush" Color="#FFCCCCCC" />
+                    <SolidColorBrush x:Key="TerminalForegroundBrush" Color="#FFE8EBF1" />
                     <SolidColorBrush x:Key="TerminalSelectionHighlightBrush" Color="#FF264F78" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#E4101216" />
+                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="Transparent" />
                     <SolidColorBrush x:Key="TerminalInputSurfaceBrush" Color="Transparent" />
-                    <SolidColorBrush x:Key="TerminalForegroundBrush" Color="#FFCCCCCC" />
+                    <SolidColorBrush x:Key="TerminalForegroundBrush" Color="#FF1C1E23" />
                     <SolidColorBrush x:Key="TerminalSelectionHighlightBrush" Color="#FF264F78" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
@@ -65,20 +65,20 @@
                             <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent" />
-                            <SolidColorBrush x:Key="TextControlForeground" Color="#FFCCCCCC" />
-                            <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFCCCCCC" />
-                            <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFCCCCCC" />
-                            <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#FFCCCCCC" />
+                            <SolidColorBrush x:Key="TextControlForeground" Color="#FFE8EBF1" />
+                            <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFE8EBF1" />
+                            <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFE8EBF1" />
+                            <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#FFE8EBF1" />
                         </ResourceDictionary>
                         <ResourceDictionary x:Key="Light">
                             <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent" />
-                            <SolidColorBrush x:Key="TextControlForeground" Color="#FFCCCCCC" />
-                            <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFCCCCCC" />
-                            <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFCCCCCC" />
-                            <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#FFCCCCCC" />
+                            <SolidColorBrush x:Key="TextControlForeground" Color="#FF1C1E23" />
+                            <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FF1C1E23" />
+                            <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FF1C1E23" />
+                            <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#FF1C1E23" />
                         </ResourceDictionary>
                         <ResourceDictionary x:Key="HighContrast">
                             <SolidColorBrush x:Key="TextControlBackground" Color="{ThemeResource SystemColorWindowColor}" />

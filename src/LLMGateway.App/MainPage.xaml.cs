@@ -254,6 +254,10 @@ public sealed partial class MainPage : Page
         _quotaUsageReader = new SqliteProviderQuotaUsageReader(_dataDirectories);
         _antigravityOAuthQuotaHistoryStore = new SqliteAntigravityOAuthQuotaHistoryStore(_dataDirectories);
         InitializeComponent();
+        ActualThemeChanged += (_, _) =>
+        {
+            if (_latestWindowAppearanceState is { } state) ApplyPageMaterials(state);
+        };
         if (HomeFloatingActionBar?.Shadow is ThemeShadow homeBarShadow && HomeScrollViewer is not null)
         {
             homeBarShadow.Receivers.Add(HomeScrollViewer);
@@ -515,7 +519,7 @@ public sealed partial class MainPage : Page
         _isLoaded = true;
         if (_latestWindowAppearanceState is { } pendingAppearanceState)
         {
-            ApplyWindowAppearanceState(pendingAppearanceState);
+            ApplyWindowAppearanceState(pendingAppearanceState, _lensSource);
         }
         if (!_startGatewayOnLoad)
         {
@@ -11979,14 +11983,44 @@ private void UpdateGatewayStatus()
         }
     }
 
+    private readonly HashSet<Border> _materialCards = new();
+
+    private void MaterialCard_Loaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is Border card && _materialCards.Add(card) && _latestWindowAppearanceState is { } state)
+            MaterialSurface.Apply(card, state, floating: false);
+    }
+
+    private void MaterialCard_Unloaded(object sender, RoutedEventArgs args)
+    {
+        if (sender is Border card) _materialCards.Remove(card);
+    }
+
+    private void ApplyPageMaterials(MainWindowBackgroundRenderState state)
+    {
+        MaterialSurface.Apply(HomeFloatingActionBar, state);
+        LiquidGlassSurface.SetLensSource(HomeFloatingActionBar, _lensSource);
+        var liquid = state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass;
+        LiquidGlassSurface.Apply(HomeBaseUrlActionGroup, liquid);
+        LiquidGlassSurface.Apply(OpenExternalSidebarButton, liquid);
+        LiquidGlassSurface.Apply(GatewayStartStopButton, liquid);
+        MaterialSurface.Apply(McpManagementCard, state, floating: false);
+        foreach (var card in _materialCards)
+            MaterialSurface.Apply(card, state, floating: false);
+    }
+
     private MainWindowBackgroundRenderState? _latestWindowAppearanceState;
 
-    internal void ApplyWindowAppearanceState(MainWindowBackgroundRenderState state)
+    private FrameworkElement? _lensSource;
+
+    internal void ApplyWindowAppearanceState(MainWindowBackgroundRenderState state, FrameworkElement? lensSource)
     {
+        _lensSource = lensSource;
         _latestWindowAppearanceState = state;
         if (RootNavView is null)
             return;
 
+        ApplyPageMaterials(state);
         if (state.UseTransparentContentBackdrop)
         {
             RootNavView.Resources["NavigationViewContentBackground"] = new SolidColorBrush(Microsoft.UI.Colors.Transparent);

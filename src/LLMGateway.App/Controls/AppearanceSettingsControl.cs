@@ -410,6 +410,10 @@ public sealed class AppearanceSettingsControl : UserControl
 
         if (TryGetResource<Brush>("ControlFillColorDefaultBrush", out var controlBrush))
             _previewBadge.Background = controlBrush;
+
+        LiquidGlassSurface.Apply(
+            _previewCardBorder,
+            state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass);
     }
 
     private void OnSettingsChanged()

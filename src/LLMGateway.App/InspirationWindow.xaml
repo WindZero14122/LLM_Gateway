@@ -16,8 +16,10 @@
             Grid.RowSpan="3"
             IsHitTestVisible="False" />
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
-        <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="4"
-              Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+        <Border x:Name="TabHeaderSurface" Grid.Row="1"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+          <Grid x:Name="TabHeader" ColumnDefinitions="*,Auto" ColumnSpacing="4"
+                Padding="6,0" Background="Transparent">
             <ScrollViewer x:Name="TabStripScrollViewer" Grid.Column="0" Margin="0"
                           HorizontalAlignment="Stretch" VerticalAlignment="Center"
                           HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Hidden"
@@ -86,7 +88,8 @@
                     AutomationProperties.Name="打开项目菜单">
                 <FontIcon x:Name="PageNavigationIcon" Glyph="&#xE700;" FontSize="14" />
             </Button>
-        </Grid>
+          </Grid>
+        </Border>
         <Grid x:Name="ContentHost" Grid.Row="2">
             <local:InspirationPage x:Name="PageContent" />
             <local:SidebarFilesPage x:Name="FilesPageContent" Visibility="Collapsed" />

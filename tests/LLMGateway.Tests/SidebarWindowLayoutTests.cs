@@ -184,6 +184,28 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
+    public void Sidebar_custom_material_is_applied_to_navigation_overlays_and_page_cards()
+    {
+        var root = FindRepositoryRoot();
+        var window = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "InspirationWindow.xaml.cs"));
+        var browser = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var files = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarFilesPage.xaml.cs"));
+        var inspiration = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "InspirationPage.xaml.cs"));
+        var costs = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarCostPage.xaml.cs"));
+        var quotaCard = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarCostQuotaCard.xaml.cs"));
+
+        Assert.Contains("MaterialSurface.Apply(TabHeaderSurface, state)", window, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(ProjectPickerBorder, state)", window, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(TopBarOverlay, state)", browser, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(FilesToolbarOverlay, state)", files, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(ImageCopiedToast, state)", inspiration, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(border, _appearanceState, floating: false)", inspiration, StringComparison.Ordinal);
+        Assert.Contains("card.ApplyAppearanceState(state)", costs, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(CodexConnectionCard, state, floating: false)", quotaCard, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(CodexQuotaProtectionCard, state, floating: false)", quotaCard, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sidebar_is_revealed_only_after_saved_layout_is_restored()
     {
         var repoRoot = FindRepositoryRoot();

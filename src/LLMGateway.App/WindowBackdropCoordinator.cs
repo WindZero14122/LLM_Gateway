@@ -63,11 +63,11 @@ internal static class WindowBackdropCoordinator
                 TintColor = isLightTheme
                     ? Color.FromArgb(255, 246, 250, 255)
                     : Color.FromArgb(255, 24, 30, 44),
-                TintOpacity = isLightTheme ? 0.26 : 0.24,
-                TintLuminosityOpacity = isLightTheme ? 0.42 : 0.34,
+                TintOpacity = isLightTheme ? 0.18 : 0.16,
+                TintLuminosityOpacity = isLightTheme ? 0.34 : 0.28,
                 FallbackColor = isLightTheme
-                    ? Color.FromArgb(92, 244, 248, 255)
-                    : Color.FromArgb(92, 20, 26, 38)
+                    ? Color.FromArgb(58, 244, 248, 255)
+                    : Color.FromArgb(58, 20, 26, 38)
             };
         }
 
@@ -120,7 +120,9 @@ internal static class WindowBackdropCoordinator
                 TintLuminosityOpacity = spec.LuminosityOpacity,
                 FallbackColor = Color.FromArgb(spec.FallbackA, spec.FallbackR, spec.FallbackG, spec.FallbackB)
             };
-        var borderBrush = new SolidColorBrush(Color.FromArgb(spec.BorderA, spec.BorderR, spec.BorderG, spec.BorderB));
+        Brush borderBrush = spec.SurfaceKind == DialogSurfaceKind.LiquidGlass
+            ? CreateLiquidGlassBorderBrush(input.IsLightTheme)
+            : new SolidColorBrush(Color.FromArgb(spec.BorderA, spec.BorderR, spec.BorderG, spec.BorderB));
         var smokeBrush = new SolidColorBrush(Color.FromArgb(spec.SmokeA, spec.SmokeR, spec.SmokeG, spec.SmokeB));
 
         if (appResources is not null)
@@ -132,6 +134,31 @@ internal static class WindowBackdropCoordinator
 
         // WinUI's ContentDialog template looks up ContentDialogSmokeFill for the modal scrim Layer.
         dialog.Resources["ContentDialogSmokeFill"] = smokeBrush;
+    }
+
+    private static LinearGradientBrush CreateLiquidGlassBorderBrush(bool isLightTheme)
+    {
+        var brush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(1, 1)
+        };
+        brush.GradientStops.Add(new GradientStop
+        {
+            Offset = 0,
+            Color = Color.FromArgb(isLightTheme ? (byte)220 : (byte)136, 255, 255, 255)
+        });
+        brush.GradientStops.Add(new GradientStop
+        {
+            Offset = 0.48,
+            Color = Color.FromArgb(isLightTheme ? (byte)76 : (byte)52, 110, 198, 255)
+        });
+        brush.GradientStops.Add(new GradientStop
+        {
+            Offset = 1,
+            Color = Color.FromArgb(isLightTheme ? (byte)164 : (byte)100, 255, 255, 255)
+        });
+        return brush;
     }
 
     internal static IDisposable AttachSharedDialogAppearance(

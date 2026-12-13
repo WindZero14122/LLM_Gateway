@@ -60,6 +60,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private static readonly TimeSpan ArchivePurgeCheckInterval = TimeSpan.FromHours(1);
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _archivePurgeTimer;
     private App? _subscribedApp;
+    private MainWindowBackgroundRenderState _appearanceState;
+    private bool _hasAppearanceState;
     private bool _pageLoaded;
     private bool _shutDown;
     private DateTime _lastArchivePurgeUtc = DateTime.MinValue;
@@ -242,6 +244,28 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     public string CurrentWorkspaceId => _currentWorkspaceId;
     public ObservableCollection<InspirationMergeCardViewModel> MergeCards => _mergeCards;
+
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        _appearanceState = state;
+        _hasAppearanceState = true;
+        MaterialSurface.Apply(CreateImagePreviewArea, state, floating: false);
+        MaterialSurface.Apply(EditReviewResultSurface, state, floating: false);
+        MaterialSurface.Apply(MergePromptSurface, state, floating: false);
+        MaterialSurface.Apply(ImageCopiedToast, state);
+    }
+
+    private void InspirationCardSurface_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_hasAppearanceState && sender is Border border)
+            MaterialSurface.Apply(border, _appearanceState, floating: false);
+    }
+
+    private void InspirationMergeCardSurface_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_hasAppearanceState && sender is Border border)
+            MaterialSurface.Apply(border, _appearanceState, floating: false);
+    }
 
     public void ClearAutoReviewTracking(IEnumerable<string> itemIds)
     {

@@ -87,7 +87,13 @@ public sealed partial class InspirationWindow : Window
     public InspirationWindow()
     {
         InitializeComponent();
-        _elementMarker = ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences);
+        TabHeaderSurface.ActualThemeChanged += (_, _) =>
+            OnBackgroundRenderStateChanged(BackgroundSurface.CurrentRenderState);
+        _elementMarker = ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences, () =>
+        {
+            var state = BackgroundSurface.CurrentRenderState;
+            return (state.EffectiveMaterialStyle.ToString(), state.EffectiveMode.ToString());
+        });
         if (_elementMarker is not null)
             _elementMarker.ActiveChanged += OnElementMarkerActiveChanged;
         _projectPickerOutsidePointerHandler = WindowRoot_ProjectPickerPointerPressed;
@@ -418,21 +424,13 @@ public sealed partial class InspirationWindow : Window
 
         WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
         BrowserPageContent.ApplyAppearanceState(state);
+        FilesPageContent.ApplyAppearanceState(state);
         TerminalPageContent.ApplyAppearanceState(state);
-
-        if (state.UseTransparentContentBackdrop)
-        {
-            TabHeader.Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
-        }
-        else if (Application.Current?.Resources.TryGetValue("CardBackgroundFillColorDefaultBrush", out var raw) == true &&
-                 raw is Microsoft.UI.Xaml.Media.Brush brush)
-        {
-            TabHeader.Background = brush;
-        }
-        else
-        {
-            TabHeader.ClearValue(Panel.BackgroundProperty);
-        }
+        PageContent.ApplyAppearanceState(state);
+        CostPageContent.ApplyAppearanceState(state);
+        MaterialSurface.Apply(TabHeaderSurface, state);
+        MaterialSurface.Apply(ProjectPickerBorder, state);
+        LiquidGlassSurface.SetLensSource(ProjectPickerBorder, BackgroundSurface.LensSource);
     }
 
     private void UpdateBackgroundHostState()

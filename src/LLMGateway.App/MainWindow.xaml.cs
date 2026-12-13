@@ -25,7 +25,11 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         var app = (App)Application.Current;
-        ElementMarker.Attach(this, app.ElementMarkerPreferences);
+        ElementMarker.Attach(this, app.ElementMarkerPreferences, () =>
+        {
+            var state = BackgroundSurface.CurrentRenderState;
+            return (state.EffectiveMaterialStyle.ToString(), state.EffectiveMode.ToString());
+        });
         BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
         BackgroundSurface.Attach(app.MainWindowBackgroundPreferences, app.MainWindowBackgroundImageStore, isPreviewMode: false);
         WindowBackdropCoordinator.Apply(this, BackgroundSurface.CurrentRenderState.EffectiveBackdrop);
@@ -74,7 +78,7 @@ public sealed partial class MainWindow : Window
             return;
 
         WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
-        CurrentPage?.ApplyWindowAppearanceState(state);
+        CurrentPage?.ApplyWindowAppearanceState(state, BackgroundSurface.LensSource);
     }
 
     private void UpdateBackgroundHostState()
@@ -104,7 +108,7 @@ public sealed partial class MainWindow : Window
             if (!RootFrame.Navigate(typeof(MainPage)))
                 _mainPageCreated = false;
             else
-                CurrentPage?.ApplyWindowAppearanceState(BackgroundSurface.CurrentRenderState);
+                CurrentPage?.ApplyWindowAppearanceState(BackgroundSurface.CurrentRenderState, BackgroundSurface.LensSource);
         }
         catch
         {

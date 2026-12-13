@@ -78,12 +78,12 @@ internal static class DialogAppearancePolicy
                 TintG: input.IsLightTheme ? (byte)251 : (byte)32,
                 TintB: input.IsLightTheme ? (byte)255 : (byte)46,
                 TintOpacity: hasDynamicBackdrop
-                    ? (input.IsLightTheme ? 0.56 : 0.52)
-                    : (input.IsLightTheme ? 0.44 : 0.40),
+                    ? (input.IsLightTheme ? 0.40 : 0.36)
+                    : (input.IsLightTheme ? 0.46 : 0.42),
                 LuminosityOpacity: hasDynamicBackdrop
-                    ? (input.IsLightTheme ? 0.72 : 0.62)
-                    : (input.IsLightTheme ? 0.60 : 0.50),
-                FallbackA: (byte)(input.IsLightTheme ? 228 : 220),
+                    ? (input.IsLightTheme ? 0.54 : 0.48)
+                    : (input.IsLightTheme ? 0.60 : 0.52),
+                FallbackA: (byte)(input.IsLightTheme ? 210 : 202),
                 FallbackR: input.IsLightTheme ? (byte)246 : (byte)24,
                 FallbackG: input.IsLightTheme ? (byte)249 : (byte)30,
                 FallbackB: input.IsLightTheme ? (byte)255 : (byte)44,

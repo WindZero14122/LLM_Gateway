@@ -125,6 +125,9 @@ public sealed class SidebarTerminalUiTests
         Assert.Contains("Cascadia Mono", rawXaml, StringComparison.Ordinal);
         Assert.Contains("HighContrast", rawXaml, StringComparison.Ordinal);
         Assert.Contains("TerminalRootGrid", rawXaml, StringComparison.Ordinal);
+        Assert.Contains("Color=\"Transparent\"", rawXaml, StringComparison.Ordinal);
+        Assert.Contains("Color=\"#FF1C1E23\"", rawXaml, StringComparison.Ordinal);
+        Assert.Contains("Color=\"#FFE8EBF1\"", rawXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("#FF0C0C0C", rawXaml, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("启动后，在提示符后输入命令", rawXaml, StringComparison.Ordinal);
 
@@ -139,6 +142,8 @@ public sealed class SidebarTerminalUiTests
         Assert.Contains("GetPrimaryFolderPath", setProjectBody, StringComparison.Ordinal);
         Assert.Contains("TryStartSession();", cs[onActivatedStart..], StringComparison.Ordinal);
         Assert.Contains("ApplyAppearanceState(", cs, StringComparison.Ordinal);
+        Assert.Contains("ApplyTerminalForeground(new SolidColorBrush", cs, StringComparison.Ordinal);
+        Assert.Contains("TextControlForegroundFocused", cs, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -169,8 +174,8 @@ public sealed class SidebarTerminalUiTests
 
         var spec = SidebarTerminalAppearancePolicy.Resolve(state, isLightTheme, systemTransparencyEnabled: true);
         Assert.False(spec.UseHighContrastSystemColors);
-        Assert.InRange(spec.ScrimA, 140, 235);
-        Assert.True(SidebarTerminalAppearancePolicy.ComputeContrastRatioAgainstDefaultForeground(spec, isLightTheme) >= 7.0);
+        Assert.Equal((byte)0, spec.ScrimA);
+        Assert.True(SidebarTerminalAppearancePolicy.ComputeContrastRatio(spec, isLightTheme) >= 7.0);
     }
 
     [Fact]
@@ -207,6 +212,7 @@ public sealed class SidebarTerminalUiTests
         var solid = SidebarTerminalAppearancePolicy.Resolve(normalState, true, systemTransparencyEnabled: false);
         Assert.False(solid.UseHighContrastSystemColors);
         Assert.Equal((byte)255, solid.ScrimA);
+        Assert.True(SidebarTerminalAppearancePolicy.ComputeContrastRatio(solid, isLightTheme: true) >= 7.0);
     }
 
     private static string FindRepositoryRoot()

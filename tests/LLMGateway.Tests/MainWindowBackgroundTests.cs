@@ -209,6 +209,11 @@ public sealed class MainWindowBackgroundTests : IDisposable
         var f2 = LiquidRainbowFieldModel.Evaluate(2.0, isLightTheme);
 
         Assert.Equal(5, f0.Lobes.Length);
+        var first = f1.Lobes[0];
+        var angle = 1.6 * 2 * Math.PI / 7.2;
+        var expectedX = 0.24 + 1.1 * 0.26 * (0.72 * Math.Sin(angle + 0.2) + 0.28 * Math.Cos(angle * 0.63 + 0.2 * 1.37));
+        Assert.Equal(expectedX, first.CenterXNorm, 6);
+        Assert.Equal(isLightTheme ? new LiquidRgb(78, 103, 255) : new LiquidRgb(92, 95, 255), first.CoreColor);
         Assert.All(f0.Lobes, lobe => Assert.InRange(lobe.DiameterScale, 0.70, 1.25));
 
         double TotalDisplacement(LiquidRainbowFrame a, LiquidRainbowFrame b)
