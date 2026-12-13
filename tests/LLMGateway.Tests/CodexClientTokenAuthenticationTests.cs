@@ -284,6 +284,9 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     [Fact]
     public async Task Statistics_isolated_from_public_mapping_race_and_disabled_model_switches_until_external_reload()
     {
+        // These tests control reloads explicitly and seed an in-memory-only model catalog.
+        // A delayed poll could otherwise replace it with the persisted fixture mid-assertion.
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
         var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
         var catalog = _app.Services.GetRequiredService<GatewayCatalog>();
         Assert.Equal(CodexConnectionMode.External, runtime.CodexConnectionMode);
@@ -393,6 +396,9 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     [Fact]
     public async Task Statistics_duplicate_ids_are_stable_and_never_bill_a_different_account()
     {
+        // These tests control reloads explicitly and seed an in-memory-only model catalog.
+        // A delayed poll could otherwise replace it with the persisted fixture mid-assertion.
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
         var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
         var catalog = _app.Services.GetRequiredService<GatewayCatalog>();
         var expires = DateTimeOffset.UtcNow.AddHours(1);
