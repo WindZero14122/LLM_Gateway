@@ -171,6 +171,16 @@ public sealed partial class SidebarBrowserPage : UserControl
             return;
 
         MaterialSurface.Apply(TopBarOverlay, state, drawCardEdge: false);
+        if (state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass)
+        {
+            // In-app acrylic samples the XAML backdrop, not the WebView2 behind
+            // this separate Popup. Let the popup compositor blend a translucent
+            // tint with the live webpage instead; never reduce control opacity.
+            TopBarOverlay.Background = new SolidColorBrush(
+                TopBarOverlay.ActualTheme == ElementTheme.Light
+                    ? Windows.UI.Color.FromArgb(176, 248, 251, 255)
+                    : Windows.UI.Color.FromArgb(172, 23, 29, 42));
+        }
 
         if (state.UseTransparentContentBackdrop)
         {

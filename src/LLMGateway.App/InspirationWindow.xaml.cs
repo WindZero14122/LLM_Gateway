@@ -1720,7 +1720,8 @@ public sealed partial class InspirationWindow : Window
             : FilesPageContent.IsToolbarSurfaceVisible ? FilesPageContent.ToolbarSurface
             : null;
         if (panel is not null)
-            _popupJoin = new SidebarPopupJoin(TabHeaderSurface, panel, BackgroundSurface.CurrentRenderState);
+            _popupJoin = new SidebarPopupJoin(TabHeaderSurface, panel, BackgroundSurface.CurrentRenderState,
+                translucentBrowserPanel: ReferenceEquals(panel, BrowserPageContent.ToolbarSurface));
     }
 
     private void OnPageLevelChanged(SidebarPageLevel pageLevel)
