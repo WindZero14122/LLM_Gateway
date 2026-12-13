@@ -63,6 +63,39 @@ public sealed class ConnectionsCopyTests
     }
 
     [Fact]
+    public void Mcp_controls_are_one_row_and_notifications_are_floating_material_surfaces()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        var x = XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
+        XElement Control(string name) => doc.Descendants().Single(e => (string?)e.Attribute(x + "Name") == name);
+
+        var toggle = Control("McpEnabledSwitch");
+        Assert.Null(toggle.Attribute("Header"));
+        Assert.Equal("启用 MCP Server", (string?)toggle.Attribute("AutomationProperties.Name"));
+        var row = Control("McpEnabledRow");
+        Assert.Same(row, toggle.Parent);
+        Assert.Equal("Horizontal", (string?)row.Attribute("Orientation"));
+        Assert.Equal("Right", (string?)row.Attribute("HorizontalAlignment"));
+        Assert.Equal("1", (string?)row.Attribute("Grid.Column"));
+        Assert.Equal("MCP Server", (string?)row.Elements().First().Attribute("Text"));
+        Assert.DoesNotContain(doc.Descendants(), e => (string?)e.Attribute(x + "Name") == "McpManagementRefreshButton");
+
+        var surface = Control("McpStatusToastSurface");
+        Assert.Same(Control("RootContentHost"), surface.Parent);
+        Assert.Equal("Right", (string?)surface.Attribute("HorizontalAlignment"));
+        Assert.Equal("Bottom", (string?)surface.Attribute("VerticalAlignment"));
+        Assert.Equal("Collapsed", (string?)surface.Attribute("Visibility"));
+        var toast = Control("McpManagementInfoBar");
+        Assert.Same(surface, toast.Parent);
+        Assert.Equal("Polite", (string?)toast.Attribute("AutomationProperties.LiveSetting"));
+        Assert.Equal("Transparent", (string?)toast.Attribute("Background"));
+        var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("MaterialSurface.Apply(McpStatusToastSurface, state)", code, StringComparison.Ordinal);
+        Assert.Contains("LiquidGlassSurface.SetLensSource(McpStatusToastSurface, _lensSource)", code, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Connections_page_preserves_automation_ids_and_consequences_without_defensive_filler()
     {
         var repoRoot = FindRepositoryRoot();
@@ -83,7 +116,7 @@ public sealed class ConnectionsCopyTests
             "McpManagementCard",
             "McpEndpointText",
             "McpEnabledSwitch",
-            "McpManagementRefreshButton",
+            "McpEnabledLabel",
             "McpProjectContextPanel",
             "McpProjectCombo",
             "McpWorkspaceCombo",
@@ -98,8 +131,9 @@ public sealed class ConnectionsCopyTests
         foreach (var requiredCodexId in new[]
         {
             "CodexIntegrationApplyButton",
-            "CodexIntegrationRestoreButton",
-            "CodexPortableContextSwitch",
+            "CodexCatalogSyncButton",
+            "CodexStatisticsModeButton",
+            "CodexExternalModeButton",
             "CodexUnifiedContextSwitch",
             "CodexUnifiedContextComboBox",
             "CodexModelOrderList",
@@ -110,6 +144,16 @@ public sealed class ConnectionsCopyTests
         {
             Assert.Contains(requiredCodexId, codexPanelXaml, StringComparison.Ordinal);
         }
+
+        var panel = XDocument.Parse(codexPanelXaml);
+        var actions = panel.Descendants().Single(el => (string?)el.Attribute(x + "Name") == "ConnectionActions");
+        Assert.Equal("Horizontal", (string?)actions.Attribute("Orientation"));
+        var primary = Assert.Single(actions.Descendants(), el => el.Name.LocalName == "Button");
+        Assert.Equal("连接", (string?)primary.Attribute("Content"));
+        Assert.Equal(new[] { "统计模式", "外接模式" }, actions.Descendants()
+            .Where(el => el.Name.LocalName == "RadioButton").Select(el => (string?)el.Attribute("Content")));
+        Assert.DoesNotContain("CodexPortableContextSwitch", codexPanelXaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CodexIntegrationRestoreButton", codexPanelXaml, StringComparison.Ordinal);
 
         // Preserve key permission, backup, and restart consequences.
         Assert.Contains("Local API Key", connectionsText, StringComparison.Ordinal);

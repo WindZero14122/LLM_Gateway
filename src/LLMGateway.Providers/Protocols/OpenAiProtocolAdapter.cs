@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LLMGateway.Core;
+using LLMGateway.Core.Usage;
 
 namespace LLMGateway.Providers.Protocols;
 
@@ -36,11 +37,18 @@ public static class OpenAiProtocolAdapter
     };
 
     public static string ChatCompletionsToResponses(string rawJson, string upstreamModelId)
+        => ChatCompletionsToResponses(rawJson, upstreamModelId, out _, out _);
+
+    public static string ChatCompletionsToResponses(
+        string rawJson, string upstreamModelId, out string downstreamModelId, out bool includeUsage)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(upstreamModelId);
         using var document = ParseObject(rawJson, "The Chat Completions request must be a JSON object.");
         var root = document.RootElement;
-        _ = RequiredString(root, "model");
+        downstreamModelId = RequiredString(root, "model");
+        // This Chat-only option controls our translated SSE, not the upstream Responses API.
+        includeUsage = root.TryGetProperty("stream_options", out var options) && options.ValueKind == JsonValueKind.Object &&
+                       options.TryGetProperty("include_usage", out var requested) && requested.ValueKind == JsonValueKind.True;
         var output = new JsonObject
         {
             ["model"] = upstreamModelId,
@@ -500,7 +508,7 @@ public static class OpenAiProtocolAdapter
             }
         };
 
-        var usage = ConvertUsage(root);
+        var usage = ToChatUsage(OpenAiUsageParser.Parse(root));
         if (usage is not null)
         {
             result["usage"] = usage;
@@ -1481,30 +1489,17 @@ public static class OpenAiProtocolAdapter
         };
     }
 
-    private static JsonObject? ConvertUsage(JsonElement root)
+    internal static JsonObject? ToChatUsage(UsageTokens tokens)
     {
-        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
-        {
-            return null;
-        }
-
-        var result = new JsonObject();
-        CopyRenamedInt(usage, result, "input_tokens", "prompt_tokens");
-        CopyRenamedInt(usage, result, "output_tokens", "completion_tokens");
-        CopyOptional(usage, result, "total_tokens");
-        if (usage.TryGetProperty("input_tokens_details", out var inputDetails) && inputDetails.ValueKind == JsonValueKind.Object &&
-            inputDetails.TryGetProperty("cached_tokens", out var cached))
-        {
-            result["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = Clone(cached) };
-        }
-
-        if (usage.TryGetProperty("output_tokens_details", out var outputDetails) && outputDetails.ValueKind == JsonValueKind.Object &&
-            outputDetails.TryGetProperty("reasoning_tokens", out var reasoning))
-        {
-            result["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = Clone(reasoning) };
-        }
-
-        return result.Count == 0 ? null : result;
+        var usage = new JsonObject();
+        if (tokens.InputTokens is { } input) usage["prompt_tokens"] = input;
+        if (tokens.OutputTokens is { } output) usage["completion_tokens"] = output;
+        if (tokens.TotalTokens is { } total) usage["total_tokens"] = total;
+        if (tokens.CachedReadTokens is { } cached)
+            usage["prompt_tokens_details"] = new JsonObject { ["cached_tokens"] = cached };
+        if (tokens.ReasoningTokens is { } reasoning)
+            usage["completion_tokens_details"] = new JsonObject { ["reasoning_tokens"] = reasoning };
+        return usage.Count == 0 ? null : usage;
     }
 
     private static string? ReadIncompleteReason(JsonElement root)

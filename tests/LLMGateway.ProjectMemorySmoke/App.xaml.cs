@@ -153,7 +153,41 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var emptyPanel = Control<StackPanel>(page, "EmptyStatePanel");
             var listCard = Control<Border>(page, "ListCard");
             var contentScroll = Control<ScrollViewer>(page, "ContentScrollViewer");
-            var detailScroll = Control<ScrollViewer>(page, "MemoryContentScrollViewer");
+            var footer = Control<TextBlock>(page, "MemoryFooterText");
+
+            double Top(FrameworkElement element) => element.TransformToVisual(page).TransformPoint(new(0, 0)).Y;
+            double Left(FrameworkElement element) => element.TransformToVisual(page).TransformPoint(new(0, 0)).X;
+
+            void CheckSummary(string label)
+            {
+                var right = Left(projectSummaryCard) + projectSummaryCard.ActualWidth;
+                Check(projectSummaryCard.ActualWidth <= 721 && Math.Abs(Left(projectSummaryCard) - Left(memorySectionCard)) < 1 &&
+                      Math.Abs(Top(projectSummaryName) + projectSummaryName.ActualHeight / 2 -
+                               (Top(editProjectButton) + editProjectButton.ActualHeight / 2)) <= 1 &&
+                      Math.Abs(Top(editProjectButton) - Top(archiveProjectButton)) < 1 &&
+                      projectSummaryName.ActualWidth > 0 &&
+                      Left(projectSummaryName) + projectSummaryName.ActualWidth <= Left(editProjectButton) &&
+                      Left(editProjectButton) + editProjectButton.ActualWidth <= Left(archiveProjectButton) &&
+                      Left(archiveProjectButton) + archiveProjectButton.ActualWidth <= right &&
+                      right <= page.ActualWidth && Top(projectSummaryFoldersList) > Top(archiveProjectButton),
+                    $"{label}项目卡左对齐限宽，操作位于标题行右侧，路径在下方 ({projectSummaryCard.ActualWidth:F0} DIP)");
+            }
+
+            async Task CheckPageScrollAsync(string label)
+            {
+                await UntilAsync(() => contentScroll.ScrollableHeight > 0 && footer.ActualHeight > 0, $"{label}整页可滚动");
+                var start = Top(projectCombo);
+                contentScroll.ChangeView(null, contentScroll.ScrollableHeight, null, true);
+                await UntilAsync(() => Math.Abs(contentScroll.VerticalOffset - contentScroll.ScrollableHeight) < 1 &&
+                    Top(footer) >= 0 && Top(footer) + footer.ActualHeight <= page.ActualHeight + 1,
+                    $"{label}可完整看到正文末尾和更新时间");
+                Check(Top(projectCombo) < 0 && Top(projectSummaryCard) < 0 && Top(search) < 0 &&
+                      Math.Abs(start - Top(projectCombo) - contentScroll.VerticalOffset) < 1.5,
+                    $"{label}标题、项目操作和筛选随内容一起移出");
+                await Capture(memorySection, label + "-bottom");
+                contentScroll.ChangeView(null, 0, null, true);
+                await UntilAsync(() => contentScroll.VerticalOffset == 0 && Top(projectCombo) > 0, $"{label}返回页首");
+            }
             var status = Control<InfoBar>(page, "StatusBar");
             TryWriteProgressReport("controls-resolved");
 
@@ -294,8 +328,10 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             Check(content.Text.Length > 0, "详情内容可见");
             list.SelectedItem = list.Items.Cast<LLMGateway.App.ProjectMemoryListItem>()
                 .First(item => item.Content.StartsWith("Workspace B private acceptance note", StringComparison.Ordinal));
-            await UntilAsync(() => content.Text.Length > 7000 && detailScroll.ScrollableHeight > 0,
-                "长正文在详情区内部滚动");
+            await UntilAsync(() => content.Text.Length > 7000 && content.ActualHeight > page.ActualHeight,
+                "长正文自然展开并参与整页滚动");
+            CheckSummary("宽窗口");
+            await CheckPageScrollAsync("wide");
             Check(Control<Button>(page, "ForgetMemoryButton").ActualHeight > 0, "长正文不会挤走归档按钮");
             Check(contentShell.ActualWidth > 0 && contentShell.ActualHeight > 0, "内容区域完成布局");
             Check(contentGrid.ActualWidth > 0 && contentGrid.ActualHeight > 0, "记忆网格完成布局");
@@ -362,6 +398,8 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             var compactListTop = list.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             var compactListBottom = list.TransformToVisual(page).TransformPoint(new Windows.Foundation.Point(0, list.ActualHeight)).Y;
             Check(compactListTop > 0 && compactListBottom > compactListTop, "窄窗口记忆列表实际可见");
+            CheckSummary("窄窗口");
+            await CheckPageScrollAsync("compact");
             Check(host.ListMemoryCalls == callsBeforeResize &&
                   (list.SelectedItem as LLMGateway.App.ProjectMemoryListItem)?.Memory.Id == selectedMemoryId &&
                   string.IsNullOrEmpty(search.Text), "窗口缩放不重载、不清空搜索或改变当前选择");
@@ -467,9 +505,55 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             await UntilAsync(() => projectSummaryCard.ActualHeight < 260 && newButton.ActualHeight > 0 && contentShell.ActualHeight > 120,
                 "窄窗口多目录概览有界且记忆操作与滚动区可达");
             await Capture(memorySection, "compact-many-folders");
+            CheckSummary("多目录");
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(460, 500));
+            await UntilAsync(() => page.ActualWidth < 400 && page.ActualHeight < 500 &&
+                                  editProjectButton.Padding.Left == 6, "极窄矮窗口操作紧凑排列");
+            await Capture(memorySection, "short-many-folders");
+            CheckSummary("极窄矮窗口");
+            await CheckPageScrollAsync("short");
 
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1200, 900));
             await UntilAsync(() => page.ActualWidth >= 760, "多目录测试后恢复宽窗口");
+            Invoke(editProjectButton);
+            (await UntilDialogAsync(page, "编辑项目")).Hide();
+            await UntilAsync(() => page.ActiveDialog is null, "点击编辑项目可进入并取消");
+            Invoke(archiveProjectButton);
+            (await UntilDialogAsync(page, "归档项目？")).Hide();
+            await UntilAsync(() => page.ActiveDialog is null && projectCombo.Items.Count == 2, "点击归档项目可取消且保留项目");
+
+            for (var i = 0; i < 50; i++)
+                await management.StoreMemoryAsync(secondProject.Id, $"Pagination fixture {i:D2}", "project", null, []);
+            Invoke(refreshButton);
+            var more = Control<Button>(page, "LoadMoreButton");
+            await UntilAsync(() => list.Items.Count == 50 && more.Visibility == Visibility.Visible, "多页记忆可加载下一页");
+            list.SelectedIndex = 1;
+            var selected = content.Text;
+            Invoke(more);
+            await UntilAsync(() => list.Items.Count == 51 && more.Visibility == Visibility.Collapsed && content.Text == selected,
+                "单次加载更多显示末页且保留当前选中记忆");
+            var listViewer = Find<ScrollViewer>(list, "ScrollViewer") ?? throw new InvalidOperationException("Missing list viewport");
+            await UntilAsync(() => listViewer.ScrollableHeight > 0 && listViewer.IsVerticalScrollChainingEnabled &&
+                                  list.ActualHeight <= 341 && list.ContainerFromIndex(50) is null,
+                "长记忆选择器保持有限高度、虚拟化和滚动衔接");
+            _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(680, 720));
+            await UntilAsync(() => page.ActualWidth < 760 && contentScroll.ScrollableHeight > 160, "多页记忆窄窗口可整页滚动");
+            contentScroll.ChangeView(null, contentScroll.ScrollableHeight - 96, null, true);
+            await UntilAsync(() => contentScroll.VerticalOffset > 0 && Top(list) < page.ActualHeight, "记忆选择器滚入视口");
+            list.ScrollIntoView(list.Items[50]);
+            await UntilAsync(() => list.ContainerFromIndex(50) is not null && listViewer.VerticalOffset > 0, "末项可达");
+            listViewer.ChangeView(null, listViewer.ScrollableHeight, null, true);
+            await UntilAsync(() => listViewer.ScrollableHeight - listViewer.VerticalOffset < 0.5, "列表滚至末尾");
+            var beforeDown = contentScroll.VerticalOffset;
+            Check(!page.TryChainMemoryWheel(list.ContainerFromIndex(50), 120) &&
+                   page.TryChainMemoryWheel(list.ContainerFromIndex(50), -120), "列表底部仅下滚交给整页");
+            await UntilAsync(() => contentScroll.VerticalOffset > beforeDown, "底部继续向下滚动页面");
+            list.ScrollIntoView(list.Items[0]);
+            await UntilAsync(() => listViewer.VerticalOffset < 0.5 && list.ContainerFromIndex(0) is not null, "长记忆选择器可回到首项");
+            var beforeUp = contentScroll.VerticalOffset;
+            Check(!page.TryChainMemoryWheel(list.ContainerFromIndex(0), -120) &&
+                   page.TryChainMemoryWheel(list.ContainerFromIndex(0), 120), "列表顶部仅上滚交给整页");
+            await UntilAsync(() => contentScroll.VerticalOffset < beforeUp, "顶部继续向上滚动页面");
 
             memorySection.Visibility = Visibility.Collapsed;
             var skillsSection = new Grid { Visibility = Visibility.Visible };

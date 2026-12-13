@@ -69,10 +69,18 @@ public partial class App
 
         host.NextCatalogSyncOutcome = CodexCatalogSyncOutcome.Failed;
         await host.SaveSettingsForTestAsync(true, 512_000);
-        Check(panel.CodexUnifiedContextStatusText.Text == "设置已保存，目录同步未完成；请稍后手动同步模型目录。" &&
+        Check(panel.CodexUnifiedContextStatusText.Text == "已保存，但模型目录未同步，请点击「同步模型目录」重试。" &&
             !panel.CodexUnifiedContextStatusText.Text.Contains("请重启"), "同步返回失败不误报待重启");
         await host.SaveSettingsForTestAsync(true, 400_000);
-        Check(panel.CodexUnifiedContextStatusText.Text.Contains("运行中会话的上下文预算尚未验证"), "同步成功不冒充运行时预算验证");
+        Check(panel.CodexUnifiedContextStatusText.Text.Contains("重启 Codex") &&
+            panel.CodexUnifiedContextStatusText.Text.Contains("已打开的旧会话仍沿用旧上限"),
+            "同步成功说明重启与旧会话保留原上限");
+
+        host.NextCatalogSyncOutcome = CodexCatalogSyncOutcome.AppliedWithWarning;
+        await host.SaveSettingsForTestAsync(false, 400_000);
+        Check(panel.CodexUnifiedContextStatusText.Text.Contains("已同步") &&
+            panel.CodexUnifiedContextStatusText.Text.Contains("连接页提示"),
+            "目录提交之后的偏好或显示故障不误报同步未完成");
 
         var writeGate = new ContextSettingsFixtureGate();
         repository.NextWriteGate = writeGate;

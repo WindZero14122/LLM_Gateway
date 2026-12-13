@@ -9,10 +9,34 @@
                 <TextBlock Text="Codex 连接" Style="{StaticResource SubtitleTextBlockStyle}" />
                 <TextBlock x:Name="ConnectionStateText" x:FieldModifier="public" Grid.Column="1" Text="未连接" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.LiveSetting="Polite" />
             </Grid>
-            <TextBlock Text="让本机 Codex 通过网关同时使用官方和第三方模型。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-            <StackPanel x:Name="ConnectionActions" Orientation="Horizontal" Spacing="8">
-                <Button x:Name="CodexIntegrationApplyButton" x:FieldModifier="public" Content="连接 Codex 并同步模型" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexIntegrationApplyButton" />
-                <Button x:Name="CodexIntegrationRestoreButton" x:FieldModifier="public" Content="恢复原配置" IsEnabled="False" AutomationProperties.AutomationId="CodexIntegrationRestoreButton" />
+            <StackPanel x:Name="ConnectionActions" Orientation="Horizontal" HorizontalAlignment="Left" Spacing="12">
+                <Button x:Name="CodexIntegrationApplyButton" x:FieldModifier="public" Content="连接"
+                        IsEnabled="False" MinWidth="80" VerticalAlignment="Center"
+                        Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexIntegrationApplyButton" />
+                <Border x:Name="ConnectionModePill" CornerRadius="20" Padding="2" BorderThickness="1"
+                        HorizontalAlignment="Left" VerticalAlignment="Center"
+                        Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        AutomationProperties.Name="Codex 连接模式">
+                    <Grid ColumnDefinitions="Auto,Auto" ColumnSpacing="2">
+                        <Grid.Resources>
+                            <Style TargetType="RadioButton" BasedOn="{StaticResource DefaultToggleButtonStyle}">
+                                <Setter Property="CornerRadius" Value="16" />
+                                <Setter Property="Padding" Value="12,5" />
+                                <Setter Property="BorderThickness" Value="0" />
+                                <Setter Property="MinWidth" Value="0" />
+                            </Style>
+                        </Grid.Resources>
+                        <RadioButton x:Name="CodexStatisticsModeButton" IsEnabled="False" x:FieldModifier="public" Content="统计模式"
+                                     AutomationProperties.AutomationId="CodexStatisticsModeButton"
+                                     AutomationProperties.HelpText="只在 Codex 中显示通过 GPT OAuth 接入的模型，并记录用量。"
+                                     ToolTipService.ToolTip="只在 Codex 中显示通过 GPT OAuth 接入的模型，并记录用量。" />
+                        <RadioButton x:Name="CodexExternalModeButton" IsEnabled="False" x:FieldModifier="public" Grid.Column="1" Content="外接模式"
+                                     AutomationProperties.AutomationId="CodexExternalModeButton"
+                                     AutomationProperties.HelpText="在 Codex 中显示已启用的模型，包括第三方模型。"
+                                     ToolTipService.ToolTip="在 Codex 中显示已启用的模型，包括第三方模型。" />
+                    </Grid>
+                </Border>
             </StackPanel>
             <TextBlock x:Name="CodexIntegrationStatusText" x:FieldModifier="public" Text="连接后会自动备份并更新 config.toml，同步模型与子代理配置；变更后需重启 Codex 生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
             <InfoBar x:Name="CodexApprovalDiagnosticBar" x:FieldModifier="public" IsOpen="False" IsClosable="False" Severity="Informational" Title="审批配置" AutomationProperties.AutomationId="CodexApprovalDiagnosticBar" AutomationProperties.LiveSetting="Polite" />
@@ -61,16 +85,6 @@
                     <TextBlock Text="已连接网关时（网关接管）" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                     <TextBlock Text="连接网关后生效的配置，写入模型目录或 config.toml 后需重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                 </StackPanel>
-
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
-                    <StackPanel Spacing="4">
-                        <TextBlock Text="跨模型上下文兼容" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="在同一会话中切换不同供应商模型时转换并保留可读对话历史。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
-                    </StackPanel>
-                    <ToggleSwitch x:Name="CodexPortableContextSwitch" x:FieldModifier="public" Grid.Column="1" MinWidth="0" OnContent="" OffContent="" VerticalAlignment="Center" AutomationProperties.Name="跨模型上下文兼容" AutomationProperties.AutomationId="CodexPortableContextSwitch" />
-                </Grid>
-
-                <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
                 <StackPanel Spacing="12">
                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="24">
@@ -139,6 +153,10 @@
                         <Button x:Name="CodexModelOrderResetButton" x:FieldModifier="public" Content="恢复默认顺序" AutomationProperties.AutomationId="CodexModelOrderResetButton" />
                         <Button x:Name="CodexModelOrderSaveButton" x:FieldModifier="public" Content="保存顺序" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexModelOrderSaveButton" />
                     </StackPanel>
+                    <Button x:Name="CodexCatalogSyncButton" x:FieldModifier="public" Content="同步模型目录"
+                            Visibility="Collapsed" IsEnabled="False" HorizontalAlignment="Left"
+                            AutomationProperties.AutomationId="CodexCatalogSyncButton"
+                            ToolTipService.ToolTip="更新已连接的 Codex 模型目录，不重新连接。" />
                     <TextBlock x:Name="CodexModelOrderStatusText" x:FieldModifier="public" Text="读取中…" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
 
@@ -182,7 +200,7 @@
             <Expander Header="写入机制与密钥说明" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexIntegrationHelpExpander">
                 <StackPanel Spacing="8" Margin="0,8,0,0">
                     <TextBlock Text="Local API Key 使用本机 DPAPI 加密存储，不会写入 Codex 配置文件或系统环境变量。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <TextBlock Text="点击「恢复原配置」会移除网关写入的配置，还原连接前的供应商、上下文和子代理设置，并保留备份文件。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <TextBlock Text="点击「恢复」会移除网关写入的配置，还原连接前的供应商、上下文和子代理设置，并保留备份文件。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     <TextBlock Text="更换或重新启用 Local API Key 后，需重新点击「同步模型目录」，并在完成后重启 Codex。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                 </StackPanel>
             </Expander>

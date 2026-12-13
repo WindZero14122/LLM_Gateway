@@ -202,27 +202,90 @@ public sealed class MainWindowBackgroundTests : IDisposable
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void LiquidRainbowFieldModel_balances_warm_and_cool_hues_with_distinct_lightness(bool isLightTheme)
+    public void LiquidRainbowFieldModel_moves_two_cool_bands_and_only_warms_the_edge(bool isLightTheme)
     {
-        static double Luma(LiquidRgb c) => 0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B;
-
-        // Include the reduced-motion frame and more than one cycle of every lobe.
-        var phases = Enumerable.Range(0, 48).Select(i => i * 0.25)
-            .Prepend(LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds);
-        var frames = phases.Select(t => LiquidRainbowFieldModel.Evaluate(t, isLightTheme)).ToArray();
+        var frames = Enumerable.Range(0, 128).Select(i =>
+            LiquidRainbowFieldModel.Evaluate(i * 0.25, isLightTheme)).ToArray();
         foreach (var frame in frames)
         {
-            var cores = frame.Lobes.Select(l => l.CoreColor).ToArray();
-            Assert.Contains(cores, c => c.B > c.R + 120 && c.B > c.G + 80);
-            Assert.Contains(cores, c => c.R > c.B + 160 && c.G > c.B + 40);
-            Assert.Contains(cores, c => c.R > c.G + 120 && c.B is >= 60 and < 160);
-            Assert.True(cores.Max(Luma) - cores.Min(Luma) > 40);
+            Assert.All(new[] { frame.BaseStart, frame.BaseMid, frame.BaseEnd },
+                c => Assert.True(c.B > c.R && c.G > c.R));
+            Assert.Equal(5, frame.Lobes.Length);
+            Assert.All(frame.Lobes.Take(4), lobe =>
+            {
+                Assert.True(lobe.From.B > lobe.From.R && lobe.To.B > lobe.To.R);
+                Assert.True(lobe.WidthNorm > lobe.HeightNorm);
+            });
+            var accent = frame.Lobes[^1];
+            Assert.True(accent.From.R > accent.From.G && accent.From.G > accent.From.B);
+            Assert.True(accent.To.R > accent.To.G && accent.To.G > accent.To.B);
+            Assert.True(accent.CenterXNorm >= 0.89 && accent.WidthNorm * accent.HeightNorm < 0.21);
+            Assert.All(frame.Lobes, lobe =>
+            {
+                Assert.InRange(lobe.Mix, 0, 1);
+                Assert.InRange(lobe.FromWeight, 0, 1);
+                Assert.InRange(lobe.Opacity, 0, 1);
+            });
         }
+        Assert.Contains(frames, f => f.Lobes[^1].Opacity < 0.01);
+        Assert.Contains(frames, f => f.Lobes[^1].Opacity > 0.5);
+        Assert.Contains(frames, f => f.Lobes[1].CenterXNorm < 0.15 && f.Lobes[1].CenterYNorm < 0.20);
+        Assert.Contains(frames, f => f.Lobes[1].CenterXNorm > 0.6 && f.Lobes[1].CenterYNorm > 0.45);
+        Assert.True(frames[0].Lobes[3].CenterYNorm - frames[18].Lobes[3].CenterYNorm > 0.35);
+    }
 
-        var palette = frames.SelectMany(f => f.Lobes).Select(l => l.CoreColor).ToArray();
-        Assert.Contains(palette, c => c.G > c.B + 50 && c.G > c.R + 120); // jade
-        Assert.Contains(palette, c => c.R > 240 && c.G > 130 && c.B < 60); // amber
-        Assert.Contains(palette, c => c.B > 235 && c.R > 120 && c.G < 100); // violet
+    [Theory]
+    [InlineData(352, 780)]
+    [InlineData(1080, 648)]
+    public void LiquidRainbowFieldModel_projects_rotation_in_normalized_viewport_space(double width, double height)
+    {
+        foreach (var lobe in LiquidRainbowFieldModel.Evaluate(2.4, false).Lobes)
+        {
+            var p = lobe.Project(width, height);
+            Assert.Equal(lobe.CenterXNorm, p.X / width, 8);
+            Assert.Equal(lobe.CenterYNorm, p.Y / height, 8);
+            Assert.Equal(lobe.WidthNorm, Math.Sqrt(Math.Pow(p.XX / width, 2) + Math.Pow(p.XY / height, 2)), 8);
+            Assert.Equal(lobe.HeightNorm, Math.Sqrt(Math.Pow(p.YX / width, 2) + Math.Pow(p.YY / height, 2)), 8);
+            Assert.Equal(0, p.XX * p.YX / (width * width) + p.XY * p.YY / (height * height), 8);
+        }
+    }
+
+    [Fact]
+    public void LiquidRainbow_sprite_has_smooth_symmetric_falloff_and_premultiplied_pixels()
+    {
+        var pixels = LiquidRainbowFieldModel.CreateTexture(new(7, 184, 225));
+        const int size = LiquidRainbowFieldModel.TextureSize;
+        int Channel(int x, int channel) => pixels[(size / 2 * size + x) * 4 + channel];
+        Assert.Equal(232, Channel(size / 2, 3));
+        Assert.Equal(0, Channel(size - 1, 3));
+        for (var x = size / 2; x < size; x++)
+        {
+            var alpha = Channel(x, 3);
+            Assert.Equal(alpha, Channel(size - x - 1, 3));
+            Assert.InRange(Channel(x - 1, 3) - alpha, 0, 3);
+            for (var c = 0; c < 3; c++)
+                Assert.InRange(Channel(x, c), 0, alpha);
+        }
+    }
+
+    [Fact]
+    public void LiquidRainbow_dither_is_static_neutral_and_balanced_without_crawling_noise()
+    {
+        using var first = new MemoryStream();
+        using var second = new MemoryStream();
+        LiquidRainbowFieldModel.WriteDither(first, 32);
+        LiquidRainbowFieldModel.WriteDither(second, 32);
+        var data = first.ToArray();
+        Assert.Equal(data, second.ToArray());
+        Assert.Equal(32 * 32 * 4, data.Length);
+        for (var i = 0; i < data.Length; i += 4)
+        {
+            Assert.Equal(3, data[i + 3]);
+            Assert.Equal(data[i], data[i + 1]);
+            Assert.Equal(data[i], data[i + 2]);
+            Assert.InRange(data[i], (byte)0, (byte)3);
+            if (i % 8 == 0) Assert.Equal(3, data[i] + data[i + 4]);
+        }
     }
 
     [Theory]
@@ -235,13 +298,6 @@ public sealed class MainWindowBackgroundTests : IDisposable
         var f2 = LiquidRainbowFieldModel.Evaluate(2.0, isLightTheme);
 
         Assert.Equal(5, f0.Lobes.Length);
-        var first = f1.Lobes[0];
-        var angle = 1.6 * 2 * Math.PI / 7.2;
-        var expectedX = 0.24 + 1.1 * 0.26 * (0.72 * Math.Sin(angle + 0.2) + 0.28 * Math.Cos(angle * 0.63 + 0.2 * 1.37));
-        Assert.Equal(expectedX, first.CenterXNorm, 6);
-        Assert.Equal(isLightTheme ? new LiquidRgb(76, 89, 252) : new LiquidRgb(77, 62, 247), first.CoreColor);
-        Assert.All(f0.Lobes, lobe => Assert.InRange(lobe.DiameterScale, 0.70, 1.25));
-
         double TotalDisplacement(LiquidRainbowFrame a, LiquidRainbowFrame b)
         {
             double sum = 0;
@@ -253,22 +309,13 @@ public sealed class MainWindowBackgroundTests : IDisposable
             return sum;
         }
 
-        int TotalColorDelta(LiquidRainbowFrame a, LiquidRainbowFrame b)
-        {
-            var sum = 0;
-            for (var i = 0; i < a.Lobes.Length; i++)
-            {
-                sum += Math.Abs(a.Lobes[i].CoreColor.R - b.Lobes[i].CoreColor.R) +
-                       Math.Abs(a.Lobes[i].CoreColor.G - b.Lobes[i].CoreColor.G) +
-                       Math.Abs(a.Lobes[i].CoreColor.B - b.Lobes[i].CoreColor.B);
-            }
-            return sum;
-        }
+        double TotalHueShift(LiquidRainbowFrame a, LiquidRainbowFrame b)
+            => a.Lobes.Zip(b.Lobes, (left, right) => Math.Abs(left.Mix - right.Mix)).Sum();
 
         Assert.True(TotalDisplacement(f0, f1) > 0.15, "Expected visible lobe motion from t=0s to t=1s.");
         Assert.True(TotalDisplacement(f1, f2) > 0.15, "Expected visible lobe motion from t=1s to t=2s.");
-        Assert.True(TotalColorDelta(f0, f1) > 15, "Expected visible hue/color evolution from t=0s to t=1s.");
-        Assert.True(TotalColorDelta(f1, f2) > 15, "Expected visible hue/color evolution from t=1s to t=2s.");
+        Assert.True(TotalHueShift(f0, f1) > 0.25, "Expected visible hue/color evolution from t=0s to t=1s.");
+        Assert.True(TotalHueShift(f1, f2) > 0.25, "Expected visible hue/color evolution from t=1s to t=2s.");
 
         // Static canonical frame is deterministic when reduced motion is active.
         var staticA = LiquidRainbowFieldModel.Evaluate(LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds, isLightTheme);

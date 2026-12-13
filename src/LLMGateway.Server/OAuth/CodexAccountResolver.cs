@@ -11,6 +11,33 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
     public async Task<string?> ResolveAsync(Provider provider, CancellationToken cancellationToken = default)
         => (await ResolveProviderAccountAsync(provider, cancellationToken).ConfigureAwait(false))?.Id;
 
+    // Catalog synchronization uses a local key, not a caller's ChatGPT identity.
+    // Include legacy account-keyed registrations only if there is no provider-keyed binding.
+    internal async Task<IReadOnlySet<string>> GetUsableCatalogProvidersAsync(
+        IEnumerable<Provider> providers, CancellationToken cancellationToken)
+    {
+        var result = new HashSet<string>(StringComparer.Ordinal);
+        var now = DateTimeOffset.UtcNow;
+        if (_repository is ICodexOAuthAccountLookup lookup)
+        {
+            var registered = await lookup.ListCodexCatalogAccountsAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var group in registered.GroupBy(account => account.ProviderId, StringComparer.Ordinal))
+            {
+                var bound = group.FirstOrDefault(account => account.Id == group.Key);
+                if (bound?.IsUsable(now) ?? group.Any(account => account.IsUsable(now)))
+                    result.Add(group.Key);
+            }
+        }
+        else
+        {
+            foreach (var provider in providers)
+                if (await ResolveProviderAccountAsync(provider, cancellationToken).ConfigureAwait(false) is { } account &&
+                    account.IsUsable(now))
+                    result.Add(provider.Id);
+        }
+        return result;
+    }
+
     private async Task<OAuthAccount?> ResolveProviderAccountAsync(Provider provider, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);

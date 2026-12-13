@@ -101,6 +101,25 @@ public partial class App : Application
             _window.Activate();
             await UntilAsync(() => panel.IsLoaded && panel.XamlRoot is not null, "真实共享组件载入");
 
+            Check(!panel.CodexStatisticsModeButton.IsEnabled && !panel.CodexExternalModeButton.IsEnabled,
+                "连接模式读取前不接受输入");
+            var changes = 0;
+            panel.ModeChanged += (_, _) => changes++;
+            panel.SelectedMode = CodexConnectionMode.External;
+            panel.SetModeEnabled(true);
+            panel.CodexIntegrationApplyButton.IsEnabled = true;
+            Check(panel.CodexExternalModeButton.IsChecked == true && changes == 0, "读取连接模式不回写");
+            Check(panel.CodexStatisticsModeButton.Focus(FocusState.Keyboard), "连接模式可以键盘聚焦");
+            var selection = (ISelectionItemProvider)new RadioButtonAutomationPeer(panel.CodexStatisticsModeButton)
+                .GetPattern(PatternInterface.SelectionItem);
+            selection.Select();
+            selection.Select();
+            Check(panel.SelectedMode == CodexConnectionMode.Statistics && panel.CodexStatisticsModeButton.IsChecked == true &&
+                panel.CodexExternalModeButton.IsChecked == false && changes == 1, "模式互斥，重复选择不触发多次保存");
+            panel.SelectedMode = CodexConnectionMode.External;
+            Check(changes == 1 && panel.CodexExternalModeButton.IsChecked == true && panel.CodexStatisticsModeButton.IsChecked == false,
+                "保存失败回滚不再触发保存");
+
             Check(!panel.CodexUnifiedContextSwitch.IsOn, "统一上下文默认关闭");
             Check(!panel.CodexUnifiedContextComboBox.IsEnabled, "默认声明上限选择器禁用");
             Check(SelectedTokens(panel) == 400_000, "默认声明上限400k");
@@ -162,6 +181,14 @@ public partial class App : Application
                 {
                     await ResizeAsync(root, panel, width);
                     var narrow = width < 560;
+                    panel.SelectedMode = narrow ? CodexConnectionMode.Statistics : CodexConnectionMode.External;
+                    var action = panel.CodexIntegrationApplyButton;
+                    var mode = panel.CodexExternalModeButton;
+                    var actionOrigin = action.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+                    var modeOrigin = mode.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+                    Check(Math.Abs(actionOrigin.Y + action.ActualHeight / 2 - modeOrigin.Y - mode.ActualHeight / 2) <= 1 &&
+                        modeOrigin.X > actionOrigin.X + action.ActualWidth && modeOrigin.X + mode.ActualWidth <= panel.ActualWidth,
+                        $"{theme}/{width} 连接与模式同排且未裁切");
                     var model = panel.CodexSubagentModelComboBox;
                     var effort = panel.CodexSubagentReasoningEffortComboBox;
                     var modelPoint = model.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
@@ -183,10 +210,21 @@ public partial class App : Application
                 }
             }
 
+            panel.Width = 232;
+            await UntilAsync(() => panel.ActualWidth <= 232 &&
+                panel.CodexStatisticsModeButton.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point()).Y >
+                panel.CodexIntegrationApplyButton.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point()).Y +
+                panel.CodexIntegrationApplyButton.ActualHeight, "超窄空间按钮与药丸分行");
+            var rightOption = panel.CodexExternalModeButton;
+            Check(rightOption.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point()).X +
+                rightOption.ActualWidth <= panel.ActualWidth, "超窄空间保留完整模式选择");
+            panel.Width = double.NaN;
+            root.UpdateLayout();
+
             var interactiveControls = new FrameworkElement[]
             {
-                panel.CodexIntegrationApplyButton, panel.CodexIntegrationRestoreButton,
-                panel.CodexPortableContextSwitch,
+                panel.CodexIntegrationApplyButton, panel.CodexCatalogSyncButton,
+                panel.CodexStatisticsModeButton, panel.CodexExternalModeButton,
                 panel.CodexNativeContextComboBox, panel.CodexNativeSubagentModelComboBox, panel.CodexNativeSubagentReasoningEffortComboBox,
                 panel.CodexUnifiedContextSwitch, panel.CodexUnifiedContextComboBox,
                 panel.CodexSubagentModeComboBox, panel.CodexSubagentModelComboBox,

@@ -51,6 +51,61 @@ public partial class App : Application
                 return;
             }
 
+            if (arguments.Contains("--catalog-layout", StringComparer.Ordinal))
+            {
+                ResetFixturesForRound();
+                frame.Navigate(typeof(SkillsPage));
+                var page = (SkillsPage)frame.Content;
+                var actions = Control<Grid>(page, "CatalogHeaderActions");
+                var toolbar = Control<Grid>(page, "CatalogToolbarGrid");
+                var grid = Control<GridView>(page, "SkillsGrid");
+                await UntilAsync(() => grid.Items.Count == 5, "Catalog items load");
+                Check(grid.Header is StackPanel scrollHeader && ReferenceEquals(scrollHeader, page.FindName("CatalogScrollHeader")),
+                    "Complete title and filters are in the GridView's scrolling header");
+                foreach (var width in new[] { 700d, 400d })
+                {
+                    frame.Width = width;
+                    await UntilAsync(() => Math.Abs(Control<Grid>(page, "PageRoot").ActualWidth - width) < 1 &&
+                        Grid.GetRow(actions) == (width < 540 ? 1 : 0), "Catalog responds to window width");
+                    Check(toolbar.RowDefinitions.Count == 2 && page.FindName("CatalogHintText") is null &&
+                          Grid.GetRow(Control<StackPanel>(page, "FilterControlsPanel")) == (width < 480 ? 1 : 0),
+                          "Removed catalog hint leaves no row; narrow filters still wrap");
+                    Check(new[] { "NewButton", "ImportButton", "RefreshButton" }
+                        .Select(name => Control<Button>(page, name))
+                        .All(button => Math.Abs(button.ActualWidth - 92) < 1 &&
+                            Math.Abs(button.ActualHeight - 36) < 1 && button.CornerRadius.Equals(new CornerRadius(6)) &&
+                            button.BorderThickness.Equals(new Thickness(1))),
+                          "New, import, and refresh have matching bounds, radius, and stroke");
+                    Check(new[] { "CopyRootButton", "OpenRootButton", "LibrarySettingsButton" }
+                        .Select(name => Control<Button>(page, name))
+                        .All(button => button.CornerRadius.Equals(new CornerRadius(6))),
+                          "Directory actions share rounded corners");
+                    if (width < 540)
+                    {
+                        frame.Height = 340;
+                        var header = Control<StackPanel>(page, "CatalogScrollHeader");
+                        ScrollViewer? scroll = null;
+                        await UntilAsync(() =>
+                        {
+                            var root = (FrameworkElement)VisualTreeHelper.GetChild(grid, 0);
+                            scroll = root.FindName("ScrollViewer") as ScrollViewer;
+                            return scroll is not null && scroll.ScrollableHeight > header.ActualHeight + 2;
+                        }, "Catalog has one scroll viewport extending beyond the full header");
+                        scroll!.ChangeView(null, header.ActualHeight + 4, null, disableAnimation: true);
+                        await UntilAsync(() => header.TransformToVisual(scroll)
+                            .TransformPoint(new Windows.Foundation.Point(0, header.ActualHeight)).Y <= 0,
+                            "Title, actions, search and filters all scroll out above the viewport");
+                        Control<TextBox>(page, "SearchBox").Text = "__no_matching_skill__";
+                        await UntilAsync(() => grid.Items.Count == 0 &&
+                            Control<Border>(page, "CatalogEmptyPanel").Visibility == Visibility.Visible &&
+                            toolbar.ActualHeight > 0, "Filters remain available with zero results");
+                    }
+                }
+                Finish(null);
+                return;
+            }
+
+
             for (var round = 0; round < 3; round++)
             {
                 ResetFixturesForRound();

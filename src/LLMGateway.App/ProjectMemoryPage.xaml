@@ -35,7 +35,11 @@
         </Style>
     </Page.Resources>
 
-    <Grid x:Name="PageRoot" Margin="12" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
+    <ScrollViewer x:Name="ContentScrollViewer" AutomationProperties.AutomationId="ProjectPageScrollViewer"
+                  VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
+                  HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
+                  HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
+    <Grid x:Name="PageRoot" Margin="12" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
         <Grid x:Name="HeaderGrid" ColumnSpacing="12" RowSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -92,28 +96,24 @@
 
         <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="MemoryStatusBar" />
 
-        <Border x:Name="ProjectSummaryCard" local:ContentCard.IsSurface="True" Grid.Row="2" Padding="14,12" CornerRadius="8"
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" MaxWidth="720" />
+            </Grid.ColumnDefinitions>
+        <Border x:Name="ProjectSummaryCard" local:ContentCard.IsSurface="True" Padding="14,12" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                 Visibility="Collapsed"
                 AutomationProperties.AutomationId="ProjectSummaryCard">
-            <Grid x:Name="ProjectSummaryGrid" ColumnSpacing="12" RowSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="0" />
-                </Grid.RowDefinitions>
-                <StackPanel Spacing="6">
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8B7;" FontSize="14" VerticalAlignment="Center" Opacity="0.82" />
-                        <TextBlock x:Name="ProjectSummaryNameText" Style="{ThemeResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        <Border Padding="6,2" CornerRadius="{ThemeResource ControlCornerRadius}" Background="{ThemeResource LayerFillColorDefaultBrush}" VerticalAlignment="Center">
-                            <TextBlock x:Name="ProjectSummaryCountText" Style="{ThemeResource CaptionTextBlockStyle}" />
-                        </Border>
-                    </StackPanel>
+            <Grid x:Name="ProjectSummaryGrid" ColumnDefinitions="Auto,*,Auto,Auto" RowDefinitions="Auto,Auto,Auto" ColumnSpacing="6" RowSpacing="4">
+                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8B7;" FontSize="14" VerticalAlignment="Center" Opacity="0.82" />
+                <TextBlock x:Name="ProjectSummaryNameText" Grid.Column="1" Style="{ThemeResource BodyStrongTextBlockStyle}"
+                           TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                <Border x:Name="ProjectSummaryBadge" Grid.Column="2" Padding="6,2" CornerRadius="{ThemeResource ControlCornerRadius}"
+                        Background="{ThemeResource LayerFillColorDefaultBrush}" HorizontalAlignment="Left" VerticalAlignment="Center">
+                    <TextBlock x:Name="ProjectSummaryCountText" Style="{ThemeResource CaptionTextBlockStyle}" />
+                </Border>
+                <StackPanel Grid.Row="2" Grid.ColumnSpan="4" Spacing="6">
                     <ItemsControl x:Name="ProjectSummaryFoldersList" Visibility="Collapsed">
                         <ItemsControl.ItemsPanel>
                             <ItemsPanelTemplate>
@@ -130,7 +130,7 @@
                                                Text="{x:Bind FolderPath}"
                                                Style="{ThemeResource CaptionTextBlockStyle}"
                                                Opacity="0.84"
-                                               TextTrimming="CharacterEllipsis"
+                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
                                                VerticalAlignment="Center"
                                                ToolTipService.ToolTip="{x:Bind FolderPath}" />
                                     <TextBlock Grid.Column="2"
@@ -163,22 +163,23 @@
                     </StackPanel>
                     <TextBlock x:Name="ProjectSummaryFoldersText" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.74" TextWrapping="Wrap" />
                 </StackPanel>
-                <StackPanel x:Name="ProjectSummaryActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
+                <StackPanel x:Name="ProjectSummaryActions" Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">
                     <Button x:Name="EditProjectButton"
                             Style="{StaticResource MemoryHeaderButtonStyle}"
-                            Content="编辑项目"
+                            Content="编辑项目" AutomationProperties.Name="编辑项目"
                             Click="EditProjectButton_Click"
                             AutomationProperties.AutomationId="ProjectEditButton"
                             ToolTipService.ToolTip="重命名项目、管理绑定文件夹及主目录" />
                     <Button x:Name="ArchiveProjectButton"
                             Style="{StaticResource MemoryHeaderButtonStyle}"
-                            Content="归档项目"
+                            Content="归档项目" AutomationProperties.Name="归档项目"
                             Click="ArchiveProjectButton_Click"
                             AutomationProperties.AutomationId="ProjectArchiveButton"
                             ToolTipService.ToolTip="归档数据库中的项目记录（不会改动本地文件夹）" />
                 </StackPanel>
             </Grid>
         </Border>
+        </Grid>
 
         <Grid Grid.Row="3">
             <StackPanel x:Name="LoadingStatePanel"
@@ -244,7 +245,7 @@
                     BorderThickness="1"
                     Visibility="Collapsed"
                     AutomationProperties.AutomationId="ProjectMemorySectionCard">
-                <Grid RowDefinitions="Auto,Auto,*" RowSpacing="10">
+                <Grid RowDefinitions="Auto,Auto,Auto" RowSpacing="10">
                     <Grid x:Name="MemorySectionHeaderGrid" ColumnSpacing="12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -314,25 +315,22 @@
                                  TextChanged="SearchBox_TextChanged" />
                     </Grid>
 
-                    <Grid x:Name="ContentShell" Grid.Row="2" SizeChanged="ContentShell_SizeChanged">
-                        <ScrollViewer x:Name="ContentScrollViewer" SizeChanged="ContentScrollViewer_SizeChanged"
-                                      VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
-                                      HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
+                    <Grid x:Name="ContentShell" Grid.Row="2">
                             <Grid x:Name="ContentGrid" ColumnSpacing="12" RowSpacing="12" AutomationProperties.AutomationId="MemoryContentGrid">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="330" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="*" />
-                                    <RowDefinition Height="0" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
-                                <Border x:Name="ListCard" local:ContentCard.IsSurface="True" Padding="10" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                <Border x:Name="ListCard" VerticalAlignment="Top" local:ContentCard.IsSurface="True" Padding="10" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                         AutomationProperties.AutomationId="MemoryListCard" Visibility="Collapsed">
                                     <Grid RowSpacing="8" RowDefinitions="*,Auto">
-                                        <ListView x:Name="MemoriesList" MinHeight="120" MaxHeight="340" SelectionMode="Single" AutomationProperties.AutomationId="MemoryList"
+                                        <ListView x:Name="MemoriesList" ScrollViewer.IsVerticalScrollChainingEnabled="True" MinHeight="120" MaxHeight="340" SelectionMode="Single" AutomationProperties.AutomationId="MemoryList"
                                                   SelectionChanged="MemoriesList_SelectionChanged"
                                                   HorizontalContentAlignment="Stretch">
                                             <ListView.ItemContainerStyle>
@@ -416,7 +414,7 @@
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                         AutomationProperties.AutomationId="MemoryDetailsCard"
                                         Visibility="Collapsed">
-                                    <Grid RowDefinitions="Auto,Auto,*,Auto" RowSpacing="12">
+                                    <Grid RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12" VerticalAlignment="Top">
                                         <Grid ColumnSpacing="8">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*" />
@@ -456,18 +454,15 @@
                                                 </ItemsControl.ItemTemplate>
                                             </ItemsControl>
                                         </StackPanel>
-                                        <ScrollViewer x:Name="MemoryContentScrollViewer" Grid.Row="2" VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
-                                                      HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-                                            <TextBlock x:Name="MemoryContentText" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="MemoryContentText" />
-                                        </ScrollViewer>
+                                        <TextBlock x:Name="MemoryContentText" Grid.Row="2" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="MemoryContentText" />
                                         <TextBlock x:Name="MemoryFooterText" Grid.Row="3" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.AutomationId="MemoryFooterText" />
                                     </Grid>
                                 </Border>
                             </Grid>
-                        </ScrollViewer>
                     </Grid>
                 </Grid>
             </Border>
         </Grid>
     </Grid>
+    </ScrollViewer>
 </Page>

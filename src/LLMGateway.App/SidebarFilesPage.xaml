@@ -107,8 +107,7 @@
               LostFocus="FilesToolbarContainer_LostFocus">
             <Border x:Name="FilesToolbarOverlay"
                     Background="{ThemeResource SidebarFilesToolbarBackgroundBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="0,0,0,1"
+                    CornerRadius="0,0,12,12"
                     Padding="10,8,10,8"
                     AutomationProperties.AutomationId="SidebarFilesToolbar"
                     AutomationProperties.Name="文件工具栏">

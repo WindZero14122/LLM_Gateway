@@ -154,6 +154,23 @@ public sealed class ProjectCatalogUiLogicTests
         Assert.Contains("SidebarFilesRootCombo", filesAutomationIds);
     }
 
+    [Fact]
+    public void Projects_scroll_header_actions_and_memory_body_together_with_a_bounded_selector()
+    {
+        var page = XDocument.Load(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "ProjectMemoryPage.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XElement Named(string name) => page.Descendants().Single(element => (string?)element.Attribute(x + "Name") == name);
+
+        var scroll = Assert.Single(page.Descendants(), element => element.Name.LocalName == "ScrollViewer");
+        Assert.Equal("ProjectPageScrollViewer", (string?)scroll.Attribute("AutomationProperties.AutomationId"));
+        foreach (var name in new[] { "HeaderGrid", "StatusBar", "ProjectSummaryCard", "FilterGrid", "MemoryContentText", "MemoryFooterText" })
+            Assert.Contains(scroll, Named(name).Ancestors());
+        Assert.Equal("340", (string?)Named("MemoriesList").Attribute("MaxHeight"));
+        Assert.Equal("True", (string?)Named("MemoriesList").Attribute("ScrollViewer.IsVerticalScrollChainingEnabled"));
+        Assert.Same(Named("ProjectSummaryGrid"), Named("ProjectSummaryActions").Parent);
+        Assert.Equal("NoWrap", (string?)Named("ProjectSummaryNameText").Attribute("TextWrapping"));
+    }
+
     private static string FindRepositoryRoot()
     {
         for (var current = AppContext.BaseDirectory; !string.IsNullOrEmpty(current); current = Directory.GetParent(current)?.FullName)

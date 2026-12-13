@@ -649,13 +649,18 @@ public sealed class SidebarBrowserLogicTests
         Assert.Same(browserLayer, topBarContainer.Parent.Parent);
         Assert.Equal("False", (string?)topBarContainer.Parent.Attribute("IsLightDismissEnabled"));
         Assert.Equal("False", (string?)topBarContainer.Parent.Attribute("ShouldConstrainToRootBounds"));
-        Assert.Contains("TopBarContainer.Width = e.NewSize.Width;", codeText, StringComparison.Ordinal);
+        Assert.Contains("TopBarContainer.Width = Math.Max(0, e.NewSize.Width - _toolbarInsets.Left - _toolbarInsets.Right);", codeText, StringComparison.Ordinal);
+        Assert.Contains("ToolbarPopup.HorizontalOffset = _toolbarInsets.Left;", codeText, StringComparison.Ordinal);
+        Assert.Contains("TopBarContainer.Clip = new RectangleGeometry", codeText, StringComparison.Ordinal);
         Assert.Contains("TopBarContainer.MaxHeight = e.NewSize.Height;", codeText, StringComparison.Ordinal);
         Assert.Contains("isExpanded && _pendingBrowserDialogs == 0", codeText, StringComparison.Ordinal);
         Assert.Equal("Transparent", (string?)topBarContainer.Attribute("Background"));
         var toolbarBorder = topBarContainer.Elements(ns + "Border").Single();
         Assert.Equal("{ThemeResource SidebarBrowserToolbarBackgroundBrush}", (string?)toolbarBorder.Attribute("Background"));
         Assert.Null(toolbarBorder.Attribute("Opacity"));
+        Assert.Equal("0,0,12,12", (string?)toolbarBorder.Attribute("CornerRadius"));
+        Assert.Null(toolbarBorder.Attribute("BorderThickness"));
+        Assert.Null(toolbarBorder.Attribute("BorderBrush"));
 
         var themeDictionaries = doc.Descendants(ns + "ResourceDictionary.ThemeDictionaries").Single();
         var lightDict = themeDictionaries.Elements(ns + "ResourceDictionary")
@@ -1083,34 +1088,15 @@ public sealed class SidebarBrowserLogicTests
                 animationsEnabled));
 
     [Fact]
-    public void Toolbar_animation_frames_and_durations_support_smooth_entrance_reverse_exit_and_interruption()
+    public void Attached_toolbar_motion_and_logical_phase_leave_time_for_exit_guard()
     {
-        Assert.Equal(TimeSpan.FromMilliseconds(150), SidebarBrowserToolbarState.EntranceDuration);
-        Assert.Equal(TimeSpan.FromMilliseconds(120), SidebarBrowserToolbarState.ExitDuration);
+        Assert.Equal(TimeSpan.FromMilliseconds(210), SidebarTopSlide.EntranceDuration);
+        Assert.Equal(TimeSpan.FromMilliseconds(170), SidebarTopSlide.ExitDuration);
         Assert.True(SidebarBrowserToolbarState.ExitGuardMargin > TimeSpan.Zero);
-        Assert.InRange(SidebarBrowserToolbarState.EntranceStartOffsetYDip, -16.0, -2.0);
-        Assert.Equal(SidebarBrowserToolbarState.EntranceStartOffsetYDip, SidebarBrowserToolbarState.ExitEndOffsetYDip);
-
         Assert.False(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Closed));
         Assert.True(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Opening));
         Assert.True(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Open));
         Assert.False(SidebarBrowserToolbarState.IsLogicallyOpen(SidebarBrowserToolbarVisualPhase.Closing));
-
-        Assert.Equal(
-            new SidebarBrowserToolbarAnimationFrame(0.0, SidebarBrowserToolbarState.EntranceStartOffsetYDip),
-            SidebarBrowserToolbarState.ResolveEntranceStartFrame(SidebarBrowserToolbarVisualPhase.Closed, 0.5, -4.0));
-        Assert.Equal(
-            new SidebarBrowserToolbarAnimationFrame(0.45, -3.5),
-            SidebarBrowserToolbarState.ResolveEntranceStartFrame(SidebarBrowserToolbarVisualPhase.Closing, 0.45, -3.5));
-        Assert.Equal(
-            new SidebarBrowserToolbarAnimationFrame(0.65, -2.5),
-            SidebarBrowserToolbarState.ResolveExitStartFrame(0.65, -2.5));
-        Assert.Equal(
-            new SidebarBrowserToolbarAnimationFrame(1.0, 0.0),
-            SidebarBrowserToolbarState.ResolveExitStartFrame(double.NaN, double.PositiveInfinity));
-        Assert.Equal(
-            new SidebarBrowserToolbarAnimationFrame(0.0, SidebarBrowserToolbarState.EntranceStartOffsetYDip),
-            SidebarBrowserToolbarState.ResolveExitStartFrame(-1.0, -32.0));
     }
 
     [Fact]
@@ -1144,9 +1130,9 @@ public sealed class SidebarBrowserLogicTests
             browserCode,
             "private void StartToolbarEntranceAnimation(",
             "private void StartToolbarExitAnimation()");
-        Assert.Contains("SidebarBrowserToolbarState.ResolveEntranceStartFrame(", entranceSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.Resolve(TopBarContainer.DesiredSize.Height", entranceSection, StringComparison.Ordinal);
         Assert.True(
-            entranceSection.IndexOf("TopBarOverlay.Opacity", StringComparison.Ordinal) <
+            entranceSection.IndexOf("TopBarOverlayTransform.Y", StringComparison.Ordinal) <
             entranceSection.IndexOf("StopToolbarAnimation()", StringComparison.Ordinal));
         Assert.Contains("TopBarContainer.IsHitTestVisible = true;", entranceSection, StringComparison.Ordinal);
 
@@ -1154,9 +1140,9 @@ public sealed class SidebarBrowserLogicTests
             browserCode,
             "private void StartToolbarExitAnimation()",
             "private void StartToolbarStoryboard(");
-        Assert.Contains("SidebarBrowserToolbarState.ResolveExitStartFrame(", exitSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.Resolve(TopBarContainer.ActualHeight", exitSection, StringComparison.Ordinal);
         Assert.True(
-            exitSection.IndexOf("TopBarOverlay.Opacity", StringComparison.Ordinal) <
+            exitSection.IndexOf("TopBarOverlayTransform.Y", StringComparison.Ordinal) <
             exitSection.IndexOf("StopToolbarAnimation()", StringComparison.Ordinal));
         Assert.Contains("TopBarContainer.IsHitTestVisible = false;", exitSection, StringComparison.Ordinal);
         var clearInputIndex = exitSection.IndexOf("ClearClosingToolbarInputState();", StringComparison.Ordinal);
@@ -1168,14 +1154,14 @@ public sealed class SidebarBrowserLogicTests
             generationGuardIndex > clearInputIndex &&
             phaseGuardIndex > generationGuardIndex &&
             startStoryboardIndex > phaseGuardIndex);
-        Assert.Contains("SidebarBrowserToolbarState.ExitEndOffsetYDip", exitSection, StringComparison.Ordinal);
-        Assert.Contains("SidebarBrowserToolbarState.ExitDuration", exitSection, StringComparison.Ordinal);
+        Assert.Contains("opening: false", exitSection, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.ExitDuration", exitSection, StringComparison.Ordinal);
 
         var storyboardSection = ExtractSection(
             browserCode,
             "private void StartToolbarStoryboard(",
             "private void CompleteToolbarAnimation(");
-        Assert.Contains("\"Opacity\"", storyboardSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"Opacity\"", storyboardSection, StringComparison.Ordinal);
         Assert.Contains("EnableDependentAnimation = true", storyboardSection, StringComparison.Ordinal);
         Assert.Contains("Storyboard.SetTarget(slide, TopBarOverlayTransform);", storyboardSection, StringComparison.Ordinal);
         Assert.Contains("Storyboard.SetTargetProperty(slide, \"Y\");", storyboardSection, StringComparison.Ordinal);

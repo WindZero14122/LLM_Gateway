@@ -5,6 +5,8 @@ using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 
 namespace LLMGateway.App;
 
@@ -16,7 +18,7 @@ internal sealed class ProjectMemorySmokeAccess
 public sealed partial class ProjectMemoryPage : Page
 {
     private const double WideLayoutBreakpoint = 760;
-    private const double ShortViewportThreshold = 260;
+    private const double SmallProjectActionsBreakpoint = 400;
     private const int MaxPreviewFolders = 2;
     private const int PageSize = 50;
     private readonly IProjectMemoryPageHost _host;
@@ -42,7 +44,7 @@ public sealed partial class ProjectMemoryPage : Page
     private ContentDialog? _activeDialog;
     private bool _responsiveLayoutScheduled;
     private bool? _compactApplied;
-    private bool? _stackedApplied;
+    private bool? _smallActionsApplied;
     private bool? _hasProjectsApplied;
     private bool? _hasSelectedProjectApplied;
     private bool? _hasLoadedProjectsApplied;
@@ -52,8 +54,6 @@ public sealed partial class ProjectMemoryPage : Page
     private bool? _memoryLoadFailedApplied;
     private bool? _memoriesMatchProjectApplied;
     private bool? _hasItemsApplied;
-    private bool? _shortViewportApplied;
-    private double _availableHeightApplied = -1;
     private IReadOnlyList<ContextProject> _projects = Array.Empty<ContextProject>();
     private IReadOnlyList<InspirationProject> _catalogProjects = Array.Empty<InspirationProject>();
     private IReadOnlyList<ContextWorkspace> _workspaces = Array.Empty<ContextWorkspace>();
@@ -70,6 +70,33 @@ public sealed partial class ProjectMemoryPage : Page
     {
         _host = host ?? throw new ArgumentNullException(nameof(host));
         InitializeComponent();
+        MemoriesList.AddHandler(PointerWheelChangedEvent, new PointerEventHandler(MemoriesList_PointerWheelChanged), true);
+    }
+
+    private void MemoriesList_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        var properties = e.GetCurrentPoint(MemoriesList).Properties;
+        if (properties.IsHorizontalMouseWheel || e.KeyModifiers != 0) return;
+        if (TryChainMemoryWheel(e.OriginalSource as DependencyObject, properties.MouseWheelDelta))
+            e.Handled = true;
+    }
+
+    // WinUI scroll chaining covers touch, not inertial mouse-wheel input.
+    // Resolve the current list viewport without holding on to recycled item containers.
+    internal bool TryChainMemoryWheel(DependencyObject? source, int delta)
+    {
+        if (delta == 0 || ContentScrollViewer.ScrollableHeight <= 0) return false;
+        for (var node = source; node is not null && node != MemoriesList; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is not ScrollViewer inner) continue;
+            if (delta > 0 ? inner.VerticalOffset > 0.5 : inner.VerticalOffset < inner.ScrollableHeight - 0.5)
+                return false;
+
+            var page = ContentScrollViewer;
+            var target = Math.Clamp(page.VerticalOffset - delta * 48.0 / 120.0, 0, page.ScrollableHeight);
+            return target != page.VerticalOffset && page.ChangeView(null, target, null, disableAnimation: true);
+        }
+        return false;
     }
 
     private void Page_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -104,10 +131,6 @@ public sealed partial class ProjectMemoryPage : Page
         RequestResponsiveLayout();
     }
 
-    private void ContentShell_SizeChanged(object sender, SizeChangedEventArgs e) => RequestResponsiveLayout();
-
-    private void ContentScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e) => RequestResponsiveLayout();
-
     private void RequestResponsiveLayout()
     {
         if (!_loaded)
@@ -126,10 +149,8 @@ public sealed partial class ProjectMemoryPage : Page
             return;
         try
         {
-            var availableHeight = ContentScrollViewer.ActualHeight;
             var compact = PageRoot.ActualWidth < WideLayoutBreakpoint;
-            var shortViewport = availableHeight > 0 && availableHeight < ShortViewportThreshold;
-            var stacked = compact || shortViewport;
+            var smallActions = PageRoot.ActualWidth < SmallProjectActionsBreakpoint;
             var hasProjects = _projects.Count > 0;
             var selectedProjectId = (ProjectCombo.SelectedItem as ProjectOption)?.Project.Id;
             var showPageLoading = !_hasLoadedProjects && _isProjectBusy;
@@ -142,7 +163,7 @@ public sealed partial class ProjectMemoryPage : Page
             var showMemoryFailure = hasSelectedProject && !_isMemoryLoading && _memoryLoadFailed;
             var showMemoryEmpty = hasSelectedProject && !_isMemoryLoading && !_memoryLoadFailed && memoriesMatchProject && !hasItems;
             if (_compactApplied == compact &&
-                _stackedApplied == stacked &&
+                _smallActionsApplied == smallActions &&
                 _hasProjectsApplied == hasProjects &&
                 _hasSelectedProjectApplied == hasSelectedProject &&
                 _hasLoadedProjectsApplied == _hasLoadedProjects &&
@@ -151,9 +172,7 @@ public sealed partial class ProjectMemoryPage : Page
                 _isMemoryLoadingApplied == _isMemoryLoading &&
                 _memoryLoadFailedApplied == _memoryLoadFailed &&
                 _memoriesMatchProjectApplied == memoriesMatchProject &&
-                _hasItemsApplied == hasItems &&
-                _shortViewportApplied == shortViewport &&
-                (!hasSelectedProject || availableHeight <= 0 || Math.Abs(_availableHeightApplied - availableHeight) < 1))
+                _hasItemsApplied == hasItems)
                 return;
 
             HeaderGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
@@ -171,11 +190,13 @@ public sealed partial class ProjectMemoryPage : Page
             MemorySectionCard.Visibility = hasSelectedProject ? Visibility.Visible : Visibility.Collapsed;
             NewMemoryButton.Visibility = hasSelectedProject ? Visibility.Visible : Visibility.Collapsed;
 
-            ProjectSummaryGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : GridLength.Auto;
-            ProjectSummaryGrid.RowDefinitions[1].Height = compact ? GridLength.Auto : new GridLength(0);
-            Grid.SetRow(ProjectSummaryActions, compact ? 1 : 0);
-            Grid.SetColumn(ProjectSummaryActions, compact ? 0 : 1);
-            ProjectSummaryActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            // Keep both actions on the title line. Move the badge, never the actions.
+            Grid.SetColumn(ProjectSummaryBadge, smallActions ? 0 : 2);
+            Grid.SetColumnSpan(ProjectSummaryBadge, smallActions ? 4 : 1);
+            Grid.SetRow(ProjectSummaryBadge, smallActions ? 1 : 0);
+            ProjectSummaryFoldersOverflowPanel.Orientation = smallActions ? Orientation.Vertical : Orientation.Horizontal;
+            EditProjectButton.Padding = ArchiveProjectButton.Padding =
+                new Thickness(smallActions ? 6 : 12, 0, smallActions ? 6 : 12, 0);
 
             FilterGrid.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
             FilterGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
@@ -186,25 +207,15 @@ public sealed partial class ProjectMemoryPage : Page
             Grid.SetRow(SearchBox, compact ? 1 : 0);
             Grid.SetColumn(SearchBox, compact ? 0 : 1);
 
-            ContentGrid.ColumnDefinitions[0].Width = stacked ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
-            ContentGrid.ColumnDefinitions[1].Width = stacked ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+            ContentGrid.ColumnDefinitions[0].Width = compact ? new GridLength(1, GridUnitType.Star) : new GridLength(330);
+            ContentGrid.ColumnDefinitions[1].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
             Grid.SetColumnSpan(ListCard, 1);
-            Grid.SetColumnSpan(EmptyStatePanel, stacked ? 1 : 2);
-            Grid.SetColumnSpan(MemoryLoadingPanel, stacked ? 1 : 2);
-            Grid.SetColumnSpan(MemoryFailurePanel, stacked ? 1 : 2);
+            Grid.SetColumnSpan(EmptyStatePanel, compact ? 1 : 2);
+            Grid.SetColumnSpan(MemoryLoadingPanel, compact ? 1 : 2);
+            Grid.SetColumnSpan(MemoryFailurePanel, compact ? 1 : 2);
             Grid.SetColumnSpan(DetailsCard, 1);
-            Grid.SetRow(DetailsCard, stacked ? 1 : 0);
-            Grid.SetColumn(DetailsCard, stacked ? 0 : 1);
-            ContentGrid.RowDefinitions[0].Height = hasItems && !stacked
-                ? new GridLength(1, GridUnitType.Star)
-                : GridLength.Auto;
-            ContentGrid.RowDefinitions[1].Height = hasItems && stacked
-                ? GridLength.Auto
-                : new GridLength(0);
-            ContentGrid.Height = hasItems && !stacked && availableHeight > 0 ? availableHeight : double.NaN;
-            DetailsCard.MaxHeight = stacked && hasItems
-                ? shortViewport ? 260 : 520
-                : double.PositiveInfinity;
+            Grid.SetRow(DetailsCard, compact ? 1 : 0);
+            Grid.SetColumn(DetailsCard, compact ? 0 : 1);
             MemoryLoadingPanel.Visibility = showMemoryLoading ? Visibility.Visible : Visibility.Collapsed;
             MemorySectionLoadingRing.IsActive = showMemoryLoading;
             MemoryFailurePanel.Visibility = showMemoryFailure ? Visibility.Visible : Visibility.Collapsed;
@@ -215,7 +226,7 @@ public sealed partial class ProjectMemoryPage : Page
                 : Visibility.Collapsed;
             UpdateControlEnabledStates();
             _compactApplied = compact;
-            _stackedApplied = stacked;
+            _smallActionsApplied = smallActions;
             _hasProjectsApplied = hasProjects;
             _hasSelectedProjectApplied = hasSelectedProject;
             _hasLoadedProjectsApplied = _hasLoadedProjects;
@@ -225,8 +236,6 @@ public sealed partial class ProjectMemoryPage : Page
             _memoryLoadFailedApplied = _memoryLoadFailed;
             _memoriesMatchProjectApplied = memoriesMatchProject;
             _hasItemsApplied = hasItems;
-            _shortViewportApplied = shortViewport;
-            _availableHeightApplied = hasSelectedProject && availableHeight > 0 ? availableHeight : -1;
         }
         catch (Exception exception)
         {
@@ -486,6 +495,7 @@ public sealed partial class ProjectMemoryPage : Page
 
     private void ApplyFilter()
     {
+        var selectedId = (MemoriesList.SelectedItem as ProjectMemoryListItem)?.Memory.Id;
         var visible = _allItems.Take(_visibleLimit).ToArray();
         MemoriesList.ItemsSource = visible;
         UpdateCountLabel();
@@ -544,7 +554,6 @@ public sealed partial class ProjectMemoryPage : Page
             RequestResponsiveLayout();
             return;
         }
-        var selectedId = (MemoriesList.SelectedItem as ProjectMemoryListItem)?.Memory.Id;
         var next = visible.FirstOrDefault(item => item.Memory.Id == selectedId) ?? visible[0];
         MemoriesList.SelectedItem = next;
         ShowDetails(next);
@@ -637,6 +646,7 @@ public sealed partial class ProjectMemoryPage : Page
         if (!_allLoaded)
         {
             _loadedLimit += PageSize;
+            _visibleLimit = _loadedLimit;
             await LoadMemoriesAsync();
         }
     }, nameof(LoadMoreButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
@@ -685,6 +695,7 @@ public sealed partial class ProjectMemoryPage : Page
         ArchiveProjectButton.Visibility = hasCatalogRecord ? Visibility.Visible : Visibility.Collapsed;
 
         ProjectSummaryNameText.Text = catalogProject?.Name ?? selectedProject!.Name;
+        ToolTipService.SetToolTip(ProjectSummaryNameText, ProjectSummaryNameText.Text);
 
         var folderPaths = hasCatalogRecord
             ? ProjectCatalogEditorState.GetBoundFolders(catalogProject).Select(folder => folder.FolderPath).ToArray()

@@ -19,8 +19,6 @@
         <Button x:Name="RefreshUsageButton" Grid.Column="2" Content="刷新" VerticalAlignment="Center"
                 AutomationProperties.AutomationId="RefreshUsageButton" Click="RefreshUsageButton_Click" />
     </Grid>
-    <TextBlock Text="请求与成功率按逻辑请求统计，Token 与成本按上游尝试累计。估算成本按 1 USD = 6.8 CNY 折算，缺少数据时显示“未知”。"
-               Opacity="0.68" TextWrapping="Wrap" />
     <Grid ColumnSpacing="12">
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />

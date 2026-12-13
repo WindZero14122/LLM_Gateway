@@ -6,9 +6,9 @@ namespace LLMGateway.Tests;
 public sealed class SidebarProjectPickerTests
 {
     [Theory]
-    [InlineData(nameof(SidebarProjectPickerVisualPhase.Closed), true, nameof(SidebarProjectPickerTransitionAction.ShowImmediate))]
+    [InlineData(nameof(SidebarProjectPickerVisualPhase.Closed), true, nameof(SidebarProjectPickerTransitionAction.AnimateOpen))]
     [InlineData(nameof(SidebarProjectPickerVisualPhase.Closed), false, nameof(SidebarProjectPickerTransitionAction.ShowImmediate))]
-    [InlineData(nameof(SidebarProjectPickerVisualPhase.Closing), true, nameof(SidebarProjectPickerTransitionAction.AnimateReopen))]
+    [InlineData(nameof(SidebarProjectPickerVisualPhase.Closing), true, nameof(SidebarProjectPickerTransitionAction.AnimateOpen))]
     [InlineData(nameof(SidebarProjectPickerVisualPhase.Closing), false, nameof(SidebarProjectPickerTransitionAction.ShowImmediate))]
     [InlineData(nameof(SidebarProjectPickerVisualPhase.Opening), false, nameof(SidebarProjectPickerTransitionAction.ShowImmediate))]
     [InlineData(nameof(SidebarProjectPickerVisualPhase.Open), true, nameof(SidebarProjectPickerTransitionAction.None))]
@@ -44,23 +44,24 @@ public sealed class SidebarProjectPickerTests
                 animationsEnabled,
                 isElementSelectionActive));
 
-    [Fact]
-    public void Project_picker_animation_frames_clamp_and_use_short_exit_duration()
+    [Theory]
+    [InlineData(446, 600, 446)]
+    [InlineData(520, 320, 320)]
+    [InlineData(0, 260, 260)]
+    [InlineData(double.NaN, 180, 180)]
+    [InlineData(450, 0, 0)]
+    public void Attached_panels_slide_their_visible_height_and_reverse_without_jumping(
+        double height, double viewport, double travel)
     {
-        Assert.Equal(TimeSpan.FromMilliseconds(120), SidebarProjectPickerState.ExitDuration);
-        Assert.Equal(TimeSpan.FromMilliseconds(120), SidebarProjectPickerState.ReopenDuration);
-        Assert.True(SidebarProjectPickerState.ExitGuardMargin > TimeSpan.Zero);
-        Assert.InRange(SidebarProjectPickerState.ExitEndOffsetYDip, -16.0, -2.0);
-
-        Assert.Equal(
-            new SidebarProjectPickerAnimationFrame(0.45, -3.5),
-            SidebarProjectPickerState.ResolveReopenStartFrame(0.45, -3.5));
-        Assert.Equal(
-            new SidebarProjectPickerAnimationFrame(1.0, 0.0),
-            SidebarProjectPickerState.ResolveExitStartFrame(double.NaN, double.PositiveInfinity));
-        Assert.Equal(
-            new SidebarProjectPickerAnimationFrame(0.0, SidebarProjectPickerState.ExitEndOffsetYDip),
-            SidebarProjectPickerState.ResolveExitStartFrame(-0.5, -30.0));
+        Assert.Equal(new SidebarTopSlide(-travel, 0),
+            SidebarTopSlide.Resolve(height, viewport, 0, opening: true, fromClosed: true));
+        Assert.Equal(new SidebarTopSlide(0, -travel),
+            SidebarTopSlide.Resolve(height, viewport, double.NaN, opening: false));
+        Assert.Equal(new SidebarTopSlide(-travel / 2, 0),
+            SidebarTopSlide.Resolve(height, viewport, -travel / 2, opening: true));
+        Assert.Equal(new SidebarTopSlide(-travel / 2, -travel),
+            SidebarTopSlide.Resolve(height, viewport, -travel / 2, opening: false));
+        Assert.Equal(-travel, SidebarTopSlide.Resolve(height, viewport, -800, opening: true).From);
     }
 
     [Fact]
@@ -80,6 +81,13 @@ public sealed class SidebarProjectPickerTests
         var transform = pickerBorder
             .Element(ns + "Border.RenderTransform")!
             .Element(ns + "TranslateTransform");
+        Assert.Equal("0,0,8,8", (string?)pickerBorder.Attribute("CornerRadius"));
+        Assert.Equal("1,0,1,1", (string?)pickerBorder.Attribute("BorderThickness"));
+        Assert.Equal("{StaticResource SidebarHeaderInsets}", (string?)pickerBorder.Attribute("Margin"));
+        Assert.DoesNotContain("ProjectPickerBorder.Margin =", windowCode, StringComparison.Ordinal);
+        Assert.Contains("ContentHost.Clip = new RectangleGeometry", windowCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.Resolve(ProjectPickerBorder.DesiredSize.Height", windowCode, StringComparison.Ordinal);
+        Assert.Contains("SidebarTopSlide.Resolve(ProjectPickerBorder.ActualHeight", windowCode, StringComparison.Ordinal);
         Assert.NotNull(transform);
         Assert.Equal("ProjectPickerTransform", (string?)transform!.Attribute(x + "Name"));
 

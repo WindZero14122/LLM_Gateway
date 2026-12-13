@@ -130,6 +130,8 @@ public sealed partial class MainPage : Page
     private UsagePerformanceSnapshot? _usagePerformanceSnapshot;
     private DateTimeOffset _usagePerformanceSnapshotLoadedAtUtc;
     private bool _updatingMcpEnabled;
+    private bool _savingMcpEnabled;
+    private int _mcpEnabledVersion;
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
     private bool _modelTestRunning;
@@ -258,7 +260,7 @@ public sealed partial class MainPage : Page
         {
             if (_latestWindowAppearanceState is { } state) ApplyPageMaterials(state);
         };
-        if (HomeFloatingActionBar?.Shadow is ThemeShadow homeBarShadow && HomeScrollViewer is not null)
+        if (HomeFloatingActionShadow?.Shadow is ThemeShadow homeBarShadow && HomeScrollViewer is not null)
         {
             homeBarShadow.Receivers.Add(HomeScrollViewer);
         }
@@ -303,7 +305,11 @@ public sealed partial class MainPage : Page
         => UpdateHomeFloatingActionBarLayout();
 
     private void HomeFloatingActionBar_SizeChanged(object sender, SizeChangedEventArgs e)
-        => UpdateHomeFloatingActionBarLayout();
+    {
+        HomeFloatingActionShadow.Width = e.NewSize.Width;
+        HomeFloatingActionShadow.Height = e.NewSize.Height;
+        UpdateHomeFloatingActionBarLayout();
+    }
 
     private void UpdateHomeFloatingActionBarLayout()
     {
@@ -325,7 +331,7 @@ public sealed partial class MainPage : Page
         var barLeftMargin = ultraCompact ? 8.0 : 12.0;
         var barRightMargin = ultraCompact ? 12.0 : compact ? 18.0 : 24.0;
         var barBottomMargin = ultraCompact ? 12.0 : compact ? 14.0 : 20.0;
-        HomeFloatingActionBar.Margin = new Thickness(barLeftMargin, 0, barRightMargin, barBottomMargin);
+        HomeFloatingActionShadow.Margin = HomeFloatingActionBar.Margin = new Thickness(barLeftMargin, 0, barRightMargin, barBottomMargin);
         HomeFloatingActionBar.Padding = ultraCompact ? new Thickness(4) : compact ? new Thickness(6) : new Thickness(8);
         if (availableWidth > 0)
         {
@@ -537,6 +543,28 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private void StabilizeInlineNavigation()
+    {
+        // WinUI resizes the inline content to its final width first, then translates
+        // it by the pane delta. This briefly pushes right-aligned controls offscreen.
+        // Keep the native toggle and states; skip only these two layout transitions.
+        if (FindVisualDescendantByName(RootNavView, "RootSplitView") is not SplitView split ||
+            VisualTreeHelper.GetChildrenCount(split) == 0 ||
+            VisualTreeHelper.GetChild(split, 0) is not FrameworkElement root)
+            return;
+
+        var states = VisualStateManager.GetVisualStateGroups(root)
+            .FirstOrDefault(group => group.Name == "DisplayModeStates");
+        if (states is null) return;
+        for (var i = states.Transitions.Count - 1; i >= 0; i--)
+        {
+            var transition = states.Transitions[i];
+            if ((transition.From, transition.To) is ("ClosedCompactLeft", "OpenInlineLeft")
+                or ("OpenInlineLeft", "ClosedCompactLeft"))
+                states.Transitions.RemoveAt(i);
+        }
+    }
+
     private void Page_Loaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_isLoaded)
@@ -545,6 +573,7 @@ public sealed partial class MainPage : Page
         }
 
         _isLoaded = true;
+        StabilizeInlineNavigation();
         ContentCard.RegisterHost(XamlRoot, TrackContentCard);
         if (_latestWindowAppearanceState is { } pendingAppearanceState)
         {
@@ -823,7 +852,7 @@ private void UpdateGatewayStatus()
             UpdateAboutGatewayStatus(((App)Application.Current).GatewayRunning);
         }
         if (SearchSectionState.IsLoaded)
-            SearchProxyEndpointHintText.Text = $"HTTP: {GatewayHost.BuildListenUrl(port)}/v1/search · MCP: web_search";
+            SearchProxyEndpointHintText.Text = $"POST  {GatewayHost.BuildListenUrl(port)}/v1/search";
     }
 
     private void UpdateAboutGatewayStatus(bool running)
@@ -1030,10 +1059,7 @@ private void UpdateGatewayStatus()
             _basaltRefreshRuntimeState?.Invoke();
             if (_snapshot is not null && ModelSelectorSectionState.IsLoaded)
                 _ = RefreshInspirationReviewModelComboAsync();
-            if (((App)Application.Current).GatewayRunning && _mcpManagementLoaded)
-            {
-                _ = RefreshMcpManagementAfterGatewayStartAsync();
-            }
+            RequestMcpRefresh();
         });
     }
 
@@ -1351,6 +1377,7 @@ private void UpdateGatewayStatus()
             ConnectionsMcpGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.McpTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            UpdateMcpManagementVisibility();
             ConnectionsCodexGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.CodexTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
@@ -1471,8 +1498,11 @@ private void UpdateGatewayStatus()
                 }
                 RacePoolViewControl.SetItems(RacePools);
                 RacePoolEmptyHint.Visibility = RacePools.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                _ = RefreshVisionModelComboAsync();
-                _ = RefreshInspirationReviewModelComboAsync();
+                // A provider that cannot populate the model catalog must not hide the independent effort choices.
+                _ = LoadDefaultEffortAsync(VisionEffortCombo, ReasoningDefaults.VisionSettingKey);
+                _ = LoadDefaultEffortAsync(InspirationReviewEffortCombo, ReasoningDefaults.ReviewSettingKey);
+                _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshVisionModelComboAsync(), nameof(RefreshVisionModelComboAsync), ShowAsyncEventFailure);
+                _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshInspirationReviewModelComboAsync(), nameof(RefreshInspirationReviewModelComboAsync), ShowAsyncEventFailure);
                 _ = LoadInspirationPrioritySettingsAsync();
                 break;
             case "connections":
@@ -1481,18 +1511,8 @@ private void UpdateGatewayStatus()
                 {
                     await LoadCodexNativeContextAsync();
                     await InitializeDshIntegrationAsync();
-                    await LoadCodexPortableContextSettingAsync();
+                    await LoadCodexConnectionModeSettingAsync();
                     await LoadCodexQuotaProtectionSettingAsync();
-                    _updatingMcpEnabled = true;
-                    try
-                    {
-                        var enabled = await _repository.GetAppSettingAsync("Mcp.Enabled");
-                        McpEnabledSwitch.IsOn = !string.Equals(enabled, "false", StringComparison.OrdinalIgnoreCase);
-                    }
-                    finally
-                    {
-                        _updatingMcpEnabled = false;
-                    }
                     await LoadMicrosoftToDoSettingsAsync();
                     _codexConnectionSectionSettingsInitialized = true;
                 }
@@ -1631,6 +1651,55 @@ private void UpdateGatewayStatus()
         }
     }
 
+    private void SearchTabs_Loaded(object sender, RoutedEventArgs e)
+    {
+        SearchTabs.SelectedItem ??= SearchTabs.Items[0];
+        UpdateSearchSubview();
+        RefreshSearchSummary();
+    }
+
+    private void SearchTabs_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
+    {
+        if (sender.IsLoaded && sender.SelectedItem is not null)
+            UpdateSearchSubview();
+    }
+
+    private void UpdateSearchSubview()
+    {
+        var access = SearchTabs.SelectedItem?.Tag is "access";
+        SearchSourcesPanel.Visibility = access ? Visibility.Collapsed : Visibility.Visible;
+        SearchAccessPanel.Visibility = access ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void RefreshSearchSummary()
+    {
+        if (!SearchSectionState.IsLoaded) return;
+
+        var count = _searchProviderCards.Count;
+        var enabled = _searchProviderCards.Count(card => card.IsEnabled);
+        SearchSourceCountText.Text = count == 0 ? "搜索源" : $"已启用 {enabled} / {count} 个搜索源";
+        SearchEmptyCard.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        SearchProvidersListView.Visibility = count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        SearchStrategyHint.Text = (SearchStrategyComboBox.SelectedItem as ComboBoxItem)?.Tag switch
+        {
+            "QuotaRollover" => "按优先级使用搜索源，额度用完后换下一个。",
+            "WeightedRandom" => "权重越大，搜索源被选中的机会越多。",
+            "CostFirst" => "优先使用单次费用较低的搜索源，未填写费用按免费处理。",
+            "RaceSpeed" => "同时请求多个搜索源，采用先成功的结果。一次搜索可能消耗多份额度。",
+            _ => "优先级数字越小越先使用。请求失败时，尝试下一个搜索源。"
+        };
+    }
+
+    private void SearchProviderRow_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is not Grid row || row.Children.Count < 2 || row.Children[1] is not Grid actions) return;
+        var compact = e.NewSize.Width < 560;
+        if (Grid.GetRow(actions) == (compact ? 1 : 0)) return;
+        Grid.SetColumn(actions, compact ? 0 : 1);
+        Grid.SetRow(actions, compact ? 1 : 0);
+        actions.Margin = compact ? new Thickness(0, 10, 0, 0) : new Thickness(16, 0, 0, 0);
+    }
+
     private async Task LoadSearchControlsAsync()
     {
         _updatingSearchProxySwitch = true;
@@ -1660,6 +1729,7 @@ private void UpdateGatewayStatus()
         finally
         {
             _updatingSearchStrategy = false;
+            RefreshSearchSummary();
         }
     }
 
@@ -1991,7 +2061,7 @@ private void UpdateGatewayStatus()
             }
 
             ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
-            RefreshCodexSubagentModelListIfLoaded();
+            await RefreshCodexSubagentModelListIfLoadedAsync();
 
             RacePools.Clear();
             foreach (var exposedModel in snapshot.ExposedModels.OrderBy(static model => model.SortOrder))
@@ -2036,7 +2106,7 @@ private void UpdateGatewayStatus()
 
             if (ConnectionsSectionState.IsLoaded)
             {
-                await LoadCodexPortableContextSettingAsync();
+                await LoadCodexConnectionModeSettingAsync();
                 await LoadCodexQuotaProtectionSettingAsync();
             }
 
@@ -2096,16 +2166,7 @@ private void UpdateGatewayStatus()
             // 连接页“MCP管理”：MCP 总开关回填（默认开，显式 false 才关）。
             if (ConnectionsSectionState.IsLoaded)
             {
-                _updatingMcpEnabled = true;
-                try
-                {
-                    var mcpEnabled = await _repository.GetAppSettingAsync("Mcp.Enabled");
-                    McpEnabledSwitch.IsOn = !string.Equals(mcpEnabled, "false", StringComparison.OrdinalIgnoreCase);
-                }
-                finally
-                {
-                    _updatingMcpEnabled = false;
-                }
+                await LoadMcpEnabledAsync();
             }
 
             // 搜索中转：加载已配置上游搜索源与配额
@@ -2121,37 +2182,7 @@ private void UpdateGatewayStatus()
             }
 
             if (SearchSectionState.IsLoaded)
-            {
-                _updatingSearchProxySwitch = true;
-                try
-                {
-                    var searchEnabled = await _repository.GetAppSettingAsync("Search.Enabled");
-                    SearchProxySwitch.IsOn = !string.Equals(searchEnabled, "false", StringComparison.OrdinalIgnoreCase);
-                }
-                finally
-                {
-                    _updatingSearchProxySwitch = false;
-                }
-
-                _updatingSearchStrategy = true;
-                try
-                {
-                    var strategyStr = await _repository.GetAppSettingAsync("Search.Strategy");
-                    var selectIdx = strategyStr switch
-                    {
-                        "QuotaRollover" => 1,
-                        "WeightedRandom" => 2,
-                        "CostFirst" => 3,
-                        "RaceSpeed" => 4,
-                        _ => 0
-                    };
-                    SearchStrategyComboBox.SelectedIndex = selectIdx;
-                }
-                finally
-                {
-                    _updatingSearchStrategy = false;
-                }
-            }
+                await LoadSearchControlsAsync();
         }
         catch (Exception exception)
         {
@@ -2214,39 +2245,56 @@ private void UpdateGatewayStatus()
 
     private static void PopulateDefaultEffort(ComboBox combo, ReasoningEffort? selected)
     {
-        combo.Items.Clear();
-        combo.Items.Add(new ComboBoxItem { Content = "不指定" });
-        foreach (var (effort, label) in ReasoningEffortLabels)
-            combo.Items.Add(new ComboBoxItem { Content = label, Tag = effort.ToString() });
+        if (combo.Items.Count == 0)
+        {
+            combo.Items.Add(new ComboBoxItem { Content = "不指定" });
+            foreach (var (effort, label) in ReasoningEffortLabels)
+                combo.Items.Add(new ComboBoxItem { Content = label, Tag = effort.ToString() });
+        }
         combo.SelectedItem = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
             item.Tag is string tag && ReasoningDefaults.Parse(tag) == selected) ?? combo.Items[0];
     }
+
+    private Task LoadDefaultEffortAsync(ComboBox combo, string key) => UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        // A pending read or save already owns this control. Don't overwrite its selection on re-entry.
+        if (!combo.IsEnabled) return;
+        combo.IsEnabled = false;
+        try
+        {
+            if (combo.Items.Count == 0) PopulateDefaultEffort(combo, null);
+            PopulateDefaultEffort(combo, ReasoningDefaults.Parse(await _repository.GetAppSettingAsync(key)));
+        }
+        finally
+        {
+            combo.IsEnabled = true;
+        }
+    }, nameof(LoadDefaultEffortAsync), ShowAsyncEventFailure);
 
     private static ReasoningEffort? ReadDefaultEffort(ComboBox combo)
         => ReasoningDefaults.Parse((combo.SelectedItem as ComboBoxItem)?.Tag as string);
 
     private void DefaultEffortCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (sender is not ComboBox combo || combo.SelectedItem is not ComboBoxItem) return;
+        if (sender is not ComboBox { IsEnabled: true, SelectedItem: ComboBoxItem } combo) return;
         var vision = combo == VisionEffortCombo;
-        if (vision ? _updatingVisionModel : _updatingInspirationReviewModel) return;
         var key = vision ? ReasoningDefaults.VisionSettingKey : ReasoningDefaults.ReviewSettingKey;
         combo.IsEnabled = false;
         try
         {
             await _repository.SetAppSettingAsync(key, ReadDefaultEffort(combo)?.ToString() ?? string.Empty);
-            if (vision) await AfterSaveAsync();
         }
         catch (Exception exception)
         {
-            if (vision) await RefreshVisionModelComboAsync();
-            else await RefreshInspirationReviewModelComboAsync();
+            combo.SelectedItem = e.RemovedItems.OfType<ComboBoxItem>().FirstOrDefault() ?? combo.Items[0];
             await ShowMessageAsync("未能保存设置", "默认推理等级未保存，请重试。", exception);
+            return;
         }
         finally
         {
             combo.IsEnabled = true;
         }
+        if (vision) await AfterSaveAsync();
     }, nameof(DefaultEffortCombo_SelectionChanged), ShowAsyncEventFailure);
 
     /// <summary>刷新识图候选；不可用的已保存值保留显示，不自动替换。</summary>
@@ -2265,9 +2313,7 @@ private void UpdateGatewayStatus()
             VisionModelCombo.Items.Add(new VisionModelOption(string.Empty, "自动（第一个已启用的 Vision 模型）"));
             var catalog = BuildInternalModelCatalog(snapshot);
             var options = catalog.GetInternalModels()
-                .Where(model => !IsDecisionInternalModel(model, snapshot))
-                .Where(model => IsAvailableInternalModel(model, snapshot))
-                .Where(model => IsVisionQualifiedInternalModel(model, snapshot))
+                .Where(model => InternalModelPickerCatalog.CanSelectForVision(model, catalog))
                 .Select(static model => new VisionModelOption(model.PublicModelId, model.PublicModelId))
                 .OrderBy(static option => option.PublicModelId, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -2275,9 +2321,12 @@ private void UpdateGatewayStatus()
                 VisionModelCombo.Items.Add(option);
 
             var configured = await _repository.GetAppSettingAsync("Mcp.VisionModel");
+            var resolvedId = string.IsNullOrWhiteSpace(configured)
+                ? string.Empty
+                : catalog.FindEnabledByPublicModelId(configured)?.PublicModelId ?? configured;
             var selected = VisionModelCombo.Items
                 .OfType<VisionModelOption>()
-                .FirstOrDefault(option => string.Equals(option.PublicModelId, configured, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(option => string.Equals(option.PublicModelId, resolvedId, StringComparison.OrdinalIgnoreCase));
             if (selected is null && !string.IsNullOrWhiteSpace(configured))
             {
                 selected = new VisionModelOption(configured, configured + "（当前不可用）", false);
@@ -2285,8 +2334,6 @@ private void UpdateGatewayStatus()
             }
 
             VisionModelCombo.SelectedItem = selected ?? VisionModelCombo.Items[0];
-            PopulateDefaultEffort(VisionEffortCombo,
-                ReasoningDefaults.Parse(await _repository.GetAppSettingAsync(ReasoningDefaults.VisionSettingKey)));
 
             if (options.Length == 0)
             {
@@ -2425,25 +2472,51 @@ private void UpdateGatewayStatus()
         RootNavView.SelectedItem = NavItemProjectMemory;
     }
 
+    private async Task LoadMcpEnabledAsync()
+    {
+        if (_savingMcpEnabled) return;
+        var version = ++_mcpEnabledVersion;
+        var enabled = await _repository.GetAppSettingAsync("Mcp.Enabled");
+        if (version != _mcpEnabledVersion || McpEnabledSwitch is null) return;
+        SetMcpEnabledControl(!string.Equals(enabled, "false", StringComparison.OrdinalIgnoreCase));
+    }
+
+    private void SetMcpEnabledControl(bool enabled)
+    {
+        _updatingMcpEnabled = true;
+        try { McpEnabledSwitch.IsOn = enabled; }
+        finally { _updatingMcpEnabled = false; }
+    }
+
     private void McpEnabledSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_updatingMcpEnabled)
-        {
-            return;
-        }
+        if (_updatingMcpEnabled || _savingMcpEnabled) return;
 
+        // Keep focus on the switch. Disabling it while saving scrolls the card to the next control.
+        _savingMcpEnabled = true;
+        _mcpEnabledVersion++;
+        var saved = !McpEnabledSwitch.IsOn;
         try
         {
-            await _repository.SetAppSettingAsync("Mcp.Enabled", McpEnabledSwitch.IsOn ? "true" : "false");
-            await AfterSaveAsync();
-            if (!McpEnabledSwitch.IsOn && Application.Current is App app)
+            while (saved != McpEnabledSwitch.IsOn)
             {
-                await app.StopProgressChecksForMcpUnavailableAsync();
+                var enabled = McpEnabledSwitch.IsOn;
+                await _repository.SetAppSettingAsync("Mcp.Enabled", enabled ? "true" : "false");
+                saved = enabled;
+                RequestMcpRefresh(notify: true);
+                if (!enabled && Application.Current is App app)
+                    await app.StopProgressChecksForMcpUnavailableAsync();
             }
         }
         catch (Exception exception)
         {
+            SetMcpEnabledControl(saved);
             await ShowMessageAsync("未能保存设置", "MCP Server 开关未保存，请重试。", exception);
+        }
+        finally
+        {
+            _savingMcpEnabled = false;
+            SchedulePendingMcpRefresh();
         }
     }, nameof(McpEnabledSwitch_Toggled), ShowAsyncEventFailure);
 
@@ -2661,8 +2734,6 @@ private void UpdateGatewayStatus()
                 InspirationReviewModelCombo.SelectedItem = InspirationReviewModelCombo.Items.OfType<ComboBoxItem>()
                     .FirstOrDefault(item => string.Equals(item.Tag?.ToString(), configured, StringComparison.OrdinalIgnoreCase));
 
-            PopulateDefaultEffort(InspirationReviewEffortCombo,
-                ReasoningDefaults.Parse(await _repository.GetAppSettingAsync(ReasoningDefaults.ReviewSettingKey)));
             InspirationReviewModelCombo.IsEnabled = modelIds.Length > 0;
             InspirationReviewModelHint.Text = modelIds.Length == 0 ? "没有可用的模型。" : isAvailable ? $"可用模型：{modelIds.Length} 个" : "当前设置的模型不可用，已保留原设置。";
             app?.SetInspirationReviewModelState(configured, isAvailable);
@@ -2771,14 +2842,15 @@ private void UpdateGatewayStatus()
         var snapshot = _snapshot;
         if (snapshot is not null)
         {
-            var modelIds = BuildInternalModelCatalog(snapshot)
+            string[] modelIds = [];
+            UiAsyncEventGuard.RunSafe(() => modelIds = BuildInternalModelCatalog(snapshot)
                 .GetInternalModels()
                 .Where(model => !IsDecisionInternalModel(model, snapshot))
                 .Where(model => IsAvailableInternalModel(model, snapshot))
                 .Select(static model => model.PublicModelId)
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .OrderBy(static id => id, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+                .ToArray(), nameof(PopulateInspirationPriorityInternalModelCombo), ShowAsyncEventFailure);
 
             foreach (var id in modelIds)
             {
@@ -2917,9 +2989,9 @@ private void UpdateGatewayStatus()
                 throw new InvalidDataException("保存的优先级引擎无效。");
             settings = settings.Normalize();
 
+            PopulateDefaultEffort(InspirationPriorityEffortCombo, settings.InternalDefaultReasoningEffort);
             PopulateInspirationPriorityEngineCombo(settings.Engine);
             PopulateInspirationPriorityInternalModelCombo(settings.InternalModelId);
-            PopulateDefaultEffort(InspirationPriorityEffortCombo, settings.InternalDefaultReasoningEffort);
             PopulateInspirationPriorityBailianModelCombo(settings.BailianModelId);
 
             OpenAiDecisionModelTextBox.Text = settings.OpenAiModel;
@@ -2946,6 +3018,7 @@ private void UpdateGatewayStatus()
         }
         catch (Exception exception)
         {
+            if (InspirationPriorityEffortCombo.Items.Count == 0) PopulateDefaultEffort(InspirationPriorityEffortCombo, null);
             PopulateInspirationPriorityEngineCombo(InspirationPriorityDecisionEngine.InternalModel);
             PopulateInspirationPriorityInternalModelCombo(null);
             PopulateInspirationPriorityBailianModelCombo(null);
@@ -12140,6 +12213,8 @@ private void UpdateGatewayStatus()
 
     private void ApplyPageMaterials(MainWindowBackgroundRenderState state)
     {
+        MaterialSurface.Apply(McpStatusToastSurface, state);
+        LiquidGlassSurface.SetLensSource(McpStatusToastSurface, _lensSource);
         MaterialSurface.Apply(HomeFloatingActionBar, state);
         LiquidGlassSurface.SetLensSource(HomeFloatingActionBar, _lensSource);
         AntigravityQuotaReferenceView?.ApplyAppearanceState(state);
@@ -12691,32 +12766,47 @@ private void UpdateGatewayStatus()
             return;
         }
 
+        var enabled = SearchProxySwitch.IsOn;
+        SearchProxySwitch.IsEnabled = false;
         try
         {
-            var enabled = SearchProxySwitch.IsOn;
             await _repository.SetAppSettingAsync("Search.Enabled", enabled ? "true" : "false");
         }
         catch (Exception ex)
         {
+            _updatingSearchProxySwitch = true;
+            try { SearchProxySwitch.IsOn = !enabled; }
+            finally { _updatingSearchProxySwitch = false; }
             await ShowMessageAsync("保存失败", "无法更新搜索中转开关状态: " + ex.Message, ex);
+        }
+        finally
+        {
+            SearchProxySwitch.IsEnabled = true;
         }
     }, nameof(SearchProxySwitch_Toggled), ShowAsyncEventFailure);
 
     private void SearchStrategyComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_updatingSearchStrategy)
-        {
+        if (_updatingSearchStrategy || SearchStrategyComboBox.SelectedItem is not ComboBoxItem { Tag: string tag })
             return;
-        }
 
+        var previous = e.RemovedItems.FirstOrDefault();
+        SearchStrategyComboBox.IsEnabled = false;
         try
         {
-            var tag = (SearchStrategyComboBox.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "PriorityFailover";
             await _repository.SetAppSettingAsync("Search.Strategy", tag);
         }
         catch (Exception ex)
         {
+            _updatingSearchStrategy = true;
+            try { SearchStrategyComboBox.SelectedItem = previous; }
+            finally { _updatingSearchStrategy = false; }
             await ShowMessageAsync("保存失败", "无法更新搜索调度策略: " + ex.Message, ex);
+        }
+        finally
+        {
+            SearchStrategyComboBox.IsEnabled = true;
+            RefreshSearchSummary();
         }
     }, nameof(SearchStrategyComboBox_SelectionChanged), ShowAsyncEventFailure);
 
@@ -12739,19 +12829,23 @@ private void UpdateGatewayStatus()
                 return;
             }
 
+            toggle.IsEnabled = false;
             try
             {
                 var updated = card.Source with { Enabled = enabled };
                 await _repository.UpsertSearchProviderAsync(updated);
                 card.ApplyEnabled(enabled);
+                RefreshSearchSummary();
             }
             catch (Exception ex)
             {
-                toggle.Tag = null;
-                toggle.IsOn = !enabled;
-                toggle.Tag = card;
-                card.ApplyEnabled(!enabled);
+                if (ReferenceEquals(toggle.Tag, card))
+                    toggle.IsOn = card.IsEnabled;
                 await ShowMessageAsync("更新状态失败", "未能更新搜索源启用状态: " + ex.Message, ex);
+            }
+            finally
+            {
+                toggle.IsEnabled = true;
             }
 
         }, "MainPage.SearchProviderEnabledToggle", ShowAsyncEventFailure));
@@ -12796,6 +12890,7 @@ private void UpdateGatewayStatus()
                 if (card is not null)
                 {
                     _searchProviderCards.Remove(card);
+                    RefreshSearchSummary();
                 }
             }
             catch (Exception ex)
@@ -12911,7 +13006,7 @@ private void UpdateGatewayStatus()
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = "MCP 搜索工具配置（/mcp -> web_search）",
+            Title = "MCP 搜索配置",
             PrimaryButtonText = "复制",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
@@ -12935,12 +13030,16 @@ private void UpdateGatewayStatus()
     {
         if (e.Key == Windows.System.VirtualKey.Enter)
         {
+            e.Handled = true;
             await ExecuteSearchTestAsync();
         }
     }, nameof(SearchTestQueryBox_KeyDown), ShowAsyncEventFailure);
 
     private async Task ExecuteSearchTestAsync()
     {
+        if (!SearchTestButton.IsEnabled) return;
+        SearchTestResultBorder.Visibility = Visibility.Collapsed;
+        SearchResponseDetails.IsExpanded = false;
         var query = SearchTestQueryBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(query))
         {
@@ -12949,8 +13048,7 @@ private void UpdateGatewayStatus()
         }
 
         SearchTestButton.IsEnabled = false;
-        SearchTestStatusText.Text = "正在执行多源聚合搜索测试…";
-        SearchTestResultBorder.Visibility = Visibility.Collapsed;
+        SearchTestStatusText.Text = "正在搜索…";
 
         var sw = Stopwatch.StartNew();
         try
@@ -12971,7 +13069,7 @@ private void UpdateGatewayStatus()
             }
 
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            var req = new HttpRequestMessage(HttpMethod.Post, searchUrl)
+            using var req = new HttpRequestMessage(HttpMethod.Post, searchUrl)
             {
                 Content = new StringContent(
                     JsonSerializer.Serialize(new { query = query, max_results = 5 }),
@@ -12983,28 +13081,22 @@ private void UpdateGatewayStatus()
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", effectiveKey);
             }
 
-            var resp = await http.SendAsync(req);
+            using var resp = await http.SendAsync(req);
             var body = await resp.Content.ReadAsStringAsync();
             sw.Stop();
 
-            if (resp.IsSuccessStatusCode)
-            {
-                SearchTestStatusText.Text = $"✓ 搜索成功，耗时 {sw.ElapsedMilliseconds} ms (HTTP {(int)resp.StatusCode})";
-                SearchTestResultText.Text = FormatJson(body);
-            }
-            else
-            {
-                SearchTestStatusText.Text = $"✗ 搜索失败 (HTTP {(int)resp.StatusCode}): {body}";
-                SearchTestResultText.Text = body;
-            }
+            SearchTestStatusText.Text = resp.IsSuccessStatusCode
+                ? $"搜索完成 · {sw.ElapsedMilliseconds} ms · HTTP {(int)resp.StatusCode}"
+                : $"搜索失败 · HTTP {(int)resp.StatusCode}";
+            SearchTestPreviewText.Text = SearchPagePresentation.DescribeResponse((int)resp.StatusCode, body);
+            SearchTestResultText.Text = FormatJson(body);
             SearchTestResultBorder.Visibility = Visibility.Visible;
         }
         catch (Exception ex)
         {
-            sw.Stop();
-            SearchTestStatusText.Text = $"✗ 请求异常: {ex.Message}";
-            SearchTestResultText.Text = ex.ToString();
-            SearchTestResultBorder.Visibility = Visibility.Visible;
+            SearchTestStatusText.Text = ex is TaskCanceledException
+                ? "搜索超时，请稍后重试。"
+                : "无法完成搜索，请检查网关是否正在运行。";
         }
         finally
         {
@@ -13028,7 +13120,7 @@ private void UpdateGatewayStatus()
     private async Task ShowSearchProviderEditDialogAsync(StoredSearchProvider? existing)
     {
         var isNew = existing is null;
-        var nameBox = new TextBox { Header = "搜索源显示名称", Text = existing?.Name ?? "", PlaceholderText = "例如：元宝搜索" };
+        var nameBox = new TextBox { Header = "名称", Text = existing?.Name ?? "", PlaceholderText = "例如：日常搜索" };
         var kindCombo = new ComboBox { Header = "供应商类型", HorizontalAlignment = HorizontalAlignment.Stretch };
         var kinds = new[] { "Tavily", "Bailian", "Metaso", "Yuanbao", "Serper", "Brave", "SearXNG", "CustomHttp", "Mcp" };
         var kindLabels = new[] { "Tavily Search API", "阿里云百炼 WebSearch", "秘塔 AI 搜索", "腾讯元宝搜索", "Serper (Google Search)", "Brave Search API", "SearXNG 自建引擎", "通用自定义 HTTP API", "外部 MCP 搜索服务" };
@@ -13039,7 +13131,7 @@ private void UpdateGatewayStatus()
         kindCombo.SelectedIndex = existing is not null ? Array.IndexOf(kinds, existing.Kind) : 0;
         if (kindCombo.SelectedIndex < 0) kindCombo.SelectedIndex = 0;
 
-        var urlBox = new TextBox { Header = "请求接口 URL", Text = existing?.EndpointUrl ?? "https://api.tavily.com/search" };
+        var urlBox = new TextBox { Header = "接口地址", Text = existing?.EndpointUrl ?? "https://api.tavily.com/search" };
         kindCombo.SelectionChanged += (s, e) =>
         {
             var selectedKind = (kindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString();
@@ -13058,7 +13150,9 @@ private void UpdateGatewayStatus()
         };
 
         string initialKey = string.Empty;
-        if (existing is not null && !string.IsNullOrWhiteSpace(existing.ProtectedApiKey))
+        var hasSavedKey = !string.IsNullOrWhiteSpace(existing?.ProtectedApiKey);
+        var keepUnreadableKey = false;
+        if (hasSavedKey && existing is not null)
         {
             try
             {
@@ -13066,7 +13160,7 @@ private void UpdateGatewayStatus()
             }
             catch
             {
-                initialKey = string.Empty;
+                keepUnreadableKey = true;
             }
         }
 
@@ -13074,7 +13168,8 @@ private void UpdateGatewayStatus()
         {
             Header = "API Key / Token",
             Password = initialKey,
-            PlaceholderText = isNew ? "输入供应商 API Key / Token" : "留空表示不使用密钥",
+            PlaceholderText = keepUnreadableKey ? "无法读取原密钥，留空将保留原值" :
+                hasSavedKey ? "留空将保留原密钥" : "输入搜索源的 API Key / Token",
             PasswordRevealMode = PasswordRevealMode.Hidden,
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
@@ -13113,80 +13208,129 @@ private void UpdateGatewayStatus()
         Grid.SetColumn(keyBox, 0);
         Grid.SetColumn(keyToggleBtn, 1);
 
-        var priorityBox = new TextBox { Header = "优先级 (数字越小越优先，默认 1)", Text = (existing?.Priority ?? 1).ToString() };
-        var weightBox = new TextBox { Header = "权重 (用于权重比例分配，默认 1)", Text = (existing?.Weight ?? 1).ToString() };
-        var dailyLimitBox = new TextBox { Header = "每日调用上限 (次，留空不限制)", Text = existing?.DailyLimit?.ToString() ?? "" };
-        var monthlyLimitBox = new TextBox { Header = "每月调用上限 (次，留空不限制)", Text = existing?.MonthlyLimit?.ToString() ?? "" };
-        var costBox = new TextBox { Header = "单次预估费用 (¥/次，留空或 0 为免费/包月)", Text = existing?.CostPerSearch?.ToString("G") ?? "" };
-        var customConfigBox = new TextBox { Header = "自定义配置 JSON (可选)", Text = existing?.CustomJsonConfig ?? "", PlaceholderText = "例如 MCP 工具名: {\"toolName\": \"web_search\"}" };
-
-        var panel = new StackPanel
+        var priorityBox = new TextBox { Header = "优先级", Text = (existing?.Priority ?? 1).ToString() };
+        var weightBox = new TextBox { Header = "权重", Text = (existing?.Weight ?? 1).ToString() };
+        var dailyLimitBox = new TextBox { Header = "每日上限（次）", PlaceholderText = "不限", Text = existing?.DailyLimit?.ToString() ?? "" };
+        var monthlyLimitBox = new TextBox { Header = "每月上限（次）", PlaceholderText = "不限", Text = existing?.MonthlyLimit?.ToString() ?? "" };
+        var costBox = new TextBox { Header = "单次费用（元）", PlaceholderText = "免费或包月可留空", Text = existing?.CostPerSearch?.ToString("G") ?? "" };
+        var customConfigBox = new TextBox
         {
-            Spacing = 10,
-            Children =
-            {
-                nameBox,
-                kindCombo,
-                urlBox,
-                keyGrid,
-                new Grid
-                {
-                    ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) } },
-                    ColumnSpacing = 8,
-                    Children = { priorityBox, weightBox }
-                },
-                new Grid
-                {
-                    ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) }, new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) } },
-                    ColumnSpacing = 8,
-                    Children = { dailyLimitBox, monthlyLimitBox }
-                },
-                costBox,
-                customConfigBox
-            }
+            Header = "配置 JSON",
+            Text = existing?.CustomJsonConfig ?? "",
+            PlaceholderText = "例如：{\"toolName\": \"web_search\"}",
+            AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 84
         };
 
-        Grid.SetColumn(priorityBox, 0);
-        Grid.SetColumn(weightBox, 1);
-        Grid.SetColumn(dailyLimitBox, 0);
-        Grid.SetColumn(monthlyLimitBox, 1);
+        static Grid Pair(TextBox first, TextBox second)
+        {
+            Grid.SetColumn(second, 1);
+            return new Grid
+            {
+                ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() },
+                ColumnSpacing = 10,
+                Children = { first, second }
+            };
+        }
 
+        var limits = new Expander
+        {
+            Header = "调度、额度与费用",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = false,
+            Content = new StackPanel
+            {
+                Spacing = 10,
+                Children =
+                {
+                    Pair(priorityBox, weightBox),
+                    new TextBlock { Text = "优先级数字越小越优先，权重越大被选中的机会越多。", TextWrapping = TextWrapping.Wrap },
+                    Pair(dailyLimitBox, monthlyLimitBox),
+                    costBox
+                }
+            }
+        };
+        var custom = new Expander
+        {
+            Header = "自定义配置",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = false,
+            Content = customConfigBox
+        };
+        var validation = new TextBlock { Visibility = Visibility.Collapsed, TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetLiveSetting(validation, AutomationLiveSetting.Assertive);
+        AutomationProperties.SetAutomationId(validation, "SearchProviderValidation");
+        AutomationProperties.SetAutomationId(nameBox, "SearchProviderName");
+        AutomationProperties.SetAutomationId(urlBox, "SearchProviderEndpoint");
+        AutomationProperties.SetAutomationId(keyBox, "SearchProviderKey");
+        AutomationProperties.SetAutomationId(kindCombo, "SearchProviderKind");
+        AutomationProperties.SetAutomationId(limits, "SearchProviderLimits");
+        AutomationProperties.SetAutomationId(custom, "SearchProviderAdvanced");
+        AutomationProperties.SetName(keyToggleBtn, "显示或隐藏搜索源密钥");
+        var panel = new StackPanel
+        {
+            Spacing = 12,
+            Children = { kindCombo, nameBox, urlBox, keyGrid, limits, custom, validation }
+        };
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = isNew ? "添加搜索源" : "编辑搜索源",
-            PrimaryButtonText = "保存",
+            PrimaryButtonText = isNew ? "添加" : "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
             Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = panel }
         };
 
-        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) == ContentDialogResult.Primary)
+        // Keep the editor open so correcting a field never discards the other inputs.
+        dialog.PrimaryButtonClick += (_, args) =>
         {
-            var name = nameBox.Text.Trim();
-            if (string.IsNullOrWhiteSpace(name))
+            void Reject(Control field, string message)
             {
-                await ShowMessageAsync("保存失败", "搜索源名称不能为空。", null);
-                return;
+                args.Cancel = true;
+                validation.Text = message;
+                validation.Visibility = Visibility.Visible;
+                field.Focus(FocusState.Programmatic);
+                validation.StartBringIntoView();
             }
 
-            var kind = (kindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "CustomHttp";
-            var url = urlBox.Text.Trim();
-            if (string.IsNullOrWhiteSpace(url))
-            {
-                await ShowMessageAsync("保存失败", "接口 URL 不能为空。", null);
-                return;
-            }
-
-            string protectedKey;
-            if (!string.IsNullOrWhiteSpace(keyBox.Password))
-            {
-                protectedKey = _secretProtector.Protect(keyBox.Password.Trim());
-            }
+            if (string.IsNullOrWhiteSpace(nameBox.Text))
+                Reject(nameBox, "请填写搜索源名称。");
+            else if (string.IsNullOrWhiteSpace(urlBox.Text))
+                Reject(urlBox, "请填写接口地址。");
+            else if (!hasSavedKey && string.IsNullOrWhiteSpace(keyBox.Password))
+                Reject(keyBox, "请填写搜索源的 API Key 或 Token。");
             else
             {
-                protectedKey = _secretProtector.Protect(string.Empty);
+                foreach (var field in new[] { priorityBox, weightBox, dailyLimitBox, monthlyLimitBox })
+                {
+                    if (!string.IsNullOrWhiteSpace(field.Text) && (!int.TryParse(field.Text, out var value) || value < 1))
+                    {
+                        limits.IsExpanded = true;
+                        Reject(field, $"{field.Header}请填写正整数，或留空使用默认值。");
+                        return;
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(costBox.Text) && (!decimal.TryParse(costBox.Text, out var cost) || cost < 0))
+                {
+                    limits.IsExpanded = true;
+                    Reject(costBox, "请填写非负的单次费用，或留空。");
+                }
             }
+        };
+
+        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot, maximumWidth: 560) == ContentDialogResult.Primary)
+        {
+            var name = nameBox.Text.Trim();
+            var kind = (kindCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "CustomHttp";
+            var url = urlBox.Text.Trim();
+
+            // The protected-key store rejects empty plaintext. Keep an existing envelope untouched.
+            var protectedKey = hasSavedKey && (string.IsNullOrWhiteSpace(keyBox.Password) || keyBox.Password == initialKey)
+                ? existing!.ProtectedApiKey
+                : _secretProtector.Protect(keyBox.Password.Trim());
 
             int.TryParse(priorityBox.Text.Trim(), out var priority);
             if (priority <= 0) priority = 1;
@@ -13210,8 +13354,8 @@ private void UpdateGatewayStatus()
                 cost,
                 dailyLimit,
                 monthlyLimit,
-                null,
-                null,
+                existing?.TotalLimit,
+                existing?.RequestsPerMinute,
                 customConfig,
                 existing?.Enabled ?? true,
                 existing?.SortOrder ?? (_searchProviderCards.Count * 10));
@@ -14219,6 +14363,7 @@ public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChang
     public void ApplyEnabled(bool enabled)
     {
         _source = _source with { Enabled = enabled };
+        PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(Source)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(IsEnabled)));
         PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(DetailText)));
     }
@@ -14366,6 +14511,10 @@ public sealed class SearchProviderCard : System.ComponentModel.INotifyPropertyCh
     }
 
     public StoredSearchProvider Source => _source;
+    public string TestLabel => $"测试 {Name}";
+    public string EditLabel => $"编辑 {Name}";
+    public string DeleteLabel => $"删除 {Name}";
+    public string ToggleLabel => $"启用 {Name}";
     public string Id => _source.Id;
     public string Name => _source.Name;
     public string Kind => _source.Kind;
@@ -14391,7 +14540,7 @@ public sealed class SearchProviderCard : System.ComponentModel.INotifyPropertyCh
     {
         get
         {
-            var parts = new List<string> { $"类型: {KindBadge}", $"优先级: {_source.Priority}", $"权重: {_source.Weight}" };
+            var parts = new List<string> { $"优先级 {_source.Priority}", $"权重 {_source.Weight}" };
             if (_source.DailyLimit.HasValue)
             {
                 var usedToday = _quota?.UsedToday ?? 0;

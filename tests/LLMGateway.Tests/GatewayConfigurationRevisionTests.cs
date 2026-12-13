@@ -96,6 +96,27 @@ public sealed class GatewayConfigurationRevisionTests : IDisposable
         Assert.Equal(baseline + 3, await store.ReadSavedRevisionAsync());
     }
 
+    [Fact]
+    public async Task Codex_connection_mode_updates_revision_only_for_real_changes()
+    {
+        var (_, store, options) = await OpenAsync();
+        await using var db = new GatewayDbContext(options);
+        var baseline = await store.ReadSavedRevisionAsync();
+        var row = new AppSettingRow { Key = Core.CodexConnectionModeSettings.SettingKey, Value = "statistics", UpdatedAtUtc = DateTime.UtcNow };
+        db.Add(row);
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 1, await store.ReadSavedRevisionAsync());
+        row.UpdatedAtUtc = row.UpdatedAtUtc.AddSeconds(1);
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 1, await store.ReadSavedRevisionAsync());
+        row.Value = "external";
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 2, await store.ReadSavedRevisionAsync());
+        db.Remove(row);
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 3, await store.ReadSavedRevisionAsync());
+    }
+
     private async Task<(IDataDirectoryProvider Directories, GatewayConfigurationRevisionStore Store,
         DbContextOptions<GatewayDbContext> Options)> OpenAsync()
     {

@@ -39,6 +39,7 @@ public sealed partial class InspirationWindow : Window
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private readonly ElementMarker? _elementMarker;
     private SidebarProjectPickerVisualPhase _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Closed;
+    private Storyboard? _pageSlideStoryboard;
     private Storyboard? _projectPickerAnimationStoryboard;
     private EventHandler<object>? _projectPickerAnimationCompletedHandler;
     private long _projectPickerAnimationGeneration;
@@ -150,7 +151,14 @@ public sealed partial class InspirationWindow : Window
             WinRT.Interop.WindowNative.GetWindowHandle(this));
         ApplyPreferredMinimumSize(presenter);
         PageContent.Loaded += OnPageLoadedForDpi;
-        ContentHost.SizeChanged += (_, _) => UpdateProjectPickerLayout();
+        ContentHost.SizeChanged += (_, e) => ContentHost.Clip = new RectangleGeometry
+        {
+            Rect = new Windows.Foundation.Rect(0, 0, e.NewSize.Width, e.NewSize.Height)
+        };
+        BrowserPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin);
+        FilesPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin);
+        BrowserPageContent.ToolbarSurfaceVisibilityChanged += UpdateHeaderCorners;
+        FilesPageContent.ToolbarSurfaceVisibilityChanged += UpdateHeaderCorners;
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
         _projectPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(300);
         _projectPickerCloseTimer.IsRepeating = false;
@@ -166,7 +174,7 @@ public sealed partial class InspirationWindow : Window
 
         }, "InspirationWindow.ProjectPickerCloseTimer");
         _projectPickerExitGuardTimer = DispatcherQueue.CreateTimer();
-        _projectPickerExitGuardTimer.Interval = SidebarProjectPickerState.ExitDuration + SidebarProjectPickerState.ExitGuardMargin;
+        _projectPickerExitGuardTimer.Interval = SidebarTopSlide.ExitDuration + SidebarProjectPickerState.ExitGuardMargin;
         _projectPickerExitGuardTimer.IsRepeating = false;
         _projectPickerExitGuardTimer.Tick += ProjectPickerExitGuardTimer_Tick;
         AppWindow.Resize(new SizeInt32(520, 760));
@@ -245,6 +253,9 @@ public sealed partial class InspirationWindow : Window
             PageContent.Loaded -= OnPageLoadedForDpi;
             if (_dpiRoot is not null) _dpiRoot.Changed -= OnSidebarXamlRootChanged;
             _dpiRoot = null;
+            _pageSlideStoryboard?.Stop();
+            BrowserPageContent.ToolbarSurfaceVisibilityChanged -= UpdateHeaderCorners;
+            FilesPageContent.ToolbarSurfaceVisibilityChanged -= UpdateHeaderCorners;
             ShutdownTabStrip();
             PageContent.Shutdown();
             if (_nonClientPointerSource is not null)
@@ -430,10 +441,13 @@ public sealed partial class InspirationWindow : Window
         PageContent.ApplyAppearanceState(state);
         CostPageContent.ApplyAppearanceState(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
-        MaterialSurface.Apply(ProjectPickerBorder, state);
+        // A native three-sided rim can follow the square join and rounded base.
+        MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
+        if (state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass)
+            ProjectPickerBorder.BorderBrush = LiquidGlassLighting.CreateXamlBrush(
+                ProjectPickerBorder.ActualTheme == ElementTheme.Light, LiquidGlassLightLayer.Edge);
         foreach (var card in _projectCardSurfaces)
             MaterialSurface.Apply(card, state, floating: false);
-        LiquidGlassSurface.SetLensSource(ProjectPickerBorder, BackgroundSurface.LensSource);
     }
 
     private void ProjectCardSurface_Loaded(object sender, RoutedEventArgs e)
@@ -477,6 +491,7 @@ public sealed partial class InspirationWindow : Window
             BrowserPageContent.ClearHoverState();
         if (tab != SidebarTab.Files)
             FilesPageContent.ClearHoverState();
+        var previousTab = _selectedTab;
         _selectedTab = tab;
         SyncTabCheckedStates();
         GetTabButton(tab).StartBringIntoView();
@@ -485,6 +500,7 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
         BrowserPageContent.Visibility = tab == SidebarTab.Browser ? Visibility.Visible : Visibility.Collapsed;
         TerminalPageContent.Visibility = tab == SidebarTab.Terminal ? Visibility.Visible : Visibility.Collapsed;
+        if (previousTab != tab) SlideToPage(previousTab, tab);
         _navigationPage = tab switch
         {
             SidebarTab.Files => FilesPageContent,
@@ -497,6 +513,39 @@ public sealed partial class InspirationWindow : Window
         if (tab == SidebarTab.Browser) _ = ActivateBrowserPageWhenReadyAsync();
         if (tab == SidebarTab.Terminal) _ = ActivateTerminalPageWhenReadyAsync();
         if (tab == SidebarTab.Inspiration) PageContent.Refresh();
+    }
+
+    private void SlideToPage(SidebarTab previous, SidebarTab next)
+    {
+        // The outgoing page is already collapsed. Never retain a second WebView,
+        // focus target or clickable overlay while the new page slides into place.
+        _pageSlideStoryboard?.Stop();
+        _pageSlideStoryboard = null;
+        var offset = SidebarTabStripLogic.PageSlideOffset(
+            _tabOrder, previous, next, ContentHost.ActualWidth, AreSidebarAnimationsEnabled());
+        if (offset == 0) return;
+
+        var slide = new DoubleAnimation
+        {
+            From = offset,
+            To = 0,
+            Duration = new Duration(TimeSpan.FromMilliseconds(215)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            EnableDependentAnimation = true
+        };
+        Storyboard.SetTarget(slide, PageSlideTransform);
+        Storyboard.SetTargetProperty(slide, "X");
+        var storyboard = new Storyboard { FillBehavior = FillBehavior.Stop };
+        storyboard.Children.Add(slide);
+        try
+        {
+            storyboard.Begin();
+            _pageSlideStoryboard = storyboard;
+        }
+        catch (Exception)
+        {
+            // The selected page remains at its resting position without animation.
+        }
     }
 
     private async Task ActivateBrowserPageWhenReadyAsync()
@@ -1271,7 +1320,6 @@ public sealed partial class InspirationWindow : Window
         var requestVersion = ++_projectMenuRequestVersion;
         if (await RefreshProjectCardsAsync())
         {
-            UpdateProjectPickerLayout();
             if (_pointerOverProjectMenuButton && SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
                 ShowProjectPicker();
         }
@@ -1449,14 +1497,13 @@ public sealed partial class InspirationWindow : Window
     private void ShowProjectPicker()
     {
         if (_selectedTab == SidebarTab.Files || HeaderAction != SidebarHeaderAction.ProjectMenu) return;
-        UpdateProjectPickerLayout();
 
         switch (SidebarProjectPickerState.ResolveShowAction(
                     _projectPickerVisualPhase,
-                    AreProjectPickerAnimationsEnabled()))
+                    AreSidebarAnimationsEnabled()))
         {
-            case SidebarProjectPickerTransitionAction.AnimateReopen:
-                StartProjectPickerReopenAnimation();
+            case SidebarProjectPickerTransitionAction.AnimateOpen:
+                StartProjectPickerEntranceAnimation();
                 break;
             case SidebarProjectPickerTransitionAction.ShowImmediate:
                 ShowProjectPickerImmediate();
@@ -1481,7 +1528,7 @@ public sealed partial class InspirationWindow : Window
         switch (SidebarProjectPickerState.ResolveHideAction(
                     _projectPickerVisualPhase,
                     hideImmediately,
-                    AreProjectPickerAnimationsEnabled(),
+                    AreSidebarAnimationsEnabled(),
                     IsElementSelectionActive))
         {
             case SidebarProjectPickerTransitionAction.AnimateClose:
@@ -1493,7 +1540,7 @@ public sealed partial class InspirationWindow : Window
         }
     }
 
-    private bool AreProjectPickerAnimationsEnabled()
+    private bool AreSidebarAnimationsEnabled()
     {
         try
         {
@@ -1511,35 +1558,36 @@ public sealed partial class InspirationWindow : Window
         ResetProjectPickerVisuals();
         _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Open;
         ProjectPickerPopup.Visibility = Visibility.Visible;
+        UpdateHeaderCorners();
     }
 
     private void ApplyProjectPickerCollapsedImmediate()
     {
         ProjectPickerPopup.Visibility = Visibility.Collapsed;
+        UpdateHeaderCorners();
         ResetProjectPickerVisuals();
         StopProjectPickerAnimation();
         _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Closed;
     }
 
-    private void StartProjectPickerReopenAnimation()
+    private void StartProjectPickerEntranceAnimation()
     {
-        var start = SidebarProjectPickerState.ResolveReopenStartFrame(
-            ProjectPickerBorder.Opacity,
-            ProjectPickerTransform.Y);
+        var fromClosed = _projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closed;
+        var liveOffset = ProjectPickerTransform.Y;
         var generation = StopProjectPickerAnimation();
 
         _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Opening;
         ProjectPickerPopup.IsHitTestVisible = true;
         ProjectPickerPopup.Visibility = Visibility.Visible;
-        ProjectPickerBorder.Opacity = start.Opacity;
-        ProjectPickerTransform.Y = start.OffsetYDip;
+        UpdateHeaderCorners();
+        ProjectPickerBorder.Measure(new Windows.Foundation.Size(ContentHost.ActualWidth, ContentHost.ActualHeight));
+        var motion = SidebarTopSlide.Resolve(ProjectPickerBorder.DesiredSize.Height, ContentHost.ActualHeight,
+            liveOffset, opening: true, fromClosed: fromClosed);
+        ProjectPickerTransform.Y = motion.From;
 
         StartProjectPickerStoryboard(
-            start.Opacity,
-            1.0,
-            start.OffsetYDip,
-            0.0,
-            SidebarProjectPickerState.ReopenDuration,
+            motion,
+            SidebarTopSlide.EntranceDuration,
             EasingMode.EaseOut,
             generation,
             isClosing: false);
@@ -1547,32 +1595,24 @@ public sealed partial class InspirationWindow : Window
 
     private void StartProjectPickerExitAnimation()
     {
-        var start = SidebarProjectPickerState.ResolveExitStartFrame(
-            ProjectPickerBorder.Opacity,
-            ProjectPickerTransform.Y);
+        var motion = SidebarTopSlide.Resolve(ProjectPickerBorder.ActualHeight, ContentHost.ActualHeight,
+            ProjectPickerTransform.Y, opening: false);
         var generation = StopProjectPickerAnimation();
 
         _projectPickerVisualPhase = SidebarProjectPickerVisualPhase.Closing;
         ProjectPickerPopup.IsHitTestVisible = false;
-        ProjectPickerBorder.Opacity = start.Opacity;
-        ProjectPickerTransform.Y = start.OffsetYDip;
+        ProjectPickerTransform.Y = motion.From;
 
         StartProjectPickerStoryboard(
-            start.Opacity,
-            0.0,
-            start.OffsetYDip,
-            SidebarProjectPickerState.ExitEndOffsetYDip,
-            SidebarProjectPickerState.ExitDuration,
+            motion,
+            SidebarTopSlide.ExitDuration,
             EasingMode.EaseIn,
             generation,
             isClosing: true);
     }
 
     private void StartProjectPickerStoryboard(
-        double fromOpacity,
-        double toOpacity,
-        double fromOffsetY,
-        double toOffsetY,
+        SidebarTopSlide motion,
         TimeSpan durationSpan,
         EasingMode easingMode,
         long generation,
@@ -1580,20 +1620,10 @@ public sealed partial class InspirationWindow : Window
     {
         var duration = new Duration(durationSpan);
 
-        var fade = new DoubleAnimation
-        {
-            From = fromOpacity,
-            To = toOpacity,
-            Duration = duration,
-            EasingFunction = new CubicEase { EasingMode = easingMode }
-        };
-        Storyboard.SetTarget(fade, ProjectPickerBorder);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-
         var slide = new DoubleAnimation
         {
-            From = fromOffsetY,
-            To = toOffsetY,
+            From = motion.From,
+            To = motion.To,
             Duration = duration,
             EnableDependentAnimation = true,
             EasingFunction = new CubicEase { EasingMode = easingMode }
@@ -1602,7 +1632,6 @@ public sealed partial class InspirationWindow : Window
         Storyboard.SetTargetProperty(slide, "Y");
 
         var storyboard = new Storyboard();
-        storyboard.Children.Add(fade);
         storyboard.Children.Add(slide);
 
         EventHandler<object> completed = (sender, _) => CompleteProjectPickerAnimation(sender, generation, isClosing);
@@ -1655,7 +1684,6 @@ public sealed partial class InspirationWindow : Window
 
     private void ResetProjectPickerVisuals()
     {
-        ProjectPickerBorder.Opacity = 1.0;
         ProjectPickerTransform.Y = 0.0;
         ProjectPickerPopup.IsHitTestVisible = true;
     }
@@ -1675,13 +1703,11 @@ public sealed partial class InspirationWindow : Window
         return generation;
     }
 
-    private void UpdateProjectPickerLayout()
-    {
-        if (ContentHost.ActualWidth <= 0) return;
-        // The menu is triggered by the trailing header button but remains full-width
-        // within the content area instead of being squeezed to that button's X position.
-        ProjectPickerBorder.Margin = new Thickness(8, 8, 8, 0);
-    }
+    private void UpdateHeaderCorners()
+        => TabHeaderSurface.CornerRadius = ProjectPickerPopup.Visibility == Visibility.Visible ||
+            BrowserPageContent.IsToolbarSurfaceVisible || FilesPageContent.IsToolbarSurfaceVisible
+            ? new CornerRadius(8, 8, 0, 0)
+            : new CornerRadius(8);
 
     private void OnPageLevelChanged(SidebarPageLevel pageLevel)
     {

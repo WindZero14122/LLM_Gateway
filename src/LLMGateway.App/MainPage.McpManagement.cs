@@ -20,7 +20,10 @@ public sealed partial class MainPage
     private readonly ObservableCollection<McpWorkspaceRow> _mcpWorkspaces = [];
     private readonly ObservableCollection<McpCredentialRow> _mcpCredentialItems = [];
     private readonly SemaphoreSlim _mcpManagementRefreshLock = new(1, 1);
-    private bool _mcpManagementLoaded;
+    private bool _mcpManagementVisible;
+    private bool _mcpRefreshPending;
+    private bool _mcpNotifyRefresh;
+    private DispatcherQueueTimer? _mcpRefreshTimer;
     private bool _loadingMcpProjectSelection;
     private bool _loadingMcpWorkspaceSelection;
     private bool _mcpManagementRefreshRunning;
@@ -44,55 +47,83 @@ public sealed partial class MainPage
     {
         // The Connections section is created on demand. Register the actual card only after it loads.
         MaterialCard_Loaded(sender, e);
-        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-        {
-            if (_mcpManagementLoaded)
-                return;
-
-            _mcpManagementLoaded = true;
-            await RefreshMcpManagementAsync();
-        }, nameof(McpManagementCard_Loaded), ShowAsyncEventFailure);
+        UpdateMcpManagementVisibility();
     }
 
-    private void McpManagementRefreshButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private void McpManagementCard_Unloaded(object sender, RoutedEventArgs e)
     {
-        await RefreshMcpManagementAsync();
-    }, nameof(McpManagementRefreshButton_Click), ShowAsyncEventFailure);
-
-    private async Task RefreshMcpManagementAfterGatewayStartAsync()
-    {
-        try
-        {
-            var services = ((App)Application.Current).GetEmbeddedGatewayServices();
-            if (services is null)
-                return;
-
-            var projects = McpProjects;
-            var credentials = McpCredentialItems;
-            if (projects.Count > 0 && credentials.Count > 0)
-                return;
-
-            await RefreshMcpManagementAsync();
-        }
-        catch (Exception exception)
-        {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "无法刷新 MCP 状态", exception.Message);
-        }
+        MaterialCard_Unloaded(sender, e);
+        HideMcpManagement();
     }
 
-    private async Task RefreshMcpManagementAsync()
+    private void UpdateMcpManagementVisibility()
     {
-        Interlocked.Increment(ref _mcpSelectionChangedLoadVersion);
-        await _mcpManagementRefreshLock.WaitAsync();
+        var visible = _currentSectionTag == "connections" && ConnectionsMcpGroup?.Visibility == Visibility.Visible &&
+            McpManagementCard?.IsLoaded == true;
+        if (_mcpManagementVisible == visible) return;
+        if (!visible)
+        {
+            HideMcpManagement();
+            return;
+        }
+
+        _mcpManagementVisible = true;
+        RequestMcpRefresh();
+    }
+
+    private void HideMcpManagement()
+    {
+        _mcpManagementVisible = _mcpRefreshPending = _mcpNotifyRefresh = false;
+        _mcpRefreshTimer?.Stop();
+        _mcpRefreshTimer = null;
+        HideMcpStatus();
+    }
+
+    private void RequestMcpRefresh(bool notify = false)
+    {
+        if (!_mcpManagementVisible) return; // Re-read on the next visit.
+        _mcpRefreshPending = true;
+        _mcpNotifyRefresh |= notify;
+        SchedulePendingMcpRefresh();
+    }
+
+    // Changes made while a read or credential dialog is active share one trailing read.
+    private void SchedulePendingMcpRefresh()
+    {
+        if (!_mcpRefreshPending || _mcpManagementRefreshRunning || _savingMcpEnabled || _projectCredentialOperationRunning ||
+            _mcpLocalConfigRunning || _mcpActiveContentDialog is not null)
+            return;
+
+        _mcpRefreshTimer?.Stop();
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromMilliseconds(200);
+        timer.IsRepeating = false;
+        timer.Tick += (sender, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (!ReferenceEquals(sender, _mcpRefreshTimer)) return;
+            _mcpRefreshTimer = null;
+            if (_savingMcpEnabled || _projectCredentialOperationRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null)
+                return;
+
+            var notify = _mcpNotifyRefresh;
+            _mcpRefreshPending = _mcpNotifyRefresh = false;
+            await RefreshMcpManagementAsync(notify);
+        }, nameof(RefreshMcpManagementAsync), ShowAsyncEventFailure);
+        _mcpRefreshTimer = timer;
+        timer.Start();
+    }
+
+    private async Task RefreshMcpManagementAsync(bool notify)
+    {
         _mcpManagementRefreshRunning = true;
+        await _mcpManagementRefreshLock.WaitAsync();
         try
         {
-            if (_projectCredentialOperationRunning)
-                return;
-
+            if (!_mcpManagementVisible) return;
+            await LoadMcpEnabledAsync();
+            if (!_mcpManagementVisible) return;
             var app = (App)Application.Current;
             McpEndpointText.Text = GatewayHost.BuildMcpEndpointUrl(app.GatewayPort);
-            McpManagementRefreshButton.IsEnabled = false;
             var services = app.GetEmbeddedGatewayServices();
             var catalog = services?.GetService<McpManagementCatalog>() ?? new McpManagementCatalog();
             McpLocalGroups.Clear();
@@ -111,35 +142,21 @@ public sealed partial class MainPage
                 return;
             }
 
-            SetMcpManagementStatus(InfoBarSeverity.Informational, "正在刷新", "正在读取项目与凭据…");
-            await LoadMcpProjectsCoreAsync(services.GetRequiredService<ProjectMemoryManagementService>());
+            await LoadMcpProjectsCoreAsync(services.GetRequiredService<ProjectMemoryManagementService>(), notify);
         }
-        catch (Exception exception)
+        catch (Exception)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "刷新失败", exception.Message);
+            SetMcpManagementStatus(InfoBarSeverity.Error, "MCP 刷新失败", "无法读取工具和项目凭据，请检查网关状态后重新打开本页。");
         }
         finally
         {
+            _mcpManagementRefreshLock.Release();
             _mcpManagementRefreshRunning = false;
-            McpManagementRefreshButton.IsEnabled = !_projectCredentialOperationRunning;
-            _mcpManagementRefreshLock.Release();
+            SchedulePendingMcpRefresh();
         }
     }
 
-    private async Task LoadMcpProjectsAsync(ProjectMemoryManagementService service)
-    {
-        await _mcpManagementRefreshLock.WaitAsync();
-        try
-        {
-            await LoadMcpProjectsCoreAsync(service);
-        }
-        finally
-        {
-            _mcpManagementRefreshLock.Release();
-        }
-    }
-
-    private async Task LoadMcpProjectsCoreAsync(ProjectMemoryManagementService service)
+    private async Task LoadMcpProjectsCoreAsync(ProjectMemoryManagementService service, bool notify)
     {
         var (projects, _, error) = await service.ListProjectsAsync();
         if (error is not null)
@@ -168,12 +185,13 @@ public sealed partial class MainPage
         if (McpProjectCombo.SelectedItem is McpProjectRow selectedProject)
         {
             var version = Interlocked.Increment(ref _mcpProjectLoadVersion);
-            await LoadMcpProjectDetailsCoreAsync(service, selectedProject.Project, version);
+            await LoadMcpProjectDetailsCoreAsync(service, selectedProject.Project, version, notify);
         }
         else
         {
             ClearMcpProjectDetails();
-            SetMcpManagementStatus(InfoBarSeverity.Informational, "暂无项目", $"已加载 {McpToolCount} 个 MCP 工具。打开项目记忆页创建或关联项目。");
+            if (notify)
+                SetMcpManagementStatus(InfoBarSeverity.Success, "MCP 已刷新", $"已加载 {McpToolCount} 个工具，暂无项目。");
         }
     }
 
@@ -220,7 +238,7 @@ public sealed partial class MainPage
         }
     }
 
-    private async Task LoadMcpProjectDetailsCoreAsync(ProjectMemoryManagementService service, ContextProject project, int version)
+    private async Task LoadMcpProjectDetailsCoreAsync(ProjectMemoryManagementService service, ContextProject project, int version, bool notify = false)
     {
         try
         {
@@ -278,15 +296,15 @@ public sealed partial class MainPage
                 SetMcpManagementStatus(InfoBarSeverity.Warning, "项目已归档", "已归档的项目不能签发新凭据。");
             else if (selectedWorkspace is null)
                 SetMcpManagementStatus(InfoBarSeverity.Informational, "没有可用工作区", "请先在项目记忆页面添加一个工作区，再生成凭据。");
-            else
-                SetMcpManagementStatus(InfoBarSeverity.Success, "已刷新", $"已加载 {McpToolCount} 个 MCP 工具和 {credentials?.Count ?? 0} 个项目凭据。", dismissAfterRefresh: true);
+            else if (notify)
+                SetMcpManagementStatus(InfoBarSeverity.Success, "MCP 已刷新", $"已加载 {McpToolCount} 个工具和 {credentials?.Count ?? 0} 个项目凭据。");
 
             ApplyMcpManagementResponsiveLayout();
         }
-        catch (Exception exception)
+        catch (Exception)
         {
             if (version == _mcpProjectLoadVersion)
-                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目详情", exception.Message);
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目详情", "请检查网关状态后重新选择项目。");
         }
     }
 
@@ -444,7 +462,7 @@ public sealed partial class MainPage
 
     private void McpCredentialRevokeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_projectCredentialOperationRunning)
+        if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning)
             return;
 
         if ((sender as FrameworkElement)?.Tag is not McpCredentialRow row ||
@@ -518,6 +536,7 @@ public sealed partial class MainPage
         finally
         {
             _mcpLocalConfigRunning = false;
+            SchedulePendingMcpRefresh();
         }
     }, nameof(McpLocalConfigButton_Click), ShowAsyncEventFailure);
 
@@ -734,7 +753,7 @@ public sealed partial class MainPage
     private void SetProjectCredentialOperationBusy(bool isBusy)
     {
         _projectCredentialOperationRunning = isBusy;
-        McpManagementRefreshButton.IsEnabled = !isBusy && !_mcpManagementRefreshRunning;
+        if (!isBusy) SchedulePendingMcpRefresh();
         McpProjectCombo.IsEnabled = !isBusy;
         McpWorkspaceCombo.IsEnabled = !isBusy;
         McpCredentialNameTextBox.IsEnabled = !isBusy && McpProjectCombo.SelectedItem is McpProjectRow project && !project.Project.IsArchived;
@@ -759,6 +778,7 @@ public sealed partial class MainPage
         {
             if (ReferenceEquals(_mcpActiveContentDialog, dialog))
                 _mcpActiveContentDialog = null;
+            SchedulePendingMcpRefresh();
         }
     }
 
@@ -836,31 +856,38 @@ public sealed partial class MainPage
         }
     }
 
-    private void SetMcpManagementStatus(InfoBarSeverity severity, string title, string message, bool dismissAfterRefresh = false)
+    private void SetMcpManagementStatus(InfoBarSeverity severity, string title, string message)
     {
+        if (!_mcpManagementVisible) return;
         _mcpRefreshStatusTimer?.Stop();
-        _mcpRefreshStatusTimer = null;
         McpManagementInfoBar.Severity = severity;
         McpManagementInfoBar.Title = title;
         McpManagementInfoBar.Message = message;
+        McpStatusToastSurface.Visibility = Visibility.Visible;
         McpManagementInfoBar.IsOpen = true;
 
-        if (!dismissAfterRefresh)
-            return;
-
         var timer = DispatcherQueue.CreateTimer();
-        timer.Interval = TimeSpan.FromSeconds(3);
+        timer.Interval = TimeSpan.FromSeconds(severity == InfoBarSeverity.Success ? 3 : 8);
         timer.IsRepeating = false;
-        timer.Tick += (sender, _) => UiAsyncEventGuard.RunSafe(() => {
-            if (!ReferenceEquals(_mcpRefreshStatusTimer, sender))
-                return;
-
-            _mcpRefreshStatusTimer = null;
-            McpManagementInfoBar.IsOpen = false;
-
+        timer.Tick += (sender, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (ReferenceEquals(_mcpRefreshStatusTimer, sender)) HideMcpStatus();
         }, "MainPage.McpManagement.RefreshStatusTimer", ShowAsyncEventFailure);
         _mcpRefreshStatusTimer = timer;
         timer.Start();
+    }
+
+    private void McpManagementInfoBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (!sender.IsOpen) HideMcpStatus();
+    }
+
+    private void HideMcpStatus()
+    {
+        _mcpRefreshStatusTimer?.Stop();
+        _mcpRefreshStatusTimer = null;
+        McpStatusToastSurface.Visibility = Visibility.Collapsed;
+        if (McpManagementInfoBar.IsOpen) McpManagementInfoBar.IsOpen = false;
     }
 }
 

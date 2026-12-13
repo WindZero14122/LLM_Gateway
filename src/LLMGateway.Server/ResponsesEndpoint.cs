@@ -119,7 +119,10 @@ public static class ResponsesEndpoint
             return;
         }
 
-        var codexClientRequest = CodexClientToken.GetAuthenticated(context) is not null;
+        var authenticatedCodex = CodexClientToken.GetAuthenticated(context);
+        var codexClientRequest = authenticatedCodex is not null;
+        var statistics = codexClientRequest && runtime.CodexConnectionMode == CodexConnectionMode.Statistics;
+        if (statistics) portableContextEnabled = false;
         var ingressBodyLimit = ResponsesRequestBodyBudget.GetIngressLimit(codexClientRequest);
         if (codexClientRequest && context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxRequestBodySizeFeature)
         {
@@ -191,8 +194,13 @@ public static class ResponsesEndpoint
             return;
         }
 
-        ExposedModel? exposedModel = catalog.FindEnabledByPublicModelId(modelId);
-        CodexInternalModelRoute? internalRoute = null;
+        // Statistics mode is an allowlist, not a preferred route. A missing or stale
+        // ID must never fall back to an explicit mapping, pool or third-party alias.
+        CodexInternalModelRoute? internalRoute = statistics
+            ? await CodexStatisticsCatalog.ResolveAsync(runtime.CurrentSnapshot.Catalog, codexAccountResolver,
+                authenticatedCodex!, modelId, context.RequestAborted).ConfigureAwait(false)
+            : null;
+        ExposedModel? exposedModel = statistics ? internalRoute?.ExposedModel : catalog.FindEnabledByPublicModelId(modelId);
         var isAutoReviewRequest = CodexInternalModels.IsAutoReviewModel(modelId) &&
                                   exposedModel is null;
         // Desktop Codex runs automatic titling as a hidden task with its built-in

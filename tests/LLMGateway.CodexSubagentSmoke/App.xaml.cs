@@ -115,6 +115,9 @@ public partial class App : Application
             _window.Activate();
             await UntilAsync(() => panel.IsLoaded && panel.XamlRoot is not null, "真实连接面板载入");
             await host.InitializeForTestAsync();
+            host.SetBusyForTest(false);
+            Check(Equals(panel.CodexIntegrationApplyButton.Content, "连接") && panel.CodexIntegrationApplyButton.IsEnabled &&
+                panel.CodexCatalogSyncButton.Visibility == Visibility.Collapsed, "未连接时只有连接操作");
             SelectMode(panel, "custom");
             await UntilAsync(() => panel.CodexNativeSubagentModelComboBox.Items.Count >= 2,
                 "第一方模型目录载入: " + host.ModelComboStateForTest());
@@ -170,6 +173,36 @@ public partial class App : Application
                 "未连接保存第一方模型会直接写入原生agents配置", isNative: true);
 
             await host.ConnectForTestAsync(CatalogJson);
+            Check(Equals(panel.CodexIntegrationApplyButton.Content, "恢复") && panel.CodexIntegrationApplyButton.IsEnabled &&
+                panel.CodexCatalogSyncButton.Visibility == Visibility.Visible && panel.CodexCatalogSyncButton.IsEnabled,
+                "已连接主操作是恢复，模型目录可单独重试同步");
+            host.SetSavingModeForTest(true);
+            Check(!panel.CodexIntegrationApplyButton.IsEnabled && !panel.CodexCatalogSyncButton.IsEnabled &&
+                !panel.CodexExternalModeButton.IsEnabled && !panel.CodexStatisticsModeButton.IsEnabled &&
+                !panel.CodexUnifiedContextSwitch.IsEnabled && !panel.CodexSubagentModeComboBox.IsEnabled,
+                "保存连接模式期间不可重复操作");
+            host.SetSavingModeForTest(false);
+            host.SetSavingOrderForTest(true);
+            Check(!panel.CodexCatalogSyncButton.IsEnabled && !panel.CodexStatisticsModeButton.IsEnabled &&
+                !panel.CodexUnifiedContextSwitch.IsEnabled && !panel.CodexSubagentModeComboBox.IsEnabled,
+                "模型排序保存期间禁用模式、同步、上下文与子代理编辑");
+            host.SetSavingOrderForTest(false);
+            Check(panel.CodexUnifiedContextSwitch.IsEnabled && panel.CodexSubagentModeComboBox.IsEnabled &&
+                panel.CodexCatalogSyncButton.IsEnabled, "保存完成后重新允许操作");
+            var catalogPath = host.IntegrationStatusForTest().CatalogPath;
+            File.Move(catalogPath, catalogPath + ".hold");
+            try
+            {
+                host.SetBusyForTest(false);
+                Check(panel.CodexIntegrationApplyButton.IsEnabled && Equals(panel.CodexIntegrationApplyButton.Content, "恢复") &&
+                    !panel.CodexCatalogSyncButton.IsEnabled && panel.ConnectionStateText.Text == "需要修复",
+                    "目录缺失时只允许恢复，不重新写入");
+            }
+            finally
+            {
+                File.Move(catalogPath + ".hold", catalogPath);
+                host.SetBusyForTest(false);
+            }
             await host.RefreshSnapshotAndModelListForTestAsync();
             CheckSubagentChoicesInclude(panel);
             Check(panel.CodexSubagentApplyButton.Visibility == Visibility.Collapsed,
@@ -180,6 +213,11 @@ public partial class App : Application
 
             SelectModel(panel, "Model A");
             SelectEffort(panel, "high");
+            host.SetSavingModeForTest(true);
+            await host.FlushAutoSaveForTestAsync();
+            Check((await ReadOptionsAsync(repository)).Revision == saved.Revision &&
+                !host.IsBusyForTest, "模式切换中已经排队的子代理保存等待锁释放");
+            host.SetSavingModeForTest(false);
             await InvokeSaveAndWaitAsync(panel, host, repository);
             CheckManagedSelection(profile, PublicA, StableA, "high", "已连接保存网关Model A高思考并更新config与SQLite");
 
@@ -195,6 +233,8 @@ public partial class App : Application
             CheckManagedSelection(profile, PublicA, StableA, "high", "切回Model A以供后续Restore测试");
 
             await host.RestoreForTestAsync();
+            Check(Equals(panel.CodexIntegrationApplyButton.Content, "连接") &&
+                panel.CodexCatalogSyncButton.Visibility == Visibility.Collapsed, "恢复后切回连接");
             Check(!host.IntegrationStatusForTest().IsApplied, "整体Restore还原Codex主配置");
             saved = await ReadOptionsAsync(repository);
             Check(!saved.Enabled && saved.TargetExposedModelId == StableA && saved.ReasoningEffort == "high",
@@ -243,6 +283,43 @@ public partial class App : Application
             host.SetSavingContextForTest(false);
             var after = await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey, timeout.Token);
             Check(before == after, "上下文保存锁阻止重复子代理保存");
+            host.SetSavingModeForTest(true);
+            host.InvokeSaveHandlerForTest();
+            host.SetSavingModeForTest(false);
+            Check(before == await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey, timeout.Token),
+                "切换模式时阻止并发子代理保存");
+            // Only the account projection is a fixture; exercise the real dropdown,
+            // unavailable-selection handling, coordinator, SQLite and profile writes.
+            await repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics", timeout.Token);
+            host.ApprovedStatisticsRows =
+            [
+                new("统计 GPT", "gpt-6-sol", "gpt-6-sol", CodexSubagentCandidateKind.GatewayDirect,
+                    null, "fixture-statistics-model", [ReasoningEffort.Medium])
+            ];
+            await host.RefreshSnapshotAndModelListForTestAsync();
+            var choices = panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().ToArray();
+            Check(choices.Length == 2 && choices.Single(item => item.IsEnabled).Content?.ToString() == "统计 GPT" &&
+                panel.CodexSubagentModelComboBox.SelectedItem is ComboBoxItem { IsEnabled: false } &&
+                SelectedModel(panel).StartsWith("不可用：", StringComparison.Ordinal),
+                "统计模式只允许选择已批准的 GPT，旧外接模型保留为只读不可用项");
+            Check(before == await repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey, timeout.Token),
+                "进入统计模式不覆盖原有子代理偏好");
+            SelectModel(panel, "统计 GPT");
+            SelectEffort(panel, "medium");
+            await InvokeSaveAndWaitAsync(panel, host, repository);
+            var selected = await ReadOptionsAsync(repository);
+            Check(selected.TargetProviderModelId == "fixture-statistics-model" && selected.TargetPublicModelId == "gpt-6-sol" &&
+                selected.TargetExposedModelId is null, "统计模式按供应商模型标识与实际目录 slug 保存");
+            host.ApprovedStatisticsRows = [];
+            await host.RefreshSnapshotAndModelListForTestAsync();
+            Check(panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().All(item => !item.IsEnabled) &&
+                SelectedModel(panel).StartsWith("不可用：", StringComparison.Ordinal),
+                "统计模式账号失效时不回退普通模型或竞争池");
+            await repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "external", timeout.Token);
+            await host.RefreshSnapshotAndModelListForTestAsync();
+            Check(panel.CodexSubagentModelComboBox.Items.Cast<ComboBoxItem>().Any(item =>
+                item.IsEnabled && item.Content?.ToString()?.Contains("Model B", StringComparison.Ordinal) == true),
+                "返回外接模式后重新显示普通模型");
 
         }
         catch (Exception exception) { failure = exception; }

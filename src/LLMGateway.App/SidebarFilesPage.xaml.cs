@@ -90,18 +90,28 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _toolbarTransitionTimer.Tick += ToolbarTransitionTimer_Tick;
 
         _toolbarExitGuardTimer = DispatcherQueue.CreateTimer();
-        _toolbarExitGuardTimer.Interval = SidebarFilesToolbarState.ExitDuration + SidebarFilesToolbarState.ExitGuardMargin;
+        _toolbarExitGuardTimer.Interval = SidebarTopSlide.ExitDuration + SidebarFilesToolbarState.ExitGuardMargin;
         _toolbarExitGuardTimer.IsRepeating = false;
         _toolbarExitGuardTimer.Tick += ToolbarExitGuardTimer_Tick;
 
         Loaded += (_, _) =>
         {
             if (_hasAppearanceState)
-                MaterialSurface.Apply(FilesToolbarOverlay, _appearanceState);
+                MaterialSurface.Apply(FilesToolbarOverlay, _appearanceState, drawCardEdge: false);
             UpdateActivation();
         };
         Unloaded += (_, _) => StopLifetime();
         UpdateHeaderPresentation();
+    }
+
+    internal event Action? ToolbarSurfaceVisibilityChanged;
+    internal bool IsToolbarSurfaceVisible => FilesToolbarContainer.Visibility == Visibility.Visible;
+
+    internal void AlignToolbarWithHeader(Thickness insets)
+    {
+        FilesToolbarContainer.Margin = insets;
+        FilesToolbarContainer.RegisterPropertyChangedCallback(VisibilityProperty,
+            (_, _) => ToolbarSurfaceVisibilityChanged?.Invoke());
     }
 
     public SidebarPageLevel PageLevel => _previewVisible ? SidebarPageLevel.Secondary : SidebarPageLevel.Primary;
@@ -114,7 +124,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _appearanceState = state;
         _hasAppearanceState = true;
         if (FilesToolbarOverlay is not null)
-            MaterialSurface.Apply(FilesToolbarOverlay, state);
+            MaterialSurface.Apply(FilesToolbarOverlay, state, drawCardEdge: false);
     }
 
     public Task NavigateToPrimaryPageAsync()
@@ -926,7 +936,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         var canCopyContent = _previewVisible &&
             (MarkdownScrollViewer.Visibility == Visibility.Visible || TextScrollViewer.Visibility == Visibility.Visible);
         var widthDip = FilesRootGrid.ActualWidth > 0 ? FilesRootGrid.ActualWidth : ActualWidth;
-        var actionLayout = SidebarFilesHeaderState.ResolvePreviewActionLayout(widthDip, canCopyContent);
+        var insets = FilesToolbarContainer.Margin;
+        var actionLayout = SidebarFilesHeaderState.ResolvePreviewActionLayout(
+            Math.Max(0, widthDip - insets.Left - insets.Right), canCopyContent);
 
         PreviewCopyPathButton.Visibility = actionLayout.InlineCopyPath ? Visibility.Visible : Visibility.Collapsed;
         PreviewCopyContentButton.Visibility = actionLayout.InlineCopyContent ? Visibility.Visible : Visibility.Collapsed;
@@ -1295,24 +1307,20 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void StartToolbarEntranceAnimation(SidebarBrowserToolbarVisualPhase previousPhase)
     {
-        var start = SidebarFilesToolbarState.ResolveEntranceStartFrame(
-            previousPhase,
-            FilesToolbarOverlay.Opacity,
-            FilesToolbarTransform.Y);
+        var liveOffset = FilesToolbarTransform.Y;
         var generation = StopToolbarAnimation();
 
         _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
         FilesToolbarContainer.IsHitTestVisible = true;
-        FilesToolbarOverlay.Opacity = start.Opacity;
-        FilesToolbarTransform.Y = start.OffsetYDip;
         FilesToolbarContainer.Visibility = Visibility.Visible;
+        FilesToolbarContainer.Measure(new Windows.Foundation.Size(FilesRootGrid.ActualWidth, FilesRootGrid.ActualHeight));
+        var motion = SidebarTopSlide.Resolve(FilesToolbarContainer.DesiredSize.Height, FilesRootGrid.ActualHeight,
+            liveOffset, opening: true, fromClosed: previousPhase == SidebarBrowserToolbarVisualPhase.Closed);
+        FilesToolbarTransform.Y = motion.From;
 
         StartToolbarStoryboard(
-            start.Opacity,
-            1.0,
-            start.OffsetYDip,
-            0.0,
-            SidebarFilesToolbarState.EntranceDuration,
+            motion,
+            SidebarTopSlide.EntranceDuration,
             EasingMode.EaseOut,
             generation,
             isClosing: false);
@@ -1320,9 +1328,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void StartToolbarExitAnimation()
     {
-        var start = SidebarFilesToolbarState.ResolveExitStartFrame(
-            FilesToolbarOverlay.Opacity,
-            FilesToolbarTransform.Y);
+        var motion = SidebarTopSlide.Resolve(FilesToolbarContainer.ActualHeight, FilesRootGrid.ActualHeight,
+            FilesToolbarTransform.Y, opening: false);
         var generation = StopToolbarAnimation();
 
         _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closing;
@@ -1335,15 +1342,11 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             return;
         }
 
-        FilesToolbarOverlay.Opacity = start.Opacity;
-        FilesToolbarTransform.Y = start.OffsetYDip;
+        FilesToolbarTransform.Y = motion.From;
 
         StartToolbarStoryboard(
-            start.Opacity,
-            0.0,
-            start.OffsetYDip,
-            SidebarFilesToolbarState.ExitEndOffsetYDip,
-            SidebarFilesToolbarState.ExitDuration,
+            motion,
+            SidebarTopSlide.ExitDuration,
             EasingMode.EaseIn,
             generation,
             isClosing: true);
@@ -1365,10 +1368,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     }
 
     private void StartToolbarStoryboard(
-        double fromOpacity,
-        double toOpacity,
-        double fromOffsetY,
-        double toOffsetY,
+        SidebarTopSlide motion,
         TimeSpan durationSpan,
         EasingMode easingMode,
         long generation,
@@ -1376,20 +1376,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     {
         var duration = new Duration(durationSpan);
 
-        var fade = new DoubleAnimation
-        {
-            From = fromOpacity,
-            To = toOpacity,
-            Duration = duration,
-            EasingFunction = new CubicEase { EasingMode = easingMode }
-        };
-        Storyboard.SetTarget(fade, FilesToolbarOverlay);
-        Storyboard.SetTargetProperty(fade, "Opacity");
-
         var slide = new DoubleAnimation
         {
-            From = fromOffsetY,
-            To = toOffsetY,
+            From = motion.From,
+            To = motion.To,
             Duration = duration,
             EnableDependentAnimation = true,
             EasingFunction = new CubicEase { EasingMode = easingMode }
@@ -1398,7 +1388,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         Storyboard.SetTargetProperty(slide, "Y");
 
         var storyboard = new Storyboard();
-        storyboard.Children.Add(fade);
         storyboard.Children.Add(slide);
 
         EventHandler<object> completed = (sender, _) => CompleteToolbarAnimation(sender, generation, isClosing);
@@ -1466,7 +1455,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void ResetToolbarVisuals()
     {
-        FilesToolbarOverlay.Opacity = 1.0;
         FilesToolbarTransform.Y = 0.0;
         FilesToolbarContainer.IsHitTestVisible = true;
     }

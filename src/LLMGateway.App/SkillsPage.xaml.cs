@@ -276,11 +276,9 @@ public sealed partial class SkillsPage : Page
         if (visibleCount > 0)
         {
             CatalogEmptyPanel.Visibility = Visibility.Collapsed;
-            SkillsGrid.Visibility = Visibility.Visible;
             return;
         }
 
-        SkillsGrid.Visibility = Visibility.Collapsed;
         CatalogEmptyPanel.Visibility = Visibility.Visible;
         if (_allSkills.Count == 0)
         {
@@ -425,7 +423,6 @@ public sealed partial class SkillsPage : Page
                     CatalogToolbarGrid.ColumnDefinitions[1].Width = compactFilterWrap ? new GridLength(0) : GridLength.Auto;
                     Grid.SetRow(FilterControlsPanel, compactFilterWrap ? 1 : 0);
                     Grid.SetColumn(FilterControlsPanel, compactFilterWrap ? 0 : 1);
-                    Grid.SetRow(CatalogHintText, compactFilterWrap ? 2 : 1);
                     _appliedCompactFilterWrap = compactFilterWrap;
                 }
 
@@ -572,7 +569,6 @@ public sealed partial class SkillsPage : Page
     private void SetDetailViewMode(bool isDetail)
     {
         _isDetailView = isDetail;
-        CatalogHeaderGrid.Visibility = isDetail ? Visibility.Collapsed : Visibility.Visible;
         CatalogView.Visibility = isDetail ? Visibility.Collapsed : Visibility.Visible;
         DetailHeaderGrid.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;
         DetailView.Visibility = isDetail ? Visibility.Visible : Visibility.Collapsed;

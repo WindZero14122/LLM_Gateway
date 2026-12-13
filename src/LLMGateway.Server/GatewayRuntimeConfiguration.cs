@@ -47,6 +47,7 @@ public sealed class GatewayRuntimeConfiguration(
         "Upstream.ThinkingReplayHosts",
         "Codex.AcceptClientToken",
         PortableContextSettingKey,
+        CodexConnectionModeSettings.SettingKey,
         .. CodexContextWindowSettings.SettingKeys,
         CodexModelSelectorOrderSettingKey,
         QuotaProtectionSettingKey,
@@ -385,6 +386,9 @@ public sealed class GatewayRuntimeConfiguration(
     /// </summary>
     public bool AcceptCodexClientToken
         => CurrentSnapshot.AcceptCodexClientToken;
+
+    public CodexConnectionMode CodexConnectionMode
+        => CodexConnectionModeSettings.Parse(CurrentSnapshot.AppSettings.GetValueOrDefault(CodexConnectionModeSettings.SettingKey));
 
     /// <summary>Whether Responses conversations use the portable cross-model context policy.</summary>
     public bool PortableContextEnabled

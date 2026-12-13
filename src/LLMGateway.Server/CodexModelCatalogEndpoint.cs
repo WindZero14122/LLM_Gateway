@@ -18,7 +18,8 @@ public static class CodexModelCatalogEndpoint
         GatewayAuthenticator authenticator,
         GatewayCatalog catalog,
         GatewayRuntimeConfiguration runtimeConfiguration,
-        CodexInternalModelRouteResolver internalRouteResolver)
+        CodexInternalModelRouteResolver internalRouteResolver,
+        CodexAccountResolver accounts)
     {
         if (await GatewayEndpointAuthentication.TryAuthenticateAsync(context, authenticator).ConfigureAwait(false))
         {
@@ -26,18 +27,24 @@ public static class CodexModelCatalogEndpoint
         }
 
         var contextWindowSettings = runtimeConfiguration.CodexContextWindowSettings;
-        var models = catalog.GetEnabledModels()
-            // Hidden first-party feature IDs are resolved internally and must not
-            // become selectable merely because an old explicit mapping exists.
-            .Where(static model => !CodexInternalModels.IsAutoReviewModel(model.PublicModelId))
-            .Where(static model => model.IsRace || model.DirectMapping is { IsEnabled: true })
-            .Select(model => CreateModelInfo(model, catalog))
-            .Where(static model => model is not null)
-            .Select(model => model! with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
-            .DistinctBy(static model => model!.PublicModelId, StringComparer.OrdinalIgnoreCase)
+        var statistics = runtimeConfiguration.CodexConnectionMode == CodexConnectionMode.Statistics;
+        var catalogModels = statistics
+            ? (await CodexStatisticsCatalog.BuildAsync(runtimeConfiguration.CurrentSnapshot.Catalog, accounts,
+                    CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false))
+                .Select(entry => CreateDirectModelInfo(entry.Exposed, entry.Model, entry.Provider, entry.Exposed.PublicModelId))
+            : catalog.GetEnabledModels()
+                // Hidden first-party feature IDs are resolved internally and must not
+                // become selectable merely because an old explicit mapping exists.
+                .Where(static model => !CodexInternalModels.IsAutoReviewModel(model.PublicModelId))
+                .Where(static model => model.IsRace || model.DirectMapping is { IsEnabled: true })
+                .Select(model => CreateModelInfo(model, catalog))
+                .OfType<CodexCatalogModel>();
+        var models = catalogModels
+            .Select(model => model with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
+            .DistinctBy(static model => model.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => (object)new
             {
-                slug = CodexModelIdAlias.ToCatalogSlug(model!.PublicModelId, model.StableId),
+                slug = CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.StableId),
                 public_model_id = model.PublicModelId,
                 // Codex renders display_name verbatim. Third-party Gateway IDs
                 // carry the provider namespace, so keeping the full public ID
@@ -46,7 +53,7 @@ public static class CodexModelCatalogEndpoint
                 // x-codex-routing-hint header; GatewayCatalog maps it back.
                 display_name = ResolveDisplayName(model),
                 description = model.Description,
-                base_instructions = model!.BaseInstructions,
+                base_instructions = model.BaseInstructions,
                 default_reasoning_level = ResolveDefaultReasoningLevel(model),
                 supported_reasoning_levels = ResolveSupportedReasoningLevels(model),
                 context_window = model.ContextWindowTokens,
@@ -75,27 +82,32 @@ public static class CodexModelCatalogEndpoint
                     : Array.Empty<string>()
             }).ToList();
 
-        var internalRoute = await internalRouteResolver.ResolveAutoReviewAsync(
-            catalog,
-            CodexClientToken.GetAuthenticated(context),
-            context.RequestAborted).ConfigureAwait(false);
-        if (internalRoute.Status == CodexInternalRouteStatus.Available)
+        if (!statistics)
         {
-            var internalModel = new Dictionary<string, object?>
+            var internalRoute = await internalRouteResolver.ResolveAutoReviewAsync(
+                catalog,
+                CodexClientToken.GetAuthenticated(context),
+                context.RequestAborted).ConfigureAwait(false);
+            if (internalRoute.Status == CodexInternalRouteStatus.Available)
             {
-                ["slug"] = CodexInternalModels.AutoReview,
-                ["display_name"] = CodexInternalModels.AutoReview,
-                ["visibility"] = "hide",
-                ["supported_in_api"] = true
-            };
-            if (contextWindowSettings.Enabled)
-            {
-                internalModel[CodexInternalModels.UnifiedContextWindowCapProperty] = contextWindowSettings.TokenCount;
+                var internalModel = new Dictionary<string, object?>
+                {
+                    ["slug"] = CodexInternalModels.AutoReview,
+                    ["display_name"] = CodexInternalModels.AutoReview,
+                    ["visibility"] = "hide",
+                    ["supported_in_api"] = true
+                };
+                if (contextWindowSettings.Enabled)
+                {
+                    internalModel[CodexInternalModels.UnifiedContextWindowCapProperty] = contextWindowSettings.TokenCount;
+                }
+                models.Add(internalModel);
             }
-            models.Add(internalModel);
         }
 
-        var catalogJson = JsonSerializer.Serialize(new { models });
+        var catalogJson = statistics
+            ? JsonSerializer.Serialize(new { models, connection_mode = "statistics" })
+            : JsonSerializer.Serialize(new { models });
         var orderedCatalogJson = CodexModelSelectorOrder.Apply(
             catalogJson,
             await runtimeConfiguration.GetCodexModelSelectorOrderAsync(context.RequestAborted).ConfigureAwait(false));
@@ -154,6 +166,27 @@ public static class CodexModelCatalogEndpoint
             return null;
         }
 
+        var publicModelId = exposedModel.PublicModelId;
+        if (provider.Kind == ProviderKind.CodexOAuth)
+        {
+            // Preserve Codex-native GPT slugs (for example, gpt-6-luna) when
+            // Gateway's compatibility resolver maps that exact ID back to
+            // this OAuth model. This keeps an existing root `model` setting
+            // valid and lets the merged catalog retain the native entry.
+            var nativeSlug = mapping.ResolveModelId(providerModel);
+            if (catalog.FindEnabledByPublicModelId(nativeSlug)?.DirectMapping is { IsEnabled: true } nativeRoute &&
+                string.Equals(nativeRoute.ProviderModelId, providerModel.Id, StringComparison.Ordinal))
+            {
+                publicModelId = nativeSlug;
+            }
+        }
+
+        return CreateDirectModelInfo(exposedModel, providerModel, provider, publicModelId);
+    }
+
+    private static CodexCatalogModel CreateDirectModelInfo(
+        ExposedModel exposedModel, ProviderModel providerModel, Provider provider, string publicModelId)
+    {
         var reasoningEfforts = ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
             providerModel.Capabilities.GetState(Capability.Reasoning),
             providerModel.ReasoningEfforts,
@@ -176,21 +209,6 @@ public static class CodexModelCatalogEndpoint
         // The Responses-to-Chat adapter currently accepts text and images,
         // not audio input. Do not advertise audio to Codex until the Gateway
         // can route it end-to-end without an unsupported-field failure.
-
-        var publicModelId = exposedModel.PublicModelId;
-        if (provider.Kind == ProviderKind.CodexOAuth)
-        {
-            // Preserve Codex-native GPT slugs (for example, gpt-6-luna) when
-            // Gateway's compatibility resolver maps that exact ID back to
-            // this OAuth model. This keeps an existing root `model` setting
-            // valid and lets the merged catalog retain the native entry.
-            var nativeSlug = mapping.ResolveModelId(providerModel);
-            if (catalog.FindEnabledByPublicModelId(nativeSlug)?.DirectMapping is { IsEnabled: true } nativeRoute &&
-                string.Equals(nativeRoute.ProviderModelId, providerModel.Id, StringComparison.Ordinal))
-            {
-                publicModelId = nativeSlug;
-            }
-        }
 
         return new CodexCatalogModel(
             publicModelId,

@@ -24,10 +24,6 @@ internal enum SidebarBrowserToolbarTransitionAction
     HideImmediate = 4
 }
 
-internal readonly record struct SidebarBrowserToolbarAnimationFrame(
-    double Opacity,
-    double OffsetYDip);
-
 internal readonly record struct SidebarBrowserViewModeCheckedState(
     bool IsDesktopChecked,
     bool IsMobileChecked);
@@ -46,16 +42,30 @@ internal readonly record struct SidebarBrowserToolbarSignals(
         => IsPinned || !HasActivePage || HasStatusBanner || IsAddressBoxFocused || IsFlyoutOpen || IsFindBarOpen;
 }
 
+// The browser and file toolbars and project menu travel their full visible height.
+internal readonly record struct SidebarTopSlide(double From, double To)
+{
+    internal static readonly TimeSpan EntranceDuration = TimeSpan.FromMilliseconds(210);
+    internal static readonly TimeSpan ExitDuration = TimeSpan.FromMilliseconds(170);
+
+    internal static SidebarTopSlide Resolve(
+        double panelHeight, double hostHeight, double currentY, bool opening, bool fromClosed = false)
+    {
+        var available = double.IsFinite(hostHeight) ? Math.Max(0, hostHeight) : 0;
+        var hidden = double.IsFinite(panelHeight) && panelHeight > 0
+            ? -Math.Min(panelHeight, available)
+            : -available;
+        var offset = double.IsFinite(currentY) ? Math.Clamp(currentY, hidden, 0) : 0;
+        return new(opening && fromClosed ? hidden : offset, opening ? 0 : hidden);
+    }
+}
+
 internal sealed class SidebarBrowserToolbarState
 {
     public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
     public const double InlineViewModeLabelMinimumRowWidthDip = InlineZoomLabelMinimumRowWidthDip;
-    public const double EntranceStartOffsetYDip = -8.0;
-    public const double ExitEndOffsetYDip = EntranceStartOffsetYDip;
     public static readonly TimeSpan DefaultDwellDelay = TimeSpan.FromMilliseconds(200);
     public static readonly TimeSpan DefaultCollapseDelay = TimeSpan.FromMilliseconds(300);
-    public static readonly TimeSpan EntranceDuration = TimeSpan.FromMilliseconds(150);
-    public static readonly TimeSpan ExitDuration = TimeSpan.FromMilliseconds(120);
     public static readonly TimeSpan ExitGuardMargin = TimeSpan.FromMilliseconds(150);
 
     public static bool IsLogicallyOpen(SidebarBrowserToolbarVisualPhase phase)
@@ -97,25 +107,6 @@ internal sealed class SidebarBrowserToolbarState
                 : SidebarBrowserToolbarTransitionAction.AnimateClose
         };
     }
-
-    public static SidebarBrowserToolbarAnimationFrame ResolveEntranceStartFrame(
-        SidebarBrowserToolbarVisualPhase previousPhase,
-        double currentOpacity,
-        double currentOffsetYDip)
-        => previousPhase == SidebarBrowserToolbarVisualPhase.Closing
-            ? new SidebarBrowserToolbarAnimationFrame(ClampOpacity(currentOpacity), ClampOffsetY(currentOffsetYDip))
-            : new SidebarBrowserToolbarAnimationFrame(0.0, EntranceStartOffsetYDip);
-
-    public static SidebarBrowserToolbarAnimationFrame ResolveExitStartFrame(
-        double currentOpacity,
-        double currentOffsetYDip)
-        => new(ClampOpacity(currentOpacity), ClampOffsetY(currentOffsetYDip));
-
-    private static double ClampOpacity(double value)
-        => double.IsFinite(value) ? Math.Clamp(value, 0.0, 1.0) : 1.0;
-
-    private static double ClampOffsetY(double value)
-        => double.IsFinite(value) ? Math.Clamp(value, EntranceStartOffsetYDip, 0.0) : 0.0;
 
     public static bool ShouldShowInlineZoomLabel(double availableRowWidthDip)
         => double.IsFinite(availableRowWidthDip) && availableRowWidthDip >= InlineZoomLabelMinimumRowWidthDip;

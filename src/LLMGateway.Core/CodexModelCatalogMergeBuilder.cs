@@ -106,6 +106,15 @@ public static class CodexModelCatalogMergeBuilder
             {
                 var retained = (JsonObject)native.DeepClone();
                 AdoptGatewayModelCapabilities(retained, gatewayModel);
+                // In statistics mode the authoritative selection is the registered OAuth
+                // inventory, not a bundled visibility flag carried over from an older CLI.
+                if (ReadString(gatewayRoot, "connection_mode") == "statistics" &&
+                    ReadString(gatewayModel, "visibility") == "list" &&
+                    !CodexInternalModels.IsAutoReviewModel(slug) && slug != "gpt-reserve")
+                {
+                    retained["visibility"] = "list";
+                    retained["supported_in_api"] = true;
+                }
                 merged.Add(retained);
                 emitted.Add(slug);
             }

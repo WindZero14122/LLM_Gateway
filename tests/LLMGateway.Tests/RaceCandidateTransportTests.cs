@@ -122,6 +122,34 @@ public sealed class RaceCandidateTransportTests
         Assert.Equal(900, Assert.Single(response.Usage!.Attempts).Tokens.CachedReadTokens);
     }
 
+    [Theory]
+    [InlineData(null)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Codex_race_winner_records_usage_without_forcing_it_on_chat_clients(bool? include)
+    {
+        var provider = new Provider("codex", "Codex", string.Empty, ProviderKind.CodexOAuth);
+        var model = new ProviderModel("member", provider.Id, "private-upstream", CapabilityProfile.FromSupported(Capability.TextGeneration));
+        var adapter = new CodexChatCompletionsAdapter(new CapturingCodexExecutor(), new CodexAccountResolver(new CodexRaceAccounts()));
+        var harness = new RaceHarness([(provider, model, RaceMemberStage.Competition, 0)], 30, codexAdapter: adapter);
+        var request = JsonNode.Parse(ChatRequest(streaming: true))!.AsObject();
+        request["model"] = harness.Race.PublicModelId;
+        if (include is { } enabled) request["stream_options"] = new JsonObject { ["include_usage"] = enabled };
+        var context = NewContext();
+
+        await harness.Service.ForwardAsync(context, harness.Race, request.ToJsonString(), new CapabilityRequirements());
+
+        var body = await ReadBodyAsync(context);
+        Assert.Equal(200, context.Response.StatusCode);
+        Assert.Contains("\"model\":\"race\"", body);
+        Assert.DoesNotContain("private-upstream", body);
+        Assert.Equal(include is true ? 1 : 0, body.Split("\"choices\":[]").Length - 1);
+        Assert.Equal(include is true, body.Contains("\"total_tokens\":5", StringComparison.Ordinal));
+        var attempt = Assert.Single(Assert.Single(await harness.Ledger.GetRecentAsync()).Attempts);
+        Assert.True(attempt.IsWinner);
+        Assert.Equal(5, attempt.Tokens.TotalTokens);
+    }
+
     [Fact]
     public async Task Codex_race_candidate_receives_session_and_turn_state_after_both_synthetic_hops()
     {

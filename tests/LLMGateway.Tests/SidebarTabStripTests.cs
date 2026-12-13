@@ -9,6 +9,18 @@ namespace LLMGateway.Tests;
 
 public sealed class SidebarTabStripTests
 {
+    [Fact]
+    public void Slide_direction_follows_reordered_tabs_and_respects_reduced_motion()
+    {
+        var order = SidebarTabStripLogic.ParseOrder("browser|files|cost|terminal|inspiration");
+        Assert.Equal(70, SidebarTabStripLogic.PageSlideOffset(order, SidebarTab.Browser, SidebarTab.Files, 350, true));
+        Assert.Equal(-70, SidebarTabStripLogic.PageSlideOffset(order, SidebarTab.Files, SidebarTab.Browser, 350, true));
+        Assert.Equal(0, SidebarTabStripLogic.PageSlideOffset(order, SidebarTab.Files, SidebarTab.Files, 350, true));
+        Assert.Equal(0, SidebarTabStripLogic.PageSlideOffset(order, SidebarTab.Files, SidebarTab.Browser, 350, false));
+        Assert.Equal(0, SidebarTabStripLogic.PageSlideOffset(order, SidebarTab.Files, SidebarTab.Browser, 0, true));
+        Assert.Equal(96, SidebarTabStripLogic.PageSlideOffset(order, SidebarTab.Browser, SidebarTab.Inspiration, 700, true));
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

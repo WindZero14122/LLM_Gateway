@@ -252,6 +252,219 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Contains("model_not_found", body, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null, CodexConnectionMode.External)]
+    [InlineData("external", CodexConnectionMode.External)]
+    [InlineData("statistics", CodexConnectionMode.Statistics)]
+    [InlineData("", CodexConnectionMode.Statistics)]
+    [InlineData("broken", CodexConnectionMode.Statistics)]
+    public void Codex_mode_preserves_legacy_defaults_and_fails_closed(string? value, CodexConnectionMode expected)
+    {
+        Assert.Equal(expected, CodexConnectionModeSettings.Parse(value));
+        Assert.Equal(expected, CodexConnectionModeSettings.Parse(CodexConnectionModeSettings.Serialize(expected)));
+    }
+
+    [Fact]
+    public void Statistics_sync_keeps_only_gateway_entries_and_updates_bundled_visibility()
+    {
+        const string bundled = """
+            {"models":[{"slug":"gpt-registered","visibility":"hide","supported_in_api":false},
+                       {"slug":"codex-auto-review","visibility":"hide"},{"slug":"gpt-reserve","visibility":"hide"}]}
+            """;
+        const string gateway = """
+            {"connection_mode":"statistics","models":[{"slug":"gpt-registered","visibility":"list","supported_in_api":true}]}
+            """;
+        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway));
+        var item = Assert.Single(merged.RootElement.GetProperty("models").EnumerateArray());
+        Assert.Equal("list", item.GetProperty("visibility").GetString());
+        Assert.True(item.GetProperty("supported_in_api").GetBoolean());
+        Assert.False(merged.RootElement.TryGetProperty("connection_mode", out _));
+    }
+
+    [Fact]
+    public async Task Statistics_isolated_from_public_mapping_race_and_disabled_model_switches_until_external_reload()
+    {
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        var catalog = _app.Services.GetRequiredService<GatewayCatalog>();
+        Assert.Equal(CodexConnectionMode.External, runtime.CodexConnectionMode);
+        await _configurationRepository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        await runtime.ReloadAsync();
+        Assert.Equal(CodexConnectionMode.Statistics, runtime.CodexConnectionMode);
+        Assert.True(runtime.PortableContextEnabled);
+
+        var oauth = new Provider("auth-provider", "Account", "", ProviderKind.CodexOAuth);
+        var thirdParty = new Provider("third", "External", "http://127.0.0.1:1/v1");
+        var disabled = new ProviderModel("disabled", oauth.Id, "gpt-disabled", isEnabled: false);
+        var other = new ProviderModel("other", thirdParty.Id, "third-party");
+        catalog.ReplaceAll([oauth, thirdParty],
+            [disabled, other, new ProviderModel("review", oauth.Id, "codex-auto-review"),
+                new ProviderModel("reserve", oauth.Id, "GPT-RESERVE"),
+                new ProviderModel("similar", oauth.Id, "gpt-reserve-preview"),
+                new ProviderModel("luna", oauth.Id, "gpt-6-luna")],
+            [ExposedModel.Direct("gpt-disabled", "shadow", new DirectModelMapping(other.Id)),
+                ExposedModel.Direct("external-only", "foreign", new DirectModelMapping(other.Id)),
+                ExposedModel.Race("pool", "pool", new RaceModelConfig([new RaceModelMember(other.Id)]))]);
+
+        string[] expected = ["gpt-6-luna", "gpt-disabled", "gpt-reserve-preview"];
+        Assert.Equal(expected, await ReadModeIdsAsync("/v1/models/codex", local: true));
+        Assert.Equal(expected, await ReadModeIdsAsync("/v1/models/codex"));
+        Assert.Equal(expected, await ReadModeIdsAsync("/v1/models"));
+        Assert.Contains("external-only", await ReadModeIdsAsync("/v1/models", local: true));
+        Assert.False(catalog.FindById(disabled.Id)!.IsEnabled);
+        Assert.Equal(other.Id, catalog.FindEnabledByPublicModelId("gpt-disabled")!.DirectMapping!.ProviderModelId);
+
+        foreach (var id in new[] { "pool", "external-only", "gpt-reserve", "External/third-party", "disabled" })
+            await AssertCodexStatusAsync(id, HttpStatusCode.NotFound);
+        await AssertCodexStatusAsync("external-only", HttpStatusCode.Forbidden, "/v1/chat/completions");
+        Assert.Empty(_executor.Requests);
+        await AssertCodexStatusAsync("gpt-disabled", HttpStatusCode.OK);
+        using var sent = JsonDocument.Parse(Assert.Single(_executor.Requests));
+        Assert.Equal("gpt-disabled", sent.RootElement.GetProperty("model").GetString());
+        Assert.False(catalog.FindById(disabled.Id)!.IsEnabled);
+
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "external");
+        await runtime.ReloadAsync();
+        Assert.Equal(CodexConnectionMode.External, runtime.CodexConnectionMode);
+        Assert.True(runtime.PortableContextEnabled);
+        Assert.DoesNotContain("gpt-disabled", await ReadModeIdsAsync("/v1/models/codex"));
+        await AssertCodexStatusAsync("gpt-disabled", HttpStatusCode.NotFound);
+        Assert.Single(_executor.Requests);
+    }
+
+    [Fact]
+    public async Task Statistics_preflight_matches_catalog_without_writing_mode_or_needing_server()
+    {
+        var stored = new SqliteGatewayConfigurationRepository(_directories);
+        var accounts = new SqliteOAuthCredentialRepository(_directories);
+        await _app.StopAsync();
+        Assert.True(await CodexStatisticsCatalog.HasUsableModelsAsync(stored, accounts));
+        await stored.DeleteProviderModelAsync("auth-model");
+        Assert.False(await CodexStatisticsCatalog.HasUsableModelsAsync(stored, accounts));
+        foreach (var hidden in new[] { "gpt-reserve", "codex-auto-review" })
+            await stored.UpsertProviderModelAsync(new StoredProviderModel(hidden, "auth-provider", hidden, hidden, "{}", true, 0));
+        await stored.UpsertProviderModelAsync(new StoredProviderModel(
+            "audio", "auth-provider", "audio", "Audio", "{}", true, 1, ModelTypesJson: """["SpeechSynthesis"]"""));
+        Assert.False(await CodexStatisticsCatalog.HasUsableModelsAsync(stored, accounts));
+        await stored.UpsertProviderModelAsync(new StoredProviderModel(
+            "off", "auth-provider", "gpt-off", "Disabled model", "{}", false, 2));
+        Assert.True(await CodexStatisticsCatalog.HasUsableModelsAsync(stored, accounts));
+        await accounts.DeleteAsync(CodexClientTokenFactory.AccountId);
+        Assert.False(await CodexStatisticsCatalog.HasUsableModelsAsync(stored, accounts));
+        Assert.Null(await stored.GetAppSettingAsync(CodexConnectionModeSettings.SettingKey));
+    }
+
+    [Fact]
+    public async Task Statistics_subagent_choices_match_local_sync_even_when_an_earlier_provider_is_unavailable()
+    {
+        var repository = _configurationRepository;
+        await repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "auth-model", "auth-provider", "gpt-test", "GPT test", "{}", false, 0));
+        foreach (var provider in new[] { "a-disabled", "a-no-account" })
+        {
+            await repository.UpsertProviderAsync(new StoredProvider(
+                provider, provider, "", "", provider != "a-disabled", 0, Kind: ProviderKind.CodexOAuth));
+            await repository.UpsertProviderModelAsync(new StoredProviderModel(
+                provider + "-model", provider, provider == "a-disabled" ? "gpt-test" : "gpt-absent",
+                "Unavailable", "{}", true, 0));
+        }
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "review", "auth-provider", "codex-auto-review", "Hidden", "{}", true, 1));
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "other", "auth-provider", "gpt-other", "Custom label", "{}", true, 2));
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+
+        var stored = await repository.LoadRuntimeSnapshotAsync([CodexConnectionModeSettings.SettingKey]);
+        var choices = await CodexStatisticsCatalog.GetUsableModelsAsync(stored, _oauthRepository);
+        Assert.Equal(await ReadModeIdsAsync("/v1/models/codex", local: true),
+            choices.Select(m => m.Slug).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(2, choices.Count);
+        var duplicate = Assert.Single(choices, m => m.ProviderModelId == "auth-model");
+        Assert.Equal("auth-provider", duplicate.ProviderId);
+        Assert.StartsWith("llmgw_stats_", duplicate.Slug);
+        Assert.Contains("Auth test", duplicate.DisplayName, StringComparison.Ordinal);
+        Assert.Contains("GPT test", duplicate.DisplayName, StringComparison.Ordinal);
+        Assert.Equal("Custom label", Assert.Single(choices, m => m.Slug == "gpt-other").DisplayName);
+        await _oauthRepository.DeleteAsync(CodexClientTokenFactory.AccountId);
+        Assert.Empty(await CodexStatisticsCatalog.GetUsableModelsAsync(stored, _oauthRepository));
+    }
+
+    [Fact]
+    public async Task Statistics_duplicate_ids_are_stable_and_never_bill_a_different_account()
+    {
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        var catalog = _app.Services.GetRequiredService<GatewayCatalog>();
+        var expires = DateTimeOffset.UtcNow.AddHours(1);
+        var protector = new OAuthSecretProtector();
+        foreach (var id in new[] { "b", "c", "d", "e" })
+        {
+            await _configurationRepository.UpsertProviderAsync(
+                new StoredProvider(id, id, "", "", id != "c", 0, Kind: ProviderKind.CodexOAuth));
+            var account = new OAuthAccount(id, id, OAuthProviderKind.Codex, id, null, null,
+                id != "d", OAuthAccountState.Ready, expires, null, null, null, null, null, "{}");
+            await _oauthRepository.SaveAsync(account, new OAuthCredential(id, protector.Protect("synthetic-" + id),
+                null, null, "Bearer", expires, null, 1));
+        }
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "invalid");
+        await runtime.ReloadAsync();
+        var providers = new[] { "auth-provider", "b", "c", "d", "e", "missing" }
+            .Select(id => new Provider(id, "Name", "", ProviderKind.CodexOAuth, isEnabled: id != "c")).ToArray();
+        ProviderModel[] models =
+        [
+            new("a", "auth-provider", "gpt-test"),
+            new("duplicate", "auth-provider", "gpt-test", isEnabled: false),
+            new("foreign", "b", "gpt-test"),
+            new("off", "c", "gpt-off"),
+            new("disabled", "d", "gpt-disabled-account"),
+            new("other", "e", "gpt-other"),
+            new("missing", "missing", "gpt-no-account")
+        ];
+        catalog.ReplaceAll(providers, models, []);
+        var all = await ReadModeIdsAsync("/v1/models/codex", local: true);
+        Assert.Equal(4, all.Distinct().Count());
+        var own = await ReadModeIdsAsync("/v1/models/codex");
+        Assert.Equal(2, own.Length);
+        Assert.Contains("gpt-test", own);
+        var ownAlias = Assert.Single(own, slug => slug != "gpt-test");
+        Assert.StartsWith("llmgw_stats_", ownAlias);
+        catalog.ReplaceAll(providers.Reverse(), models.Reverse(), []);
+        Assert.Equal(all, await ReadModeIdsAsync("/v1/models/codex", local: true));
+        foreach (var id in all.Except(own))
+            await AssertCodexStatusAsync(id, HttpStatusCode.NotFound);
+        await AssertCodexStatusAsync(ownAlias, HttpStatusCode.OK);
+        using var sent = JsonDocument.Parse(Assert.Single(_executor.Requests));
+        Assert.Equal("gpt-test", sent.RootElement.GetProperty("model").GetString());
+
+        catalog.ReplaceAll(providers, models.Where(m => m.ProviderId != "auth-provider"), []);
+        Assert.Empty(await ReadModeIdsAsync("/v1/models/codex"));
+        await AssertCodexStatusAsync(ownAlias, HttpStatusCode.NotFound);
+        await AssertCodexStatusAsync("gpt-test", HttpStatusCode.NotFound);
+        Assert.Single(_executor.Requests);
+    }
+
+    private async Task<string[]> ReadModeIdsAsync(string path, bool local = false)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", local ? RawLocalApiKey : _trustedToken);
+        request.Headers.Add("chatgpt-account-id", CodexClientTokenFactory.AccountId);
+        request.Headers.Add("originator", "codex_cli_rs");
+        using var response = await _client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var codex = path.EndsWith("/codex", StringComparison.Ordinal);
+        return doc.RootElement.GetProperty(codex ? "models" : "data").EnumerateArray()
+            .Select(item => item.GetProperty(codex ? "slug" : "id").GetString()!).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    private async Task AssertCodexStatusAsync(string slug, HttpStatusCode expected, string path = "/v1/responses")
+    {
+        using var request = CreateCodexRequest(JsonSerializer.SerializeToUtf8Bytes(new { model = slug, input = "hello" }));
+        request.RequestUri = new Uri(_client.BaseAddress!, path);
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(expected, response.StatusCode);
+    }
+
     private async Task<HttpResponseMessage> PostResponsesAsync(string bearer, string? accountHeader)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/responses")

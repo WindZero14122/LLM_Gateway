@@ -27,6 +27,27 @@ public sealed record CodexSubagentModelCandidate(
 /// <summary>Builds the connected subagent picker from every model Codex can route.</summary>
 public static class CodexSubagentModelCatalog
 {
+    // Only presentation metadata is joined here. Account eligibility, reserved
+    // names, disabled-model handling and collision slugs belong to the server.
+    internal static IReadOnlyList<CodexSubagentModelCandidate> FromStatistics(
+        StoredGatewaySnapshot snapshot,
+        IEnumerable<(string ProviderId, string ProviderModelId, string Slug, string DisplayName)> approved)
+    {
+        var providers = snapshot.Providers.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+        var models = snapshot.ProviderModels.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+        var result = new List<CodexSubagentModelCandidate>();
+        foreach (var entry in approved)
+        {
+            if (!providers.TryGetValue(entry.ProviderId, out var provider) ||
+                !models.TryGetValue(entry.ProviderModelId, out var model) ||
+                !string.Equals(model.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase)) continue;
+            result.Add(new(entry.DisplayName, entry.Slug, entry.Slug,
+                CodexSubagentCandidateKind.GatewayDirect, null, model.Id, ResolveEfforts(model, provider),
+                DisplayLabel: $"{provider.Name}/{entry.DisplayName}"));
+        }
+        return result;
+    }
+
     public static IReadOnlyList<CodexSubagentModelCandidate> Build(StoredGatewaySnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);

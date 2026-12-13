@@ -22,12 +22,14 @@ public sealed class ResponsesChatCompletionStreamAdapter
     private bool _hasToolCall;
     private bool _finished;
     private readonly bool _requireTrustedTerminal;
-    private bool _hasTrustedTerminal;
+    private readonly bool _includeUsage;
+    private readonly long _created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
-    public ResponsesChatCompletionStreamAdapter(string model, bool requireTrustedTerminal = false)
+    public ResponsesChatCompletionStreamAdapter(string model, bool requireTrustedTerminal = false, bool includeUsage = false)
     {
         _model = string.IsNullOrWhiteSpace(model) ? throw new ArgumentException("A model is required.", nameof(model)) : model;
         _requireTrustedTerminal = requireTrustedTerminal;
+        _includeUsage = includeUsage;
     }
 
     public UsageTokens Tokens { get; private set; } = UsageTokens.Unknown;
@@ -59,7 +61,7 @@ public sealed class ResponsesChatCompletionStreamAdapter
 
         if (upstream.IsDone)
         {
-            output.AddRange(Finish(null));
+            output.AddRange(Complete());
             return output;
         }
 
@@ -101,9 +103,16 @@ public sealed class ResponsesChatCompletionStreamAdapter
                     output.AddRange(ConvertOutputItemDone(root));
                     break;
                 case "response.completed":
-                    _hasTrustedTerminal = true;
-                    output.AddRange(Finish(ReadNestedElement(root, "response")));
+                    var completed = ReadNestedElement(root, "response");
+                    if ((_requireTrustedTerminal && completed is null) || !IsSuccessful(root) ||
+                        (completed is { } payload && !IsSuccessful(payload)))
+                    {
+                        output.AddRange(Failure("The upstream Responses completion was not successful."));
+                        break;
+                    }
+                    output.AddRange(Finish(completed));
                     break;
+                case "error":
                 case "response.failed":
                 case "response.incomplete":
                     output.AddRange(Failure(root));
@@ -118,6 +127,11 @@ public sealed class ResponsesChatCompletionStreamAdapter
         return output;
     }
 
+    private static bool IsSuccessful(JsonElement value)
+        => value.ValueKind == JsonValueKind.Object &&
+           (!value.TryGetProperty("status", out var status) || status.ValueKind == JsonValueKind.String && status.ValueEquals("completed")) &&
+           (!value.TryGetProperty("error", out var error) || error.ValueKind == JsonValueKind.Null);
+
     public IEnumerable<ServerSentEvent> Complete()
     {
         if (_finished)
@@ -125,7 +139,7 @@ public sealed class ResponsesChatCompletionStreamAdapter
             yield break;
         }
 
-        if (_requireTrustedTerminal && !_hasTrustedTerminal)
+        if (_requireTrustedTerminal)
         {
             foreach (var item in Failure("The upstream Responses stream ended without a terminal completed event."))
             {
@@ -227,7 +241,6 @@ public sealed class ResponsesChatCompletionStreamAdapter
         if (response is { } responseElement)
         {
             _responseId = ReadString(responseElement, "id") ?? _responseId;
-            Tokens = OpenAiUsageParser.Parse(responseElement);
         }
 
         foreach (var toolCall in _toolCalls.Values.OrderBy(static call => call.Index))
@@ -249,14 +262,15 @@ public sealed class ResponsesChatCompletionStreamAdapter
         }
 
         _finished = true;
-        if (response is { ValueKind: JsonValueKind.Object } completed &&
-            (!completed.TryGetProperty("status", out var status) || status.ValueKind == JsonValueKind.String && status.ValueEquals("completed")) &&
-            (!completed.TryGetProperty("error", out var error) || error.ValueKind == JsonValueKind.Null) &&
-            completed.TryGetProperty("end_turn", out var endTurn) && endTurn.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        if (response is { } completed)
         {
-            EndTurn = endTurn.GetBoolean();
+            Tokens = OpenAiUsageParser.Parse(completed);
+            if (completed.TryGetProperty("end_turn", out var endTurn) && endTurn.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                EndTurn = endTurn.GetBoolean();
         }
         yield return Chunk(new JsonObject(), _hasToolCall ? "tool_calls" : "stop");
+        if (_includeUsage && OpenAiProtocolAdapter.ToChatUsage(Tokens) is { } usage)
+            yield return CreateChunk(new JsonArray(), usage);
         yield return new ServerSentEvent("[DONE]");
     }
 
@@ -302,14 +316,20 @@ public sealed class ResponsesChatCompletionStreamAdapter
             ["delta"] = delta,
             ["finish_reason"] = finishReason
         };
+        return CreateChunk(new JsonArray(choice), null);
+    }
+
+    private ServerSentEvent CreateChunk(JsonArray choices, JsonObject? usage)
+    {
         var chunk = new JsonObject
         {
             ["id"] = _responseId ?? _fallbackId,
             ["object"] = "chat.completion.chunk",
-            ["created"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+            ["created"] = _created,
             ["model"] = _model,
-            ["choices"] = new JsonArray { choice }
+            ["choices"] = choices
         };
+        if (_includeUsage) chunk["usage"] = usage;
         return new ServerSentEvent(chunk.ToJsonString());
     }
 

@@ -21,7 +21,7 @@
         <DataTemplate x:Key="InspirationCardTemplate" x:DataType="local:InspirationCardViewModel">
             <Border Padding="7" CornerRadius="8"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}" BorderThickness="1"
+                    BorderThickness="1"
                     Tag="{x:Bind Item, Mode=OneWay}" Tapped="InspirationCard_Tapped"
                     Loaded="InspirationCardSurface_Loaded" Unloaded="InspirationCardSurface_Unloaded">
                 <Border.ContextFlyout>
@@ -32,6 +32,15 @@
                     </MenuFlyout>
                 </Border.ContextFlyout>
                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="7" RowSpacing="4">
+                    <Border x:Name="ReviewStatusOutline" Grid.RowSpan="2" Grid.ColumnSpan="2" Margin="-8"
+                            CornerRadius="8" BorderThickness="1" BorderBrush="{x:Bind CardBorderBrush, Mode=OneWay}"
+                            IsHitTestVisible="False" />
+                    <Canvas Grid.RowSpan="2" Grid.ColumnSpan="2" Margin="-8" IsHitTestVisible="False"
+                            SizeChanged="ReviewGlowHost_SizeChanged">
+                        <Image x:Name="ReviewStatusGlow" Source="{x:Bind CardGlowSource, Mode=OneWay}"
+                               NineGrid="11" Stretch="Fill" Visibility="Collapsed"
+                               IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw" />
+                    </Canvas>
                     <StackPanel Grid.Row="0" Spacing="2">
                         <TextBlock Text="{x:Bind Item.DisplayTitle, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
                                    TextWrapping="Wrap" TextTrimming="CharacterEllipsis" MaxLines="2" />

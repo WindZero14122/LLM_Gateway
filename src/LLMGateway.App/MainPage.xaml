@@ -90,6 +90,8 @@
                                   VerticalScrollMode="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   HorizontalScrollMode="Disabled">
+                        <!-- Keep the scroll extent viewport-wide when the inline pane closes. -->
+                        <Grid>
                         <StackPanel x:Name="HomeContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,120" Spacing="12">
                             <Grid x:Name="HomeHeaderGrid">
                                 <TextBlock x:Name="HomeHeaderTitle" Text="LLM Gateway"
@@ -221,7 +223,21 @@
                                 </StackPanel>
                             </Border>
                         </StackPanel>
+                        </Grid>
                     </ScrollViewer>
+                    <!-- A Z translation on the interactive subtree can make WinUI hit the scroller
+                         beneath it. Elevate only a separate, non-interactive shadow caster. -->
+                    <Border x:Name="HomeFloatingActionShadow"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Bottom"
+                            CornerRadius="12"
+                            Background="Transparent"
+                            IsHitTestVisible="False"
+                            Translation="0,0,32">
+                        <Border.Shadow>
+                            <ThemeShadow />
+                        </Border.Shadow>
+                    </Border>
                     <Border x:Name="HomeFloatingActionBar"
                             AutomationProperties.AutomationId="HomeFloatingActionBar"
                             AutomationProperties.Name="首页快捷操作栏"
@@ -233,11 +249,8 @@
                             Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             BorderThickness="1"
-                            Translation="0,0,32"
+                            Canvas.ZIndex="1"
                             SizeChanged="HomeFloatingActionBar_SizeChanged">
-                        <Border.Shadow>
-                            <ThemeShadow />
-                        </Border.Shadow>
                         <Grid x:Name="HomeHeaderActions" ColumnSpacing="10" RowSpacing="8" VerticalAlignment="Center">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto" />
@@ -305,6 +318,7 @@
                 </Grid>
 
                 <ScrollViewer x:Name="MainScrollViewer">
+                    <Grid>
                     <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
 
                     <!-- ============ 模型选择器 ============ -->
@@ -540,92 +554,137 @@
                     </StackPanel>
 
                     <!-- ============ 搜索中转 ============ -->
-                    <StackPanel x:Name="SearchSection" Spacing="16" x:Load="{x:Bind SearchSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SearchSectionState.SectionVisibility, Mode=OneWay}">
-                        <Grid>
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="搜索中转与聚合" Style="{ThemeResource TitleTextBlockStyle}" />
-                                <TextBlock Text="聚合多个搜索源。客户端可通过 POST /v1/search 或 MCP 的 web_search 调用。" Opacity="0.7" />
-                            </StackPanel>
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" VerticalAlignment="Center">
-                                <Button x:Name="CopySearchEndpointButton" Click="CopySearchEndpointButton_Click" Padding="10,5">
-                                    <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <SymbolIcon Symbol="Copy" />
-                                        <TextBlock Text="复制搜索接口地址" VerticalAlignment="Center" />
-                                    </StackPanel>
-                                </Button>
-                                <Button Content="查看 MCP 配置" Click="ViewSearchMcpConfigButton_Click" />
-                                <Button Content="+ 添加搜索源" Style="{ThemeResource AccentButtonStyle}" Click="AddSearchProviderButton_Click" />
-                            </StackPanel>
+                    <StackPanel x:Name="SearchSection" Spacing="14" x:Load="{x:Bind SearchSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SearchSectionState.SectionVisibility, Mode=OneWay}">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                            <TextBlock Text="搜索" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <ToggleSwitch x:Name="SearchProxySwitch" Grid.Column="1" VerticalAlignment="Center"
+                                          MinWidth="0" OnContent="已开启中转" OffContent="中转已关闭"
+                                          AutomationProperties.AutomationId="SearchProxySwitch" AutomationProperties.Name="搜索中转"
+                                          Toggled="SearchProxySwitch_Toggled" />
                         </Grid>
+                        <SelectorBar x:Name="SearchTabs" Loaded="SearchTabs_Loaded" SelectionChanged="SearchTabs_SelectionChanged"
+                                     AutomationProperties.AutomationId="SearchTabs" AutomationProperties.Name="搜索分组">
+                            <SelectorBarItem Text="搜索源" Tag="sources" AutomationProperties.AutomationId="SearchSourcesTab" />
+                            <SelectorBarItem Text="接入与测试" Tag="access" AutomationProperties.AutomationId="SearchAccessTab" />
+                        </SelectorBar>
 
-                        <!-- 全局策略与开关卡片 -->
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
-                            <Grid ColumnDefinitions="Auto,*,Auto">
-                                <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="16" VerticalAlignment="Center">
-                                    <ToggleSwitch x:Name="SearchProxySwitch" Header="搜索中转服务" MinWidth="130" Toggled="SearchProxySwitch_Toggled" />
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="额度调度策略" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.8" />
-                                        <ComboBox x:Name="SearchStrategyComboBox" MinWidth="200" SelectionChanged="SearchStrategyComboBox_SelectionChanged">
-                                            <ComboBoxItem Content="优先级降级 (Priority Failover)" Tag="PriorityFailover" />
-                                            <ComboBoxItem Content="配额轮换 (Quota Rollover)" Tag="QuotaRollover" />
-                                            <ComboBoxItem Content="权重随机分配 (Weighted Random)" Tag="WeightedRandom" />
-                                            <ComboBoxItem Content="免费/低成本优先 (Cost First)" Tag="CostFirst" />
-                                            <ComboBoxItem Content="并发竞速加速 (Race Speed)" Tag="RaceSpeed" />
+                        <StackPanel x:Name="SearchSourcesPanel" Spacing="14">
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                <StackPanel Spacing="8">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock Text="调度策略" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                        <ComboBox x:Name="SearchStrategyComboBox" Grid.Column="1" MinWidth="148"
+                                                  AutomationProperties.AutomationId="SearchStrategyComboBox" AutomationProperties.Name="调度策略"
+                                                  SelectionChanged="SearchStrategyComboBox_SelectionChanged">
+                                            <ComboBoxItem Content="按优先级切换" Tag="PriorityFailover" />
+                                            <ComboBoxItem Content="按额度轮换" Tag="QuotaRollover" />
+                                            <ComboBoxItem Content="按权重分配" Tag="WeightedRandom" />
+                                            <ComboBoxItem Content="低成本优先" Tag="CostFirst" />
+                                            <ComboBoxItem Content="并发竞速" Tag="RaceSpeed" />
                                         </ComboBox>
+                                    </Grid>
+                                    <TextBlock x:Name="SearchStrategyHint" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </Border>
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBlock x:Name="SearchSourceCountText" VerticalAlignment="Center" TextWrapping="Wrap"
+                                           Style="{ThemeResource BodyStrongTextBlockStyle}" AutomationProperties.AutomationId="SearchSourceCount"
+                                           AutomationProperties.LiveSetting="Polite" />
+                                <Button Grid.Column="1" Content="添加搜索源" Style="{ThemeResource AccentButtonStyle}"
+                                        AutomationProperties.AutomationId="AddSearchProviderButton" Click="AddSearchProviderButton_Click" />
+                            </Grid>
+                            <Border x:Name="SearchEmptyCard" Padding="20" CornerRadius="10" Visibility="Collapsed"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="还没有搜索源" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                    <TextBlock Text="添加一个搜索源，测试连接后，就可以让客户端通过网关搜索了。"
+                                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </StackPanel>
+                            </Border>
+                            <ItemsControl x:Name="SearchProvidersListView" ItemsSource="{x:Bind _searchProviderCards}"
+                                          HorizontalContentAlignment="Stretch" AutomationProperties.Name="已配置的搜索源">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><StackPanel Spacing="10" /></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="local:SearchProviderCard">
+                                        <Border Padding="14" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                            <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" SizeChanged="SearchProviderRow_SizeChanged">
+                                                <StackPanel Spacing="5" VerticalAlignment="Center">
+                                                    <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                                        <Border Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="6,2">
+                                                            <TextBlock Text="{x:Bind KindBadge}" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                        </Border>
+                                                        <TextBlock Grid.Column="1" Text="{x:Bind Name}" TextTrimming="CharacterEllipsis"
+                                                                   ToolTipService.ToolTip="{x:Bind Name}" VerticalAlignment="Center"
+                                                                   Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                    </Grid>
+                                                    <TextBlock Text="{x:Bind EndpointUrl}" TextTrimming="CharacterEllipsis" IsTextSelectionEnabled="True"
+                                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12" />
+                                                    <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" TextWrapping="Wrap" FontSize="13" />
+                                                </StackPanel>
+                                                <Grid Grid.Row="1" ColumnDefinitions="Auto,Auto,Auto,*,Auto" ColumnSpacing="6" Margin="0,10,0,0" VerticalAlignment="Center">
+                                                    <Button Content="测试" Tag="{x:Bind Source, Mode=OneWay}" Click="TestSearchProviderButton_Click"
+                                                            MinWidth="0" Padding="9,4" AutomationProperties.Name="{x:Bind TestLabel}" />
+                                                    <Button Grid.Column="1" Content="编辑" Tag="{x:Bind Source, Mode=OneWay}" Click="EditSearchProviderButton_Click"
+                                                            MinWidth="0" Padding="9,4" AutomationProperties.Name="{x:Bind EditLabel}" />
+                                                    <Button Grid.Column="2" Content="删除" Tag="{x:Bind Source, Mode=OneWay}" Click="DeleteSearchProviderButton_Click"
+                                                            MinWidth="0" Padding="9,4" AutomationProperties.Name="{x:Bind DeleteLabel}" />
+                                                    <ToggleSwitch Grid.Column="4" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}"
+                                                                  AutomationProperties.Name="{x:Bind ToggleLabel}" Toggled="SearchProviderSwitch_Toggled"
+                                                                  OnContent="" OffContent="" MinWidth="0" VerticalAlignment="Center" />
+                                                </Grid>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+
+                        <StackPanel x:Name="SearchAccessPanel" Spacing="12" Visibility="Collapsed">
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="接入客户端" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="SearchProxyEndpointHintText" IsTextSelectionEnabled="True" TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="SearchEndpoint" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="CopySearchEndpointButton" Content="复制地址" Click="CopySearchEndpointButton_Click"
+                                                AutomationProperties.AutomationId="CopySearchEndpointButton" />
+                                        <Button Content="查看 MCP 配置" Click="ViewSearchMcpConfigButton_Click"
+                                                AutomationProperties.AutomationId="SearchMcpConfigButton" />
+                                    </StackPanel>
+                                    <TextBlock Text="HTTP 用本地 API Key 验证。通过 MCP 接入时，调用 web_search 工具。"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="测试搜索" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBox x:Name="SearchTestQueryBox" PlaceholderText="输入关键词，按 Enter 搜索" KeyDown="SearchTestQueryBox_KeyDown"
+                                                 AutomationProperties.AutomationId="SearchTestQueryBox" AutomationProperties.Name="搜索关键词" />
+                                        <Button x:Name="SearchTestButton" Grid.Column="1" Content="搜索" Style="{ThemeResource AccentButtonStyle}"
+                                                AutomationProperties.AutomationId="SearchTestButton" Click="SearchTestButton_Click" />
+                                    </Grid>
+                                    <TextBlock x:Name="SearchTestStatusText" Text="按当前策略发起真实请求，最多返回 5 条结果。"
+                                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="SearchTestStatus" />
+                                    <StackPanel x:Name="SearchTestResultBorder" Visibility="Collapsed" Spacing="10">
+                                        <TextBlock x:Name="SearchTestPreviewText" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                                        <Expander x:Name="SearchResponseDetails" Header="原始响应" IsExpanded="False"
+                                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                            <TextBlock x:Name="SearchTestResultText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                                       FontFamily="Consolas, Segoe UI, Microsoft YaHei" FontSize="12" />
+                                        </Expander>
                                     </StackPanel>
                                 </StackPanel>
-                                <TextBlock x:Name="SearchProxyEndpointHintText" Grid.Column="2" VerticalAlignment="Center" Opacity="0.65" FontSize="12" Text="HTTP: /v1/search · MCP: web_search" />
-                            </Grid>
-                        </Border>
-
-                        <!-- 搜索源列表 -->
-                        <TextBlock Text="已配置的搜索源" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        <ListView x:Name="SearchProvidersListView"
-                                  ItemsSource="{x:Bind _searchProviderCards}"
-                                  SelectionMode="None"
-                                  BorderThickness="0">
-                            <ListView.ItemTemplate>
-                                <DataTemplate x:DataType="local:SearchProviderCard">
-                                    <Border Margin="0,4" Padding="14,12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
-                                        <Grid ColumnDefinitions="*,Auto">
-                                            <StackPanel Grid.Column="0" Spacing="4" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" FontSize="15" />
-                                                    <Border Background="{ThemeResource AccentFillColorDefaultBrush}" CornerRadius="4" Padding="6,1" VerticalAlignment="Center">
-                                                        <TextBlock Text="{x:Bind KindBadge}" FontSize="11" Foreground="White" />
-                                                    </Border>
-                                                </StackPanel>
-                                                <TextBlock Text="{x:Bind EndpointUrl}" FontSize="12" Opacity="0.6" TextTrimming="CharacterEllipsis" MaxWidth="600" />
-                                                <TextBlock Text="{x:Bind DetailText, Mode=OneWay}" FontSize="12" Opacity="0.8" />
-                                            </StackPanel>
-                                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-                                                <Button Content="测试" Tag="{x:Bind Source}" Click="TestSearchProviderButton_Click" />
-                                                <Button Content="编辑" Tag="{x:Bind Source}" Click="EditSearchProviderButton_Click" />
-                                                <Button Content="删除" Tag="{x:Bind Source}" Click="DeleteSearchProviderButton_Click" />
-                                                <ToggleSwitch Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="SearchProviderSwitch_Toggled" MinWidth="0" />
-                                            </StackPanel>
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
-
-                        <!-- 即时调试与测试面板 -->
-                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
-                            <StackPanel Spacing="12">
-                                <TextBlock Text="🧪 即时搜索调试与测试" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
-                                    <TextBox x:Name="SearchTestQueryBox" PlaceholderText="输入搜索关键词（如：2026年开源大模型进展）" KeyDown="SearchTestQueryBox_KeyDown" />
-                                    <Button x:Name="SearchTestButton" Grid.Column="1" Content="搜索测试" Style="{ThemeResource AccentButtonStyle}" Click="SearchTestButton_Click" />
-                                </Grid>
-                                <TextBlock x:Name="SearchTestStatusText" Text="准备就绪" Opacity="0.75" FontSize="13" />
-                                <Border x:Name="SearchTestResultBorder" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" Visibility="Collapsed" Padding="12" CornerRadius="6" Background="{ThemeResource LayerFillColorDefaultBrush}">
-                                    <ScrollViewer MaxHeight="260">
-                                        <TextBlock x:Name="SearchTestResultText" TextWrapping="Wrap" FontFamily="Consolas, Segoe UI, Microsoft YaHei" FontSize="12" />
-                                    </ScrollViewer>
-                                </Border>
-                            </StackPanel>
-                        </Border>
+                            </Border>
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- ============ 连接 ============ -->
@@ -651,7 +710,7 @@
                                 CornerRadius="8"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 Loaded="McpManagementCard_Loaded"
-                                Unloaded="MaterialCard_Unloaded"
+                                Unloaded="McpManagementCard_Unloaded"
                                 SizeChanged="McpManagementCard_SizeChanged"
                                 AutomationProperties.AutomationId="McpManagementCard"
                                 AutomationProperties.Name="MCP 管理">
@@ -666,28 +725,19 @@
                                                    AutomationProperties.AutomationId="McpEndpointText"
                                                    AutomationProperties.Name="MCP 服务地址" />
                                     </StackPanel>
-                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                    <StackPanel x:Name="McpEnabledRow" Grid.Column="1" Orientation="Horizontal"
+                                                VerticalAlignment="Center" HorizontalAlignment="Right" Spacing="8">
+                                        <TextBlock Text="MCP Server" VerticalAlignment="Center"
+                                                   AutomationProperties.AutomationId="McpEnabledLabel" />
                                         <ToggleSwitch x:Name="McpEnabledSwitch"
-                                                      Header="MCP Server"
-                                                      MinWidth="0"
+                                                      MinWidth="0" OnContent="" OffContent=""
+                                                      VerticalAlignment="Center"
                                                       Toggled="McpEnabledSwitch_Toggled"
                                                       Tapped="InteractiveControl_Tapped"
                                                       AutomationProperties.AutomationId="McpEnabledSwitch"
                                                       AutomationProperties.Name="启用 MCP Server" />
-                                        <Button x:Name="McpManagementRefreshButton"
-                                                Content="刷新"
-                                                Click="McpManagementRefreshButton_Click"
-                                                AutomationProperties.AutomationId="McpManagementRefreshButton"
-                                                AutomationProperties.Name="刷新 MCP 工具和项目凭据" />
                                     </StackPanel>
                                 </Grid>
-
-                                <InfoBar x:Name="McpManagementInfoBar"
-                                         IsOpen="False"
-                                         IsClosable="True"
-                                         Severity="Informational"
-                                         AutomationProperties.AutomationId="McpManagementInfoBar"
-                                         AutomationProperties.Name="MCP 管理状态" />
 
                                 <ItemsControl x:Name="McpToolCatalogItemsControl"
                                               ItemsSource="{x:Bind McpLocalGroups}"
@@ -1132,6 +1182,7 @@
                     </StackPanel>
 
                     </StackPanel>
+                    </Grid>
                 </ScrollViewer>
 
                     <!-- ============ 供应商 ============ -->
@@ -1833,6 +1884,27 @@
                       VerticalAlignment="Stretch" x:Load="{x:Bind SkillsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SkillsSectionState.SectionVisibility, Mode=OneWay}">
                     <Frame x:Name="SkillsFrame" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
                 </Grid>
+                <!-- Keep MCP feedback outside the scrolling content and its layout. -->
+                <Border x:Name="McpStatusToastSurface"
+                        Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                        Margin="16,12,24,20" MaxWidth="400" CornerRadius="12"
+                        Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                        Canvas.ZIndex="90">
+                    <InfoBar x:Name="McpManagementInfoBar" Background="Transparent" BorderThickness="0"
+                             IsOpen="False" IsClosable="True" Closed="McpManagementInfoBar_Closed"
+                             AutomationProperties.AutomationId="McpManagementInfoBar"
+                             AutomationProperties.LiveSetting="Polite"
+                             AutomationProperties.Name="MCP 管理状态">
+                        <!-- WinUI's severity states paint their own opaque ContentRoot. -->
+                        <InfoBar.Resources>
+                            <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
+                        </InfoBar.Resources>
+                    </InfoBar>
+                </Border>
                 <InfoBar x:Name="AsyncEventErrorInfoBar"
                          IsOpen="False"
                          IsClosable="True"

@@ -20,7 +20,7 @@ public sealed partial class MainPage
             CodexNativeContextStatusText.Text = values.IsManaged
                 ? values.ModelContextWindow is not null || values.AutoCompactTokenLimit is not null
                     ? "检测到旧版上下文设置；请同步模型目录并重启 Codex，恢复原配置后会自动还原。"
-                    : "已由网关统一管理上下文；点击「恢复原配置」后可单独修改此项。"
+                    : "已由网关统一管理上下文；点击「恢复」后可单独修改此项。"
                 : values.ModelContextWindow is null
                     ? "未单独设置，使用 Codex 模型默认上下文。"
                     : "已写入自定义上下文长度（受模型自身上限约束），重启 Codex 生效。";
@@ -96,7 +96,7 @@ public sealed partial class MainPage
 
     private async Task SaveCodexNativeContextAsync(bool remove, int? contextWindow = null)
     {
-        if (_savingCodexNativeContext || _codexIntegrationBusy || _savingCodexUnifiedContext) return;
+        if (CodexSyncState.IsBlocked()) return;
         if (!remove && contextWindow is null)
         {
             var selectedItem = CodexNativeContextComboBox.SelectedItem as ComboBoxItem;

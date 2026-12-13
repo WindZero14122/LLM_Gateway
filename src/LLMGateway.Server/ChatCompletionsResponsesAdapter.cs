@@ -26,7 +26,8 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
         UpstreamAttemptCollector? attemptCollector = null,
         int? providerCredentialRevision = null)
     {
-        var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawChatJson, upstreamModelId);
+        var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(
+            rawChatJson, upstreamModelId, out _, out var includeUsage);
         var headers = ProviderUpstreamRequestFactory.UpstreamHeaders(
             provider, context.Request.Headers, context.TraceIdentifier, responsesJson);
         await using var response = await UpstreamResponsesTransport.SendWithEndpointFallbackAsync(
@@ -65,6 +66,7 @@ public sealed class ChatCompletionsResponsesAdapter(IUpstreamClient upstreamClie
                 context,
                 response,
                 downstreamModelId,
+                includeUsage,
                 oauthAccountScopeKey: null,
                 transportAttempts: null,
                 failureReason: null,

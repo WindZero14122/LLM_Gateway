@@ -78,6 +78,7 @@
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaPresentationPolicy.cs" Link="Sidebar\OAuthQuotaPresentationPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaEstimateResponseParser.cs" Link="Sidebar\OAuthQuotaEstimateResponseParser.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SearchPagePresentation.cs" Link="Search\SearchPagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaPolling.cs" Link="Sidebar\OAuthQuotaPolling.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostDataSource.cs" Link="Sidebar\SidebarCostDataSource.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarQuotaVisibilitySettings.cs" Link="Sidebar\SidebarQuotaVisibilitySettings.cs" />
@@ -86,6 +87,7 @@
     <Compile Include="../../src/LLMGateway.App/MainNavigationOrder.cs" Link="UI/MainNavigationOrder.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolDragRules.cs" Link="RacePools\RacePoolDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexModelOrderDragRules.cs" Link="Codex\CodexModelOrderDragRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\InternalModelPickerCatalog.cs" Link="RacePools\InternalModelPickerCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerCatalog.cs" Link="RacePools\RacePoolPickerCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerSelectionState.cs" Link="RacePools\RacePoolPickerSelectionState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />

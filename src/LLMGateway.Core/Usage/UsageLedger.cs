@@ -443,7 +443,8 @@ public static class OpenAiUsageParser
     {
         foreach (var propertyName in propertyNames)
         {
-            if (parent.TryGetProperty(propertyName, out var property) && property.TryGetInt64(out var value))
+            if (parent.TryGetProperty(propertyName, out var property) && property.ValueKind == JsonValueKind.Number &&
+                property.TryGetInt64(out var value) && value >= 0)
             {
                 return value;
             }

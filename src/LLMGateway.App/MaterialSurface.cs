@@ -94,7 +94,7 @@ internal static class MaterialSurface
                     : original.BorderThickness.Equals(default(Thickness)) ? new Thickness(1) : original.BorderThickness
                 : original.BorderThickness;
         }
-        if (floating) LiquidGlassSurface.Apply(border, liquid && !topLeftEdgeOnly);
+        if (floating) LiquidGlassSurface.Apply(border, liquid && drawCardEdge && !topLeftEdgeOnly);
     }
 
     internal static void Restore(Border border)

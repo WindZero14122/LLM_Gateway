@@ -83,6 +83,105 @@ public sealed class CodexChatCompletionsAdapterTests
         Assert.True(result.TimeToFirstMeaningfulOutputMilliseconds is not null);
     }
 
+    [Theory]
+    [InlineData(true, null)]
+    [InlineData(true, "false")]
+    [InlineData(true, "true")]
+    [InlineData(true, "\"true\"")]
+    [InlineData(false, null)]
+    [InlineData(false, "false")]
+    [InlineData(false, "true")]
+    public async Task Chat_over_responses_only_emits_trailing_usage_for_explicit_opt_in(bool oauth, string? option)
+    {
+        const string sse = """
+            data: {"type":"response.output_text.delta","delta":"hello"}
+
+            data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":103,"input_tokens_details":{"cached_tokens":99},"output_tokens":17,"output_tokens_details":{"reasoning_tokens":12},"total_tokens":120}}}
+
+            data: {"type":"response.completed","response":{"id":"duplicate","usage":{"total_tokens":1}}}
+
+            data: [DONE]
+
+            """;
+        var provider = oauth
+            ? new Provider("oauth", "OAuth", string.Empty, ProviderKind.CodexOAuth)
+            : new Provider("api", "Responses", "https://provider.example/v1", protocol: UpstreamProtocol.Responses);
+        var model = new ProviderModel("pm", provider.Id, "private-upstream", publicModelId: "public-model");
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll([provider], [model], [ExposedModel.Direct("public-model", "Public", new DirectModelMapping(model.Id))]);
+        var ledger = new InMemoryUsageLedger();
+        var executor = new FakeExecutor(_ => sse);
+        var proxy = CreateProxy(catalog, provider, model, executor, ledger, upstreamClient: new NativeSseUpstream(sse));
+        var options = option is null ? "" : ",\"stream_options\":{\"include_usage\":" + option + "}";
+        var context = NewChatContext("{\"model\":\"public-model\",\"messages\":[{\"role\":\"user\",\"content\":\"Hi\"}],\"stream\":true" + options + "}");
+
+        await proxy.ForwardAsync(context);
+
+        Assert.Equal(200, context.Response.StatusCode);
+        if (oauth) Assert.DoesNotContain("stream_options", Assert.Single(executor.Payloads));
+        var attempt = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+        Assert.Equal(new UsageTokens(103, 99, null, 17, 12, 120), attempt.Tokens);
+        context.Response.Body.Position = 0;
+        var frames = new List<ServerSentEvent>();
+        await foreach (var frame in ServerSentEvents.ReadAsync(context.Response.Body)) frames.Add(frame);
+        Assert.Same(frames[^1], Assert.Single(frames, f => f.IsDone));
+        var chunks = frames.SkipLast(1).Select(f => JsonSerializer.Deserialize<JsonElement>(f.Data)).ToArray();
+        Assert.All(chunks, chunk => Assert.Equal("public-model", chunk.GetProperty("model").GetString()));
+        var include = option == "true";
+        Assert.Equal(include ? 4 : 3, chunks.Length);
+        var finish = chunks[2];
+        Assert.Equal("stop", finish.GetProperty("choices")[0].GetProperty("finish_reason").GetString());
+        if (!include)
+        {
+            Assert.All(chunks, chunk => Assert.False(chunk.TryGetProperty("usage", out _)));
+            return;
+        }
+
+        Assert.All(chunks[..^1], chunk => Assert.Equal(JsonValueKind.Null, chunk.GetProperty("usage").ValueKind));
+        var last = chunks[^1];
+        Assert.Equal("chat.completion.chunk", last.GetProperty("object").GetString());
+        Assert.Equal("resp_1", last.GetProperty("id").GetString());
+        Assert.Equal(finish.GetProperty("created").GetInt64(), last.GetProperty("created").GetInt64());
+        Assert.Empty(last.GetProperty("choices").EnumerateArray());
+        var usage = last.GetProperty("usage");
+        Assert.Equal(103, usage.GetProperty("prompt_tokens").GetInt32());
+        Assert.Equal(99, usage.GetProperty("prompt_tokens_details").GetProperty("cached_tokens").GetInt32());
+        Assert.Equal(17, usage.GetProperty("completion_tokens").GetInt32());
+        Assert.Equal(12, usage.GetProperty("completion_tokens_details").GetProperty("reasoning_tokens").GetInt32());
+        Assert.Equal(120, usage.GetProperty("total_tokens").GetInt32());
+    }
+
+    [Fact]
+    public async Task Cancelling_after_the_first_delta_does_not_flush_a_usage_chunk()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var body = new CancelAfterDeltaStream(cancellation);
+        var context = new DefaultHttpContext { Response = { Body = body } };
+        var adapter = CreateAdapter(new FakeExecutor(_ => """
+            data: {"type":"response.output_text.delta","delta":"partial"}
+
+            data: {"type":"response.completed","response":{"status":"completed","usage":{"total_tokens":10}}}
+
+            """));
+        var provider = new Provider("oauth", "OAuth", string.Empty, ProviderKind.CodexOAuth);
+        const string request = """{"model":"m","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"hi"}]}""";
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            adapter.ExecuteAsync(context, provider, request, "internal", true, cancellation.Token));
+        var text = Encoding.UTF8.GetString(body.ToArray());
+        Assert.Contains("partial", text);
+        Assert.DoesNotContain("total_tokens", text);
+        Assert.DoesNotContain("[DONE]", text);
+    }
+
+    private sealed class CancelAfterDeltaStream(CancellationTokenSource cancellation) : MemoryStream
+    {
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            if (Encoding.UTF8.GetString(ToArray()).Contains("partial", StringComparison.Ordinal)) cancellation.Cancel();
+            return base.FlushAsync(cancellationToken);
+        }
+    }
+
     [Fact]
     public async Task Fast_mode_overrides_client_service_tier_for_oauth_model()
     {

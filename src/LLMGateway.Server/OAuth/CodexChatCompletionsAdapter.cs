@@ -53,7 +53,8 @@ public sealed class CodexChatCompletionsAdapter(
             throw new OAuthTokenException("oauth_account_missing", "The Codex OAuth account is not configured.");
         }
 
-        var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(rawJson, upstreamModelId);
+        var responsesJson = OpenAiProtocolAdapter.ChatCompletionsToResponses(
+            rawJson, upstreamModelId, out var downstreamModelId, out var includeUsage);
         executionCapture ??= new CodexExecutionCapture();
         await using var response = await _executor.ExecuteAsync(
             provider,
@@ -88,7 +89,8 @@ public sealed class CodexChatCompletionsAdapter(
             ? await ForwardStreamingAsync(
                 context,
                 response,
-                upstreamModelId,
+                downstreamModelId,
+                includeUsage,
                 executionCapture.OAuthAccountScopeKey,
                 executionCapture.Attempts.Attempts,
                 executionCapture.FailureReason,
@@ -133,6 +135,7 @@ public sealed class CodexChatCompletionsAdapter(
         HttpContext context,
         UpstreamResponse response,
         string downstreamModelId,
+        bool includeUsage,
         string? oauthAccountScopeKey,
         IReadOnlyList<UpstreamTransportAttempt>? transportAttempts,
         string? failureReason,
@@ -141,7 +144,7 @@ public sealed class CodexChatCompletionsAdapter(
         context.Response.StatusCode = response.StatusCode;
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-cache";
-        var adapter = new ResponsesChatCompletionStreamAdapter(downstreamModelId, requireTrustedTerminal: true);
+        var adapter = new ResponsesChatCompletionStreamAdapter(downstreamModelId, requireTrustedTerminal: true, includeUsage: includeUsage);
         var turnBoundary = context.Features.Get<RaceResponsesTurnBoundary>();
         var stopwatch = Stopwatch.StartNew();
         long? ttft = null;
@@ -157,7 +160,8 @@ public sealed class CodexChatCompletionsAdapter(
 
         await foreach (var upstreamEvent in ServerSentEvents.ReadAsync(limitedStream, cancellationToken))
         {
-            foreach (var @event in adapter.Convert(upstreamEvent))
+            var events = adapter.Convert(upstreamEvent);
+            foreach (var @event in events)
             {
                 if (turnBoundary is not null && adapter.EndTurn is { } endTurn)
                     turnBoundary.EndTurn = endTurn;
@@ -168,6 +172,8 @@ public sealed class CodexChatCompletionsAdapter(
 
                 await SseResponseWriter.WriteEventAsync(writer, @event, bodyLog, cancellationToken).ConfigureAwait(false);
             }
+            // A completed or failed stream has already been flushed. Do not wait for transport EOF.
+            if (events.Count > 0 && events[^1].IsDone) break;
         }
 
         foreach (var @event in adapter.Complete())
