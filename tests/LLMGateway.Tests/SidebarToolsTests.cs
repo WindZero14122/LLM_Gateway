@@ -24,7 +24,17 @@ public sealed class SidebarToolsTests
     [InlineData("https://example.com\\path")]
     public void Browser_rejects_non_web_or_credential_bearing_inputs(string input)
         => Assert.False(SidebarBrowserAddress.TryParse(input, out _));
+}
 
+// The real PowerShell child process can contend with subsecond timing tests on small CI runners.
+[CollectionDefinition("Windows terminal process", DisableParallelization = true)]
+public sealed class WindowsTerminalProcessCollection
+{
+}
+
+[Collection("Windows terminal process")]
+public sealed class SidebarPowerShellProcessTests
+{
     [Fact]
     public async Task Terminal_runs_commands_in_one_session_and_bounds_pending_output()
     {

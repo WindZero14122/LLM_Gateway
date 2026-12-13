@@ -583,20 +583,36 @@ public sealed class RaceCandidateTransportTests
         var firstFastChunk = ChatChunk("{\"content\":\"Hello \"}");
         var fastStream = new SegmentedStream(
             [
-                (Sse(firstFastChunk), TimeSpan.FromMilliseconds(25)),
+                (Sse(firstFastChunk), TimeSpan.Zero),
                 (Sse(ChatChunk("{\"content\":\"world\"}")), TimeSpan.FromMilliseconds(1_250)),
                 (Sse(ChatChunk("""{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":"}}]}""")), TimeSpan.Zero),
                 (Sse(ChatChunk("""{"tool_calls":[{"index":0,"function":{"arguments":"\"value\"}"}}]}""")), TimeSpan.Zero),
                 (Concat(Sse(ChatChunk("{}", finishReason: "tool_calls", usage: true)), Encoding.UTF8.GetBytes("data: [DONE]\r\n\r\n")), TimeSpan.Zero)
             ]);
-        harness.Upstream.Respond = (request, _) => Task.FromResult(
-            ModelId(request) == fastModel.ModelId
-                ? Response(fastStream, "text/event-stream")
-                : Response(new SegmentedStream(
-                    [
-                        (Sse(ChatChunk("{\"content\":\"slower\"}")), TimeSpan.FromMilliseconds(200)),
-                        (Concat(Sse(ChatChunk("{}", finishReason: "stop")), Encoding.UTF8.GetBytes("data: [DONE]\r\n\r\n")), TimeSpan.Zero)
-                    ]), "text/event-stream"));
+        // Synchronize the fake upstreams instead of racing their timer callbacks on a cold test runner.
+        // The contender is already in flight when the winner emits its first chunk.
+        var contenderStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var contenderCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        harness.Upstream.Respond = async (request, cancellationToken) =>
+        {
+            if (ModelId(request) == fastModel.ModelId)
+            {
+                await contenderStarted.Task.WaitAsync(cancellationToken);
+                return Response(fastStream, "text/event-stream");
+            }
+
+            contenderStarted.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                throw new InvalidOperationException("The waiting contender must be cancelled.");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                contenderCancelled.TrySetResult();
+                throw;
+            }
+        };
 
         var context = NewContext();
         var stopwatch = Stopwatch.StartNew();
@@ -609,6 +625,7 @@ public sealed class RaceCandidateTransportTests
 
         Assert.True(stopwatch.Elapsed >= TimeSpan.FromSeconds(1), $"Full response returned too early: {stopwatch.Elapsed}.");
         Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        Assert.True(contenderCancelled.Task.IsCompletedSuccessfully);
         Assert.All(harness.Upstream.Requests, request => Assert.True(JsonDocument.Parse(request.RawJson).RootElement.GetProperty("stream").GetBoolean()));
         var body = await ReadBodyAsync(context);
         using var response = System.Text.Json.JsonDocument.Parse(body);
