@@ -688,7 +688,14 @@ public sealed class SidebarBrowserLogicTests
 
         var actions = toolbarBorder.Descendants(ns + "StackPanel")
             .Single(el => (string?)el.Attribute(x + "Name") == "BrowserActions");
-        Assert.Equal(ns + "ScrollViewer", actions.Parent!.Name);
+        Assert.Equal(ns + "Grid", actions.Parent!.Name);
+        Assert.Equal("3", (string?)actions.Attribute("Grid.Row"));
+        Assert.Empty(toolbarBorder.Descendants(ns + "ScrollViewer"));
+        Assert.DoesNotContain("MaxHeight=\"355\"", xamlText, StringComparison.Ordinal);
+
+        var quickStart = doc.Descendants(ns + "Grid")
+            .Single(el => (string?)el.Attribute(x + "Name") == "QuickStartOverlay");
+        Assert.NotEmpty(quickStart.Descendants(ns + "ScrollViewer"));
 
         var allNames = doc.Descendants()
             .Select(el => (string?)el.Attribute(x + "Name"))
@@ -1002,10 +1009,17 @@ public sealed class SidebarBrowserLogicTests
 
         Assert.True((string?)tabsButton.Attribute("Grid.Column") is null or "0");
         Assert.Equal("Stretch", (string?)tabsButton.Attribute("HorizontalAlignment"));
-        Assert.Equal("Center", (string?)tabsButton.Attribute("HorizontalContentAlignment"));
+        Assert.Equal("Stretch", (string?)tabsButton.Attribute("HorizontalContentAlignment"));
         Assert.Equal("40", (string?)tabsButton.Attribute("MinWidth"));
         Assert.Equal("32", (string?)tabsButton.Attribute("Height"));
         Assert.Equal("8,0", (string?)tabsButton.Attribute("Padding"));
+        Assert.Equal("TabsButton_PointerEntered", (string?)tabsButton.Attribute("PointerEntered"));
+        Assert.Equal("TabsButton_PointerExited", (string?)tabsButton.Attribute("PointerExited"));
+
+        var titleText = tabsButton.Descendants(ns + "TextBlock")
+            .Single(el => (string?)el.Attribute(x + "Name") == "TabsButtonTitleText");
+        Assert.Equal("CharacterEllipsis", (string?)titleText.Attribute("TextTrimming"));
+        Assert.Equal("NoWrap", (string?)titleText.Attribute("TextWrapping"));
 
         var expectedCompactButtons = new[]
         {
@@ -1212,6 +1226,108 @@ public sealed class SidebarBrowserLogicTests
         // Progress-check snapshot must keep reading physical ToolbarPopup.IsOpen to fail closed until hidden.
         Assert.Contains("var toolbarPopupOpen = ToolbarPopup.IsOpen;", progressBridge, StringComparison.Ordinal);
         Assert.DoesNotContain("IsToolbarLogicallyOpen", progressBridge, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Browser_tab_picker_formats_current_tab_title_and_keeps_list_open_across_pointer_transfer()
+    {
+        Assert.Equal(
+            SidebarBrowserTabPickerController.QuickStartDisplayTitle,
+            SidebarBrowserTabPickerController.FormatCollapsedTabTitle(null));
+        Assert.Equal(
+            SidebarBrowserTabPickerController.QuickStartDisplayTitle,
+            SidebarBrowserTabPickerController.FormatCollapsedTabTitle(new SidebarBrowserTab("t1", "Quick Start", "")));
+        Assert.Equal(
+            "ChatGPT",
+            SidebarBrowserTabPickerController.FormatCollapsedTabTitle(new SidebarBrowserTab("t1", "  ChatGPT  ", "https://chatgpt.com/")));
+
+        var controller = new SidebarBrowserTabPickerController();
+        Assert.Equal(SidebarBrowserTabPickerAction.OpenTransient, controller.OnButtonPointerEntered(isMousePointer: true));
+        Assert.True(controller.IsOpen);
+        Assert.True(controller.OpenedByHover);
+
+        // Moving pointer from TabsButton across the gap into the flyout must NOT close it.
+        controller.OnButtonPointerExited(TimeSpan.FromMilliseconds(100));
+        Assert.True(controller.HasPendingClose);
+        Assert.False(controller.ShouldCloseOnTick(TimeSpan.FromMilliseconds(200)));
+        controller.OnListPointerEntered();
+        Assert.False(controller.HasPendingClose);
+        Assert.False(controller.ShouldCloseOnTick(TimeSpan.FromMilliseconds(1000)));
+
+        // Leaving list closes after grace delay.
+        controller.OnListPointerExited(TimeSpan.FromMilliseconds(1200));
+        Assert.False(controller.ShouldCloseOnTick(TimeSpan.FromMilliseconds(1459)));
+        Assert.True(controller.ShouldCloseOnTick(TimeSpan.FromMilliseconds(1460)));
+        Assert.False(controller.IsOpen);
+
+        // Click / keyboard invocation opens in standard mode and ignores hover-exit.
+        Assert.Equal(SidebarBrowserTabPickerAction.OpenStandard, controller.OnButtonInvoked());
+        Assert.True(controller.IsOpen);
+        Assert.False(controller.OpenedByHover);
+        controller.OnButtonPointerExited(TimeSpan.FromMilliseconds(2000));
+        Assert.False(controller.HasPendingClose);
+        Assert.False(controller.ShouldCloseOnTick(TimeSpan.FromMilliseconds(3000)));
+
+        // Escape / external dismiss resets state cleanly.
+        controller.OnExternalDismissed();
+        Assert.False(controller.IsOpen);
+
+        var repoRoot = FindRepositoryRoot();
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var titleChangedSection = ExtractSection(
+            browserCode,
+            "private void OnTitleChanged(",
+            "private void OnProcessFailed(");
+        Assert.Contains("UpdateTabsButtonPresentation();", titleChangedSection, StringComparison.Ordinal);
+        Assert.DoesNotContain("TabsButton.Content = $\"{_tabs.Tabs.Count}", browserCode, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Browser_zoom_state_tracks_step_sequence_clamping_shortcuts_and_cleans_up_dom_content_loaded()
+    {
+        Assert.Equal("90%", SidebarBrowserZoomState.FormatZoomPercent(0.9000000000000001));
+        Assert.Equal("100%", SidebarBrowserZoomState.FormatZoomPercent(0.9 + 0.1));
+        Assert.Equal("110%", SidebarBrowserZoomState.FormatZoomPercent(1.0 + 0.1));
+        Assert.Equal("100%", SidebarBrowserZoomState.FormatZoomPercent(1.0));
+        Assert.Equal("25%", SidebarBrowserZoomState.FormatZoomPercent(0.05));
+        Assert.Equal("500%", SidebarBrowserZoomState.FormatZoomPercent(9.0));
+
+        Assert.Equal("页面缩放：100%", SidebarBrowserZoomState.FormatZoomResetAccessibleName(1.0));
+        Assert.Equal("页面缩放：90%，重置为 100%", SidebarBrowserZoomState.FormatZoomResetAccessibleName(0.9));
+        Assert.Equal("页面缩放：110%，重置为 100%", SidebarBrowserZoomState.FormatZoomResetAccessibleName(1.1));
+
+        Assert.Equal(SidebarBrowserZoomShortcutKind.ZoomIn, SidebarBrowserZoomState.ResolveShortcut(187, ctrl: true, alt: false));
+        Assert.Equal(SidebarBrowserZoomShortcutKind.ZoomOut, SidebarBrowserZoomState.ResolveShortcut(189, ctrl: true, alt: false));
+        Assert.Equal(SidebarBrowserZoomShortcutKind.Reset, SidebarBrowserZoomState.ResolveShortcut(48, ctrl: true, alt: false));
+        Assert.Equal(SidebarBrowserZoomShortcutKind.None, SidebarBrowserZoomState.ResolveShortcut(48, ctrl: true, alt: true));
+
+        var repoRoot = FindRepositoryRoot();
+        var browserCode = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var createSection = ExtractSection(
+            browserCode,
+            "private async Task CreateWebViewAsync(",
+            "private Task<CoreWebView2Environment> GetEnvironmentAsync()");
+        Assert.Contains("core.DOMContentLoaded += domContentLoadedHandler;", createSection, StringComparison.Ordinal);
+        Assert.Contains("core.DOMContentLoaded -= domContentLoadedHandler", createSection, StringComparison.Ordinal);
+        Assert.Contains("_applyingZoom", browserCode, StringComparison.Ordinal);
+        Assert.Contains("UpdateZoomResetButton(", browserCode, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(640.0, false, false, nameof(SidebarBrowserToolbarActionsMode.SingleColumn))]
+    [InlineData(520.0, false, false, nameof(SidebarBrowserToolbarActionsMode.SingleColumn))]
+    [InlineData(468.0, true, false, nameof(SidebarBrowserToolbarActionsMode.CompactTwoColumn))]
+    [InlineData(392.0, false, false, nameof(SidebarBrowserToolbarActionsMode.CompactTwoColumn))]
+    [InlineData(392.0, true, true, nameof(SidebarBrowserToolbarActionsMode.CompactTwoColumn))]
+    public void Browser_toolbar_layout_switches_to_compact_grid_under_tight_heights(
+        double heightDip,
+        bool isFindBarVisible,
+        bool isStopProgressVisible,
+        string expectedMode)
+    {
+        Assert.Equal(
+            Enum.Parse<SidebarBrowserToolbarActionsMode>(expectedMode),
+            SidebarBrowserToolbarLayoutPolicy.ResolveActionsLayoutMode(heightDip, isFindBarVisible, isStopProgressVisible));
     }
 
     private static SidebarBrowserToolbarSignals CreateToolbarSignals()

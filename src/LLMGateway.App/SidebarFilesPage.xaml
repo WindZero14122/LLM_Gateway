@@ -3,111 +3,70 @@
     x:Class="LLMGateway.App.SidebarFilesPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="using:LLMGateway.App">
-    <Grid RowDefinitions="Auto,Auto,Auto,*">
-        <Grid x:Name="ToolbarRow" Padding="10,8,10,6" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-            <StackPanel Grid.Column="0" Spacing="2" VerticalAlignment="Center">
-                <TextBlock x:Name="ProjectNameText" Text="未绑定项目" FontSize="13" FontWeight="SemiBold"
-                           TextTrimming="CharacterEllipsis" />
-                <TextBlock x:Name="ProjectPathText" Text="选择一个项目后浏览文件" FontSize="11" Opacity="0.65"
-                           TextTrimming="CharacterEllipsis" />
-            </StackPanel>
-            <Button x:Name="RefreshButton" Grid.Column="1" Click="RefreshButton_Click"
-                    Width="32" Height="32" Padding="0" VerticalAlignment="Center"
-                    ToolTipService.ToolTip="刷新文件列表" AutomationProperties.Name="刷新文件列表">
-                <FontIcon Glyph="&#xE72C;" FontSize="14" />
-            </Button>
-            <Button x:Name="OpenRootButton" Grid.Column="2" Click="OpenRootButton_Click"
-                    Width="32" Height="32" Padding="0" VerticalAlignment="Center"
-                    ToolTipService.ToolTip="在资源管理器中打开项目目录"
-                    AutomationProperties.Name="在资源管理器中打开项目目录">
-                <FontIcon Glyph="&#xE838;" FontSize="14" />
-            </Button>
-        </Grid>
+    xmlns:local="using:LLMGateway.App"
+    IsTabStop="True"
+    KeyDown="FilesRootGrid_KeyDown">
+    <Page.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="SidebarFilesToolbarBackgroundBrush"
+                                     Color="{ThemeResource SolidBackgroundFillColorBase}"
+                                     Opacity="0.86" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="SidebarFilesToolbarBackgroundBrush"
+                                     Color="{ThemeResource SolidBackgroundFillColorBase}"
+                                     Opacity="0.86" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="SidebarFilesToolbarBackgroundBrush"
+                                     Color="{ThemeResource SystemColorWindowColor}" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+        </ResourceDictionary>
+    </Page.Resources>
+    <Grid x:Name="FilesRootGrid" Background="Transparent" SizeChanged="FilesRootGrid_SizeChanged" KeyDown="FilesRootGrid_KeyDown">
+        <Grid RowDefinitions="Auto,*">
+            <InfoBar x:Name="StatusBar" Grid.Row="0" IsOpen="False" IsClosable="True"
+                     Severity="Informational" Margin="10,6,10,4" />
 
-        <ComboBox x:Name="RootFolderCombo" Grid.Row="1" Margin="10,0,10,6"
-                  HorizontalAlignment="Stretch" Visibility="Collapsed"
-                  SelectionChanged="RootFolderCombo_SelectionChanged"
-                  AutomationProperties.AutomationId="SidebarFilesRootCombo"
-                  AutomationProperties.Name="切换项目根目录" />
-
-        <InfoBar x:Name="StatusBar" Grid.Row="2" IsOpen="False" IsClosable="True"
-                 Severity="Informational" Margin="10,0,10,4" />
-
-        <Grid Grid.Row="3">
-            <Grid x:Name="TreeHost" Padding="6,0,6,8">
-                <Grid>
-                    <ListView x:Name="FileTree" SelectionMode="Single" IsItemClickEnabled="True"
-                              ItemClick="FileTree_ItemInvoked" AutomationProperties.Name="项目文件"
-                              ContextRequested="FileTree_ContextRequested"
-                              DoubleTapped="FileTree_DoubleTapped"
-                              PreviewKeyDown="FileTree_KeyDown"
-                              HorizontalContentAlignment="Stretch">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:ProjectFileNode">
-                                <Grid ColumnDefinitions="14,Auto,*" ColumnSpacing="6" Margin="{x:Bind Indent}"
-                                      AutomationProperties.Name="{x:Bind AccessibleName}">
-                                    <FontIcon Glyph="{x:Bind Chevron}" FontSize="10" />
-                                    <FontIcon Grid.Column="1" Glyph="{x:Bind Glyph}" FontSize="13"
-                                              VerticalAlignment="Center" />
-                                    <TextBlock Grid.Column="2" Text="{x:Bind Name}"
-                                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                    <StackPanel x:Name="EmptyStatePanel" Grid.Row="0" Visibility="Collapsed"
-                                VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" Padding="18">
-                        <FontIcon Glyph="&#xE8A5;" FontSize="28" Opacity="0.5" HorizontalAlignment="Center" />
-                        <TextBlock x:Name="EmptyStateText" TextWrapping="Wrap" TextAlignment="Center"
-                                   Opacity="0.75" HorizontalTextAlignment="Center" />
-                        <Button x:Name="EmptyStateButton" Content="选择项目" Click="EmptyStateButton_Click"
-                                HorizontalAlignment="Center" />
-                    </StackPanel>
-                </Grid>
-            </Grid>
-
-            <Grid x:Name="PreviewHost" Visibility="Collapsed" RowDefinitions="Auto,*">
-                <Border Padding="10,8" BorderThickness="0,0,0,1"
-                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                    <StackPanel Spacing="3">
-                        <TextBlock x:Name="PreviewNameText" FontSize="14" FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis" />
-                        <TextBlock x:Name="PreviewPathText" FontSize="11" Opacity="0.65"
-                                   TextTrimming="CharacterEllipsis" />
-                        <StackPanel Orientation="Horizontal" Spacing="6">
-                            <Button x:Name="PreviewOpenButton" Click="PreviewOpenButton_Click"
-                                    Padding="8,3" MinHeight="28">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE8E5;" FontSize="12" />
-                                    <TextBlock x:Name="PreviewOpenButtonText" Text="系统打开" FontSize="12" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="PreviewRevealButton" Click="PreviewRevealButton_Click"
-                                    Padding="8,3" MinHeight="28">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE838;" FontSize="12" />
-                                    <TextBlock Text="定位" FontSize="12" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="PreviewCopyPathButton" Click="PreviewCopyPathButton_Click"
-                                    Padding="8,3" MinHeight="28">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE8C8;" FontSize="12" />
-                                    <TextBlock Text="复制路径" FontSize="12" />
-                                </StackPanel>
-                            </Button>
-                            <Button x:Name="PreviewCopyContentButton" Click="PreviewCopyContentButton_Click"
-                                    Padding="8,3" MinHeight="28" Visibility="Collapsed">
-                                <StackPanel Orientation="Horizontal" Spacing="6">
-                                    <FontIcon Glyph="&#xE8C8;" FontSize="12" />
-                                    <TextBlock Text="复制内容" FontSize="12" />
-                                </StackPanel>
-                            </Button>
+            <Grid Grid.Row="1">
+                <Grid x:Name="TreeHost" Padding="6,4,6,8">
+                    <Grid>
+                        <ListView x:Name="FileTree" SelectionMode="Single" IsItemClickEnabled="True"
+                                  ItemClick="FileTree_ItemInvoked" AutomationProperties.Name="项目文件"
+                                  ContextRequested="FileTree_ContextRequested"
+                                  DoubleTapped="FileTree_DoubleTapped"
+                                  PreviewKeyDown="FileTree_KeyDown"
+                                  HorizontalContentAlignment="Stretch">
+                            <ListView.ItemTemplate>
+                                <DataTemplate x:DataType="local:ProjectFileNode">
+                                    <Grid ColumnDefinitions="14,Auto,*" ColumnSpacing="6" Margin="{x:Bind Indent}"
+                                          AutomationProperties.Name="{x:Bind AccessibleName}">
+                                        <FontIcon Glyph="{x:Bind Chevron}" FontSize="10" />
+                                        <FontIcon Grid.Column="1" Glyph="{x:Bind Glyph}" FontSize="13"
+                                                  VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="2" Text="{x:Bind Name}"
+                                                   TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    </Grid>
+                                </DataTemplate>
+                            </ListView.ItemTemplate>
+                        </ListView>
+                        <StackPanel x:Name="EmptyStatePanel" Grid.Row="0" Visibility="Collapsed"
+                                    VerticalAlignment="Center" HorizontalAlignment="Center" Spacing="8" Padding="18">
+                            <FontIcon Glyph="&#xE8A5;" FontSize="28" Opacity="0.5" HorizontalAlignment="Center" />
+                            <TextBlock x:Name="EmptyStateText" TextWrapping="Wrap" TextAlignment="Center"
+                                       Opacity="0.75" HorizontalTextAlignment="Center" />
+                            <Button x:Name="EmptyStateButton" Content="打开主窗口" Click="EmptyStateButton_Click"
+                                    HorizontalAlignment="Center"
+                                    AutomationProperties.AutomationId="SidebarFilesOpenMainWindowButton"
+                                    AutomationProperties.Name="打开主窗口绑定项目" />
                         </StackPanel>
-                    </StackPanel>
-                </Border>
-                <Grid Grid.Row="1" RowDefinitions="*,Auto">
+                    </Grid>
+                </Grid>
+
+                <Grid x:Name="PreviewHost" Visibility="Collapsed" RowDefinitions="*,Auto">
                     <ScrollViewer x:Name="TextScrollViewer" Padding="10" Visibility="Collapsed"
                                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
                                   PreviewKeyDown="TextScrollViewer_KeyDown" IsTabStop="True">
@@ -136,6 +95,134 @@
                                   Width="32" Height="32" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
             </Grid>
+        </Grid>
+
+        <Grid x:Name="FilesToolbarContainer" VerticalAlignment="Top" Canvas.ZIndex="20"
+              Visibility="Collapsed" Background="Transparent"
+              PointerEntered="ToolbarOverlay_PointerEntered"
+              PointerMoved="ToolbarOverlay_PointerMoved"
+              PointerExited="ToolbarOverlay_PointerExited"
+              PointerCanceled="ToolbarOverlay_PointerExited"
+              GotFocus="FilesToolbarContainer_GotFocus"
+              LostFocus="FilesToolbarContainer_LostFocus">
+            <Border x:Name="FilesToolbarOverlay"
+                    Background="{ThemeResource SidebarFilesToolbarBackgroundBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="0,0,0,1"
+                    Padding="10,8,10,8"
+                    AutomationProperties.AutomationId="SidebarFilesToolbar"
+                    AutomationProperties.Name="文件工具栏">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="FilesToolbarTransform" />
+                </Border.RenderTransform>
+                <Grid RowDefinitions="Auto,Auto" RowSpacing="6">
+                    <Grid x:Name="ToolbarRow" Grid.Row="0" ColumnDefinitions="Auto,*,Auto" ColumnSpacing="6">
+                        <Button x:Name="PreviewBackButton" Grid.Column="0" Click="PreviewBackButton_Click"
+                                Width="30" Height="30" Padding="0" VerticalAlignment="Center" Visibility="Collapsed"
+                                ToolTipService.ToolTip="返回文件列表 (Alt+Left)"
+                                AutomationProperties.AutomationId="SidebarFilesPreviewBackButton"
+                                AutomationProperties.Name="返回文件列表">
+                            <FontIcon Glyph="&#xE72B;" FontSize="13" />
+                        </Button>
+                        <StackPanel Grid.Column="1" Spacing="1" VerticalAlignment="Center">
+                            <TextBlock x:Name="ToolbarTitleText" Text="未绑定项目" FontSize="13" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       AutomationProperties.AutomationId="SidebarFilesToolbarTitle" />
+                            <TextBlock x:Name="ToolbarSubtitleText" Text="请在主窗口“项目”页绑定项目" FontSize="11" Opacity="0.68"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                       AutomationProperties.AutomationId="SidebarFilesToolbarSubtitle" />
+                        </StackPanel>
+                        <Grid Grid.Column="2" VerticalAlignment="Center">
+                            <StackPanel x:Name="TreeActionsPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <Button x:Name="RefreshButton" Click="RefreshButton_Click"
+                                        Width="30" Height="30" Padding="0" VerticalAlignment="Center"
+                                        ToolTipService.ToolTip="刷新文件列表" AutomationProperties.Name="刷新文件列表"
+                                        AutomationProperties.AutomationId="SidebarFilesRefreshButton">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="13" />
+                                </Button>
+                                <Button x:Name="OpenRootButton" Click="OpenRootButton_Click"
+                                        Width="30" Height="30" Padding="0" VerticalAlignment="Center"
+                                        ToolTipService.ToolTip="在资源管理器中打开项目目录"
+                                        AutomationProperties.Name="在资源管理器中打开项目目录"
+                                        AutomationProperties.AutomationId="SidebarFilesOpenRootButton">
+                                    <FontIcon Glyph="&#xE838;" FontSize="13" />
+                                </Button>
+                            </StackPanel>
+                            <StackPanel x:Name="PreviewActionsPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" Visibility="Collapsed">
+                                <Button x:Name="PreviewOpenButton" Click="PreviewOpenButton_Click"
+                                        Padding="8,4" MinWidth="30" Height="30"
+                                        ToolTipService.ToolTip="系统打开"
+                                        AutomationProperties.AutomationId="SidebarFilesPreviewOpenButton"
+                                        AutomationProperties.Name="系统打开">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <FontIcon Glyph="&#xE8E5;" FontSize="12" />
+                                        <TextBlock x:Name="PreviewOpenButtonText" Text="打开" FontSize="12" />
+                                    </StackPanel>
+                                </Button>
+                                <Button x:Name="PreviewRevealButton" Click="PreviewRevealButton_Click"
+                                        Width="30" Height="30" Padding="0"
+                                        ToolTipService.ToolTip="定位文件"
+                                        AutomationProperties.AutomationId="SidebarFilesPreviewRevealButton"
+                                        AutomationProperties.Name="定位文件">
+                                    <FontIcon Glyph="&#xE838;" FontSize="12" />
+                                </Button>
+                                <Button x:Name="PreviewCopyPathButton" Click="PreviewCopyPathButton_Click"
+                                        Width="30" Height="30" Padding="0"
+                                        ToolTipService.ToolTip="复制路径"
+                                        AutomationProperties.AutomationId="SidebarFilesPreviewCopyPathButton"
+                                        AutomationProperties.Name="复制路径">
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="12" />
+                                </Button>
+                                <Button x:Name="PreviewCopyContentButton" Click="PreviewCopyContentButton_Click"
+                                        Width="30" Height="30" Padding="0" Visibility="Collapsed"
+                                        ToolTipService.ToolTip="复制内容"
+                                        AutomationProperties.AutomationId="SidebarFilesPreviewCopyContentButton"
+                                        AutomationProperties.Name="复制内容">
+                                    <FontIcon Glyph="&#xE77F;" FontSize="12" />
+                                </Button>
+                                <Button x:Name="PreviewOverflowButton"
+                                        Width="30" Height="30" Padding="0" Visibility="Collapsed"
+                                        ToolTipService.ToolTip="更多操作"
+                                        AutomationProperties.AutomationId="SidebarFilesPreviewOverflowButton"
+                                        AutomationProperties.Name="更多文件操作">
+                                    <FontIcon Glyph="&#xE712;" FontSize="13" />
+                                    <Button.Flyout>
+                                        <MenuFlyout x:Name="PreviewOverflowFlyout"
+                                                    Opened="ToolbarFlyout_Opened"
+                                                    Closed="ToolbarFlyout_Closed">
+                                            <MenuFlyoutItem x:Name="PreviewOverflowCopyPathItem"
+                                                            Text="复制路径"
+                                                            Click="PreviewCopyPathButton_Click"
+                                                            AutomationProperties.AutomationId="SidebarFilesOverflowCopyPath">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xE8C8;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                            <MenuFlyoutItem x:Name="PreviewOverflowCopyContentItem"
+                                                            Text="复制内容"
+                                                            Visibility="Collapsed"
+                                                            Click="PreviewCopyContentButton_Click"
+                                                            AutomationProperties.AutomationId="SidebarFilesOverflowCopyContent">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xE77F;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                        </MenuFlyout>
+                                    </Button.Flyout>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+
+                    <ComboBox x:Name="RootFolderCombo" Grid.Row="1"
+                              HorizontalAlignment="Stretch" Visibility="Collapsed"
+                              SelectionChanged="RootFolderCombo_SelectionChanged"
+                              DropDownOpened="ToolbarFlyout_Opened"
+                              DropDownClosed="ToolbarFlyout_Closed"
+                              AutomationProperties.AutomationId="SidebarFilesRootCombo"
+                              AutomationProperties.Name="切换项目根目录" />
+                </Grid>
+            </Border>
         </Grid>
     </Grid>
 </Page>

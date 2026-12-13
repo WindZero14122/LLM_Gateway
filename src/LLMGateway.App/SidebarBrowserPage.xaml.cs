@@ -31,14 +31,23 @@ public sealed partial class SidebarBrowserPage : UserControl
     private readonly HashSet<string> _loadingTabs = new(StringComparer.Ordinal);
     private readonly DispatcherQueueTimer _toolbarTransitionTimer;
     private readonly DispatcherQueueTimer _toolbarExitGuardTimer;
+    private readonly DispatcherQueueTimer _tabsPickerCloseTimer;
     private readonly DispatcherQueueTimer _statusDismissTimer;
     private readonly CoreWebView2EnvironmentOptions _environmentOptions = new();
-    private MenuFlyout _tabsFlyout = new();
+    private Flyout _tabsFlyout = new();
+    private readonly StackPanel _tabsFlyoutRoot = new() { Spacing = 6 };
+    private readonly SidebarBrowserTabPickerController _tabPickerController = new();
+    private readonly List<ToolbarActionEntry> _toolbarActionEntries = new();
     private MenuFlyout? _openActionFlyout;
+    private Button? _zoomResetButton;
     private TextBlock? _zoomLabel;
     private TextBlock? _viewModeLabel;
     private ToggleButton? _desktopViewButton;
     private ToggleButton? _mobileViewButton;
+    private bool _applyingZoom;
+    private SidebarBrowserToolbarActionsMode? _lastActionsLayoutMode;
+
+    private readonly record struct ToolbarActionEntry(FrameworkElement Element, bool CompactableButton);
     private FrameworkElement? _toolbarTrigger;
     private IntPtr _sidebarWindowHandle;
     private string? _profilePath;
@@ -85,6 +94,10 @@ public sealed partial class SidebarBrowserPage : UserControl
         _toolbarExitGuardTimer.Interval = SidebarBrowserToolbarState.ExitDuration + SidebarBrowserToolbarState.ExitGuardMargin;
         _toolbarExitGuardTimer.IsRepeating = false;
         _toolbarExitGuardTimer.Tick += ToolbarExitGuardTimer_Tick;
+        _tabsPickerCloseTimer = DispatcherQueue.CreateTimer();
+        _tabsPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(40);
+        _tabsPickerCloseTimer.IsRepeating = true;
+        _tabsPickerCloseTimer.Tick += TabsPickerCloseTimer_Tick;
         _statusDismissTimer = DispatcherQueue.CreateTimer();
         _statusDismissTimer.Interval = TimeSpan.FromSeconds(4);
         _statusDismissTimer.IsRepeating = false;
@@ -94,7 +107,9 @@ public sealed partial class SidebarBrowserPage : UserControl
         ProjectBookmarkCards.SizeChanged += (_, _) => RenderQuickStartCards();
         AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);
         AddKeyboardAccelerator(VirtualKey.F, OpenFindBar);
+        AddZoomKeyboardAccelerators(RootGrid);
         InitializeFlyouts();
+        UpdateTabsButtonPresentation();
         UpdateToolbarState();
     }
 
@@ -108,6 +123,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             UpdateZoomLabelVisibility(availableRowWidth);
             UpdateViewModeLabelVisibility(availableRowWidth);
         }
+        RebuildBrowserActionsLayout();
         ApplyToolbarVisibility(_toolbarState.IsExpanded);
     }
 
@@ -130,6 +146,28 @@ public sealed partial class SidebarBrowserPage : UserControl
         _currentProjectId = string.IsNullOrWhiteSpace(projectId) ? null : projectId.Trim();
         UpdateHomeButton();
         RenderQuickStartCards();
+    }
+
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        if (_closed || QuickStartOverlay is null)
+            return;
+
+        if (state.UseTransparentContentBackdrop)
+        {
+            QuickStartOverlay.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            return;
+        }
+
+        if (Application.Current?.Resources.TryGetValue("ApplicationPageBackgroundThemeBrush", out var raw) == true &&
+            raw is Brush themeBrush)
+        {
+            QuickStartOverlay.Background = themeBrush;
+        }
+        else
+        {
+            QuickStartOverlay.ClearValue(Panel.BackgroundProperty);
+        }
     }
 
     internal void OnActivated(string? currentProjectId) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -193,11 +231,14 @@ public sealed partial class SidebarBrowserPage : UserControl
         _toolbarTransitionTimer.Tick -= ToolbarTransitionTimer_Tick;
         _toolbarExitGuardTimer.Stop();
         _toolbarExitGuardTimer.Tick -= ToolbarExitGuardTimer_Tick;
+        _tabsPickerCloseTimer.Stop();
+        _tabsPickerCloseTimer.Tick -= TabsPickerCloseTimer_Tick;
         _statusDismissTimer.Stop();
         _statusDismissTimer.Tick -= StatusDismissTimer_Tick;
         HideToolbarImmediate();
         _openActionFlyout?.Hide();
         _tabsFlyout.Hide();
+        _tabPickerController.Reset();
 
         foreach (var webView in _webViews.Values.ToArray())
             ReleaseWebView(webView);
@@ -243,9 +284,33 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void InitializeFlyouts()
     {
-        _tabsFlyout = new MenuFlyout();
+        var presenterStyle = new Style(typeof(FlyoutPresenter));
+        presenterStyle.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(6)));
+        presenterStyle.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 220.0));
+        presenterStyle.Setters.Add(new Setter(FrameworkElement.MaxWidthProperty, 310.0));
+
+        _tabsFlyoutRoot.PointerEntered += TabsFlyoutRoot_PointerEntered;
+        _tabsFlyoutRoot.PointerMoved += TabsFlyoutRoot_PointerMoved;
+        _tabsFlyoutRoot.PointerExited += TabsFlyoutRoot_PointerExited;
+        _tabsFlyoutRoot.PointerCanceled += TabsFlyoutRoot_PointerExited;
+        _tabsFlyoutRoot.GotFocus += TabsFlyoutRoot_GotFocus;
+        _tabsFlyoutRoot.LostFocus += TabsFlyoutRoot_LostFocus;
+        _tabsFlyoutRoot.KeyDown += TabsFlyoutRoot_KeyDown;
+
+        _tabsFlyout = new Flyout
+        {
+            Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+            ShouldConstrainToRootBounds = false,
+            FlyoutPresenterStyle = presenterStyle,
+            Content = _tabsFlyoutRoot
+        };
         _tabsFlyout.Opened += (_, _) => OnFlyoutStateChanged(true);
-        _tabsFlyout.Closed += (_, _) => OnFlyoutStateChanged(false);
+        _tabsFlyout.Closed += (_, _) =>
+        {
+            _tabsPickerCloseTimer.Stop();
+            _tabPickerController.OnExternalDismissed();
+            OnFlyoutStateChanged(false);
+        };
 
         AddBrowserAction("新建标签页", (_, _) => CreateTab());
         AddBrowserAction("将当前页设为默认主页", (_, _) => SetCurrentPageAsHomePage());
@@ -258,6 +323,122 @@ public sealed partial class SidebarBrowserPage : UserControl
         AddBrowserAction("清除当前站点 Cookie 与缓存…", (_, _) => _ = ClearCurrentSiteDataAsync());
         AddBrowserAction("打开开发者工具", (_, _) => OpenDevTools());
         AddProgressCheckActions();
+        RebuildBrowserActionsLayout();
+    }
+
+    internal void RebuildBrowserActionsLayout()
+    {
+        if (_closed || BrowserActions is null || _toolbarActionEntries.Count == 0)
+            return;
+
+        var availableHeight = BrowserLayer?.ActualHeight ?? 0;
+        var mode = SidebarBrowserToolbarLayoutPolicy.ResolveActionsLayoutMode(
+            availableHeight,
+            FindBar?.Visibility == Visibility.Visible,
+            _stopProgressCheckButton?.Visibility == Visibility.Visible);
+        var isCompact = mode == SidebarBrowserToolbarActionsMode.CompactTwoColumn;
+
+        _lastActionsLayoutMode = mode;
+        BrowserActions.Spacing = isCompact ? 4 : 2;
+        BrowserActions.Padding = isCompact ? new Thickness(8, 0, 8, 6) : new Thickness(8, 0, 8, 8);
+
+        foreach (var child in BrowserActions.Children)
+        {
+            if (child is Grid pairGrid && ReferenceEquals(pairGrid.Tag, _toolbarActionEntries))
+                pairGrid.Children.Clear();
+        }
+        BrowserActions.Children.Clear();
+
+        var pendingCompactButtons = new List<Button>(2);
+        void FlushCompactPair()
+        {
+            if (pendingCompactButtons.Count == 0)
+                return;
+
+            if (pendingCompactButtons.Count == 1)
+            {
+                var single = pendingCompactButtons[0];
+                ApplyActionButtonDensity(single, compact: true);
+                BrowserActions.Children.Add(single);
+                pendingCompactButtons.Clear();
+                return;
+            }
+
+            var pairGrid = new Grid
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                ColumnSpacing = 4,
+                Tag = _toolbarActionEntries
+            };
+            pairGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            pairGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            for (var col = 0; col < 2; col++)
+            {
+                var btn = pendingCompactButtons[col];
+                ApplyActionButtonDensity(btn, compact: true);
+                Grid.SetColumn(btn, col);
+                pairGrid.Children.Add(btn);
+            }
+
+            BrowserActions.Children.Add(pairGrid);
+            pendingCompactButtons.Clear();
+        }
+
+        foreach (var entry in _toolbarActionEntries)
+        {
+            if (isCompact && entry.CompactableButton && entry.Element is Button button)
+            {
+                if (button.Visibility != Visibility.Visible)
+                    continue;
+                pendingCompactButtons.Add(button);
+                if (pendingCompactButtons.Count == 2)
+                    FlushCompactPair();
+            }
+            else
+            {
+                FlushCompactPair();
+                if (entry.Element is Button fullButton)
+                    ApplyActionButtonDensity(fullButton, compact: false);
+                BrowserActions.Children.Add(entry.Element);
+            }
+        }
+
+        FlushCompactPair();
+    }
+
+    private static void ApplyActionButtonDensity(Button button, bool compact)
+    {
+        if (compact)
+        {
+            button.MinWidth = 0;
+            button.MinHeight = 30;
+            button.Padding = new Thickness(8, 4, 8, 4);
+            button.FontSize = 12;
+            button.HorizontalContentAlignment = HorizontalAlignment.Center;
+            if (button.Content is string text)
+                ToolTipService.SetToolTip(button, text);
+        }
+        else
+        {
+            button.ClearValue(FrameworkElement.MinHeightProperty);
+            button.ClearValue(Control.PaddingProperty);
+            button.ClearValue(Control.FontSizeProperty);
+            button.HorizontalContentAlignment = HorizontalAlignment.Left;
+        }
+    }
+
+    internal SidebarBrowserToolbarActionsMode CurrentToolbarActionsLayoutMode
+        => _lastActionsLayoutMode ?? SidebarBrowserToolbarActionsMode.SingleColumn;
+
+    private void AddZoomKeyboardAccelerators(UIElement element)
+    {
+        AddKeyboardAccelerator(element, (VirtualKey)187, () => ChangeZoom(0.1));
+        AddKeyboardAccelerator(element, VirtualKey.Add, () => ChangeZoom(0.1));
+        AddKeyboardAccelerator(element, (VirtualKey)189, () => ChangeZoom(-0.1));
+        AddKeyboardAccelerator(element, VirtualKey.Subtract, () => ChangeZoom(-0.1));
+        AddKeyboardAccelerator(element, VirtualKey.Number0, ResetZoom);
+        AddKeyboardAccelerator(element, VirtualKey.NumberPad0, ResetZoom);
     }
 
     private void AddKeyboardAccelerator(VirtualKey key, Action action)
@@ -287,6 +468,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             HorizontalContentAlignment = HorizontalAlignment.Left
         };
         button.Click += handler;
+        _toolbarActionEntries.Add(new ToolbarActionEntry(button, CompactableButton: true));
         BrowserActions.Children.Add(button);
         return button;
     }
@@ -350,6 +532,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         buttonsGrid.Children.Add(zoomOutButton);
 
         var resetZoomButton = CreateZoomButton("100%", "SidebarBrowserZoomResetButton", "页面缩放：100%", "重置页面缩放为 100%", (_, _) => ResetZoom());
+        _zoomResetButton = resetZoomButton;
         Grid.SetColumn(resetZoomButton, 1);
         buttonsGrid.Children.Add(resetZoomButton);
 
@@ -359,7 +542,9 @@ public sealed partial class SidebarBrowserPage : UserControl
 
         row.Children.Add(buttonsGrid);
         row.SizeChanged += (_, e) => UpdateZoomLabelVisibility(e.NewSize.Width);
+        _toolbarActionEntries.Add(new ToolbarActionEntry(row, CompactableButton: false));
         BrowserActions.Children.Add(row);
+        UpdateZoomResetButton();
     }
 
     private static Button CreateZoomButton(
@@ -438,6 +623,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         row.Children.Add(buttonsGrid);
         row.SizeChanged += (_, e) => UpdateViewModeLabelVisibility(e.NewSize.Width);
         UpdateViewModeButtons();
+        _toolbarActionEntries.Add(new ToolbarActionEntry(row, CompactableButton: false));
         BrowserActions.Children.Add(row);
     }
 
@@ -868,8 +1054,21 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (_closed) return;
         _hoverTracker.Reset();
+        _tabPickerController.Reset();
+        _tabsPickerCloseTimer.Stop();
+        _tabsFlyout.Hide();
         _toolbarState.ResetManualVisibility();
         UpdateToolbarState();
+    }
+
+    internal void SetElementSelectionActive(bool active)
+    {
+        if (_closed) return;
+        _tabPickerController.OnElementSelectionChanged(active, _clock.Elapsed);
+        if (active)
+            _tabsPickerCloseTimer.Stop();
+        else if (_tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
+            _tabsPickerCloseTimer.Start();
     }
 
     internal void ToggleToolbarFromHeader()
@@ -1027,32 +1226,294 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void TabsButton_Click(object sender, RoutedEventArgs e)
     {
+        var action = _tabPickerController.OnButtonInvoked();
+        _tabsPickerCloseTimer.Stop();
+        if (action == SidebarBrowserTabPickerAction.Close)
+        {
+            _tabsFlyout.Hide();
+            return;
+        }
+
+        ShowTabsFlyout(transientHover: false);
+    }
+
+    private void TabsButton_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed || !IsToolbarLogicallyOpen)
+            return;
+
+        var isMouse = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse;
+        if (_tabPickerController.OnButtonPointerEntered(isMouse) == SidebarBrowserTabPickerAction.OpenTransient)
+        {
+            _tabsPickerCloseTimer.Stop();
+            ShowTabsFlyout(transientHover: true);
+        }
+        else
+        {
+            _tabsPickerCloseTimer.Stop();
+        }
+    }
+
+    private void TabsButton_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed) return;
+        _tabPickerController.OnButtonPointerExited(_clock.Elapsed);
+        if (_tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
+            _tabsPickerCloseTimer.Start();
+    }
+
+    private void TabsFlyoutRoot_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        _tabPickerController.OnListPointerEntered();
+        _tabsPickerCloseTimer.Stop();
+    }
+
+    private void TabsFlyoutRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_tabPickerController.IsOpen && !_tabPickerController.IsPointerInList)
+        {
+            _tabPickerController.OnListPointerEntered();
+            _tabsPickerCloseTimer.Stop();
+        }
+    }
+
+    private void TabsFlyoutRoot_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed) return;
+        _tabPickerController.OnListPointerExited(_clock.Elapsed);
+        if (_tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
+            _tabsPickerCloseTimer.Start();
+    }
+
+    private void TabsFlyoutRoot_GotFocus(object sender, RoutedEventArgs e)
+    {
+        _tabPickerController.OnListFocusChanged(true, _clock.Elapsed);
+        _tabsPickerCloseTimer.Stop();
+    }
+
+    private void TabsFlyoutRoot_LostFocus(object sender, RoutedEventArgs e)
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            var stillFocused = XamlRoot is not null &&
+                               FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+                               IsDescendantOf(focused, _tabsFlyoutRoot);
+            _tabPickerController.OnListFocusChanged(stillFocused, _clock.Elapsed);
+            if (!stillFocused && _tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
+                _tabsPickerCloseTimer.Start();
+        });
+    }
+
+    private void TabsFlyoutRoot_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == VirtualKey.Escape)
+        {
+            e.Handled = true;
+            _tabsPickerCloseTimer.Stop();
+            _tabsFlyout.Hide();
+            TabsButton.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void TabsPickerCloseTimer_Tick(DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
+    {
+        if (_closed || !_tabsFlyout.IsOpen)
+        {
+            sender.Stop();
+            return;
+        }
+
+        SyncTabsPickerPointerPosition();
+        if (_tabPickerController.ShouldCloseOnTick(_clock.Elapsed))
+        {
+            sender.Stop();
+            _tabsFlyout.Hide();
+        }
+        else if (!_tabPickerController.HasPendingClose)
+        {
+            sender.Stop();
+        }
+    }, nameof(TabsPickerCloseTimer_Tick));
+
+    private void SyncTabsPickerPointerPosition()
+    {
+        if (_sidebarWindowHandle == IntPtr.Zero ||
+            XamlRoot is not { RasterizationScale: > 0 } root ||
+            !GetCursorPos(out var screen))
+        {
+            return;
+        }
+
+        var origin = new ToolbarNativePoint();
+        if (!ClientToScreen(_sidebarWindowHandle, ref origin))
+            return;
+
+        var pointer = new Windows.Foundation.Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
+            (screen.Y - (double)origin.Y) / root.RasterizationScale);
+
+        if (ContainsElementBounds(TabsButton, pointer))
+        {
+            _tabPickerController.OnButtonPointerEntered(isMousePointer: true);
+        }
+        else if (ContainsElementBounds(_tabsFlyoutRoot, pointer))
+        {
+            _tabPickerController.OnListPointerEntered();
+        }
+
+        static bool ContainsElementBounds(FrameworkElement? element, Windows.Foundation.Point point)
+        {
+            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
+                return false;
+            try
+            {
+                var bounds = element.TransformToVisual(null).TransformBounds(
+                    new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                return bounds.Contains(point);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private void ShowTabsFlyout(bool transientHover)
+    {
         RebuildTabsFlyout();
-        _tabsFlyout.ShowAt(TabsButton);
+        if (!_tabsFlyout.IsOpen)
+        {
+            _tabsFlyout.ShowAt(TabsButton, new FlyoutShowOptions
+            {
+                Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft,
+                ShowMode = transientHover ? FlyoutShowMode.Transient : FlyoutShowMode.Standard
+            });
+        }
     }
 
     private void RebuildTabsFlyout()
     {
-        _tabsFlyout.Items.Clear();
-        var newTab = CreateMenuItem("＋  新建标签页", (_, _) => CreateTab());
-        newTab.IsEnabled = _tabs.Tabs.Count < SidebarBrowserTabStore.MaxTabs;
-        _tabsFlyout.Items.Add(newTab);
-        _tabsFlyout.Items.Add(new MenuFlyoutSeparator());
+        _tabsFlyoutRoot.Children.Clear();
 
+        var newTabButton = new Button
+        {
+            Content = "＋ 新建标签页",
+            IsEnabled = _tabs.Tabs.Count < SidebarBrowserTabStore.MaxTabs,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(8, 6, 8, 6)
+        };
+        AutomationProperties.SetAutomationId(newTabButton, "SidebarBrowserNewTabFlyoutButton");
+        newTabButton.Click += (_, _) =>
+        {
+            _tabsFlyout.Hide();
+            CreateTab();
+        };
+        _tabsFlyoutRoot.Children.Add(newTabButton);
+
+        if (Application.Current?.Resources.TryGetValue("DividerStrokeColorDefaultBrush", out var dividerRaw) == true &&
+            dividerRaw is Brush dividerBrush)
+        {
+            _tabsFlyoutRoot.Children.Add(new Border { Height = 1, Background = dividerBrush });
+        }
+        else
+        {
+            _tabsFlyoutRoot.Children.Add(new Border { Height = 1, Opacity = 0.16 });
+        }
+
+        var listPanel = new StackPanel { Spacing = 2 };
         foreach (var tab in _tabs.Tabs)
         {
-            var row = new MenuFlyoutSubItem
+            var isActive = string.Equals(tab.Id, _tabs.ActiveTabId, StringComparison.Ordinal);
+            var title = SidebarBrowserTabPickerController.FormatTabListTitle(tab);
+
+            var rowGrid = new Grid { ColumnSpacing = 4 };
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titlePanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            if (isActive)
             {
-                Text = string.Equals(tab.Id, _tabs.ActiveTabId, StringComparison.Ordinal)
-                    ? "●  " + tab.Title
-                    : tab.Title
+                titlePanel.Children.Add(new TextBlock
+                {
+                    Text = "●",
+                    FontSize = 10,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            }
+            titlePanel.Children.Add(new TextBlock
+            {
+                Text = title,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                TextWrapping = TextWrapping.NoWrap,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var activateButton = new Button
+            {
+                Content = titlePanel,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(8, 6, 8, 6),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0)
             };
-            var activate = CreateMenuItem(string.IsNullOrWhiteSpace(tab.Url) ? "快捷起始页" : tab.Url,
-                (_, _) => ActivateTab(tab.Id));
-            row.Items.Add(activate);
-            row.Items.Add(CreateMenuItem("关闭标签", (_, _) => CloseTab(tab.Id)));
-            _tabsFlyout.Items.Add(row);
+            var tooltip = string.IsNullOrWhiteSpace(tab.Url) ? title : $"{title}\n{tab.Url}";
+            ToolTipService.SetToolTip(activateButton, tooltip);
+            AutomationProperties.SetName(activateButton, isActive ? $"当前标签：{title}" : $"切换到标签：{title}");
+            var capturedId = tab.Id;
+            activateButton.Click += (_, _) =>
+            {
+                _tabsFlyout.Hide();
+                ActivateTab(capturedId);
+            };
+            Grid.SetColumn(activateButton, 0);
+            rowGrid.Children.Add(activateButton);
+
+            var closeButton = new Button
+            {
+                Content = "×",
+                Width = 28,
+                Height = 28,
+                Padding = new Thickness(0),
+                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTipService.SetToolTip(closeButton, "关闭标签");
+            AutomationProperties.SetName(closeButton, $"关闭标签：{title}");
+            closeButton.Click += (_, _) => CloseTab(capturedId);
+            Grid.SetColumn(closeButton, 1);
+            rowGrid.Children.Add(closeButton);
+
+            listPanel.Children.Add(rowGrid);
         }
+
+        var scrollViewer = new ScrollViewer
+        {
+            MaxHeight = 280,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Content = listPanel
+        };
+        _tabsFlyoutRoot.Children.Add(scrollViewer);
+    }
+
+    private void UpdateTabsButtonPresentation()
+    {
+        if (_closed || TabsButton is null || TabsButtonTitleText is null)
+            return;
+
+        var active = _tabs.ActiveTab;
+        var title = SidebarBrowserTabPickerController.FormatCollapsedTabTitle(active);
+        TabsButtonTitleText.Text = title;
+        var accessible = SidebarBrowserTabPickerController.FormatCollapsedAccessibleName(active, _tabs.Tabs.Count);
+        TabsButton.AutomationPropertiesNameFallback(accessible);
+        var tip = active is not null && !string.IsNullOrWhiteSpace(active.Url)
+            ? $"{title}\n{active.Url}"
+            : title;
+        ToolTipService.SetToolTip(TabsButton, tip);
     }
 
     private void CreateTab(string? url = null, string? title = null)
@@ -1089,8 +1550,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         var active = _tabs.ActiveTab;
         if (active is null) return;
         AddressBox.Text = active.Url;
-        TabsButton.Content = $"{_tabs.Tabs.Count} ▾";
-        TabsButton.AutomationPropertiesNameFallback($"浏览器标签，共 {_tabs.Tabs.Count} 个");
+        UpdateTabsButtonPresentation();
+        UpdateZoomResetButton();
         UpdateNavigationButtons(active.Id);
         UpdateFavoriteButton(active.Url);
         UpdateHomeButton();
@@ -1159,7 +1620,11 @@ public sealed partial class SidebarBrowserPage : UserControl
         finally
         {
             _settingsLoadInFlight = false;
-            if (!_closed) UpdateViewModeButtons();
+            if (!_closed)
+            {
+                UpdateViewModeButtons();
+                UpdateZoomResetButton();
+            }
         }
     }
 
@@ -1297,6 +1762,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             AddKeyboardAccelerator(webView, VirtualKey.L, FocusAddressBox);
             AddKeyboardAccelerator(webView, VirtualKey.F, OpenFindBar);
             AddKeyboardAccelerator(webView, VirtualKey.Escape, CollapseFromEscape, VirtualKeyModifiers.None);
+            AddZoomKeyboardAccelerators(webView);
             BrowserHost.Children.Add(webView);
 
             await webView.EnsureCoreWebView2Async(environment);
@@ -1354,6 +1820,11 @@ public sealed partial class SidebarBrowserPage : UserControl
             Windows.Foundation.TypedEventHandler<CoreWebView2, object> documentTitleChangedHandler = (_, _) => OnTitleChanged(tabId, core);
             detachHandlers.Add(() => core.DocumentTitleChanged -= documentTitleChangedHandler);
             core.DocumentTitleChanged += documentTitleChangedHandler;
+
+            Windows.Foundation.TypedEventHandler<CoreWebView2, CoreWebView2DOMContentLoadedEventArgs> domContentLoadedHandler =
+                (_, _) => OnDOMContentLoaded(tabId, core);
+            detachHandlers.Add(() => core.DOMContentLoaded -= domContentLoadedHandler);
+            core.DOMContentLoaded += domContentLoadedHandler;
 
             Windows.Foundation.TypedEventHandler<CoreWebView2Find, object> findMatchCountChangedHandler = (_, _) =>
                 DispatcherQueue.TryEnqueue(() =>
@@ -1440,6 +1911,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             UpdateQuickStartVisibility(_tabs.ActiveTab);
         }
         UpdateToolbarState();
+        UpdateZoomResetButton();
     }
 
     private void OnNavigationCompleted(
@@ -1468,6 +1940,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             {
                 ShowStatus(null);
                 UpdateAddressAndButtons(core);
+                UpdateZoomResetButton();
             }
         }
         else if (args.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled && tabId == _tabs.ActiveTabId)
@@ -1477,6 +1950,16 @@ public sealed partial class SidebarBrowserPage : UserControl
 
         if (tabId == _tabs.ActiveTabId) SwitchToTab(tabId);
         UpdateToolbarState();
+    }
+
+    private void OnDOMContentLoaded(string tabId, CoreWebView2 core)
+    {
+        if (_closed || !SidebarBrowserAddress.IsWebAddress(core.Source))
+            return;
+
+        ApplyZoom(core, core.Source);
+        if (string.Equals(tabId, _tabs.ActiveTabId, StringComparison.Ordinal))
+            UpdateZoomResetButton();
     }
 
     private void OnSourceChanged(string tabId, CoreWebView2 core)
@@ -1490,6 +1973,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             UpdateAddressAndButtons(core);
             UpdateFavoriteButton(core.Source);
             UpdateQuickStartVisibility(_tabs.ActiveTab);
+            UpdateZoomResetButton();
         }
         PersistSession();
     }
@@ -1504,7 +1988,10 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (!string.IsNullOrWhiteSpace(core.DocumentTitle))
         {
             _tabs.TryUpdateTab(tabId, title: core.DocumentTitle);
-            if (tabId == _tabs.ActiveTabId) RebuildTabsFlyout();
+            if (tabId == _tabs.ActiveTabId)
+                UpdateTabsButtonPresentation();
+            if (_tabsFlyout.IsOpen || tabId == _tabs.ActiveTabId)
+                RebuildTabsFlyout();
             PersistSession();
         }
     }
@@ -1555,6 +2042,8 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         var controlDown = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) &
                            Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+        var altDown = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) &
+                       Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
         if (controlDown && e.Key == VirtualKey.L)
         {
             e.Handled = true;
@@ -1564,6 +2053,10 @@ public sealed partial class SidebarBrowserPage : UserControl
         {
             e.Handled = true;
             OpenFindBar();
+        }
+        else if (TryHandleZoomShortcut((int)e.Key, controlDown, altDown))
+        {
+            e.Handled = true;
         }
         else if (e.Key == VirtualKey.Escape && FindBar.Visibility == Visibility.Visible)
         {
@@ -1761,6 +2254,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_tabs.ActiveTab is null) _tabs.TryCreateTab(out _);
         UpdateQuickStartVisibility(_tabs.ActiveTab);
         UpdateFavoriteButton(string.Empty);
+        UpdateZoomResetButton();
         UpdateToolbarState();
     }
 
@@ -2162,36 +2656,103 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void SetZoom(double zoom, bool saveDomain)
     {
-        var normalized = Math.Clamp(zoom, SidebarBrowserSettings.MinimumZoomFactor, SidebarBrowserSettings.MaximumZoomFactor);
+        if (_applyingZoom || _closed)
+            return;
+
+        var normalized = SidebarBrowserZoomState.NormalizeZoom(
+            Math.Clamp(zoom, SidebarBrowserSettings.MinimumZoomFactor, SidebarBrowserSettings.MaximumZoomFactor));
         var url = _tabs.ActiveTab?.Url;
         if (saveDomain && SidebarBrowserAddress.TryParseWebAddressInput(url ?? string.Empty, out var address) && address is not null)
             _settings.DomainZoomFactors[address.IdnHost] = normalized;
-        else if (!saveDomain) _settings.DefaultZoomFactor = normalized;
+        else if (!saveDomain)
+            _settings.DefaultZoomFactor = normalized;
 
         if (_tabs.ActiveTab is { } tab && _webViews.TryGetValue(tab.Id, out var webView) && webView.CoreWebView2 is { } core)
             ApplyZoom(core, url);
+        UpdateZoomResetButton(normalized);
         PersistSettings();
-        ShowStatus($"页面缩放：{normalized.ToString("P0", CultureInfo.InvariantCulture)}", isError: false);
+        ShowStatus($"页面缩放：{SidebarBrowserZoomState.FormatZoomPercent(normalized)}", isError: false);
     }
 
     private void ResetZoom()
     {
+        if (_applyingZoom || _closed)
+            return;
+
         if (_tabs.ActiveTab is { } tab &&
             SidebarBrowserAddress.TryParseWebAddressInput(tab.Url, out var address) && address is not null)
             _settings.DomainZoomFactors.Remove(address.IdnHost);
         _settings.DefaultZoomFactor = 1.0;
         if (_tabs.ActiveTab is { } active && _webViews.TryGetValue(active.Id, out var webView) && webView.CoreWebView2 is { } core)
             ApplyZoom(core, active.Url);
+        UpdateZoomResetButton(1.0);
         PersistSettings();
         ShowStatus("页面缩放：100%", isError: false);
     }
 
     private void ApplyZoom(CoreWebView2 core, string? url)
     {
-        var zoom = _settings.GetZoomFactor(url);
-        var zoomLiteral = zoom.ToString(CultureInfo.InvariantCulture);
-        _ = core.ExecuteScriptAsync($"document.documentElement.style.zoom = '{zoomLiteral}';");
+        if (_applyingZoom || _closed)
+            return;
+
+        _applyingZoom = true;
+        try
+        {
+            var zoom = SidebarBrowserZoomState.NormalizeZoom(_settings.GetZoomFactor(url));
+            var zoomLiteral = zoom.ToString(CultureInfo.InvariantCulture);
+            _ = core.ExecuteScriptAsync($"document.documentElement.style.zoom = '{zoomLiteral}';");
+        }
+        finally
+        {
+            _applyingZoom = false;
+        }
     }
+
+    private void UpdateZoomResetButton(double? overrideZoom = null)
+    {
+        if (_closed || _zoomResetButton is null)
+            return;
+
+        var effectiveZoom = overrideZoom ?? _settings.GetZoomFactor(_tabs.ActiveTab?.Url);
+        var label = SidebarBrowserZoomState.FormatZoomPercent(effectiveZoom);
+        var accessibleName = SidebarBrowserZoomState.FormatZoomResetAccessibleName(effectiveZoom);
+
+        if (!Equals(_zoomResetButton.Content, label))
+            _zoomResetButton.Content = label;
+        if (!string.Equals(AutomationProperties.GetName(_zoomResetButton), accessibleName, StringComparison.Ordinal))
+            _zoomResetButton.AutomationPropertiesNameFallback(accessibleName);
+    }
+
+    private bool TryHandleZoomShortcut(int virtualKeyCode, bool ctrl, bool alt)
+    {
+        switch (SidebarBrowserZoomState.ResolveShortcut(virtualKeyCode, ctrl, alt))
+        {
+            case SidebarBrowserZoomShortcutKind.ZoomIn:
+                ChangeZoom(0.1);
+                return true;
+            case SidebarBrowserZoomShortcutKind.ZoomOut:
+                ChangeZoom(-0.1);
+                return true;
+            case SidebarBrowserZoomShortcutKind.Reset:
+                ResetZoom();
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    internal string GetZoomResetButtonLabelForTest()
+        => _zoomResetButton?.Content as string ?? string.Empty;
+
+    internal void ApplyZoomForTest(double deltaOrAbsolute, bool isDelta)
+    {
+        if (isDelta)
+            ChangeZoom(deltaOrAbsolute);
+        else
+            SetZoom(deltaOrAbsolute, saveDomain: true);
+    }
+
+    internal void ResetZoomForTest() => ResetZoom();
 
     private void SetUserAgent(bool mobile)
     {
@@ -2250,6 +2811,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         FindBar.Visibility = Visibility.Visible;
         FindBox.Text = string.Empty;
         _toolbarTransitionTimer.Stop();
+        RebuildBrowserActionsLayout();
         UpdateToolbarState();
         FindBox.Focus(FocusState.Programmatic);
     }
@@ -2322,6 +2884,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         RunBrowserAction(core => core.Find.Stop());
         FindBar.Visibility = Visibility.Collapsed;
         FindBox.Text = string.Empty;
+        RebuildBrowserActionsLayout();
         RootGrid.Focus(FocusState.Programmatic);
         UpdateToolbarState(collapseImmediately: true);
     }
@@ -2346,6 +2909,8 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void Page_KeyDown(object sender, KeyRoutedEventArgs e)
     {
+        var ctrlDown = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+        var altDown = (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
         if (e.Key == VirtualKey.Escape)
         {
             if (IsToolbarLogicallyOpen)
@@ -2354,17 +2919,19 @@ public sealed partial class SidebarBrowserPage : UserControl
                 CollapseFromEscape();
             }
         }
-        else if (e.Key == VirtualKey.F &&
-                 (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+        else if (e.Key == VirtualKey.F && ctrlDown)
         {
             e.Handled = true;
             OpenFindBar();
         }
-        else if (e.Key == VirtualKey.L &&
-                 (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0)
+        else if (e.Key == VirtualKey.L && ctrlDown)
         {
             e.Handled = true;
             FocusAddressBox();
+        }
+        else if (TryHandleZoomShortcut((int)e.Key, ctrlDown, altDown))
+        {
+            e.Handled = true;
         }
     }
 

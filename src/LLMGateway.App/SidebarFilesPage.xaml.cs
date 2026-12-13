@@ -1,30 +1,47 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Windows.System;
 using LLMGateway.Core.Inspirations;
 using LLMGateway.App.Markdown;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Storage.Streams;
+using Windows.UI.Core;
+using Windows.UI.ViewManagement;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace LLMGateway.App;
 
 public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 {
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly SidebarFilesSession _session = new();
     private readonly SidebarFilesRootState _rootState = new();
     private readonly FileRows _rows = new();
     private readonly HashSet<ProjectFileNode> _loadingDirectories = new();
+    private readonly SidebarFilesToolbarState _toolbarState = new();
+    private readonly SidebarBrowserHoverTracker _hoverTracker = new();
+    private readonly UISettings _uiSettings = new();
+    private readonly DispatcherQueueTimer _toolbarTransitionTimer;
+    private readonly DispatcherQueueTimer _toolbarExitGuardTimer;
+    private readonly PointerEventHandler _outsidePointerPressedHandler;
     private int _treeRevision;
     private IProjectFileSource? _source;
     private ProjectFileShellService? _shell;
+    private FrameworkElement? _toolbarTrigger;
+    private IntPtr _sidebarWindowHandle;
     private bool _initialized;
     private CancellationTokenSource? _lifetime;
     private CancellationTokenSource? _previewCancellation;
@@ -39,8 +56,22 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private ProjectTextWindow? _textWindow;
     private CancellationTokenSource? _textWindowLoad;
     private bool _syncingTextPosition;
+    private bool _toolbarFocused;
+    private bool _flyoutOpen;
+    private bool _elementSelectionActive;
+    private bool _closed;
+    private Storyboard? _toolbarAnimationStoryboard;
+    private EventHandler<object>? _toolbarAnimationCompletedHandler;
+    private SidebarBrowserToolbarVisualPhase _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    private long _toolbarAnimationGeneration;
+
+    internal Func<bool>? AnimationsEnabledOverride { get; set; }
 
     private string? ActiveRootPath => _rootState.SelectedRoot?.FolderPath;
+
+    internal bool IsToolbarLogicallyOpen =>
+        FilesToolbarContainer.Visibility == Visibility.Visible &&
+        SidebarFilesToolbarState.IsLogicallyOpen(_toolbarVisualPhase);
 
     public SidebarFilesPage()
     {
@@ -48,13 +79,28 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         FileTree.ItemsSource = _rows;
         TextScrollViewer.AddHandler(PointerWheelChangedEvent,
             new PointerEventHandler(TextScrollViewer_PointerWheelChanged), true);
+        _outsidePointerPressedHandler = FilesRootGrid_PointerPressed;
+        FilesRootGrid.AddHandler(UIElement.PointerPressedEvent, _outsidePointerPressedHandler, true);
+
+        _toolbarTransitionTimer = DispatcherQueue.CreateTimer();
+        _toolbarTransitionTimer.Interval = TimeSpan.FromMilliseconds(25);
+        _toolbarTransitionTimer.IsRepeating = true;
+        _toolbarTransitionTimer.Tick += ToolbarTransitionTimer_Tick;
+
+        _toolbarExitGuardTimer = DispatcherQueue.CreateTimer();
+        _toolbarExitGuardTimer.Interval = SidebarFilesToolbarState.ExitDuration + SidebarFilesToolbarState.ExitGuardMargin;
+        _toolbarExitGuardTimer.IsRepeating = false;
+        _toolbarExitGuardTimer.Tick += ToolbarExitGuardTimer_Tick;
+
         Loaded += (_, _) => UpdateActivation();
         Unloaded += (_, _) => StopLifetime();
+        UpdateHeaderPresentation();
     }
 
     public SidebarPageLevel PageLevel => _previewVisible ? SidebarPageLevel.Secondary : SidebarPageLevel.Primary;
 
     public event Action<SidebarPageLevel>? PageLevelChanged;
+    internal event Action? OpenMainWindowRequested;
 
     public Task NavigateToPrimaryPageAsync()
     {
@@ -65,12 +111,20 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _lastPreview = null;
         PreviewHost.Visibility = Visibility.Collapsed;
         TreeHost.Visibility = Visibility.Visible;
+        UpdateHeaderPresentation();
         PageLevelChanged?.Invoke(PageLevel);
         return Task.CompletedTask;
     }
 
-    internal void Initialize(IProjectFileSource source, ProjectFileShellService shell)
+    internal void Initialize(
+        IProjectFileSource source,
+        ProjectFileShellService shell,
+        FrameworkElement? toolbarTrigger = null,
+        IntPtr sidebarWindowHandle = default)
     {
+        _toolbarTrigger = toolbarTrigger ?? _toolbarTrigger;
+        if (sidebarWindowHandle != IntPtr.Zero)
+            _sidebarWindowHandle = sidebarWindowHandle;
         if (_initialized) return;
         _initialized = true;
         _source = source ?? throw new ArgumentNullException(nameof(source));
@@ -86,7 +140,6 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             RootFolderCombo.ItemsSource = _rootState.Roots;
             RootFolderCombo.SelectedItem = _rootState.SelectedRoot;
-            RootFolderCombo.Visibility = _rootState.Roots.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         }
         finally
         {
@@ -99,13 +152,11 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             _projectInitialized = false;
             _loadingDirectories.Clear();
             _session.Clear();
-            ProjectNameText.Text = "未绑定项目";
-            ProjectPathText.Text = "选择一个项目后浏览文件";
-            ToolTipService.SetToolTip(ProjectPathText, null);
             RefreshButton.IsEnabled = false;
             OpenRootButton.IsEnabled = false;
+            UpdateHeaderPresentation();
             ResetTree();
-            ShowEmptyState("选择一个项目后即可浏览其中的文件。", showButton: true);
+            ShowEmptyState("尚未绑定项目。请在主窗口“项目”页绑定项目与本地文件夹。", showButton: true);
             return;
         }
 
@@ -115,11 +166,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             _projectInitialized = false;
             _loadingDirectories.Clear();
             _session.Clear();
-            ProjectNameText.Text = project.Name;
-            ProjectPathText.Text = "未绑定本地文件夹";
-            ToolTipService.SetToolTip(ProjectPathText, null);
             RefreshButton.IsEnabled = false;
             OpenRootButton.IsEnabled = false;
+            UpdateHeaderPresentation();
             ResetTree();
             ShowEmptyState("当前项目未绑定文件夹。请在主窗口“项目”页绑定文件夹。", showButton: false);
             return;
@@ -127,11 +176,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
         var hadInitialized = _projectInitialized;
         _projectInitialized = true;
-        ProjectNameText.Text = project.Name;
-        ProjectPathText.Text = activeRoot;
-        ToolTipService.SetToolTip(ProjectPathText, activeRoot);
         RefreshButton.IsEnabled = true;
         OpenRootButton.IsEnabled = true;
+        UpdateHeaderPresentation();
         if (hadInitialized && !change.ShouldResetNavigation) return;
         ResetNavigationForRoot(activeRoot);
     }
@@ -154,19 +201,25 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         if (!change.ShouldResetNavigation || change.ActiveRoot is not { } active)
             return;
 
-        ProjectPathText.Text = active.FolderPath;
-        ToolTipService.SetToolTip(ProjectPathText, active.FolderPath);
+        UpdateHeaderPresentation();
         ResetNavigationForRoot(active.FolderPath);
     }
 
     internal void SetActive(bool active)
     {
         _active = active;
+        if (!active)
+            ClearHoverState();
         UpdateActivation();
     }
 
     internal void Shutdown()
     {
+        _closed = true;
+        FilesRootGrid.RemoveHandler(UIElement.PointerPressedEvent, _outsidePointerPressedHandler);
+        _toolbarTransitionTimer.Stop();
+        _toolbarExitGuardTimer.Stop();
+        HideToolbarImmediate();
         StopLifetime();
         var preview = _previewCancellation;
         _previewCancellation = null;
@@ -554,15 +607,15 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         TreeHost.Visibility = Visibility.Collapsed;
         PreviewHost.Visibility = Visibility.Visible;
         PageLevelChanged?.Invoke(PageLevel);
-        PreviewNameText.Text = entry.Name;
-        PreviewPathText.Text = entry.RelativePath;
-        PreviewCopyContentButton.Visibility = Visibility.Collapsed;
         PreviewProgress.IsActive = true;
         PreviewProgress.Visibility = Visibility.Visible;
         HidePreviewContent();
         var isExe = ProjectFileAccessPolicy.IsExecutableFile(entry.Name);
         PreviewOpenButton.IsEnabled = isExe || ProjectFileAccessPolicy.CanOpenExternally(entry.Name);
-        PreviewOpenButtonText.Text = isExe ? "运行程序" : "系统打开";
+        PreviewOpenButtonText.Text = isExe ? "运行" : "打开";
+        ToolTipService.SetToolTip(PreviewOpenButton, isExe ? "运行程序" : "系统打开");
+        AutomationProperties.SetName(PreviewOpenButton, isExe ? "运行程序" : "系统打开");
+        UpdateHeaderPresentation();
 
         try
         {
@@ -626,20 +679,20 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             ReviewMarkdownRenderer.Render(PreviewMarkdownBox, preview.Text);
             MarkdownScrollViewer.Visibility = Visibility.Visible;
-            PreviewCopyContentButton.Visibility = Visibility.Visible;
         }
         else if (preview.Kind == ProjectFilePreviewKind.Text && preview.Text is not null)
         {
             PreviewTextBox.Text = preview.Text;
             TextScrollViewer.Visibility = Visibility.Visible;
             TextScrollViewer.ChangeView(0, 0, null, true);
-            PreviewCopyContentButton.Visibility = Visibility.Visible;
         }
         else
         {
             MetadataText.Text = preview.Warning ?? "暂不支持预览此文件。";
             MetadataPanel.Visibility = Visibility.Visible;
         }
+
+        UpdateHeaderPresentation();
 
         if (preview.Warning is not null)
             ShowStatus(preview.Warning, preview.Kind == ProjectFilePreviewKind.Metadata
@@ -656,8 +709,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         MarkdownScrollViewer.Visibility = Visibility.Collapsed;
         ImageScrollViewer.Visibility = Visibility.Collapsed;
         MetadataPanel.Visibility = Visibility.Collapsed;
-        PreviewCopyContentButton.Visibility = Visibility.Collapsed;
         PreviewImage.Source = null;
+        UpdateHeaderPresentation();
     }
 
     private void ResetTextWindow()
@@ -688,7 +741,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             TextScrollViewer.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
             TextScrollViewer.Visibility = Visibility.Visible;
             TextPosition.Visibility = Visibility.Visible;
-            PreviewCopyContentButton.Visibility = Visibility.Visible;
+            UpdateHeaderPresentation();
             _syncingTextPosition = true;
             try
             {
@@ -773,9 +826,666 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     }, nameof(OpenRootButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
     private void EmptyStateButton_Click(object sender, RoutedEventArgs e) =>
-        ProjectMenuRequested?.Invoke();
+        OpenMainWindowRequested?.Invoke();
 
-    internal event Action? ProjectMenuRequested;
+    private void PreviewBackButton_Click(object sender, RoutedEventArgs e)
+    {
+        DismissToolbarImmediate();
+        _ = NavigateToPrimaryPageAsync();
+    }
+
+    private void FilesRootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
+        => UpdateHeaderPresentation();
+
+    private void FilesRootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_closed || !IsToolbarLogicallyOpen || _elementSelectionActive || _flyoutOpen)
+            return;
+        if (e.OriginalSource is DependencyObject source && IsDescendantOf(source, FilesToolbarContainer))
+            return;
+
+        _toolbarState.ResetManualVisibility();
+        _hoverTracker.ExitToolbar();
+        _toolbarFocused = false;
+        UpdateToolbarState(collapseImmediately: true);
+    }
+
+    private void FilesRootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        var altDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) & CoreVirtualKeyStates.Down) != 0;
+        if (e.Key == VirtualKey.F6 || (altDown && e.Key == VirtualKey.M))
+        {
+            e.Handled = true;
+            RevealToolbarForInput();
+            return;
+        }
+
+        if (altDown && e.Key == VirtualKey.Left && _previewVisible)
+        {
+            e.Handled = true;
+            DismissToolbarImmediate();
+            _ = NavigateToPrimaryPageAsync();
+            return;
+        }
+
+        if (e.Key == VirtualKey.Escape)
+        {
+            if (IsToolbarLogicallyOpen)
+            {
+                e.Handled = true;
+                DismissToolbarFromEscape();
+            }
+            else if (_previewVisible)
+            {
+                e.Handled = true;
+                _ = NavigateToPrimaryPageAsync();
+            }
+        }
+    }
+
+    private void UpdateHeaderPresentation()
+    {
+        if (_closed || ToolbarTitleText is null || ToolbarSubtitleText is null)
+            return;
+
+        var header = SidebarFilesHeaderState.ResolveHeader(
+            _previewVisible,
+            _project?.Name,
+            ActiveRootPath,
+            _previewEntry?.Name,
+            _previewEntry?.RelativePath);
+
+        ToolbarTitleText.Text = header.Title;
+        ToolTipService.SetToolTip(ToolbarTitleText, header.Title);
+        ToolbarSubtitleText.Text = header.Subtitle;
+        ToolbarSubtitleText.Visibility = header.ShowSubtitle ? Visibility.Visible : Visibility.Collapsed;
+        ToolTipService.SetToolTip(ToolbarSubtitleText, header.ShowSubtitle ? header.Subtitle : null);
+
+        PreviewBackButton.Visibility = header.ShowBackButton ? Visibility.Visible : Visibility.Collapsed;
+        TreeActionsPanel.Visibility = _previewVisible ? Visibility.Collapsed : Visibility.Visible;
+        PreviewActionsPanel.Visibility = _previewVisible ? Visibility.Visible : Visibility.Collapsed;
+        RootFolderCombo.Visibility = !_previewVisible && _rootState.Roots.Count > 1
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        var canCopyContent = _previewVisible &&
+            (MarkdownScrollViewer.Visibility == Visibility.Visible || TextScrollViewer.Visibility == Visibility.Visible);
+        var widthDip = FilesRootGrid.ActualWidth > 0 ? FilesRootGrid.ActualWidth : ActualWidth;
+        var actionLayout = SidebarFilesHeaderState.ResolvePreviewActionLayout(widthDip, canCopyContent);
+
+        PreviewCopyPathButton.Visibility = actionLayout.InlineCopyPath ? Visibility.Visible : Visibility.Collapsed;
+        PreviewCopyContentButton.Visibility = actionLayout.InlineCopyContent ? Visibility.Visible : Visibility.Collapsed;
+        PreviewOverflowButton.Visibility = actionLayout.ShowOverflowButton ? Visibility.Visible : Visibility.Collapsed;
+        PreviewOverflowCopyPathItem.Visibility = Visibility.Visible;
+        PreviewOverflowCopyContentItem.Visibility = canCopyContent ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal void NotifyHamburgerPointerEntered()
+    {
+        if (_closed || _hoverTracker.IsPointerOnTrigger) return;
+        _hoverTracker.EnterTrigger();
+        _toolbarState.ClearManualDismissal();
+        UpdateToolbarState();
+    }
+
+    internal void NotifyHamburgerPointerExited()
+    {
+        if (_closed) return;
+        if (_hoverTracker.IsPointerOnTrigger || _toolbarState.IsDwellPending || _toolbarState.IsExpanded)
+        {
+            _hoverTracker.ExitTrigger();
+            UpdateToolbarState();
+        }
+    }
+
+    internal void ToggleToolbarFromHeader(bool focusOnOpen = false)
+    {
+        if (_closed) return;
+        var expanded = !IsToolbarLogicallyOpen;
+        _toolbarState.SetManualVisibility(expanded);
+        if (!expanded) DismissToolbarInput();
+        UpdateToolbarState();
+        if (expanded && focusOnOpen) FocusPrimaryToolbarControl();
+    }
+
+    internal void DismissToolbarFromKeyboard()
+    {
+        if (!_closed)
+            DismissToolbarFromEscape();
+    }
+
+    internal void DismissToolbarImmediate()
+    {
+        if (_closed) return;
+        _toolbarTransitionTimer.Stop();
+        _hoverTracker.Reset();
+        _flyoutOpen = false;
+        _toolbarFocused = false;
+        PreviewOverflowFlyout.Hide();
+        RootFolderCombo.IsDropDownOpen = false;
+        _toolbarState.ResetManualVisibility();
+        _toolbarState.Update(
+            new SidebarFilesToolbarSignals(false, false, false, false, false),
+            _clock.Elapsed,
+            collapseImmediately: true);
+        HideToolbarImmediate();
+    }
+
+    internal void RevealToolbarForInput()
+    {
+        if (_closed) return;
+        _toolbarState.SetManualVisibility(true);
+        _toolbarTransitionTimer.Stop();
+        UpdateToolbarState();
+        FocusPrimaryToolbarControl();
+    }
+
+    internal void ClearHoverState()
+    {
+        if (_closed) return;
+        _hoverTracker.Reset();
+        _flyoutOpen = false;
+        _toolbarFocused = false;
+        PreviewOverflowFlyout.Hide();
+        RootFolderCombo.IsDropDownOpen = false;
+        _toolbarState.ResetManualVisibility();
+        UpdateToolbarState(collapseImmediately: true);
+    }
+
+    internal void SetElementSelectionActive(bool active)
+    {
+        if (_closed) return;
+        _elementSelectionActive = active;
+        if (active)
+        {
+            _toolbarTransitionTimer.Stop();
+            if (FilesToolbarContainer.Visibility == Visibility.Visible &&
+                _toolbarVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+            {
+                ShowToolbarImmediate();
+            }
+            UpdateToolbarState();
+            return;
+        }
+
+        if (IsToolbarLogicallyOpen)
+        {
+            SyncToolbarPointerExit();
+            UpdateToolbarState();
+        }
+    }
+
+    private void FocusPrimaryToolbarControl()
+    {
+        if (_previewVisible && PreviewBackButton.Visibility == Visibility.Visible)
+        {
+            PreviewBackButton.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        if (RefreshButton.IsEnabled)
+        {
+            RefreshButton.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        FilesToolbarContainer.Focus(FocusState.Programmatic);
+    }
+
+    private void DismissToolbarFromEscape()
+    {
+        _toolbarState.SetManualVisibility(false);
+        DismissToolbarInput();
+        UpdateToolbarState();
+    }
+
+    private void DismissToolbarInput()
+    {
+        PreviewOverflowFlyout.Hide();
+        RootFolderCombo.IsDropDownOpen = false;
+        _flyoutOpen = false;
+        _toolbarFocused = false;
+        _hoverTracker.ExitToolbar();
+        MoveFocusOutOfToolbar();
+    }
+
+    private void MoveFocusOutOfToolbar()
+    {
+        if (_previewVisible)
+        {
+            if (TextScrollViewer.Visibility == Visibility.Visible)
+            {
+                TextScrollViewer.Focus(FocusState.Programmatic);
+                return;
+            }
+        }
+        else if (FileTree.Visibility == Visibility.Visible)
+        {
+            FileTree.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        if (_toolbarTrigger is null || !_toolbarTrigger.Focus(FocusState.Programmatic))
+            FilesRootGrid.Focus(FocusState.Programmatic);
+    }
+
+    private void ToolbarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsToolbarLogicallyOpen) return;
+        _hoverTracker.EnterToolbar();
+        UpdateToolbarState();
+    }
+
+    private void ToolbarOverlay_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsToolbarLogicallyOpen) return;
+        if (_toolbarState.IsExpanded && !_hoverTracker.IsPointerInToolbar)
+        {
+            _hoverTracker.EnterToolbar();
+            UpdateToolbarState();
+        }
+    }
+
+    private void ToolbarOverlay_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _hoverTracker.ExitToolbar();
+        UpdateToolbarState();
+    }
+
+    private void FilesToolbarContainer_GotFocus(object sender, RoutedEventArgs e)
+    {
+        if (!IsToolbarLogicallyOpen)
+        {
+            MoveFocusOutOfToolbar();
+            return;
+        }
+
+        _toolbarFocused = true;
+        UpdateToolbarState();
+    }
+
+    private void FilesToolbarContainer_LostFocus(object sender, RoutedEventArgs e)
+    {
+        _toolbarFocused = false;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            if (IsToolbarLogicallyOpen &&
+                XamlRoot is not null &&
+                FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+                IsDescendantOf(focused, FilesToolbarContainer))
+            {
+                _toolbarFocused = true;
+            }
+
+            UpdateToolbarState();
+        });
+    }
+
+    private void ToolbarFlyout_Opened(object? sender, object e)
+    {
+        _flyoutOpen = true;
+        _toolbarTransitionTimer.Stop();
+        UpdateToolbarState();
+    }
+
+    private void ToolbarFlyout_Closed(object? sender, object e)
+    {
+        _flyoutOpen = PreviewOverflowFlyout.IsOpen || RootFolderCombo.IsDropDownOpen;
+        UpdateToolbarState();
+    }
+
+    private static bool IsDescendantOf(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+        }
+
+        return false;
+    }
+
+    private void ToolbarTransitionTimer_Tick(DispatcherQueueTimer sender, object args)
+        => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (_closed) return;
+            SyncToolbarPointerExit();
+            UpdateToolbarState();
+        }, "SidebarFilesPage.ToolbarTransitionTimer");
+
+    private void UpdateToolbarState(bool collapseImmediately = false)
+    {
+        if (_closed) return;
+        var signals = new SidebarFilesToolbarSignals(
+            IsPointerOnTrigger: _hoverTracker.IsPointerOnTrigger,
+            IsPointerInToolbar: _hoverTracker.IsPointerInToolbar,
+            IsToolbarFocused: _toolbarFocused,
+            IsFlyoutOpen: _flyoutOpen || PreviewOverflowFlyout.IsOpen || RootFolderCombo.IsDropDownOpen,
+            IsElementSelectionActive: _elementSelectionActive);
+
+        var now = _clock.Elapsed;
+        var expanded = _toolbarState.Update(signals, now, collapseImmediately);
+        ApplyToolbarVisibility(expanded);
+
+        var transitionPending = _hoverTracker.IsPointerOver ||
+                                _toolbarState.GetRemainingDwellDelay(now).HasValue ||
+                                _toolbarState.GetRemainingCollapseDelay(now).HasValue;
+        if (transitionPending && !_toolbarTransitionTimer.IsRunning)
+            _toolbarTransitionTimer.Start();
+        else if (!transitionPending && _toolbarTransitionTimer.IsRunning)
+            _toolbarTransitionTimer.Stop();
+    }
+
+    private void SyncToolbarPointerExit()
+    {
+        var canKeepToolbarOpen = _toolbarState.IsExpanded &&
+            (_hoverTracker.IsPointerOver || _toolbarState.GetRemainingCollapseDelay(_clock.Elapsed).HasValue);
+        if ((!_hoverTracker.IsPointerOver && !canKeepToolbarOpen) ||
+            _sidebarWindowHandle == IntPtr.Zero ||
+            XamlRoot is not { RasterizationScale: > 0 } root ||
+            !GetCursorPos(out var screen))
+        {
+            return;
+        }
+
+        var origin = new ToolbarNativePoint();
+        if (!ClientToScreen(_sidebarWindowHandle, ref origin))
+            return;
+
+        var pointer = new Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
+            (screen.Y - (double)origin.Y) / root.RasterizationScale);
+
+        if (_hoverTracker.IsPointerOnTrigger && !ContainsElement(_toolbarTrigger, pointer))
+            _hoverTracker.ExitTrigger();
+        if (canKeepToolbarOpen && IsToolbarLogicallyOpen && ContainsElement(FilesToolbarOverlay, pointer))
+            _hoverTracker.EnterToolbar();
+        else
+            _hoverTracker.ExitToolbar();
+
+        static bool ContainsElement(FrameworkElement? element, Point point)
+        {
+            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
+                return false;
+            try
+            {
+                var bounds = element.TransformToVisual(null).TransformBounds(
+                    new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                return bounds.Contains(point);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+    }
+
+    private void ApplyToolbarVisibility(bool isExpanded)
+    {
+        if (FilesToolbarContainer.Visibility != Visibility.Visible &&
+            _toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Closed)
+        {
+            StopToolbarAnimation();
+            ResetToolbarVisuals();
+            _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+        }
+
+        var visible = !_closed && _active && isExpanded;
+        var hideImmediately = _closed || !_active;
+        var previousPhase = _toolbarVisualPhase;
+        var needsAnimationCheck = !hideImmediately &&
+                                  !(previousPhase == SidebarBrowserToolbarVisualPhase.Open && visible) &&
+                                  !(previousPhase == SidebarBrowserToolbarVisualPhase.Closed && !visible);
+        var animationsEnabled = needsAnimationCheck && AreSystemAnimationsEnabled();
+
+        switch (SidebarFilesToolbarState.ResolveTransitionAction(
+                    previousPhase,
+                    visible,
+                    hideImmediately,
+                    animationsEnabled))
+        {
+            case SidebarBrowserToolbarTransitionAction.AnimateOpen:
+                StartToolbarEntranceAnimation(previousPhase);
+                break;
+            case SidebarBrowserToolbarTransitionAction.ShowImmediate:
+                ShowToolbarImmediate();
+                break;
+            case SidebarBrowserToolbarTransitionAction.AnimateClose:
+                StartToolbarExitAnimation();
+                break;
+            case SidebarBrowserToolbarTransitionAction.HideImmediate:
+                HideToolbarImmediate();
+                break;
+            default:
+                if (!visible && previousPhase == SidebarBrowserToolbarVisualPhase.Closed &&
+                    FilesToolbarContainer.Visibility == Visibility.Visible)
+                {
+                    HideToolbarImmediate();
+                }
+                break;
+        }
+    }
+
+    private bool AreSystemAnimationsEnabled()
+    {
+        if (AnimationsEnabledOverride is { } overrideReader)
+        {
+            try { return overrideReader(); }
+            catch { }
+        }
+
+        try { return _uiSettings.AnimationsEnabled; }
+        catch { return false; }
+    }
+
+    private void StartToolbarEntranceAnimation(SidebarBrowserToolbarVisualPhase previousPhase)
+    {
+        var start = SidebarFilesToolbarState.ResolveEntranceStartFrame(
+            previousPhase,
+            FilesToolbarOverlay.Opacity,
+            FilesToolbarTransform.Y);
+        var generation = StopToolbarAnimation();
+
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
+        FilesToolbarContainer.IsHitTestVisible = true;
+        FilesToolbarOverlay.Opacity = start.Opacity;
+        FilesToolbarTransform.Y = start.OffsetYDip;
+        FilesToolbarContainer.Visibility = Visibility.Visible;
+
+        StartToolbarStoryboard(
+            start.Opacity,
+            1.0,
+            start.OffsetYDip,
+            0.0,
+            SidebarFilesToolbarState.EntranceDuration,
+            EasingMode.EaseOut,
+            generation,
+            isClosing: false);
+    }
+
+    private void StartToolbarExitAnimation()
+    {
+        var start = SidebarFilesToolbarState.ResolveExitStartFrame(
+            FilesToolbarOverlay.Opacity,
+            FilesToolbarTransform.Y);
+        var generation = StopToolbarAnimation();
+
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closing;
+        FilesToolbarContainer.IsHitTestVisible = false;
+        ClearClosingToolbarInputState();
+        if (_closed ||
+            generation != _toolbarAnimationGeneration ||
+            _toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Closing)
+        {
+            return;
+        }
+
+        FilesToolbarOverlay.Opacity = start.Opacity;
+        FilesToolbarTransform.Y = start.OffsetYDip;
+
+        StartToolbarStoryboard(
+            start.Opacity,
+            0.0,
+            start.OffsetYDip,
+            SidebarFilesToolbarState.ExitEndOffsetYDip,
+            SidebarFilesToolbarState.ExitDuration,
+            EasingMode.EaseIn,
+            generation,
+            isClosing: true);
+    }
+
+    private void ClearClosingToolbarInputState()
+    {
+        _hoverTracker.ExitToolbar();
+        _toolbarFocused = false;
+        _flyoutOpen = false;
+        PreviewOverflowFlyout.Hide();
+        RootFolderCombo.IsDropDownOpen = false;
+        if (XamlRoot is not null &&
+            FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+            IsDescendantOf(focused, FilesToolbarContainer))
+        {
+            MoveFocusOutOfToolbar();
+        }
+    }
+
+    private void StartToolbarStoryboard(
+        double fromOpacity,
+        double toOpacity,
+        double fromOffsetY,
+        double toOffsetY,
+        TimeSpan durationSpan,
+        EasingMode easingMode,
+        long generation,
+        bool isClosing)
+    {
+        var duration = new Duration(durationSpan);
+
+        var fade = new DoubleAnimation
+        {
+            From = fromOpacity,
+            To = toOpacity,
+            Duration = duration,
+            EasingFunction = new CubicEase { EasingMode = easingMode }
+        };
+        Storyboard.SetTarget(fade, FilesToolbarOverlay);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+
+        var slide = new DoubleAnimation
+        {
+            From = fromOffsetY,
+            To = toOffsetY,
+            Duration = duration,
+            EnableDependentAnimation = true,
+            EasingFunction = new CubicEase { EasingMode = easingMode }
+        };
+        Storyboard.SetTarget(slide, FilesToolbarTransform);
+        Storyboard.SetTargetProperty(slide, "Y");
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(fade);
+        storyboard.Children.Add(slide);
+
+        EventHandler<object> completed = (sender, _) => CompleteToolbarAnimation(sender, generation, isClosing);
+        storyboard.Completed += completed;
+        _toolbarAnimationStoryboard = storyboard;
+        _toolbarAnimationCompletedHandler = completed;
+
+        try
+        {
+            storyboard.Begin();
+            if (isClosing) _toolbarExitGuardTimer.Start();
+        }
+        catch (Exception)
+        {
+            if (isClosing) HideToolbarImmediate();
+            else ShowToolbarImmediate();
+        }
+    }
+
+    private void CompleteToolbarAnimation(object? sender, long generation, bool isClosing)
+    {
+        if (_closed ||
+            generation != _toolbarAnimationGeneration ||
+            !ReferenceEquals(sender, _toolbarAnimationStoryboard))
+        {
+            return;
+        }
+
+        if (isClosing)
+        {
+            if (_toolbarVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                HideToolbarImmediate();
+            return;
+        }
+
+        if (_toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Opening) return;
+        ResetToolbarVisuals();
+        StopToolbarAnimation();
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+    }
+
+    private void ToolbarExitGuardTimer_Tick(DispatcherQueueTimer sender, object args)
+        => UiAsyncEventGuard.RunSafe(() =>
+        {
+            sender.Stop();
+            if (!_closed && _toolbarVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                HideToolbarImmediate();
+        }, "SidebarFilesPage.ToolbarExitGuardTimer");
+
+    private void ShowToolbarImmediate()
+    {
+        ResetToolbarVisuals();
+        StopToolbarAnimation();
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+        FilesToolbarContainer.Visibility = Visibility.Visible;
+    }
+
+    internal void HideToolbarImmediate()
+    {
+        FilesToolbarContainer.Visibility = Visibility.Collapsed;
+        ResetToolbarVisuals();
+        StopToolbarAnimation();
+        _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    }
+
+    private void ResetToolbarVisuals()
+    {
+        FilesToolbarOverlay.Opacity = 1.0;
+        FilesToolbarTransform.Y = 0.0;
+        FilesToolbarContainer.IsHitTestVisible = true;
+    }
+
+    private long StopToolbarAnimation()
+    {
+        var generation = ++_toolbarAnimationGeneration;
+        _toolbarExitGuardTimer.Stop();
+        if (_toolbarAnimationStoryboard is not { } storyboard) return generation;
+        _toolbarAnimationStoryboard = null;
+        if (_toolbarAnimationCompletedHandler is { } handler)
+        {
+            storyboard.Completed -= handler;
+            _toolbarAnimationCompletedHandler = null;
+        }
+
+        storyboard.Stop();
+        return generation;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ToolbarNativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out ToolbarNativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr window, ref ToolbarNativePoint point);
 
 
     private void PreviewOpenButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

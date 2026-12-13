@@ -27,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\LLMGateway.App\BasaltDeploymentCoordinator.cs" Link="App\BasaltDeploymentCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\UiAsyncEventGuard.cs" Link="App\UiAsyncEventGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ModelTestPayloadFormatter.cs" Link="App\ModelTestPayloadFormatter.cs" />
@@ -90,12 +91,17 @@
     <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolMutationCoordinator.cs" Link="RacePools\RacePoolMutationCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CardInteractiveRules.cs" Link="UI\CardInteractiveRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\StatisticsHeaderScrollRules.cs" Link="UI\StatisticsHeaderScrollRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SettingsCategoryRules.cs" Link="UI\SettingsCategoryRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\HomeFloatingBarLayoutRules.cs" Link="UI\HomeFloatingBarLayoutRules.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ModelCardInteractionRules.cs" Link="UI\ModelCardInteractionRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\BuiltInProviderCatalog.cs" Link="Providers\BuiltInProviderCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AcpSetupDefaults.cs" Link="Providers\AcpSetupDefaults.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesContracts.cs" Link="SidebarFiles\SidebarFilesContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileAccessPolicy.cs" Link="SidebarFiles\ProjectFileAccessPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesSession.cs" Link="SidebarFiles\SidebarFilesSession.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesRootState.cs" Link="SidebarFiles\SidebarFilesRootState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarFilesHeaderState.cs" Link="SidebarFiles\SidebarFilesHeaderState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalProjectFileSource.cs" Link="SidebarFiles\LocalProjectFileSource.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />
@@ -105,6 +111,15 @@
     <Compile Include="..\..\src\LLMGateway.App\MainWindowBackgroundPolicy.cs" Link="Appearance\MainWindowBackgroundPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\MainWindowBackgroundImageStore.cs" Link="Appearance\MainWindowBackgroundImageStore.cs" />
     <Compile Include="..\..\src\LLMGateway.App\MainWindowBackgroundSettings.cs" Link="Appearance\MainWindowBackgroundSettings.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\LiquidRainbowFieldModel.cs" Link="Appearance\LiquidRainbowFieldModel.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\AppearanceSettingsSubscriptions.cs" Link="Appearance\AppearanceSettingsSubscriptions.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\DialogAppearancePolicy.cs" Link="Appearance\DialogAppearancePolicy.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarTerminalAppearancePolicy.cs" Link="Sidebar\SidebarTerminalAppearancePolicy.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserTabPickerState.cs" Link="Sidebar\SidebarBrowserTabPickerState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserZoomState.cs" Link="Sidebar\SidebarBrowserZoomState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserToolbarLayoutPolicy.cs" Link="Sidebar\SidebarBrowserToolbarLayoutPolicy.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarProjectPickerState.cs" Link="Sidebar\SidebarProjectPickerState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ConnectionsNavigationState.cs" Link="UI\ConnectionsNavigationState.cs" />
   </ItemGroup>
 
   <ItemGroup><ProjectReference Include="../../tools/LLMGateway.AcpTestAgent/LLMGateway.AcpTestAgent.csproj" ReferenceOutputAssembly="false" /></ItemGroup>

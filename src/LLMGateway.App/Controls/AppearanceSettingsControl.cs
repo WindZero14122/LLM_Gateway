@@ -66,6 +66,32 @@ public sealed class AppearanceSettingsControl : UserControl
         TextWrapping = TextWrapping.Wrap
     };
 
+    private readonly RadioButtons _materialSelector = new()
+    {
+        Header = MainWindowBackgroundPolicy.MaterialSelectorHeader,
+        MaxColumns = 3
+    };
+    private readonly RadioButton _micaOption = new()
+    {
+        Content = MainWindowBackgroundPolicy.MicaStyleLabel,
+        Tag = WindowMaterialStyle.Mica
+    };
+    private readonly RadioButton _frostedGlassOption = new()
+    {
+        Content = MainWindowBackgroundPolicy.FrostedGlassStyleLabel,
+        Tag = WindowMaterialStyle.FrostedGlass
+    };
+    private readonly RadioButton _liquidGlassOption = new()
+    {
+        Content = MainWindowBackgroundPolicy.LiquidGlassStyleLabel,
+        Tag = WindowMaterialStyle.LiquidGlass
+    };
+    private readonly TextBlock _materialDescriptionText = new()
+    {
+        Opacity = 0.72,
+        TextWrapping = TextWrapping.Wrap
+    };
+
     private readonly StackPanel _localImagePanel = new()
     {
         Spacing = 8,
@@ -98,11 +124,17 @@ public sealed class AppearanceSettingsControl : UserControl
     private bool _isHostVisible = true;
     private bool _isLoaded;
 
+    internal MainWindowBackgroundSurface PreviewSurfaceForTest => _previewSurface;
+
     public AppearanceSettingsControl()
     {
         _modeSelector.Items.Add(_defaultOption);
         _modeSelector.Items.Add(_liquidRainbowOption);
         _modeSelector.Items.Add(_localImageOption);
+
+        _materialSelector.Items.Add(_micaOption);
+        _materialSelector.Items.Add(_frostedGlassOption);
+        _materialSelector.Items.Add(_liquidGlassOption);
 
         BuildLayout();
         WireEvents();
@@ -175,15 +207,7 @@ public sealed class AppearanceSettingsControl : UserControl
         root.Children.Add(_modeSelector);
         root.Children.Add(_modeDescriptionText);
 
-        var imageButtons = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Spacing = 8
-        };
-        imageButtons.Children.Add(_chooseImageButton);
-        imageButtons.Children.Add(_clearImageButton);
-
-        _localImagePanel.Children.Add(imageButtons);
+        _localImagePanel.Children.Add(BuildImageButtonsRow());
         _localImagePanel.Children.Add(_currentImageText);
         _localImagePanel.Children.Add(new TextBlock
         {
@@ -193,10 +217,25 @@ public sealed class AppearanceSettingsControl : UserControl
         });
         root.Children.Add(_localImagePanel);
 
+        root.Children.Add(_materialSelector);
+        root.Children.Add(_materialDescriptionText);
+
         root.Children.Add(_statusText);
         root.Children.Add(_retryButton);
 
         Content = root;
+    }
+
+    private StackPanel BuildImageButtonsRow()
+    {
+        var imageButtons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8
+        };
+        imageButtons.Children.Add(_chooseImageButton);
+        imageButtons.Children.Add(_clearImageButton);
+        return imageButtons;
     }
 
     private Grid BuildPreviewContent()
@@ -246,7 +285,7 @@ public sealed class AppearanceSettingsControl : UserControl
 
         var previewTitle = new TextBlock
         {
-            Text = "主窗口效果预览",
+            Text = "窗口效果预览",
             FontSize = 12,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -262,7 +301,7 @@ public sealed class AppearanceSettingsControl : UserControl
         cardStack.Children.Add(topRow);
         cardStack.Children.Add(new TextBlock
         {
-            Text = "保留清晰文字对比度与卡片层次。",
+            Text = "主窗口与侧边栏同步应用背景与材质，保留清晰对比度。",
             FontSize = 11,
             Opacity = 0.78,
             TextWrapping = TextWrapping.Wrap
@@ -280,6 +319,7 @@ public sealed class AppearanceSettingsControl : UserControl
     private void WireEvents()
     {
         _modeSelector.SelectionChanged += ModeSelector_SelectionChanged;
+        _materialSelector.SelectionChanged += MaterialSelector_SelectionChanged;
         _chooseImageButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(ChooseImageAsync, "AppearanceSettings.ChooseImage");
         _clearImageButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(ClearImageAsync, "AppearanceSettings.ClearImage");
         _retryButton.Click += (_, _) =>
@@ -292,9 +332,11 @@ public sealed class AppearanceSettingsControl : UserControl
             if (!_rendering)
                 RenderStatusAndPreviewBadge();
         };
+        SizeChanged += (_, e) => UpdateSelectorColumns(e.NewSize.Width);
         Loaded += (_, _) =>
         {
             _isLoaded = true;
+            UpdateSelectorColumns(ActualWidth);
             RefreshThemeResources();
             _previewSurface.SetHostState(_isHostVisible, isWindowMinimized: false, isWindowOffscreen: false);
             Render();
@@ -308,14 +350,30 @@ public sealed class AppearanceSettingsControl : UserControl
         ActualThemeChanged += (_, _) => RefreshThemeResources();
     }
 
+    private void UpdateSelectorColumns(double width)
+    {
+        if (width <= 0)
+            return;
+
+        var columns = width < 380 ? 1 : 3;
+        if (_modeSelector.MaxColumns != columns)
+            _modeSelector.MaxColumns = columns;
+        if (_materialSelector.MaxColumns != columns)
+            _materialSelector.MaxColumns = columns;
+    }
+
     private void ApplyAutomationIds()
     {
         AutomationProperties.SetAutomationId(_previewCardBorder, "MainWindowBackgroundPreview");
-        AutomationProperties.SetName(_previewCardBorder, "主窗口背景预览");
+        AutomationProperties.SetName(_previewCardBorder, "窗口背景与材质预览");
         AutomationProperties.SetAutomationId(_modeSelector, "MainWindowBackgroundModeSelector");
         AutomationProperties.SetAutomationId(_defaultOption, "BackgroundModeDefaultOption");
         AutomationProperties.SetAutomationId(_liquidRainbowOption, "BackgroundModeLiquidRainbowOption");
         AutomationProperties.SetAutomationId(_localImageOption, "BackgroundModeLocalImageOption");
+        AutomationProperties.SetAutomationId(_materialSelector, "WindowMaterialStyleSelector");
+        AutomationProperties.SetAutomationId(_micaOption, "MaterialStyleMicaOption");
+        AutomationProperties.SetAutomationId(_frostedGlassOption, "MaterialStyleFrostedGlassOption");
+        AutomationProperties.SetAutomationId(_liquidGlassOption, "MaterialStyleLiquidGlassOption");
         AutomationProperties.SetAutomationId(_chooseImageButton, "ChooseBackgroundImageButton");
         AutomationProperties.SetAutomationId(_clearImageButton, "ClearBackgroundImageButton");
         AutomationProperties.SetAutomationId(_retryButton, "RetryAppearanceLoadButton");
@@ -332,8 +390,17 @@ public sealed class AppearanceSettingsControl : UserControl
             _previewBadge.BorderBrush = stroke;
         }
 
-        if (TryGetResource<Brush>("SolidBackgroundFillColorBaseBrush", out var baseBrush))
+        var state = _previewSurface.CurrentRenderState;
+        if (state.EffectiveBackdrop == WindowEffectiveBackdropKind.DesktopAcrylic)
+        {
+            _previewCardBorder.Background = WindowBackdropCoordinator.CreateInAppFrostedBrush(
+                ActualTheme == ElementTheme.Light,
+                state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass);
+        }
+        else if (TryGetResource<Brush>("SolidBackgroundFillColorBaseBrush", out var baseBrush))
+        {
             _previewCardBorder.Background = baseBrush;
+        }
 
         if (TryGetResource<Brush>("LayerFillColorDefaultBrush", out var layerBrush))
             _previewNavMockup.Background = layerBrush;
@@ -379,6 +446,17 @@ public sealed class AppearanceSettingsControl : UserControl
         _draftLocalImageSelected = false;
         _previewSurface.SetOverrideMode(null);
         _ = UiAsyncEventGuard.RunSafeAsync(() => settings.SetModeAsync(selectedMode), "AppearanceSettings.ChangeMode");
+    }
+
+    private void MaterialSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_rendering || _pickingImage || _settings is not { IsLoaded: true, IsSaving: false } settings)
+            return;
+
+        if (_materialSelector.SelectedItem is not RadioButton { Tag: WindowMaterialStyle selectedStyle })
+            return;
+
+        _ = UiAsyncEventGuard.RunSafeAsync(() => settings.SetMaterialStyleAsync(selectedStyle), "AppearanceSettings.ChangeMaterialStyle");
     }
 
     private async Task ChooseImageAsync()
@@ -454,12 +532,21 @@ public sealed class AppearanceSettingsControl : UserControl
                 _ => 0
             };
 
+            _materialSelector.SelectedIndex = settings.MaterialStyle switch
+            {
+                WindowMaterialStyle.FrostedGlass => 1,
+                WindowMaterialStyle.LiquidGlass => 2,
+                _ => 0
+            };
+
             var controlsEnabled = settings.IsLoaded && !settings.IsSaving && !_pickingImage;
             _modeSelector.IsEnabled = controlsEnabled;
+            _materialSelector.IsEnabled = controlsEnabled;
             _chooseImageButton.IsEnabled = controlsEnabled;
             _clearImageButton.IsEnabled = controlsEnabled;
 
             _modeDescriptionText.Text = MainWindowBackgroundPolicy.GetModeDescription(uiMode);
+            _materialDescriptionText.Text = MainWindowBackgroundPolicy.GetMaterialStyleDescription(settings.MaterialStyle);
 
             var showImagePanel = uiMode == MainWindowBackgroundMode.LocalImage || settings.HasStoredImage;
             _localImagePanel.Visibility = showImagePanel ? Visibility.Visible : Visibility.Collapsed;
@@ -482,6 +569,7 @@ public sealed class AppearanceSettingsControl : UserControl
     {
         var state = _previewSurface.CurrentRenderState;
         _previewBadgeText.Text = MainWindowBackgroundPolicy.GetPreviewBadgeText(state);
+        RefreshThemeResources();
 
         if (_settings is not { } settings)
         {

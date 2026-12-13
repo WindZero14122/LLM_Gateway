@@ -237,6 +237,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 values => _configurationRepository.SetAppSettingsAsync(values),
                 MainWindowBackgroundImageStore,
                 exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "MainWindowBackgroundSettings"));
+            GatewayDialog.AttachDialogAppearance = (dialog, root) =>
+                WindowBackdropCoordinator.AttachSharedDialogAppearance(
+                    dialog,
+                    root,
+                    () => (MainWindowBackgroundPreferences.MaterialStyle, MainWindowBackgroundPreferences.Mode));
             MicrosoftToDoAccount = new MicrosoftToDoAccountService(
                 _configurationRepository,
                 new WindowsDpapiSecretProtector(),

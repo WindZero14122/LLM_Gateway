@@ -83,7 +83,11 @@ public sealed class SidebarHeaderStateTests
 
     [Theory]
     [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Inspiration, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
-    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Files, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Files, false, true, SidebarHamburgerHoverBehavior.FilesToolbarDwell)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Files, false, false, SidebarHamburgerHoverBehavior.None)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Files, true, true, SidebarHamburgerHoverBehavior.FilesToolbarDwell)]
+    [InlineData(SidebarHeaderAction.Back, SidebarTab.Files, false, true, SidebarHamburgerHoverBehavior.FilesToolbarDwell)]
+    [InlineData(SidebarHeaderAction.Back, SidebarTab.Files, false, false, SidebarHamburgerHoverBehavior.None)]
     [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Cost, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
     [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Terminal, false, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
     [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, false, true, SidebarHamburgerHoverBehavior.BrowserToolbarDwell)]
@@ -91,9 +95,8 @@ public sealed class SidebarHeaderStateTests
     [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, true, true, SidebarHamburgerHoverBehavior.ProjectMenu)]
     [InlineData(SidebarHeaderAction.ProjectMenu, SidebarTab.Browser, true, false, SidebarHamburgerHoverBehavior.ProjectMenu)]
     [InlineData(SidebarHeaderAction.Back, SidebarTab.Browser, false, true, SidebarHamburgerHoverBehavior.None)]
-    [InlineData(SidebarHeaderAction.Back, SidebarTab.Files, false, true, SidebarHamburgerHoverBehavior.None)]
     [InlineData(SidebarHeaderAction.CancelSelection, SidebarTab.Inspiration, false, true, SidebarHamburgerHoverBehavior.None)]
-    public void Hamburger_hover_routes_mouse_dwell_only_on_browser_tab_when_picker_is_closed(
+    public void Hamburger_hover_routes_mouse_dwell_on_browser_and_files_never_opening_project_menu_on_files(
         SidebarHeaderAction headerAction,
         SidebarTab selectedTab,
         bool isProjectPickerOpen,
@@ -107,5 +110,23 @@ public sealed class SidebarHeaderStateTests
                 selectedTab,
                 isProjectPickerOpen,
                 isMousePointer));
+    }
+
+    [Theory]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarHeaderActivationSource.Mouse, SidebarFilesHeaderClickAction.None)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarHeaderActivationSource.KeyboardOrAssistive, SidebarFilesHeaderClickAction.ToggleToolbar)]
+    [InlineData(SidebarHeaderAction.ProjectMenu, SidebarHeaderActivationSource.TouchOrPen, SidebarFilesHeaderClickAction.ToggleToolbar)]
+    [InlineData(SidebarHeaderAction.Back, SidebarHeaderActivationSource.Mouse, SidebarFilesHeaderClickAction.NavigateBack)]
+    [InlineData(SidebarHeaderAction.Back, SidebarHeaderActivationSource.KeyboardOrAssistive, SidebarFilesHeaderClickAction.NavigateBack)]
+    [InlineData(SidebarHeaderAction.Back, SidebarHeaderActivationSource.TouchOrPen, SidebarFilesHeaderClickAction.NavigateBack)]
+    [InlineData(SidebarHeaderAction.CancelSelection, SidebarHeaderActivationSource.Mouse, SidebarFilesHeaderClickAction.None)]
+    public void Files_header_click_ignores_mouse_for_toolbar_preserves_back_and_keeps_keyboard_assistive_touch_access(
+        SidebarHeaderAction headerAction,
+        SidebarHeaderActivationSource activationSource,
+        SidebarFilesHeaderClickAction expected)
+    {
+        Assert.Equal(
+            expected,
+            SidebarHeaderState.ResolveFilesHeaderClickAction(headerAction, activationSource));
     }
 }

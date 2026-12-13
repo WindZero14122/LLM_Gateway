@@ -1,7 +1,7 @@
+using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.Foundation;
@@ -9,18 +9,13 @@ using Windows.Foundation.Metadata;
 using Windows.Storage.Streams;
 using Windows.UI;
 using Windows.UI.ViewManagement;
-using PathShape = Microsoft.UI.Xaml.Shapes.Path;
 
 namespace LLMGateway.App.Controls;
 
 public sealed class MainWindowBackgroundSurface : UserControl
 {
-    private enum StoryboardPlaybackState
-    {
-        Stopped = 0,
-        Running = 1,
-        Paused = 2
-    }
+    private const double MinFrameIntervalSeconds = 1.0 / 32.0;
+    private const double MaxFrameDeltaSeconds = 0.1;
 
     private readonly Grid _rootGrid = new() { IsHitTestVisible = false };
     private readonly RectangleGeometry _rootClip = new();
@@ -30,27 +25,26 @@ public sealed class MainWindowBackgroundSurface : UserControl
         Visibility = Visibility.Collapsed,
         IsHitTestVisible = false
     };
-    private readonly Rectangle _liquidBaseRect = new();
+    private readonly Rectangle _liquidBaseRect = new() { IsHitTestVisible = false };
+    private readonly Canvas _liquidCanvas = new() { IsHitTestVisible = false };
     private readonly List<Ellipse> _orbs = new(5);
-    private readonly List<PathShape> _ribbons = new(2);
-    private readonly List<CompositeTransform> _animatedTransforms = new(7);
-    private readonly Storyboard _liquidStoryboard = new()
-    {
-        RepeatBehavior = RepeatBehavior.Forever,
-        AutoReverse = true
-    };
+    private readonly List<RadialGradientBrush> _orbBrushes = new(5);
+    private readonly List<CompositeTransform> _orbTransforms = new(5);
+    private readonly Rectangle _veilRect = new() { IsHitTestVisible = false };
+    private readonly LinearGradientBrush _veilBrush = new();
 
     private readonly Grid _localImageLayer = new()
     {
         Visibility = Visibility.Collapsed,
         IsHitTestVisible = false
     };
-    private readonly Rectangle _imageBackdropRect = new();
+    private readonly Rectangle _imageBackdropRect = new() { IsHitTestVisible = false };
     private readonly Image _localImage = new()
     {
         Stretch = Stretch.UniformToFill,
         HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center
+        VerticalAlignment = VerticalAlignment.Center,
+        IsHitTestVisible = false
     };
 
     private readonly Grid _scrimLayer = new()
@@ -58,16 +52,40 @@ public sealed class MainWindowBackgroundSurface : UserControl
         Visibility = Visibility.Collapsed,
         IsHitTestVisible = false
     };
-    private readonly Rectangle _scrimBaseRect = new();
-    private readonly Rectangle _scrimEdgeRect = new();
+    private readonly Rectangle _scrimBaseRect = new() { IsHitTestVisible = false };
+
+    private readonly Rectangle _frostedGlassLayer = new()
+    {
+        Visibility = Visibility.Collapsed,
+        IsHitTestVisible = false
+    };
+    private readonly Grid _liquidGlassLayer = new()
+    {
+        Visibility = Visibility.Collapsed,
+        IsHitTestVisible = false
+    };
+    private readonly Rectangle _liquidGlassBlurRect = new() { IsHitTestVisible = false };
+    private readonly Rectangle _liquidGlassSheenRect = new() { IsHitTestVisible = false };
+    private readonly Border _liquidGlassEdgeBorder = new()
+    {
+        IsHitTestVisible = false,
+        BorderThickness = new Thickness(1)
+    };
+    private readonly Rectangle _liquidGlassTopHighlight = new()
+    {
+        Height = 1.5,
+        VerticalAlignment = VerticalAlignment.Top,
+        IsHitTestVisible = false
+    };
 
     private AccessibilitySettings? _accessibilitySettings;
     private UISettings? _uiSettings;
-    private bool _hasAnimationsEnabledChangedEvent;
+    private AppearanceSettingsSubscriptions? _systemListeners;
 
     private MainWindowBackgroundSettings? _settings;
     private MainWindowBackgroundImageStore? _imageStore;
     private MainWindowBackgroundMode? _overrideMode;
+    private WindowMaterialStyle? _overrideMaterialStyle;
     private bool _isPreviewMode;
     private bool _isLoaded;
     private bool _detached;
@@ -79,9 +97,16 @@ public sealed class MainWindowBackgroundSurface : UserControl
     private long _loadedImageRevision = -1;
     private string? _loadedFileName;
     private long _imageLoadGeneration;
-    private StoryboardPlaybackState _storyboardState = StoryboardPlaybackState.Stopped;
     private bool? _appliedLightPalette;
 
+    private readonly Stopwatch _frameStopwatch = new();
+    private bool _isRenderingSubscribed;
+    private double _accumulatedPhaseSeconds;
+    private double _lastRenderElapsedSeconds;
+    private double _lastFrameStampSeconds;
+
+    internal Func<bool>? AnimationsEnabledOverride { get; set; }
+    internal Func<bool>? HighContrastOverride { get; set; }
     internal MainWindowBackgroundRenderState CurrentRenderState { get; private set; }
     internal event Action<MainWindowBackgroundRenderState>? RenderStateChanged;
 
@@ -94,10 +119,13 @@ public sealed class MainWindowBackgroundSurface : UserControl
         BuildLiquidRainbowVisuals();
         BuildLocalImageVisuals();
         BuildScrimVisuals();
+        BuildMaterialOverlayVisuals();
 
         _rootGrid.Children.Add(_liquidRainbowLayer);
         _rootGrid.Children.Add(_localImageLayer);
         _rootGrid.Children.Add(_scrimLayer);
+        _rootGrid.Children.Add(_frostedGlassLayer);
+        _rootGrid.Children.Add(_liquidGlassLayer);
         Content = _rootGrid;
 
         Loaded += OnLoaded;
@@ -152,6 +180,15 @@ public sealed class MainWindowBackgroundSurface : UserControl
         EvaluateAndApply();
     }
 
+    internal void SetOverrideMaterialStyle(WindowMaterialStyle? overrideStyle)
+    {
+        if (_overrideMaterialStyle == overrideStyle)
+            return;
+
+        _overrideMaterialStyle = overrideStyle;
+        EvaluateAndApply();
+    }
+
     internal void SetHostState(bool isHostVisible, bool isWindowMinimized, bool isWindowOffscreen)
     {
         if (_isHostVisible == isHostVisible &&
@@ -167,6 +204,12 @@ public sealed class MainWindowBackgroundSurface : UserControl
         EvaluateAndApply();
     }
 
+    internal void ForceEvaluateForTest()
+    {
+        ApplyThemePalette(force: true);
+        EvaluateAndApply();
+    }
+
     private void DetachCore(bool clearAttachments)
     {
         _detached = true;
@@ -179,35 +222,17 @@ public sealed class MainWindowBackgroundSurface : UserControl
             _settings.Changed -= OnSettingsChanged;
         }
 
-        if (_accessibilitySettings is not null)
-        {
-            _accessibilitySettings.HighContrastChanged -= OnAccessibilityHighContrastChanged;
-            _accessibilitySettings = null;
-        }
-
-        if (_uiSettings is not null)
-        {
-            if (_hasAnimationsEnabledChangedEvent && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-            {
-                try
-                {
-                    _uiSettings.AnimationsEnabledChanged -= OnAnimationsEnabledChanged;
-                }
-                catch (Exception)
-                {
-                    // Ignore teardown errors on older OS builds.
-                }
-            }
-            _uiSettings.ColorValuesChanged -= OnColorValuesChanged;
-            _uiSettings = null;
-            _hasAnimationsEnabledChangedEvent = false;
-        }
+        _systemListeners?.Dispose();
+        _systemListeners = null;
+        _accessibilitySettings = null;
+        _uiSettings = null;
 
         if (clearAttachments)
         {
             _settings = null;
             _imageStore = null;
             _overrideMode = null;
+            _overrideMaterialStyle = null;
         }
     }
 
@@ -219,7 +244,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
             _detached = false;
             EnsureSystemListeners();
         }
-        UpdateClipBounds();
+        UpdateSurfaceBounds();
         ApplyThemePalette(force: true);
         EvaluateAndApply();
     }
@@ -227,14 +252,22 @@ public sealed class MainWindowBackgroundSurface : UserControl
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
         _isLoaded = false;
-        StopAndResetLiquidAnimation();
+        PauseLiquidAnimation();
         ReleaseLocalImageSource();
+        EvaluateAndApply();
     }
 
     private void OnSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateClipBounds();
+        UpdateSurfaceBounds();
         EvaluateAndApply();
+        if (CurrentRenderState.ShowLiquidRainbow)
+        {
+            var phase = ReadAnimationsEnabled()
+                ? _accumulatedPhaseSeconds
+                : LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds;
+            RenderLiquidRainbowFrame(phase);
+        }
     }
 
     private void OnActualThemeChanged(FrameworkElement sender, object args)
@@ -266,51 +299,40 @@ public sealed class MainWindowBackgroundSurface : UserControl
 
     private void EnsureSystemListeners()
     {
-        if (_accessibilitySettings is null)
+        if (_systemListeners is not null) return;
+        var listeners = _systemListeners = new AppearanceSettingsSubscriptions(MarshalSystemRefresh);
+        _accessibilitySettings = AppearanceSettingsSubscriptions.Read<AccessibilitySettings?>(() => new(), null);
+        if (_accessibilitySettings is { } accessibility)
         {
-            try
-            {
-                _accessibilitySettings = new AccessibilitySettings();
-                _accessibilitySettings.HighContrastChanged += OnAccessibilityHighContrastChanged;
-            }
-            catch (Exception)
-            {
-                _accessibilitySettings = null;
-            }
+            TypedEventHandler<AccessibilitySettings, object> contrast = listeners.Changed;
+            listeners.Listen(() => accessibility.HighContrastChanged += contrast,
+                () => accessibility.HighContrastChanged -= contrast);
         }
 
-        if (_uiSettings is null)
+        _uiSettings = AppearanceSettingsSubscriptions.Read<UISettings?>(() => new(), null);
+        if (_uiSettings is { } ui)
         {
-            try
+            TypedEventHandler<UISettings, object> colors = listeners.Changed;
+            listeners.Listen(() => ui.ColorValuesChanged += colors, () => ui.ColorValuesChanged -= colors);
+            if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
+                AppearanceSettingsSubscriptions.Read(() => ApiInformation.IsEventPresent(
+                    "Windows.UI.ViewManagement.UISettings", "AnimationsEnabledChanged"), false))
             {
-                _uiSettings = new UISettings();
-                _uiSettings.ColorValuesChanged += OnColorValuesChanged;
-                _hasAnimationsEnabledChangedEvent =
-                    OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041) &&
-                    ApiInformation.IsEventPresent(
-                        "Windows.UI.ViewManagement.UISettings",
-                        "AnimationsEnabledChanged");
-                if (_hasAnimationsEnabledChangedEvent && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
-                {
-                    _uiSettings.AnimationsEnabledChanged += OnAnimationsEnabledChanged;
-                }
-            }
-            catch (Exception)
-            {
-                _uiSettings = null;
-                _hasAnimationsEnabledChangedEvent = false;
+                TypedEventHandler<UISettings, UISettingsAnimationsEnabledChangedEventArgs> animations = listeners.Changed;
+                listeners.Listen(
+                    () =>
+                    {
+                        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                            ui.AnimationsEnabledChanged += animations;
+                    },
+                    () =>
+                    {
+                        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+                            ui.AnimationsEnabledChanged -= animations;
+                    });
             }
         }
     }
-
-    private void OnAccessibilityHighContrastChanged(AccessibilitySettings sender, object args)
-        => MarshalSystemRefresh();
-
-    private void OnAnimationsEnabledChanged(UISettings sender, UISettingsAnimationsEnabledChangedEventArgs args)
-        => MarshalSystemRefresh();
-
-    private void OnColorValuesChanged(UISettings sender, object args)
-        => MarshalSystemRefresh();
 
     private void MarshalSystemRefresh()
     {
@@ -330,13 +352,22 @@ public sealed class MainWindowBackgroundSurface : UserControl
         });
     }
 
-    private void UpdateClipBounds()
+    private void UpdateSurfaceBounds()
     {
-        _rootClip.Rect = new Rect(0, 0, Math.Max(0, ActualWidth), Math.Max(0, ActualHeight));
+        var width = Math.Max(0, ActualWidth);
+        var height = Math.Max(0, ActualHeight);
+        _rootClip.Rect = new Rect(0, 0, width, height);
+        _liquidCanvas.Width = width;
+        _liquidCanvas.Height = height;
     }
 
     private bool ReadIsHighContrast()
     {
+        if (HighContrastOverride is { } overrideFn)
+        {
+            return overrideFn();
+        }
+
         try
         {
             return _accessibilitySettings?.HighContrast == true;
@@ -349,13 +380,18 @@ public sealed class MainWindowBackgroundSurface : UserControl
 
     private bool ReadAnimationsEnabled()
     {
+        if (AnimationsEnabledOverride is { } overrideFn)
+        {
+            return overrideFn();
+        }
+
         try
         {
             return _uiSettings?.AnimationsEnabled ?? true;
         }
         catch (Exception)
         {
-            return false;
+            return true;
         }
     }
 
@@ -369,18 +405,20 @@ public sealed class MainWindowBackgroundSurface : UserControl
                 MainWindowBackgroundMode.Default,
                 HasUsableLocalImage: false,
                 ImageLoadFailed: false,
-                IsHighContrast: false,
+                IsHighContrast: ReadIsHighContrast(),
                 IsLightTheme: IsLightTheme(),
                 SystemAnimationsEnabled: false,
                 IsHostVisible: false,
                 IsWindowMinimized: false,
                 IsWindowOffscreen: false,
                 IsSurfaceLoaded: _isLoaded,
-                HasNonZeroBounds: ActualWidth > 0 && ActualHeight > 0)));
+                HasNonZeroBounds: ActualWidth > 0 && ActualHeight > 0,
+                RequestedMaterialStyle: _overrideMaterialStyle ?? WindowMaterialStyle.Mica)));
             return;
         }
 
         var requestedMode = _overrideMode ?? _settings.Mode;
+        var requestedStyle = _overrideMaterialStyle ?? _settings.MaterialStyle;
         var hasUsableImage = _settings.HasStoredImage &&
                              !string.IsNullOrEmpty(_settings.ImageFileName) &&
                              _imageStore?.TryResolveStoredImagePath(_settings.ImageFileName) is not null;
@@ -399,7 +437,8 @@ public sealed class MainWindowBackgroundSurface : UserControl
             IsWindowMinimized: _isWindowMinimized,
             IsWindowOffscreen: _isWindowOffscreen,
             IsSurfaceLoaded: _isLoaded,
-            HasNonZeroBounds: ActualWidth > 0 && ActualHeight > 0));
+            HasNonZeroBounds: ActualWidth > 0 && ActualHeight > 0,
+            RequestedMaterialStyle: requestedStyle));
 
         ApplyVisualState(state);
     }
@@ -416,6 +455,17 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _scrimLayer.Visibility = state.ShowContrastScrim ? Visibility.Visible : Visibility.Collapsed;
         _scrimBaseRect.Opacity = state.ContrastScrimOpacity;
 
+        var hasCustomBackdrop = state.ShowLiquidRainbow || state.ShowLocalImage;
+        _frostedGlassLayer.Visibility = state.ShowFrostedGlassOverlay && hasCustomBackdrop
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        _liquidGlassLayer.Visibility = state.ShowLiquidGlassOverlay
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        _liquidGlassBlurRect.Visibility = state.ShowLiquidGlassOverlay && hasCustomBackdrop
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
         if (state.ShowLiquidRainbow)
         {
             if (state.ShouldAnimateLiquidRainbow)
@@ -424,7 +474,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
             }
             else if (!ReadAnimationsEnabled())
             {
-                StopAndResetLiquidAnimation();
+                ShowStaticCanonicalLiquidFrame();
             }
             else
             {
@@ -557,241 +607,196 @@ public sealed class MainWindowBackgroundSurface : UserControl
 
     private void StartOrResumeLiquidAnimation()
     {
-        if (_storyboardState == StoryboardPlaybackState.Running)
+        RenderLiquidRainbowFrame(_accumulatedPhaseSeconds);
+        if (_isRenderingSubscribed)
             return;
 
-        if (_storyboardState == StoryboardPlaybackState.Paused)
-        {
-            _liquidStoryboard.Resume();
-            _storyboardState = StoryboardPlaybackState.Running;
-            return;
-        }
-
-        _liquidStoryboard.Begin();
-        _storyboardState = StoryboardPlaybackState.Running;
+        _frameStopwatch.Restart();
+        _lastFrameStampSeconds = 0.0;
+        _lastRenderElapsedSeconds = -1.0;
+        _isRenderingSubscribed = true;
+        CompositionTarget.Rendering += OnCompositionTargetRendering;
     }
 
     private void PauseLiquidAnimation()
     {
-        if (_storyboardState != StoryboardPlaybackState.Running)
-            return;
+        if (_isRenderingSubscribed)
+        {
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _isRenderingSubscribed = false;
+        }
+        _frameStopwatch.Stop();
+        if (CurrentRenderState.ShowLiquidRainbow)
+        {
+            RenderLiquidRainbowFrame(_accumulatedPhaseSeconds);
+        }
+    }
 
-        _liquidStoryboard.Pause();
-        _storyboardState = StoryboardPlaybackState.Paused;
+    private void ShowStaticCanonicalLiquidFrame()
+    {
+        if (_isRenderingSubscribed)
+        {
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _isRenderingSubscribed = false;
+        }
+        _frameStopwatch.Stop();
+        RenderLiquidRainbowFrame(LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds);
     }
 
     private void StopAndResetLiquidAnimation()
     {
-        if (_storyboardState != StoryboardPlaybackState.Stopped)
+        if (_isRenderingSubscribed)
         {
-            _liquidStoryboard.Stop();
-            _storyboardState = StoryboardPlaybackState.Stopped;
+            CompositionTarget.Rendering -= OnCompositionTargetRendering;
+            _isRenderingSubscribed = false;
+        }
+        _frameStopwatch.Stop();
+        _accumulatedPhaseSeconds = 0.0;
+        _lastFrameStampSeconds = 0.0;
+        _lastRenderElapsedSeconds = 0.0;
+    }
+
+    private void OnCompositionTargetRendering(object? sender, object e)
+    {
+        if (_detached || !CurrentRenderState.ShouldAnimateLiquidRainbow)
+        {
+            PauseLiquidAnimation();
+            return;
         }
 
-        foreach (var transform in _animatedTransforms)
+        var now = _frameStopwatch.Elapsed.TotalSeconds;
+        var dt = now - _lastFrameStampSeconds;
+        if (dt <= 0.0)
+            return;
+
+        if (_lastRenderElapsedSeconds >= 0.0 && (now - _lastRenderElapsedSeconds) < MinFrameIntervalSeconds)
+            return;
+
+        _lastFrameStampSeconds = now;
+        _lastRenderElapsedSeconds = now;
+        _accumulatedPhaseSeconds += Math.Min(dt, MaxFrameDeltaSeconds);
+
+        RenderLiquidRainbowFrame(_accumulatedPhaseSeconds);
+    }
+
+    private void RenderLiquidRainbowFrame(double phaseSeconds)
+    {
+        var width = ActualWidth;
+        var height = ActualHeight;
+        if (width <= 0 || height <= 0)
+            return;
+
+        var frame = LiquidRainbowFieldModel.Evaluate(phaseSeconds, IsLightTheme());
+        UpdateBaseGradient(frame);
+
+        var maxDim = Math.Max(width, height);
+        for (var i = 0; i < _orbs.Count && i < frame.Lobes.Length; i++)
         {
-            transform.TranslateX = 0;
-            transform.TranslateY = 0;
-            transform.ScaleX = 1;
-            transform.ScaleY = 1;
-            transform.Rotation = 0;
+            var lobe = frame.Lobes[i];
+            var orb = _orbs[i];
+            var diameter = Math.Max(140.0, maxDim * lobe.DiameterScale);
+            if (Math.Abs(orb.Width - diameter) > 0.5)
+            {
+                orb.Width = diameter;
+                orb.Height = diameter;
+            }
+
+            var left = (lobe.CenterXNorm * width) - (diameter * 0.5);
+            var top = (lobe.CenterYNorm * height) - (diameter * 0.5);
+            Canvas.SetLeft(orb, left);
+            Canvas.SetTop(orb, top);
+
+            var transform = _orbTransforms[i];
+            transform.ScaleX = lobe.ScaleX;
+            transform.ScaleY = lobe.ScaleY;
+            transform.Rotation = lobe.RotationDeg;
+            orb.Opacity = lobe.Opacity;
+
+            var stops = _orbBrushes[i].GradientStops;
+            stops[0].Color = Color.FromArgb(232, lobe.CoreColor.R, lobe.CoreColor.G, lobe.CoreColor.B);
+            stops[1].Color = Color.FromArgb(156, lobe.MidColor.R, lobe.MidColor.G, lobe.MidColor.B);
+            stops[2].Color = Color.FromArgb(62, lobe.EdgeColor.R, lobe.EdgeColor.G, lobe.EdgeColor.B);
+            stops[3].Color = Color.FromArgb(0, lobe.EdgeColor.R, lobe.EdgeColor.G, lobe.EdgeColor.B);
         }
+
+        _veilRect.Width = width;
+        _veilRect.Height = height;
+        _veilRect.Opacity = frame.Veil.Opacity;
+        _veilBrush.StartPoint = new Point(frame.Veil.StartX, frame.Veil.StartY);
+        _veilBrush.EndPoint = new Point(frame.Veil.EndX, frame.Veil.EndY);
+        _veilBrush.GradientStops[0].Color = Color.FromArgb(0, frame.Veil.ColorA.R, frame.Veil.ColorA.G, frame.Veil.ColorA.B);
+        _veilBrush.GradientStops[1].Color = Color.FromArgb(148, frame.Veil.ColorA.R, frame.Veil.ColorA.G, frame.Veil.ColorA.B);
+        _veilBrush.GradientStops[2].Color = Color.FromArgb(148, frame.Veil.ColorB.R, frame.Veil.ColorB.G, frame.Veil.ColorB.B);
+        _veilBrush.GradientStops[3].Color = Color.FromArgb(118, frame.Veil.ColorC.R, frame.Veil.ColorC.G, frame.Veil.ColorC.B);
+        _veilBrush.GradientStops[4].Color = Color.FromArgb(0, frame.Veil.ColorC.R, frame.Veil.ColorC.G, frame.Veil.ColorC.B);
+    }
+
+    private void UpdateBaseGradient(LiquidRainbowFrame frame)
+    {
+        if (_liquidBaseRect.Fill is not LinearGradientBrush baseBrush || baseBrush.GradientStops.Count != 3)
+        {
+            baseBrush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 1)
+            };
+            baseBrush.GradientStops.Add(new GradientStop { Offset = 0.0 });
+            baseBrush.GradientStops.Add(new GradientStop { Offset = 0.5 });
+            baseBrush.GradientStops.Add(new GradientStop { Offset = 1.0 });
+            _liquidBaseRect.Fill = baseBrush;
+        }
+
+        baseBrush.GradientStops[0].Color = Color.FromArgb(255, frame.BaseStart.R, frame.BaseStart.G, frame.BaseStart.B);
+        baseBrush.GradientStops[1].Color = Color.FromArgb(255, frame.BaseMid.R, frame.BaseMid.G, frame.BaseMid.B);
+        baseBrush.GradientStops[2].Color = Color.FromArgb(255, frame.BaseEnd.R, frame.BaseEnd.G, frame.BaseEnd.B);
     }
 
     private void BuildLiquidRainbowVisuals()
     {
         _liquidRainbowLayer.Children.Add(_liquidBaseRect);
 
-        var canvas = new Canvas
+        for (var i = 0; i < 5; i++)
         {
-            Width = 1200,
-            Height = 800,
-            IsHitTestVisible = false
-        };
+            var brush = new RadialGradientBrush
+            {
+                Center = new Point(0.5, 0.5),
+                GradientOrigin = new Point(0.5, 0.5),
+                RadiusX = 0.5,
+                RadiusY = 0.5
+            };
+            brush.GradientStops.Add(new GradientStop { Offset = 0.0 });
+            brush.GradientStops.Add(new GradientStop { Offset = 0.34 });
+            brush.GradientStops.Add(new GradientStop { Offset = 0.68 });
+            brush.GradientStops.Add(new GradientStop { Offset = 1.0 });
 
-        // Five layered Gemini-aurora-inspired fluid orbs with staggered phases.
-        AddFluidOrb(canvas, left: -180, top: -160, width: 760, height: 640, dx: 92, dy: 58, sx: 1.12, sy: 0.94, rot: 14, seconds: 16);
-        AddFluidOrb(canvas, left: 460, top: -210, width: 820, height: 660, dx: -104, dy: 64, sx: 0.92, sy: 1.10, rot: -16, seconds: 19);
-        AddFluidOrb(canvas, left: 260, top: 140, width: 740, height: 620, dx: 76, dy: -72, sx: 1.14, sy: 1.06, rot: 18, seconds: 21);
-        AddFluidOrb(canvas, left: -120, top: 320, width: 700, height: 560, dx: 84, dy: -62, sx: 1.08, sy: 0.92, rot: -12, seconds: 23);
-        AddFluidOrb(canvas, left: 580, top: 280, width: 720, height: 580, dx: -82, dy: -56, sx: 0.94, sy: 1.12, rot: 15, seconds: 25);
+            var transform = new CompositeTransform();
+            var orb = new Ellipse
+            {
+                Width = 420,
+                Height = 420,
+                Fill = brush,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = transform,
+                IsHitTestVisible = false
+            };
 
-        // Two original swept silk ribbons weaving across the aurora field.
-        AddSilkRibbon(
-            canvas,
-            BuildPrimaryRibbonGeometry(),
-            dx: 48,
-            dy: -28,
-            sx: 1.04,
-            sy: 1.02,
-            rot: 4.5,
-            seconds: 17);
-        AddSilkRibbon(
-            canvas,
-            BuildSecondaryRibbonGeometry(),
-            dx: -44,
-            dy: 32,
-            sx: 1.03,
-            sy: 1.04,
-            rot: -5.0,
-            seconds: 22);
+            _orbs.Add(orb);
+            _orbBrushes.Add(brush);
+            _orbTransforms.Add(transform);
+            _liquidCanvas.Children.Add(orb);
+        }
 
-        var viewbox = new Viewbox
-        {
-            Stretch = Stretch.UniformToFill,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            IsHitTestVisible = false,
-            Child = canvas
-        };
-        _liquidRainbowLayer.Children.Add(viewbox);
-    }
+        _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.0 });
+        _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.22 });
+        _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.52 });
+        _veilBrush.GradientStops.Add(new GradientStop { Offset = 0.80 });
+        _veilBrush.GradientStops.Add(new GradientStop { Offset = 1.0 });
+        _veilRect.Fill = _veilBrush;
+        Canvas.SetLeft(_veilRect, 0);
+        Canvas.SetTop(_veilRect, 0);
+        _liquidCanvas.Children.Add(_veilRect);
 
-    private void AddFluidOrb(
-        Canvas canvas,
-        double left,
-        double top,
-        double width,
-        double height,
-        double dx,
-        double dy,
-        double sx,
-        double sy,
-        double rot,
-        double seconds)
-    {
-        var transform = new CompositeTransform();
-        var orb = new Ellipse
-        {
-            Width = width,
-            Height = height,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = transform
-        };
-        Canvas.SetLeft(orb, left);
-        Canvas.SetTop(orb, top);
-        canvas.Children.Add(orb);
-
-        _orbs.Add(orb);
-        _animatedTransforms.Add(transform);
-        AddTransformAnimations(transform, dx, dy, sx, sy, rot, seconds);
-    }
-
-    private void AddSilkRibbon(
-        Canvas canvas,
-        Geometry geometry,
-        double dx,
-        double dy,
-        double sx,
-        double sy,
-        double rot,
-        double seconds)
-    {
-        var transform = new CompositeTransform();
-        var ribbon = new PathShape
-        {
-            Width = 1200,
-            Height = 800,
-            Data = geometry,
-            RenderTransformOrigin = new Point(0.5, 0.5),
-            RenderTransform = transform
-        };
-        canvas.Children.Add(ribbon);
-
-        _ribbons.Add(ribbon);
-        _animatedTransforms.Add(transform);
-        AddTransformAnimations(transform, dx, dy, sx, sy, rot, seconds);
-    }
-
-    private void AddTransformAnimations(
-        CompositeTransform transform,
-        double dx,
-        double dy,
-        double sx,
-        double sy,
-        double rot,
-        double seconds)
-    {
-        var duration = new Duration(TimeSpan.FromSeconds(seconds));
-        var ease = new SineEase { EasingMode = EasingMode.EaseInOut };
-
-        AddDoubleAnimation(transform, "TranslateX", 0, dx, duration, ease);
-        AddDoubleAnimation(transform, "TranslateY", 0, dy, duration, ease);
-        AddDoubleAnimation(transform, "ScaleX", 1.0, sx, duration, ease);
-        AddDoubleAnimation(transform, "ScaleY", 1.0, sy, duration, ease);
-        AddDoubleAnimation(transform, "Rotation", 0, rot, duration, ease);
-    }
-
-    private void AddDoubleAnimation(
-        CompositeTransform target,
-        string propertyPath,
-        double from,
-        double to,
-        Duration duration,
-        EasingFunctionBase ease)
-    {
-        var animation = new DoubleAnimation
-        {
-            From = from,
-            To = to,
-            Duration = duration,
-            EasingFunction = ease
-        };
-        Storyboard.SetTarget(animation, target);
-        Storyboard.SetTargetProperty(animation, propertyPath);
-        _liquidStoryboard.Children.Add(animation);
-    }
-
-    private static PathGeometry BuildPrimaryRibbonGeometry()
-    {
-        var figure = new PathFigure
-        {
-            StartPoint = new Point(-140, 560),
-            IsClosed = true
-        };
-        figure.Segments.Add(new BezierSegment
-        {
-            Point1 = new Point(210, 260),
-            Point2 = new Point(620, 470),
-            Point3 = new Point(1340, 120)
-        });
-        figure.Segments.Add(new LineSegment { Point = new Point(1340, 320) });
-        figure.Segments.Add(new BezierSegment
-        {
-            Point1 = new Point(690, 620),
-            Point2 = new Point(250, 410),
-            Point3 = new Point(-140, 720)
-        });
-
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        return geometry;
-    }
-
-    private static PathGeometry BuildSecondaryRibbonGeometry()
-    {
-        var figure = new PathFigure
-        {
-            StartPoint = new Point(-120, 210),
-            IsClosed = true
-        };
-        figure.Segments.Add(new BezierSegment
-        {
-            Point1 = new Point(310, 40),
-            Point2 = new Point(740, 590),
-            Point3 = new Point(1320, 390)
-        });
-        figure.Segments.Add(new LineSegment { Point = new Point(1320, 560) });
-        figure.Segments.Add(new BezierSegment
-        {
-            Point1 = new Point(700, 740),
-            Point2 = new Point(290, 210),
-            Point3 = new Point(-120, 380)
-        });
-
-        var geometry = new PathGeometry();
-        geometry.Figures.Add(figure);
-        return geometry;
+        _liquidRainbowLayer.Children.Add(_liquidCanvas);
     }
 
     private void BuildLocalImageVisuals()
@@ -803,7 +808,14 @@ public sealed class MainWindowBackgroundSurface : UserControl
     private void BuildScrimVisuals()
     {
         _scrimLayer.Children.Add(_scrimBaseRect);
-        _scrimLayer.Children.Add(_scrimEdgeRect);
+    }
+
+    private void BuildMaterialOverlayVisuals()
+    {
+        _liquidGlassLayer.Children.Add(_liquidGlassBlurRect);
+        _liquidGlassLayer.Children.Add(_liquidGlassSheenRect);
+        _liquidGlassLayer.Children.Add(_liquidGlassEdgeBorder);
+        _liquidGlassLayer.Children.Add(_liquidGlassTopHighlight);
     }
 
     private void ApplyThemePalette(bool force)
@@ -814,100 +826,72 @@ public sealed class MainWindowBackgroundSurface : UserControl
 
         _appliedLightPalette = isLight;
 
-        if (isLight)
+        _imageBackdropRect.Fill = new SolidColorBrush(isLight
+            ? Color.FromArgb(255, 243, 246, 252)
+            : Color.FromArgb(255, 18, 22, 30));
+        _scrimBaseRect.Fill = new SolidColorBrush(isLight
+            ? Color.FromArgb(255, 255, 255, 255)
+            : Color.FromArgb(255, 11, 15, 23));
+
+        _frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: false);
+        _liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);
+
+        _liquidGlassSheenRect.Fill = CreateLinearGradient(
+            new Point(0, 0),
+            new Point(1, 1),
+            isLight
+                ? [
+                    (0.0, Color.FromArgb(56, 255, 255, 255)),
+                    (0.28, Color.FromArgb(22, 236, 246, 255)),
+                    (0.65, Color.FromArgb(0, 255, 255, 255)),
+                    (1.0, Color.FromArgb(26, 212, 232, 255))
+                  ]
+                : [
+                    (0.0, Color.FromArgb(30, 255, 255, 255)),
+                    (0.28, Color.FromArgb(12, 196, 224, 255)),
+                    (0.65, Color.FromArgb(0, 255, 255, 255)),
+                    (1.0, Color.FromArgb(18, 168, 210, 255))
+                  ]);
+
+        _liquidGlassEdgeBorder.BorderBrush = CreateLinearGradient(
+            new Point(0, 0),
+            new Point(1, 1),
+            isLight
+                ? [
+                    (0.0, Color.FromArgb(145, 255, 255, 255)),
+                    (0.5, Color.FromArgb(44, 220, 234, 255)),
+                    (1.0, Color.FromArgb(95, 255, 255, 255))
+                  ]
+                : [
+                    (0.0, Color.FromArgb(72, 255, 255, 255)),
+                    (0.5, Color.FromArgb(24, 180, 212, 255)),
+                    (1.0, Color.FromArgb(52, 255, 255, 255))
+                  ]);
+
+        _liquidGlassTopHighlight.Fill = CreateLinearGradient(
+            new Point(0, 0),
+            new Point(1, 0),
+            isLight
+                ? [
+                    (0.0, Color.FromArgb(0, 255, 255, 255)),
+                    (0.22, Color.FromArgb(140, 255, 255, 255)),
+                    (0.78, Color.FromArgb(140, 255, 255, 255)),
+                    (1.0, Color.FromArgb(0, 255, 255, 255))
+                  ]
+                : [
+                    (0.0, Color.FromArgb(0, 255, 255, 255)),
+                    (0.22, Color.FromArgb(68, 232, 244, 255)),
+                    (0.78, Color.FromArgb(68, 232, 244, 255)),
+                    (1.0, Color.FromArgb(0, 255, 255, 255))
+                  ]);
+
+        if (CurrentRenderState.ShowLiquidRainbow)
         {
-            _liquidBaseRect.Fill = CreateLinearGradient(
-                new Point(0, 0),
-                new Point(1, 1),
-                (0.0, Color.FromArgb(255, 244, 248, 255)),
-                (0.5, Color.FromArgb(255, 239, 243, 255)),
-                (1.0, Color.FromArgb(255, 248, 242, 252)));
-
-            _orbs[0].Fill = CreateOrbGradient(Color.FromArgb(200, 66, 133, 244), Color.FromArgb(95, 118, 174, 255));
-            _orbs[1].Fill = CreateOrbGradient(Color.FromArgb(185, 146, 108, 248), Color.FromArgb(85, 186, 148, 255));
-            _orbs[2].Fill = CreateOrbGradient(Color.FromArgb(170, 34, 204, 198), Color.FromArgb(75, 106, 232, 224));
-            _orbs[3].Fill = CreateOrbGradient(Color.FromArgb(165, 238, 108, 182), Color.FromArgb(75, 248, 162, 210));
-            _orbs[4].Fill = CreateOrbGradient(Color.FromArgb(155, 250, 176, 114), Color.FromArgb(65, 255, 212, 168));
-
-            _ribbons[0].Fill = CreateLinearGradient(
-                new Point(0, 0),
-                new Point(1, 1),
-                (0.0, Color.FromArgb(0, 96, 165, 250)),
-                (0.35, Color.FromArgb(92, 92, 152, 252)),
-                (0.7, Color.FromArgb(88, 168, 128, 252)),
-                (1.0, Color.FromArgb(0, 236, 138, 196)));
-            _ribbons[1].Fill = CreateLinearGradient(
-                new Point(0, 1),
-                new Point(1, 0),
-                (0.0, Color.FromArgb(0, 56, 210, 198)),
-                (0.45, Color.FromArgb(82, 56, 210, 198)),
-                (0.8, Color.FromArgb(74, 246, 166, 130)),
-                (1.0, Color.FromArgb(0, 246, 166, 130)));
-
-            _imageBackdropRect.Fill = new SolidColorBrush(Color.FromArgb(255, 243, 246, 252));
-            _scrimBaseRect.Fill = new SolidColorBrush(Color.FromArgb(255, 255, 255, 255));
-            _scrimEdgeRect.Fill = CreateLinearGradient(
-                new Point(0, 0),
-                new Point(1, 1),
-                (0.0, Color.FromArgb(96, 255, 255, 255)),
-                (0.45, Color.FromArgb(46, 250, 252, 255)),
-                (1.0, Color.FromArgb(18, 246, 249, 255)));
+            var phase = ReadAnimationsEnabled()
+                ? _accumulatedPhaseSeconds
+                : LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds;
+            RenderLiquidRainbowFrame(phase);
         }
-        else
-        {
-            _liquidBaseRect.Fill = CreateLinearGradient(
-                new Point(0, 0),
-                new Point(1, 1),
-                (0.0, Color.FromArgb(255, 11, 16, 30)),
-                (0.5, Color.FromArgb(255, 15, 18, 36)),
-                (1.0, Color.FromArgb(255, 21, 16, 34)));
-
-            _orbs[0].Fill = CreateOrbGradient(Color.FromArgb(195, 56, 124, 246), Color.FromArgb(88, 38, 92, 214));
-            _orbs[1].Fill = CreateOrbGradient(Color.FromArgb(185, 134, 92, 248), Color.FromArgb(82, 98, 62, 214));
-            _orbs[2].Fill = CreateOrbGradient(Color.FromArgb(170, 26, 196, 198), Color.FromArgb(72, 18, 134, 156));
-            _orbs[3].Fill = CreateOrbGradient(Color.FromArgb(165, 228, 86, 164), Color.FromArgb(68, 166, 52, 138));
-            _orbs[4].Fill = CreateOrbGradient(Color.FromArgb(145, 244, 148, 92), Color.FromArgb(58, 192, 94, 72));
-
-            _ribbons[0].Fill = CreateLinearGradient(
-                new Point(0, 0),
-                new Point(1, 1),
-                (0.0, Color.FromArgb(0, 56, 124, 246)),
-                (0.35, Color.FromArgb(86, 72, 148, 255)),
-                (0.7, Color.FromArgb(82, 156, 108, 255)),
-                (1.0, Color.FromArgb(0, 228, 96, 174)));
-            _ribbons[1].Fill = CreateLinearGradient(
-                new Point(0, 1),
-                new Point(1, 0),
-                (0.0, Color.FromArgb(0, 32, 206, 198)),
-                (0.45, Color.FromArgb(76, 32, 206, 198)),
-                (0.8, Color.FromArgb(68, 242, 154, 102)),
-                (1.0, Color.FromArgb(0, 242, 154, 102)));
-
-            _imageBackdropRect.Fill = new SolidColorBrush(Color.FromArgb(255, 18, 22, 30));
-            _scrimBaseRect.Fill = new SolidColorBrush(Color.FromArgb(255, 11, 15, 23));
-            _scrimEdgeRect.Fill = CreateLinearGradient(
-                new Point(0, 0),
-                new Point(1, 1),
-                (0.0, Color.FromArgb(108, 11, 15, 23)),
-                (0.45, Color.FromArgb(54, 12, 16, 26)),
-                (1.0, Color.FromArgb(20, 12, 16, 26)));
-        }
-    }
-
-    private static RadialGradientBrush CreateOrbGradient(Color centerColor, Color midColor)
-    {
-        var transparentEdge = Color.FromArgb(0, midColor.R, midColor.G, midColor.B);
-        var brush = new RadialGradientBrush
-        {
-            Center = new Point(0.5, 0.5),
-            GradientOrigin = new Point(0.5, 0.5),
-            RadiusX = 0.5,
-            RadiusY = 0.5
-        };
-        brush.GradientStops.Add(new GradientStop { Offset = 0.0, Color = centerColor });
-        brush.GradientStops.Add(new GradientStop { Offset = 0.45, Color = midColor });
-        brush.GradientStops.Add(new GradientStop { Offset = 1.0, Color = transparentEdge });
-        return brush;
     }
 
     private static LinearGradientBrush CreateLinearGradient(

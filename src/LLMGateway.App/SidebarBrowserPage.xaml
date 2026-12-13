@@ -24,7 +24,7 @@
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </UserControl.Resources>
-    <Grid x:Name="RootGrid" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
+    <Grid x:Name="RootGrid" Background="Transparent">
         <Grid x:Name="BrowserLayer" SizeChanged="BrowserLayer_SizeChanged">
             <Grid x:Name="BrowserHost" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" MinHeight="0"
                   AutomationProperties.AutomationId="SidebarBrowserHost" AutomationProperties.Name="网页显示区域" />
@@ -64,8 +64,20 @@
                         </Border.RenderTransform>
                         <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6">
                             <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4" Margin="8,8,8,0">
-                                <Button x:Name="TabsButton" Content="1 ▾" Click="TabsButton_Click" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" MinWidth="40" Height="32" Padding="8,0"
-                                        AutomationProperties.AutomationId="SidebarBrowserTabsButton" AutomationProperties.Name="浏览器标签" />
+                                <Button x:Name="TabsButton" Click="TabsButton_Click"
+                                        PointerEntered="TabsButton_PointerEntered"
+                                        PointerExited="TabsButton_PointerExited"
+                                        PointerCanceled="TabsButton_PointerExited"
+                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                        MinWidth="40" Height="32" Padding="8,0"
+                                        AutomationProperties.AutomationId="SidebarBrowserTabsButton" AutomationProperties.Name="浏览器标签">
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
+                                        <TextBlock x:Name="TabsButtonTitleText" Text="快捷起始页"
+                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Grid.Column="1" Text="▾" VerticalAlignment="Center" Opacity="0.8" />
+                                    </Grid>
+                                </Button>
                                 <Button x:Name="BackButton" Grid.Column="1" Click="Back_Click" IsEnabled="False" Width="32" Height="32" Padding="0"
                                         AutomationProperties.AutomationId="SidebarBrowserBackButton" AutomationProperties.Name="后退" ToolTipService.ToolTip="后退">
                                     <SymbolIcon Symbol="Back" />
@@ -108,12 +120,12 @@
                                 <TextBlock x:Name="FindMatchText" Grid.Column="3" VerticalAlignment="Center" MinWidth="42" TextAlignment="Center" />
                                 <Button Grid.Column="4" Content="×" Click="CloseFind_Click" AutomationProperties.Name="关闭查找" />
                             </Grid>
-                            <ScrollViewer Grid.Row="3" MaxHeight="355" VerticalScrollBarVisibility="Auto"
-                                          HorizontalScrollBarVisibility="Disabled"
-                                          AutomationProperties.AutomationId="SidebarBrowserActions"
-                                          AutomationProperties.Name="浏览器操作">
-                                <StackPanel x:Name="BrowserActions" Padding="8,0,8,8" Spacing="2" />
-                            </ScrollViewer>
+                            <StackPanel x:Name="BrowserActions"
+                                        Grid.Row="3"
+                                        Padding="8,0,8,8"
+                                        Spacing="2"
+                                        AutomationProperties.AutomationId="SidebarBrowserActions"
+                                        AutomationProperties.Name="浏览器操作" />
                         </Grid>
                     </Border>
                 </Grid>

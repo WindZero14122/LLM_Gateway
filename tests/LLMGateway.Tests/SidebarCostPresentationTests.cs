@@ -544,6 +544,7 @@ public sealed class SidebarCostPresentationTests
         Assert.True(SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(true, false));
         Assert.False(SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(false, false));
         Assert.False(SidebarQuotaRefreshRules.ShouldPendingAfterProviderCancel(true, true));
+        Assert.False(SidebarQuotaRefreshRules.ShouldShowProviderFailure(false, false, false));
         Assert.False(SidebarQuotaRefreshRules.ShouldShowProviderFailure(true, true, false));
         Assert.False(SidebarQuotaRefreshRules.ShouldShowProviderFailure(true, false, true));
         Assert.True(SidebarQuotaRefreshRules.ShouldShowProviderFailure(true, false, false));

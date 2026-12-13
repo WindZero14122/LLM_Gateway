@@ -77,6 +77,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
         button.Content = state == SidebarProgressCheckState.Stopping
             ? "\u6b63\u5728\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6\u2026"
             : "\u505c\u6b62\u5b9a\u65f6\u68c0\u67e5\u8fdb\u5ea6";
+        RebuildBrowserActionsLayout();
     }
 
     private void ShutdownProgressChecks()

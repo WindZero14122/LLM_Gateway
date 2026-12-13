@@ -42,7 +42,7 @@ public sealed partial class MainPage
         }
         else
         {
-            DshIntegrationStatusText.Text = "将只更新已有模型的思考强度，写入前会预览变更并自动备份原文件。";
+            DshIntegrationStatusText.Text = "就绪：仅更新匹配模型的思考强度，写入前预览变更并自动备份原文件。";
         }
     }
 
@@ -138,10 +138,10 @@ public sealed partial class MainPage
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            DshIntegrationStatusText.Text = "同步未完成，原文件和备份未修改。";
+            DshIntegrationStatusText.Text = "同步失败，未修改目标文件或备份。";
             await ShowMessageAsync(
                 "未能同步 DSH 思考强度",
-                "无法同步 DSH 思考强度。请检查配置文件格式、provider 路由 ID，以及是否有其他程序同时修改该文件。",
+                "请检查配置文件格式、Provider 路由 ID，并确认文件未被其他程序占用。",
                 exception);
         }
         finally

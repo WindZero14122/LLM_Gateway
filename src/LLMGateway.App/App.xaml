@@ -10,7 +10,32 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
                 <!-- Other merged dictionaries here -->
             </ResourceDictionary.MergedDictionaries>
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="GatewayDialogBackgroundBrush" Color="#F2F4F8FC" />
+                    <SolidColorBrush x:Key="GatewayDialogBorderBrush" Color="#40181C24" />
+                    <SolidColorBrush x:Key="GatewayDialogSmokeBrush" Color="#48000000" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <SolidColorBrush x:Key="GatewayDialogBackgroundBrush" Color="#EB20232A" />
+                    <SolidColorBrush x:Key="GatewayDialogBorderBrush" Color="#44E4E8F0" />
+                    <SolidColorBrush x:Key="GatewayDialogSmokeBrush" Color="#70000000" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="HighContrast">
+                    <SolidColorBrush x:Key="GatewayDialogBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="GatewayDialogBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                    <SolidColorBrush x:Key="GatewayDialogSmokeBrush" Color="#80000000" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
             <SolidColorBrush x:Key="GatewaySuccessBrush" Color="#4CC38A" />
+            <Style x:Key="GatewayContentDialogStyle"
+                   TargetType="ContentDialog"
+                   BasedOn="{StaticResource DefaultContentDialogStyle}">
+                <Setter Property="CornerRadius" Value="12" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Background" Value="{ThemeResource GatewayDialogBackgroundBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource GatewayDialogBorderBrush}" />
+            </Style>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

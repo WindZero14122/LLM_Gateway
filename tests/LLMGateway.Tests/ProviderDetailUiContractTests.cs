@@ -30,9 +30,18 @@ public sealed class ProviderDetailUiContractTests
         var ns = doc.Root!.Name.Namespace;
         var modelTemplate = Assert.Single(modelList.Descendants(ns + "DataTemplate"), element =>
             (string?)element.Attribute(XamlNamespace + "DataType") == "local:ProviderModelCard");
+        var focusHost = Assert.Single(modelTemplate.Elements(ns + "ContentControl"), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == "ProviderModelCardFocusHost");
+        Assert.Equal("True", (string?)focusHost.Attribute("IsTabStop"));
+        Assert.Equal("ProviderModelCard_KeyDown", (string?)focusHost.Attribute("KeyDown"));
+        Assert.Equal("{x:Bind CardAccessibleName, Mode=OneWay}", (string?)focusHost.Attribute("AutomationProperties.Name"));
         var actionGrid = Assert.Single(modelTemplate.Descendants(ns + "Grid"), element =>
-            (string?)element.Attribute("ColumnDefinitions") == "*,*,*,*,Auto");
-        Assert.Equal(4, actionGrid.Elements(ns + "Button").Count());
+            (string?)element.Attribute(XamlNamespace + "Name") == "ProviderModelActionRow");
+        var actionButtons = Assert.Single(actionGrid.Elements(ns + "StackPanel"), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == "ProviderModelActionButtons");
+        Assert.Equal(3, actionButtons.Elements(ns + "Button").Count());
+        Assert.DoesNotContain(modelTemplate.Descendants(ns + "Button"), element =>
+            (string?)element.Attribute("Content") == "编辑");
         var toggleContainer = Assert.Single(actionGrid.Elements(ns + "Border"), element =>
             (string?)element.Attribute("Tapped") == "ProviderModelToggleContainer_Tapped");
         var toggle = Assert.Single(toggleContainer.Elements(ns + "ToggleSwitch"));
@@ -82,7 +91,7 @@ public sealed class ProviderDetailUiContractTests
         var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
         var source = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
         var retryStart = source.IndexOf("var retrySync = ButtonFor(", StringComparison.Ordinal);
-        var retryEnd = source.IndexOf("var body = new StackPanel", retryStart, StringComparison.Ordinal);
+        var retryEnd = source.IndexOf("StackPanel Section(", retryStart, StringComparison.Ordinal);
         Assert.True(retryStart >= 0 && retryEnd > retryStart);
         var retry = source[retryStart..retryEnd];
         Assert.Contains("GetRunningModels(", retry, StringComparison.Ordinal);
@@ -109,11 +118,30 @@ public sealed class ProviderDetailUiContractTests
         Assert.Equal("1", (string?)actionPanel.Attribute("Grid.Column"));
         Assert.Null(actionPanel.Attribute("Grid.Row"));
         Assert.Contains("BasaltDeployToggle", controls);
+        var deployButton = Assert.Single(actionPanel.Elements(), element =>
+            (string?)element.Attribute("AutomationProperties.AutomationId") == "BasaltDeployToggle");
+        Assert.Equal("8", (string?)deployButton.Attribute("CornerRadius"));
+        Assert.Equal("部署", (string?)deployButton.Attribute("Content"));
         Assert.Contains("BasaltSourceProvider", controls);
         Assert.Contains("BasaltSourceModel", controls);
         Assert.DoesNotContain("BasaltFillStarterDefaults", source, StringComparison.Ordinal);
         Assert.Contains("BasaltCopyProviderToModel", source, StringComparison.Ordinal);
-        Assert.Contains("ButtonFor(\"保存配置\"", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("BasaltUpdateModel", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("BasaltRuntimeState", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("Section(\"运行状态\"", source, StringComparison.Ordinal);
+        Assert.Contains("deployment.AfterEditAsync(", source, StringComparison.Ordinal);
+        Assert.Contains("await deployment.RunEditorActionAsync(action)", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("deferredSave", source, StringComparison.Ordinal);
+        var blurStart = source.IndexOf("AdvancedBox.LostFocus +=", StringComparison.Ordinal);
+        var blurEnd = source.IndexOf("public StackPanel FieldsPanel", blurStart, StringComparison.Ordinal);
+        Assert.DoesNotContain("_onChanged()", source[blurStart..blurEnd], StringComparison.Ordinal);
+        Assert.Contains("supplierForm.Load(ExtractEngine(savedJson), resetBaseline: true)", source, StringComparison.Ordinal);
+        Assert.Contains("!ReferenceEquals(flush, _basaltFlushDraft)", source, StringComparison.Ordinal);
+        Assert.Contains("supplierError.Visibility = Visibility.Collapsed", source, StringComparison.Ordinal);
+        Assert.DoesNotContain("ResetToBaseline()", source, StringComparison.Ordinal);
+        Assert.Contains("deployment.ToggleAsync(", source, StringComparison.Ordinal);
+        Assert.Contains("var saved = await flush();", source, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite)", source, StringComparison.Ordinal);
         Assert.Contains("Section(\"Basalt 程序\", executableRow)", source, StringComparison.Ordinal);
         Assert.Contains("nextUseModelConfig: targetUseModel", source, StringComparison.Ordinal);
         Assert.Matches(@"BasaltManagedEditorHost\.Content = body;\s+updateButtons\(\);", source);
@@ -350,7 +378,7 @@ public sealed class ProviderDetailUiContractTests
     public void Decision_protocol_selector_is_model_type_scoped_and_persisted_as_protocol_override()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelEdit_Click(", 0);
+        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelToggleContainer_Tapped(", 0);
 
         Assert.Contains("Header = \"决策协议\"", editor, StringComparison.Ordinal);
         Assert.Contains("DecisionModelProtocolPolicy.Labels", editor, StringComparison.Ordinal);
@@ -428,7 +456,7 @@ public sealed class ProviderDetailUiContractTests
     public void Audio_input_declaration_is_editable_outside_text_settings_and_preserved_on_import()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
-        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelEdit_Click(");
+        var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelToggleContainer_Tapped(");
         Assert.Contains("GetState(Capability.Audio)", editor, StringComparison.Ordinal);
         Assert.Matches(@"modelTypeEditor\.Root,\s+BuildToggleRow\(""音频输入"", audioInputSwitch\),\s+capabilitySection,", editor);
         Assert.Contains(".With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)", editor, StringComparison.Ordinal);

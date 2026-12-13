@@ -454,9 +454,14 @@ public sealed class SidebarWindowLayoutTests
         var launcher = Assert.Single(markup.Descendants(ui + "Button"),
             button => (string?)button.Attribute(x + "Name") == "OpenExternalSidebarButton");
         Assert.Contains(launcher.Ancestors(), element => (string?)element.Attribute(x + "Name") == "HomeSection");
-        var portControls = Assert.Single(launcher.ElementsBeforeSelf(), element => element.Name == ui + "Border");
-        Assert.Contains(portControls.Descendants(ui + "Button"),
-            button => (string?)button.Attribute("Click") == "ChangeGatewayPortButton_Click");
+        var floatingBar = Assert.Single(markup.Descendants(ui + "Border"),
+            border => (string?)border.Attribute(x + "Name") == "HomeFloatingActionBar");
+        Assert.Contains(floatingBar, launcher.Ancestors());
+        Assert.Equal("Right", (string?)floatingBar.Attribute("HorizontalAlignment"));
+        Assert.Equal("Bottom", (string?)floatingBar.Attribute("VerticalAlignment"));
+
+        var primaryGroup = launcher.Parent!;
+        Assert.Equal("HomePrimaryActionGroup", (string?)primaryGroup.Attribute(x + "Name"));
         var gatewaySwitch = Assert.Single(launcher.ElementsAfterSelf());
         Assert.Equal("GatewayStartStopButton", (string?)gatewaySwitch.Attribute(x + "Name"));
         Assert.Equal("OpenExternalSidebarButton", (string?)launcher.Attribute("AutomationProperties.AutomationId"));
@@ -482,21 +487,19 @@ public sealed class SidebarWindowLayoutTests
         Assert.Equal("侧边栏", (string?)label.Attribute("Text"));
         Assert.Empty(launcher.Descendants(ui + "SymbolIcon"));
 
-        var actions = launcher.Parent!;
+        var actions = primaryGroup.Parent!;
         Assert.Equal("HomeHeaderActions", (string?)actions.Attribute(x + "Name"));
-        Assert.Equal("1", (string?)actions.Attribute("Grid.Row"));
-        Assert.Equal("2", (string?)actions.Attribute("Grid.ColumnSpan"));
-        var header = actions.Parent!;
-        Assert.Equal("HomeHeaderGrid", (string?)header.Attribute(x + "Name"));
-        var pageContent = Assert.Single(markup.Root.Elements(ui + "Grid"));
-        var visualStates = Assert.Single(pageContent.Elements(ui + "VisualStateManager.VisualStateGroups"));
-        var wide = Assert.Single(visualStates.Descendants(ui + "VisualState"),
-            state => (string?)state.Attribute(x + "Name") == "HomeHeaderWide");
-        var wideTrigger = Assert.Single(wide.Descendants(ui + "AdaptiveTrigger"));
-        Assert.Equal("760", (string?)wideTrigger.Attribute("MinWindowWidth"));
-        Assert.Contains(wide.Descendants(ui + "Setter"), setter =>
-            (string?)setter.Attribute("Target") == "HomeHeaderActions.(Grid.Row)" &&
-            (string?)setter.Attribute("Value") == "0");
+        Assert.Equal(floatingBar, actions.Parent);
+        var portControls = Assert.Single(primaryGroup.ElementsBeforeSelf(), element => element.Name == ui + "Border");
+        Assert.Equal("HomeBaseUrlActionGroup", (string?)portControls.Attribute(x + "Name"));
+        Assert.Contains(portControls.Descendants(ui + "Button"),
+            button => (string?)button.Attribute("Click") == "ChangeGatewayPortButton_Click");
+        Assert.Contains(portControls.Descendants(ui + "Button"),
+            button => (string?)button.Attribute("Click") == "CopyApiBaseUrlButton_Click");
+        var homeSection = Assert.Single(markup.Descendants(ui + "Grid"),
+            grid => (string?)grid.Attribute(x + "Name") == "HomeSection");
+        Assert.Contains(homeSection.Elements(ui + "ScrollViewer"),
+            scroller => (string?)scroller.Attribute(x + "Name") == "HomeScrollViewer");
 
         var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var handler = source.IndexOf("private void OpenExternalSidebarButton_Click(", StringComparison.Ordinal);

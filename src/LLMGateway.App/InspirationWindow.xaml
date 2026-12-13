@@ -4,12 +4,17 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App"
+    xmlns:controls="using:LLMGateway.App.Controls"
     Title="侧边栏-未绑定">
     <Window.SystemBackdrop>
         <MicaBackdrop />
     </Window.SystemBackdrop>
     <Grid x:Name="WindowRoot" RowDefinitions="Auto,44,*"
           HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
+        <controls:MainWindowBackgroundSurface
+            x:Name="BackgroundSurface"
+            Grid.RowSpan="3"
+            IsHitTestVisible="False" />
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
         <Grid x:Name="TabHeader" Grid.Row="1" ColumnDefinitions="*,Auto" ColumnSpacing="4"
               Padding="6,0" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -96,6 +101,9 @@
                         CornerRadius="8"
                         PointerEntered="ProjectPickerBorder_PointerEntered"
                         PointerExited="ProjectPickerBorder_PointerExited">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="ProjectPickerTransform" />
+                    </Border.RenderTransform>
                     <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8">
                         <Grid ColumnDefinitions="*,8,*">
                             <Button Content="主窗口" Click="OpenMainWindowButton_Click"

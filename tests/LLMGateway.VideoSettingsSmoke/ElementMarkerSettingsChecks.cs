@@ -110,10 +110,27 @@ public partial class App
                 await UntilAsync(() => settings.IsEnabled && !settings.IsSaving, "Native switch re-enables and saves");
                 Check(mainMarker.InvokeMarkShortcut(dialog) && mainMarker.IsMarking,
                     "An already-open dialog can mark again without a restart");
-                ((IInvokeProvider)new ButtonAutomationPeer(Find<Button>(dialog, "CloseButton")!)
-                    .GetPattern(PatternInterface.Invoke)).Invoke();
-                await showing;
-                Check(!mainMarker.IsMarking, "Closing a marked dialog removes its overlay");
+                var close = (IInvokeProvider)new ButtonAutomationPeer(Find<Button>(dialog, "CloseButton")!)
+                    .GetPattern(PatternInterface.Invoke);
+                var closingAttempt = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                void CaptureClosing(ContentDialog _, ContentDialogClosingEventArgs args)
+                    => closingAttempt.TrySetResult(args.Cancel);
+                dialog.Closing += CaptureClosing;
+                try
+                {
+                    close.Invoke();
+                    Check(await closingAttempt.Task.WaitAsync(TimeSpan.FromSeconds(5)) &&
+                          mainMarker.IsMarking && !showing.IsCompleted,
+                        "Closing is blocked while selecting a native dialog element");
+                }
+                finally { dialog.Closing -= CaptureClosing; }
+
+                Check(mainMarker.Cancel() && !mainMarker.IsMarking, "Cancel removes the dialog marker without closing the modal");
+                // Allow the Escape cancellation guard to finish before initiating a distinct close gesture.
+                await Task.Delay(400);
+                close.Invoke();
+                await showing.WaitAsync(TimeSpan.FromSeconds(5));
+                Check(!mainMarker.IsMarking, "Native dialog closes normally after leaving marker mode");
 
                 // Click-to-copy on a real native button in the window root copies exact JSON and exits without activating the button.
                 Check(mainMarker.InvokeMarkShortcut(root) && mainMarker.IsMarking,

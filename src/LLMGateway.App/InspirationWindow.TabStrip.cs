@@ -154,6 +154,42 @@ public sealed partial class InspirationWindow
             }, "InspirationWindow.TabRevealBrowserToolbar");
             menu.Items.Add(revealToolbar);
         }
+        else if (tab == SidebarTab.Files)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            var revealFilesToolbar = new MenuFlyoutItem { Text = "显示文件工具栏" };
+            AutomationProperties.SetAutomationId(revealFilesToolbar, "SidebarFilesTabRevealToolbarMenuItem");
+            revealFilesToolbar.Click += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+            {
+                void QueueReveal()
+                {
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (_windowClosed) return;
+                        if (_selectedTab != SidebarTab.Files)
+                            SelectTab(SidebarTab.Files);
+                        RevealFilesToolbarFromFallback();
+                    });
+                }
+
+                if (menu.IsOpen)
+                {
+                    void OnClosed(object? _, object __)
+                    {
+                        menu.Closed -= OnClosed;
+                        QueueReveal();
+                    }
+
+                    menu.Closed += OnClosed;
+                    menu.Hide();
+                }
+                else
+                {
+                    QueueReveal();
+                }
+            }, "InspirationWindow.TabRevealFilesToolbar");
+            menu.Items.Add(revealFilesToolbar);
+        }
         button.ContextFlyout = menu;
     }
 

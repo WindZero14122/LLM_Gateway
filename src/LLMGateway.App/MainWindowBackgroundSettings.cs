@@ -17,6 +17,7 @@ internal sealed class MainWindowBackgroundSettings(
     private bool _loading;
 
     internal MainWindowBackgroundMode Mode { get; private set; } = MainWindowBackgroundMode.Default;
+    internal WindowMaterialStyle MaterialStyle { get; private set; } = WindowMaterialStyle.Mica;
     internal string? ImageFileName { get; private set; }
     internal string? ImageDisplayName { get; private set; }
     internal bool HasStoredImage { get; private set; }
@@ -46,10 +47,12 @@ internal sealed class MainWindowBackgroundSettings(
         {
             var values = await _readSettings(MainWindowBackgroundPolicy.AllSettingKeys);
             values.TryGetValue(MainWindowBackgroundPolicy.ModeSettingKey, out var rawMode);
+            values.TryGetValue(MainWindowBackgroundPolicy.MaterialStyleSettingKey, out var rawMaterialStyle);
             values.TryGetValue(MainWindowBackgroundPolicy.ImageFileSettingKey, out var rawFile);
             values.TryGetValue(MainWindowBackgroundPolicy.ImageDisplayNameSettingKey, out var rawDisplayName);
 
             Mode = MainWindowBackgroundPolicy.ParseMode(rawMode);
+            MaterialStyle = MainWindowBackgroundPolicy.ParseMaterialStyle(rawMaterialStyle);
 
             var trimmedFile = string.IsNullOrWhiteSpace(rawFile) ? null : rawFile.Trim();
             var resolvedPath = _imageStore.TryResolveStoredImagePath(trimmedFile);
@@ -75,6 +78,7 @@ internal sealed class MainWindowBackgroundSettings(
         catch (Exception exception)
         {
             Mode = MainWindowBackgroundMode.Default;
+            MaterialStyle = WindowMaterialStyle.Mica;
             ImageFileName = null;
             ImageDisplayName = null;
             HasStoredImage = false;
@@ -115,7 +119,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(mode, ImageFileName, ImageDisplayName));
+            await _writeSettings(BuildSnapshot(mode, MaterialStyle, ImageFileName, ImageDisplayName));
             return true;
         }
         catch (Exception exception)
@@ -134,6 +138,44 @@ internal sealed class MainWindowBackgroundSettings(
             {
                 // Cleared transient validation error once mode switch succeeded.
             }
+            Changed?.Invoke();
+        }
+    }
+
+    internal async Task<bool> SetMaterialStyleAsync(WindowMaterialStyle materialStyle)
+    {
+        if (!IsLoaded || IsSaving)
+            return false;
+
+        if (MaterialStyle == materialStyle && !SaveFailed && !IsStatusError)
+            return true;
+
+        var previousStyle = MaterialStyle;
+
+        IsSaving = true;
+        SaveFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        MaterialStyle = materialStyle;
+        Changed?.Invoke();
+
+        try
+        {
+            await _writeSettings(BuildSnapshot(Mode, materialStyle, ImageFileName, ImageDisplayName));
+            return true;
+        }
+        catch (Exception exception)
+        {
+            MaterialStyle = previousStyle;
+            SaveFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
             Changed?.Invoke();
         }
     }
@@ -195,7 +237,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(Mode, ImageFileName, ImageDisplayName));
+            await _writeSettings(BuildSnapshot(Mode, MaterialStyle, ImageFileName, ImageDisplayName));
             try
             {
                 await Task.Run(() => _imageStore.CleanupUnusedFiles(imported.FileName), CancellationToken.None);
@@ -253,7 +295,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(MainWindowBackgroundMode.Default, null, null));
+            await _writeSettings(BuildSnapshot(MainWindowBackgroundMode.Default, MaterialStyle, null, null));
             try
             {
                 await Task.Run(() => _imageStore.CleanupUnusedFiles(null), CancellationToken.None);
@@ -320,12 +362,14 @@ internal sealed class MainWindowBackgroundSettings(
 
     private static IReadOnlyDictionary<string, string> BuildSnapshot(
         MainWindowBackgroundMode mode,
+        WindowMaterialStyle materialStyle,
         string? imageFileName,
         string? imageDisplayName)
     {
         return new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [MainWindowBackgroundPolicy.ModeSettingKey] = MainWindowBackgroundPolicy.SerializeMode(mode),
+            [MainWindowBackgroundPolicy.MaterialStyleSettingKey] = MainWindowBackgroundPolicy.SerializeMaterialStyle(materialStyle),
             [MainWindowBackgroundPolicy.ImageFileSettingKey] = imageFileName ?? string.Empty,
             [MainWindowBackgroundPolicy.ImageDisplayNameSettingKey] = imageDisplayName ?? string.Empty
         };

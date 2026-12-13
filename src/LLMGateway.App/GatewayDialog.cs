@@ -32,6 +32,7 @@ internal static class GatewayDialog
     }
 
     internal static Func<ContentDialog, XamlRoot?, IDisposable?>? AttachElementMarker { get; set; }
+    internal static Func<ContentDialog, XamlRoot?, IDisposable?>? AttachDialogAppearance { get; set; }
 
     internal static bool HasActiveDialog(XamlRoot? xamlRoot)
         => xamlRoot is not null && _showGate.HasActive(xamlRoot);
@@ -116,6 +117,7 @@ internal static class GatewayDialog
 
     private static async Task<ContentDialogResult> ShowNativeDialogAsync(ContentDialog dialog, XamlRoot? root)
     {
+        using var appearance = AttachDialogAppearance?.Invoke(dialog, root);
         using var marker = AttachElementMarker?.Invoke(dialog, root);
         return await dialog.ShowAsync();
     }

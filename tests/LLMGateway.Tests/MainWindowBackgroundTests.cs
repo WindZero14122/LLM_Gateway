@@ -42,6 +42,24 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Equal(parsed, MainWindowBackgroundPolicy.ParseMode(serialized));
     }
 
+    [Theory]
+    [InlineData(null, "Mica")]
+    [InlineData("", "Mica")]
+    [InlineData("mica", "Mica")]
+    [InlineData("  MICA  ", "Mica")]
+    [InlineData("frosted-glass", "FrostedGlass")]
+    [InlineData("liquid-glass", "LiquidGlass")]
+    [InlineData("unknown-style", "Mica")]
+    public void Parses_and_serializes_material_styles_safely(string? raw, string expectedStyleName)
+    {
+        var expected = Enum.Parse<WindowMaterialStyle>(expectedStyleName);
+        var parsed = MainWindowBackgroundPolicy.ParseMaterialStyle(raw);
+        Assert.Equal(expected, parsed);
+
+        var serialized = MainWindowBackgroundPolicy.SerializeMaterialStyle(parsed);
+        Assert.Equal(parsed, MainWindowBackgroundPolicy.ParseMaterialStyle(serialized));
+    }
+
     [Fact]
     public void Policy_resolves_default_liquid_rainbow_and_local_image_scrim_and_motion()
     {
@@ -59,9 +77,14 @@ public sealed class MainWindowBackgroundTests : IDisposable
             HasNonZeroBounds: true));
 
         Assert.Equal(MainWindowBackgroundEffectiveMode.Default, defaultState.EffectiveMode);
+        Assert.Equal(WindowMaterialStyle.Mica, defaultState.EffectiveMaterialStyle);
+        Assert.Equal(WindowEffectiveBackdropKind.SystemMica, defaultState.EffectiveBackdrop);
         Assert.False(defaultState.ShowCustomSurface);
+        Assert.False(defaultState.ShowFrostedGlassOverlay);
+        Assert.False(defaultState.ShowLiquidGlassOverlay);
         Assert.False(defaultState.ShowContrastScrim);
         Assert.False(defaultState.ShouldAnimateLiquidRainbow);
+        Assert.False(defaultState.UseTransparentContentBackdrop);
 
         var rainbowDark = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
             MainWindowBackgroundMode.LiquidRainbow,
@@ -79,8 +102,9 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Equal(MainWindowBackgroundEffectiveMode.LiquidRainbow, rainbowDark.EffectiveMode);
         Assert.True(rainbowDark.ShowLiquidRainbow);
         Assert.True(rainbowDark.ShowContrastScrim);
-        Assert.Equal(0.50, rainbowDark.ContrastScrimOpacity);
+        Assert.Equal(0.28, rainbowDark.ContrastScrimOpacity);
         Assert.True(rainbowDark.ShouldAnimateLiquidRainbow);
+        Assert.True(rainbowDark.UseTransparentContentBackdrop);
 
         var rainbowLightState = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
             MainWindowBackgroundMode.LiquidRainbow,
@@ -94,7 +118,7 @@ public sealed class MainWindowBackgroundTests : IDisposable
             IsWindowOffscreen: false,
             IsSurfaceLoaded: true,
             HasNonZeroBounds: true));
-        Assert.Equal(0.56, rainbowLightState.ContrastScrimOpacity);
+        Assert.Equal(0.30, rainbowLightState.ContrastScrimOpacity);
 
         var localLight = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
             MainWindowBackgroundMode.LocalImage,
@@ -112,8 +136,115 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Equal(MainWindowBackgroundEffectiveMode.LocalImage, localLight.EffectiveMode);
         Assert.True(localLight.ShowLocalImage);
         Assert.True(localLight.ShowContrastScrim);
-        Assert.Equal(0.68, localLight.ContrastScrimOpacity);
+        Assert.Equal(0.56, localLight.ContrastScrimOpacity);
         Assert.False(localLight.ShouldAnimateLiquidRainbow);
+        Assert.True(localLight.UseTransparentContentBackdrop);
+    }
+
+    [Theory]
+    [InlineData("Mica", "SystemMica", false, false, false)]
+    [InlineData("FrostedGlass", "DesktopAcrylic", true, false, true)]
+    [InlineData("LiquidGlass", "DesktopAcrylic", false, true, true)]
+    public void Policy_separates_material_styles_from_background_choice(
+        string styleName,
+        string expectedBackdropName,
+        bool expectFrosted,
+        bool expectLiquidGlass,
+        bool expectTransparentContentOnDefault)
+    {
+        var style = Enum.Parse<WindowMaterialStyle>(styleName);
+        var expectedBackdrop = Enum.Parse<WindowEffectiveBackdropKind>(expectedBackdropName);
+
+        var defaultWithStyle = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.Default,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: style));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, defaultWithStyle.EffectiveMode);
+        Assert.Equal(style, defaultWithStyle.EffectiveMaterialStyle);
+        Assert.Equal(expectedBackdrop, defaultWithStyle.EffectiveBackdrop);
+        Assert.Equal(expectFrosted, defaultWithStyle.ShowFrostedGlassOverlay);
+        Assert.Equal(expectLiquidGlass, defaultWithStyle.ShowLiquidGlassOverlay);
+        Assert.Equal(expectTransparentContentOnDefault, defaultWithStyle.UseTransparentContentBackdrop);
+
+        var rainbowWithStyle = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: true,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: style));
+
+        Assert.Equal(MainWindowBackgroundEffectiveMode.LiquidRainbow, rainbowWithStyle.EffectiveMode);
+        Assert.Equal(style, rainbowWithStyle.EffectiveMaterialStyle);
+        Assert.Equal(expectedBackdrop, rainbowWithStyle.EffectiveBackdrop);
+        Assert.Equal(expectFrosted, rainbowWithStyle.ShowFrostedGlassOverlay);
+        Assert.Equal(expectLiquidGlass, rainbowWithStyle.ShowLiquidGlassOverlay);
+        Assert.True(rainbowWithStyle.ShouldAnimateLiquidRainbow);
+        Assert.True(rainbowWithStyle.UseTransparentContentBackdrop);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LiquidRainbowFieldModel_produces_distinct_timed_frames_with_real_motion_and_hue_shift(bool isLightTheme)
+    {
+        var f0 = LiquidRainbowFieldModel.Evaluate(0.0, isLightTheme);
+        var f1 = LiquidRainbowFieldModel.Evaluate(1.0, isLightTheme);
+        var f2 = LiquidRainbowFieldModel.Evaluate(2.0, isLightTheme);
+
+        Assert.Equal(5, f0.Lobes.Length);
+        Assert.All(f0.Lobes, lobe => Assert.InRange(lobe.DiameterScale, 0.70, 1.25));
+
+        double TotalDisplacement(LiquidRainbowFrame a, LiquidRainbowFrame b)
+        {
+            double sum = 0;
+            for (var i = 0; i < a.Lobes.Length; i++)
+            {
+                sum += Math.Abs(a.Lobes[i].CenterXNorm - b.Lobes[i].CenterXNorm) +
+                       Math.Abs(a.Lobes[i].CenterYNorm - b.Lobes[i].CenterYNorm);
+            }
+            return sum;
+        }
+
+        int TotalColorDelta(LiquidRainbowFrame a, LiquidRainbowFrame b)
+        {
+            var sum = 0;
+            for (var i = 0; i < a.Lobes.Length; i++)
+            {
+                sum += Math.Abs(a.Lobes[i].CoreColor.R - b.Lobes[i].CoreColor.R) +
+                       Math.Abs(a.Lobes[i].CoreColor.G - b.Lobes[i].CoreColor.G) +
+                       Math.Abs(a.Lobes[i].CoreColor.B - b.Lobes[i].CoreColor.B);
+            }
+            return sum;
+        }
+
+        Assert.True(TotalDisplacement(f0, f1) > 0.15, "Expected visible lobe motion from t=0s to t=1s.");
+        Assert.True(TotalDisplacement(f1, f2) > 0.15, "Expected visible lobe motion from t=1s to t=2s.");
+        Assert.True(TotalColorDelta(f0, f1) > 15, "Expected visible hue/color evolution from t=0s to t=1s.");
+        Assert.True(TotalColorDelta(f1, f2) > 15, "Expected visible hue/color evolution from t=1s to t=2s.");
+
+        // Static canonical frame is deterministic when reduced motion is active.
+        var staticA = LiquidRainbowFieldModel.Evaluate(LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds, isLightTheme);
+        var staticB = LiquidRainbowFieldModel.Evaluate(LiquidRainbowFieldModel.StaticCanonicalPhaseSeconds, isLightTheme);
+        Assert.Equal(staticA.BaseStart, staticB.BaseStart);
+        Assert.Equal(staticA.Veil, staticB.Veil);
+        Assert.True(staticA.Lobes.SequenceEqual(staticB.Lobes));
     }
 
     [Theory]
@@ -137,11 +268,16 @@ public sealed class MainWindowBackgroundTests : IDisposable
 
         Assert.Equal(MainWindowBackgroundEffectiveMode.Default, state.EffectiveMode);
         Assert.Equal(MainWindowBackgroundFallbackReason.HighContrast, state.FallbackReason);
+        Assert.Equal(WindowMaterialStyle.Mica, state.EffectiveMaterialStyle);
+        Assert.Equal(WindowEffectiveBackdropKind.HighContrastNone, state.EffectiveBackdrop);
         Assert.False(state.ShowCustomSurface);
         Assert.False(state.ShowLiquidRainbow);
         Assert.False(state.ShowLocalImage);
+        Assert.False(state.ShowFrostedGlassOverlay);
+        Assert.False(state.ShowLiquidGlassOverlay);
         Assert.False(state.ShowContrastScrim);
         Assert.False(state.ShouldAnimateLiquidRainbow);
+        Assert.False(state.UseTransparentContentBackdrop);
     }
 
     [Theory]
@@ -381,11 +517,16 @@ public sealed class MainWindowBackgroundTests : IDisposable
         await settings.LoadAsync();
         Assert.True(settings.IsLoaded);
         Assert.Equal(MainWindowBackgroundMode.Default, settings.Mode);
+        Assert.Equal(WindowMaterialStyle.Mica, settings.MaterialStyle);
 
-        // Switch to LiquidRainbow and persist.
+        // Switch to LiquidRainbow and LiquidGlass and persist both independently.
         Assert.True(await settings.SetModeAsync(MainWindowBackgroundMode.LiquidRainbow));
         Assert.Equal(MainWindowBackgroundMode.LiquidRainbow, settings.Mode);
         Assert.Equal(MainWindowBackgroundPolicy.LiquidRainbowModeToken, db[MainWindowBackgroundPolicy.ModeSettingKey]);
+        Assert.True(await settings.SetMaterialStyleAsync(WindowMaterialStyle.LiquidGlass));
+        Assert.Equal(WindowMaterialStyle.LiquidGlass, settings.MaterialStyle);
+        Assert.Equal(MainWindowBackgroundPolicy.LiquidGlassStyleToken, db[MainWindowBackgroundPolicy.MaterialStyleSettingKey]);
+        Assert.Equal(MainWindowBackgroundMode.LiquidRainbow, settings.Mode);
 
         // Choose invalid image: previous state remains intact.
         var badPath = Path.Combine(_tempRoot, "bad.png");
@@ -403,12 +544,14 @@ public sealed class MainWindowBackgroundTests : IDisposable
         var savedFile = settings.ImageFileName!;
         Assert.NotNull(store.TryResolveStoredImagePath(savedFile));
 
-        // Simulate DB write failure on mode switch -> rolls back cleanly.
+        // Simulate DB write failure on mode/style switch -> rolls back cleanly.
         failWrites = true;
         Assert.False(await settings.SetModeAsync(MainWindowBackgroundMode.Default));
         Assert.Equal(MainWindowBackgroundMode.LocalImage, settings.Mode);
         Assert.True(settings.SaveFailed);
         Assert.Single(errors);
+        Assert.False(await settings.SetMaterialStyleAsync(WindowMaterialStyle.FrostedGlass));
+        Assert.Equal(WindowMaterialStyle.LiquidGlass, settings.MaterialStyle);
 
         // Simulate DB write failure on choosing a new image -> rolls back and cleans up orphan file.
         var secondImage = Path.Combine(_tempRoot, "second.png");
@@ -429,6 +572,7 @@ public sealed class MainWindowBackgroundTests : IDisposable
             store);
         await reloaded.LoadAsync();
         Assert.Equal(MainWindowBackgroundMode.LocalImage, reloaded.Mode);
+        Assert.Equal(WindowMaterialStyle.LiquidGlass, reloaded.MaterialStyle);
         Assert.True(reloaded.HasStoredImage);
         Assert.Equal(savedFile, reloaded.ImageFileName);
         Assert.Equal("sample.png", reloaded.ImageDisplayName);
@@ -492,12 +636,15 @@ public sealed class MainWindowBackgroundTests : IDisposable
     }
 
     [Fact]
-    public void MainWindow_and_MainPage_wire_background_surface_and_keep_mica_and_icon_intact()
+    public void MainWindow_and_InspirationWindow_wire_background_surface_and_keep_mica_and_icon_intact()
     {
         var repoRoot = FindRepositoryRoot();
         var mainWindowXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainWindow.xaml"));
         var mainWindowCs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainWindow.xaml.cs"));
         var mainPageXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var inspirationWindowXaml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml"));
+        var inspirationWindowCs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml.cs"));
+        var surfaceCs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "Controls", "MainWindowBackgroundSurface.cs"));
         var appCs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "App.xaml.cs"));
 
         Assert.Contains("<MicaBackdrop />", mainWindowXaml, StringComparison.Ordinal);
@@ -508,6 +655,17 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Contains("BackgroundSurface.Attach", mainWindowCs, StringComparison.Ordinal);
         Assert.Contains("BackgroundSurface.Detach", mainWindowCs, StringComparison.Ordinal);
         Assert.Contains("BackgroundSurface.SetHostState", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.Apply", mainWindowCs, StringComparison.Ordinal);
+
+        Assert.Contains("MainWindowBackgroundSurface", inspirationWindowXaml, StringComparison.Ordinal);
+        Assert.Contains("BackgroundSurface.Attach", inspirationWindowCs, StringComparison.Ordinal);
+        Assert.Contains("BackgroundSurface.Detach", inspirationWindowCs, StringComparison.Ordinal);
+        Assert.Contains("BackgroundSurface.SetHostState", inspirationWindowCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.Apply", inspirationWindowCs, StringComparison.Ordinal);
+
+        // Liquid rainbow uses CompositionTarget.Rendering + LiquidRainbowFieldModel, not frozen Storyboard transforms.
+        Assert.Contains("CompositionTarget.Rendering", surfaceCs, StringComparison.Ordinal);
+        Assert.Contains("LiquidRainbowFieldModel.Evaluate", surfaceCs, StringComparison.Ordinal);
 
         Assert.Contains("AppearanceSettingsControl", mainPageXaml, StringComparison.Ordinal);
         Assert.Contains("AppearanceSettingsCard", mainPageXaml, StringComparison.Ordinal);

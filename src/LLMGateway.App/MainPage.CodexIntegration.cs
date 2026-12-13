@@ -212,10 +212,10 @@ public sealed partial class MainPage
 
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
-            CodexUserConfigStatus.Invalid => "config.toml 被手动改过，与网关写入的内容冲突。请先手动检查该文件，再连接或恢复。",
-            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "模型设置保存后会自动同步。重启 Codex 后生效；更换 Local API Key 后请手动同步。",
-            CodexUserConfigStatus.Applied => "config.toml 中仍有网关配置，但部分支持文件缺失或被修改。请检查或恢复原配置后再同步。",
-            _ => "尚未连接 Codex。连接前会先备份原配置，再将网关设置写入 config.toml。"
+            CodexUserConfigStatus.Invalid => "config.toml 与网关写入的标记冲突，请先处理冲突后再连接或恢复。",
+            CodexUserConfigStatus.Applied when status.SupportFilesPresent => "已连接：保存模型后自动同步目录，重启 Codex 生效；更换 Local API Key 后需手动同步。",
+            CodexUserConfigStatus.Applied => "config.toml 仍保留网关配置，但部分支持文件缺失或被改动，请恢复原配置后重新连接。",
+            _ => "未连接：连接时将备份原 config.toml，并写入网关供应商和模型目录配置。"
         };
         ApplyApprovalDiagnostic(status.ApprovalConfiguration);
         SetCodexIntegrationBusy(_codexIntegrationBusy);
@@ -286,7 +286,7 @@ public sealed partial class MainPage
                     Title = "恢复 Codex 原配置？",
                     Content = new TextBlock
                     {
-                        Text = "将还原连接前的模型、上下文容量和子代理设置，并恢复 Codex 默认的自动压缩规则。网关中保存的子代理偏好和配置备份会保留。",
+                        Text = "将还原连接前的供应商、上下文容量和子代理设置，并恢复 Codex 默认的自动压缩规则；备份文件与网关内子代理偏好会保留。重启 Codex 后生效。",
                         TextWrapping = TextWrapping.Wrap
                     },
                     PrimaryButtonText = "恢复配置",
@@ -554,30 +554,30 @@ public sealed partial class MainPage
             await RefreshCodexModelOrderListAsync().ConfigureAwait(true);
             if (applyConfiguration)
             {
-                CodexIntegrationStatusText.Text = $"已连接 Codex，并同步 {result.ModelCount} 个模型和子代理设置（Codex CLI {result.CliVersion}）。重启 Codex 后生效。";
+                CodexIntegrationStatusText.Text = $"已连接 Codex 并同步 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}），请重启 Codex 生效。";
             }
             else
             {
-                CodexIntegrationStatusText.Text = $"已同步 {result.ModelCount} 个模型和子代理设置（Codex CLI {result.CliVersion}）。请重启 Codex 更新模型选择器；当前会话中切换模型不会改变供应商。";
+                CodexIntegrationStatusText.Text = $"已同步 {result.ModelCount} 个模型与子代理配置（Codex CLI {result.CliVersion}），请重启 Codex 刷新选择器；切换模型不改变已打开会话的供应商。";
             }
 
             return CodexCatalogSyncOutcome.SynchronizedAwaitingRestart;
         }
         catch (CodexSubagentPreferenceSaveException exception)
         {
-            CodexIntegrationStatusText.Text = "已更新 Codex 和子代理配置，但网关偏好未能保存。请重试保存子代理设置。";
+            CodexIntegrationStatusText.Text = "已写入 Codex 配置，但网关内的子代理偏好未保存，请重试保存。";
             await RefreshCodexSubagentStatusAsync();
             if (interactiveDialogs)
-                await ShowMessageAsync("已更新配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
+                await ShowMessageAsync("已写入配置，但偏好未保存", CodexIntegrationStatusText.Text, exception);
             return CodexCatalogSyncOutcome.Failed;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            CodexIntegrationStatusText.Text = "同步未完成，原配置和备份未改动。请检查后重试。";
+            CodexIntegrationStatusText.Text = "同步失败，未写入新配置。请检查网关状态、Local API Key 与 config.toml 后重试。";
             if (interactiveDialogs)
                 await ShowMessageAsync(
                     applyConfiguration ? "未能连接 Codex" : "未能刷新模型目录",
-                    "无法更新 Codex 配置（原配置和备份未受影响）。请确认网关正在运行、Local API Key 有效，且未同时手动修改 config.toml。",
+                    "同步失败，请确认网关正在运行、Local API Key 有效，且 config.toml 未被外部修改或占用。",
                     exception);
             return CodexCatalogSyncOutcome.Failed;
         }

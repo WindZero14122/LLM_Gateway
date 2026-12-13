@@ -6,24 +6,27 @@
         <ResourceDictionary>
             <ResourceDictionary.ThemeDictionaries>
                 <ResourceDictionary x:Key="Dark">
-                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#FF0C0C0C" />
+                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#C60E1014" />
+                    <SolidColorBrush x:Key="TerminalInputSurfaceBrush" Color="Transparent" />
                     <SolidColorBrush x:Key="TerminalForegroundBrush" Color="#FFCCCCCC" />
                     <SolidColorBrush x:Key="TerminalSelectionHighlightBrush" Color="#FF264F78" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="Light">
-                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#FF0C0C0C" />
+                    <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="#E4101216" />
+                    <SolidColorBrush x:Key="TerminalInputSurfaceBrush" Color="Transparent" />
                     <SolidColorBrush x:Key="TerminalForegroundBrush" Color="#FFCCCCCC" />
                     <SolidColorBrush x:Key="TerminalSelectionHighlightBrush" Color="#FF264F78" />
                 </ResourceDictionary>
                 <ResourceDictionary x:Key="HighContrast">
                     <SolidColorBrush x:Key="TerminalBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                    <SolidColorBrush x:Key="TerminalInputSurfaceBrush" Color="{ThemeResource SystemColorWindowColor}" />
                     <SolidColorBrush x:Key="TerminalForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
                     <SolidColorBrush x:Key="TerminalSelectionHighlightBrush" Color="{ThemeResource SystemColorHighlightColor}" />
                 </ResourceDictionary>
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </UserControl.Resources>
-    <Grid RowDefinitions="Auto,*" Background="{ThemeResource TerminalBackgroundBrush}">
+    <Grid x:Name="TerminalRootGrid" RowDefinitions="Auto,*" Background="{ThemeResource TerminalBackgroundBrush}">
         <InfoBar x:Name="ErrorBar" IsOpen="False" IsClosable="True" Severity="Error"
                  Visibility="Collapsed" Margin="8,8,8,0"
                  AutomationProperties.AutomationId="SidebarTerminalErrorBar">
@@ -44,7 +47,7 @@
                  MinHeight="0"
                  IsSpellCheckEnabled="False"
                  IsTextPredictionEnabled="False"
-                 Background="{ThemeResource TerminalBackgroundBrush}"
+                 Background="{ThemeResource TerminalInputSurfaceBrush}"
                  Foreground="{ThemeResource TerminalForegroundBrush}"
                  SelectionHighlightColor="{ThemeResource TerminalSelectionHighlightBrush}"
                  BeforeTextChanging="TerminalBox_BeforeTextChanging"
@@ -58,20 +61,20 @@
                 <ResourceDictionary>
                     <ResourceDictionary.ThemeDictionaries>
                         <ResourceDictionary x:Key="Dark">
-                            <SolidColorBrush x:Key="TextControlBackground" Color="#FF0C0C0C" />
-                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#FF0C0C0C" />
-                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#FF0C0C0C" />
-                            <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#FF0C0C0C" />
+                            <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlForeground" Color="#FFCCCCCC" />
                             <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFCCCCCC" />
                             <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFCCCCCC" />
                             <SolidColorBrush x:Key="TextControlForegroundDisabled" Color="#FFCCCCCC" />
                         </ResourceDictionary>
                         <ResourceDictionary x:Key="Light">
-                            <SolidColorBrush x:Key="TextControlBackground" Color="#FF0C0C0C" />
-                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="#FF0C0C0C" />
-                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="#FF0C0C0C" />
-                            <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="#FF0C0C0C" />
+                            <SolidColorBrush x:Key="TextControlBackground" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundPointerOver" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundFocused" Color="Transparent" />
+                            <SolidColorBrush x:Key="TextControlBackgroundDisabled" Color="Transparent" />
                             <SolidColorBrush x:Key="TextControlForeground" Color="#FFCCCCCC" />
                             <SolidColorBrush x:Key="TextControlForegroundPointerOver" Color="#FFCCCCCC" />
                             <SolidColorBrush x:Key="TextControlForegroundFocused" Color="#FFCCCCCC" />

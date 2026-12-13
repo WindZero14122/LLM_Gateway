@@ -155,6 +155,83 @@ internal sealed class OAuthQuotaRolloverTracker
     }
 }
 
+internal enum OAuthQuotaWarning
+{
+    None,
+    RefreshFailed,
+    AccountUnavailable,
+    EstimateFailed
+}
+
+internal sealed class OAuthQuotaEstimateActivity
+{
+    internal const string PendingText = "正在推算套餐额度…";
+    private int _version;
+    private bool _pending;
+
+    internal int Begin()
+    {
+        _pending = true;
+        return ++_version;
+    }
+
+    internal bool IsCurrent(int version) => version == _version;
+
+    internal void Finish(int version)
+    {
+        if (IsCurrent(version)) _pending = false;
+    }
+
+    internal bool Invalidate()
+    {
+        var wasPending = _pending;
+        _pending = false;
+        _version++;
+        return wasPending;
+    }
+}
+
+// An estimate can fail before the endpoint looks up an account. Revalidate even on transport errors.
+// null means the UI request was superseded or canceled and must not change the current display.
+internal static class OAuthQuotaEstimateGuard
+{
+    internal static async Task<(T? Estimate, OAuthQuotaWarning Warning)?> RunAsync<T>(
+        string? requestedIdentity,
+        Func<bool> isCurrent,
+        Func<Task<string>> resolveIdentity,
+        Func<Task<(T? Estimate, string? ErrorCode)>> fetch,
+        CancellationToken token) where T : class
+    {
+        bool Current() => !token.IsCancellationRequested && isCurrent();
+
+        async Task<bool> MatchesAsync()
+        {
+            try { return requestedIdentity is not null && await resolveIdentity() == requestedIdentity; }
+            catch { return false; }
+        }
+
+        if (!Current()) return null;
+        var matches = await MatchesAsync();
+        if (!Current()) return null;
+        if (!matches) return (null, OAuthQuotaWarning.AccountUnavailable);
+
+        T? estimate = null;
+        string? code = null;
+        try { (estimate, code) = await fetch(); }
+        catch (Exception error) when (OAuthQuotaFreshnessState.IsAccountUnavailable(error))
+        {
+            code = "oauth_account_missing";
+        }
+        catch { /* A timeout or transport failure still requires the identity check below. */ }
+        if (!Current()) return null;
+        matches = await MatchesAsync();
+        if (!Current()) return null;
+        if (!matches || code is "oauth_account_missing" or "oauth_account_identity_missing" or "oauth_account_changed")
+            return (null, OAuthQuotaWarning.AccountUnavailable);
+        return (estimate, estimate is null ? OAuthQuotaWarning.EstimateFailed : OAuthQuotaWarning.None);
+    }
+}
+
 internal sealed class OAuthQuotaFreshnessState
 {
     internal static readonly TimeSpan OldCachedThreshold = TimeSpan.FromMinutes(2);
@@ -166,6 +243,26 @@ internal sealed class OAuthQuotaFreshnessState
     private bool _hasCurrentRefreshInSession;
     private DateTimeOffset? _displayedFetchedAtUtc;
     private bool _displayedIsCached;
+    private OAuthQuotaWarning _warning;
+
+    internal static bool IsAccountUnavailable(Exception error)
+        => error is InvalidOperationException { Message: "oauth_account_changed" or "oauth_account_identity_missing"
+            or "oauth_account_missing" or "antigravity_account_changed" or "antigravity_account_identity_missing" };
+
+    internal void RecordWarning(OAuthQuotaWarning warning)
+    {
+        // Historical estimates cannot supersede a failed live refresh.
+        if (warning == OAuthQuotaWarning.EstimateFailed && _warning != OAuthQuotaWarning.None)
+            return;
+
+        _warning = warning;
+    }
+
+    internal void RecordEstimateSuccess()
+    {
+        if (_warning == OAuthQuotaWarning.EstimateFailed)
+            _warning = OAuthQuotaWarning.None;
+    }
 
     internal void Reset()
     {
@@ -173,8 +270,7 @@ internal sealed class OAuthQuotaFreshnessState
         _isVisible = false;
         _enteredAfterAbsence = false;
         _hasCurrentRefreshInSession = false;
-        _displayedFetchedAtUtc = null;
-        _displayedIsCached = false;
+        ClearSnapshot();
     }
 
     internal void OnEntered(DateTimeOffset nowUtc)
@@ -214,6 +310,10 @@ internal sealed class OAuthQuotaFreshnessState
 
     internal void RecordLiveSnapshot(DateTimeOffset? fetchedAtUtc)
     {
+        if (fetchedAtUtc is null || _displayedFetchedAtUtc >= fetchedAtUtc)
+            return;
+
+        _warning = OAuthQuotaWarning.None;
         _displayedFetchedAtUtc = fetchedAtUtc;
         _displayedIsCached = false;
         _hasCurrentRefreshInSession = true;
@@ -221,6 +321,7 @@ internal sealed class OAuthQuotaFreshnessState
 
     internal void ClearSnapshot()
     {
+        _warning = OAuthQuotaWarning.None;
         _displayedFetchedAtUtc = null;
         _displayedIsCached = false;
     }
@@ -242,9 +343,17 @@ internal sealed class OAuthQuotaFreshnessState
     }
 
     internal string FormatHeaderSuffix(DateTimeOffset nowUtc)
-        => ShouldShowOldCachedTimestamp(nowUtc, out var fetchedAt)
-            ? ProviderQuotaText.CachedTimestamp(fetchedAt, nowUtc)
-            : string.Empty;
+        => _warning switch
+        {
+            OAuthQuotaWarning.AccountUnavailable => "（账号不可用）",
+            OAuthQuotaWarning.EstimateFailed => "（推算失败）",
+            OAuthQuotaWarning.RefreshFailed => _displayedFetchedAtUtc is null
+                ? "（刷新失败）" : "（刷新失败，显示上次额度）",
+            OAuthQuotaWarning.None => ShouldShowOldCachedTimestamp(nowUtc, out var fetchedAt)
+                ? ProviderQuotaText.CachedTimestamp(fetchedAt, nowUtc)
+                : string.Empty,
+            _ => "（额度异常）"
+        };
 
     internal string? FormatHeaderTooltip()
         => _displayedFetchedAtUtc is { } fetchedAt

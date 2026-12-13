@@ -14,6 +14,20 @@ internal enum MainWindowBackgroundEffectiveMode
     LocalImage = 2
 }
 
+internal enum WindowMaterialStyle
+{
+    Mica = 0,
+    FrostedGlass = 1,
+    LiquidGlass = 2
+}
+
+internal enum WindowEffectiveBackdropKind
+{
+    SystemMica = 0,
+    DesktopAcrylic = 1,
+    HighContrastNone = 2
+}
+
 internal enum MainWindowBackgroundFallbackReason
 {
     None = 0,
@@ -33,7 +47,8 @@ internal readonly record struct MainWindowBackgroundRenderInput(
     bool IsWindowMinimized,
     bool IsWindowOffscreen,
     bool IsSurfaceLoaded,
-    bool HasNonZeroBounds);
+    bool HasNonZeroBounds,
+    WindowMaterialStyle RequestedMaterialStyle = WindowMaterialStyle.Mica);
 
 internal readonly record struct MainWindowBackgroundRenderState(
     MainWindowBackgroundEffectiveMode EffectiveMode,
@@ -43,17 +58,24 @@ internal readonly record struct MainWindowBackgroundRenderState(
     bool ShowLocalImage,
     bool ShowContrastScrim,
     double ContrastScrimOpacity,
-    bool ShouldAnimateLiquidRainbow);
+    bool ShouldAnimateLiquidRainbow,
+    WindowMaterialStyle EffectiveMaterialStyle = WindowMaterialStyle.Mica,
+    WindowEffectiveBackdropKind EffectiveBackdrop = WindowEffectiveBackdropKind.SystemMica,
+    bool ShowFrostedGlassOverlay = false,
+    bool ShowLiquidGlassOverlay = false,
+    bool UseTransparentContentBackdrop = false);
 
 internal static class MainWindowBackgroundPolicy
 {
     internal const string ModeSettingKey = "MainWindow.BackgroundMode";
+    internal const string MaterialStyleSettingKey = "MainWindow.MaterialStyle";
     internal const string ImageFileSettingKey = "MainWindow.BackgroundImageFile";
     internal const string ImageDisplayNameSettingKey = "MainWindow.BackgroundImageDisplayName";
 
     internal static readonly IReadOnlyList<string> AllSettingKeys =
     [
         ModeSettingKey,
+        MaterialStyleSettingKey,
         ImageFileSettingKey,
         ImageDisplayNameSettingKey
     ];
@@ -62,22 +84,35 @@ internal static class MainWindowBackgroundPolicy
     internal const string LiquidRainbowModeToken = "liquid-rainbow";
     internal const string LocalImageModeToken = "local-image";
 
+    internal const string MicaStyleToken = "mica";
+    internal const string FrostedGlassStyleToken = "frosted-glass";
+    internal const string LiquidGlassStyleToken = "liquid-glass";
+
     internal const string SettingsHeader = "外观";
-    internal const string SettingsSubtitle = "自定义主窗口背景。仅保存在当前设备，不参与云同步。";
-    internal const string ModeSelectorHeader = "主窗口背景";
-    internal const string DefaultOptionLabel = "默认（系统云母）";
+    internal const string SettingsSubtitle = "自定义主窗口与侧边栏的背景及材质风格。仅保存在当前设备，不参与云同步。";
+    internal const string ModeSelectorHeader = "窗口背景";
+    internal const string DefaultOptionLabel = "默认";
     internal const string LiquidRainbowOptionLabel = "液态彩虹";
     internal const string LocalImageOptionLabel = "本地图片";
 
-    internal const string DefaultModeDescription = "使用 Windows 系统云母背景，随系统浅色或深色主题自适应。";
-    internal const string LiquidRainbowDescription = "流畅渐变极光动效，自动叠加可读性遮罩，并在减少动画或窗口离开屏幕时暂停。";
-    internal const string LocalImageDescription = "选择本地图片作为主窗口背景，自动裁剪铺满并叠加可读性遮罩。";
+    internal const string MaterialSelectorHeader = "材质风格";
+    internal const string MicaStyleLabel = "系统云母";
+    internal const string FrostedGlassStyleLabel = "毛玻璃";
+    internal const string LiquidGlassStyleLabel = "液态玻璃";
+
+    internal const string DefaultModeDescription = "使用当前所选材质风格的默认窗口底色，随系统浅色或深色主题自适应。";
+    internal const string LiquidRainbowDescription = "受 Neural Expressive 启发的多层大面积柔和渐变流光，自动叠加可读性遮罩，并在减少动画或窗口隐藏/最小化时暂停。";
+    internal const string LocalImageDescription = "选择本地图片作为窗口背景，自动裁剪铺满并叠加可读性遮罩。";
+
+    internal const string MicaStyleDescription = "使用 Windows 原生云母材质，随系统浅色或深色主题自适应。";
+    internal const string FrostedGlassStyleDescription = "使用 Windows 桌面亚克力与应用内磨砂模糊层，保留柔和半透明背景质感。";
+    internal const string LiquidGlassStyleDescription = "Windows 视觉近似实现：在亚克力模糊之上叠加更通透的半透玻璃层与克制高光边缘。";
 
     internal const string BoundedImageHint = "支持 PNG、JPG、WebP、BMP，单张不超过 10 MB，最大 8192×8192 像素。";
     internal const string NoImageSelectedHint = "尚未选择图片，当前暂用默认背景。";
-    internal const string LoadFailedNotice = "未能读取外观设置，暂时使用默认背景。";
+    internal const string LoadFailedNotice = "未能读取外观设置，暂时使用默认背景与系统云母。";
     internal const string SaveFailedNotice = "未能保存外观设置，已恢复原状态。请重试。";
-    internal const string HighContrastFallbackNotice = "系统已开启高对比度模式，自定义背景已暂停并回退为系统默认外观。";
+    internal const string HighContrastFallbackNotice = "系统已开启高对比度模式，自定义背景与玻璃材质已暂停并回退为系统默认外观。";
     internal const string ReducedMotionNotice = "系统已开启减弱动画，液态彩虹将以静态柔和背景显示。";
     internal const string MissingImageFallbackNotice = "已保存的背景图片不可用或已被移除，当前已安全回退为默认背景。请重新选择图片。";
     internal const string ImageLoadFailedFallbackNotice = "背景图片加载失败，当前已安全回退为默认背景。请重新选择其他图片。";
@@ -102,13 +137,34 @@ internal static class MainWindowBackgroundPolicy
         _ => DefaultModeToken
     };
 
+    internal static WindowMaterialStyle ParseMaterialStyle(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+            return WindowMaterialStyle.Mica;
+
+        return stored.Trim().ToLowerInvariant() switch
+        {
+            FrostedGlassStyleToken => WindowMaterialStyle.FrostedGlass,
+            LiquidGlassStyleToken => WindowMaterialStyle.LiquidGlass,
+            _ => WindowMaterialStyle.Mica
+        };
+    }
+
+    internal static string SerializeMaterialStyle(WindowMaterialStyle style) => style switch
+    {
+        WindowMaterialStyle.FrostedGlass => FrostedGlassStyleToken,
+        WindowMaterialStyle.LiquidGlass => LiquidGlassStyleToken,
+        _ => MicaStyleToken
+    };
+
     internal static MainWindowBackgroundRenderState Resolve(MainWindowBackgroundRenderInput input)
     {
         if (input.IsHighContrast)
         {
             return new MainWindowBackgroundRenderState(
                 EffectiveMode: MainWindowBackgroundEffectiveMode.Default,
-                FallbackReason: input.RequestedMode == MainWindowBackgroundMode.Default
+                FallbackReason: input.RequestedMode == MainWindowBackgroundMode.Default &&
+                                input.RequestedMaterialStyle == WindowMaterialStyle.Mica
                     ? MainWindowBackgroundFallbackReason.None
                     : MainWindowBackgroundFallbackReason.HighContrast,
                 ShowCustomSurface: false,
@@ -116,8 +172,20 @@ internal static class MainWindowBackgroundPolicy
                 ShowLocalImage: false,
                 ShowContrastScrim: false,
                 ContrastScrimOpacity: 0.0,
-                ShouldAnimateLiquidRainbow: false);
+                ShouldAnimateLiquidRainbow: false,
+                EffectiveMaterialStyle: WindowMaterialStyle.Mica,
+                EffectiveBackdrop: WindowEffectiveBackdropKind.HighContrastNone,
+                ShowFrostedGlassOverlay: false,
+                ShowLiquidGlassOverlay: false,
+                UseTransparentContentBackdrop: false);
         }
+
+        var style = input.RequestedMaterialStyle;
+        var backdrop = style == WindowMaterialStyle.Mica
+            ? WindowEffectiveBackdropKind.SystemMica
+            : WindowEffectiveBackdropKind.DesktopAcrylic;
+        var showFrosted = style == WindowMaterialStyle.FrostedGlass;
+        var showLiquidGlass = style == WindowMaterialStyle.LiquidGlass;
 
         switch (input.RequestedMode)
         {
@@ -131,6 +199,16 @@ internal static class MainWindowBackgroundPolicy
                     input.IsSurfaceLoaded &&
                     input.HasNonZeroBounds;
 
+                var scrimOpacity = (input.IsLightTheme, style) switch
+                {
+                    (true, WindowMaterialStyle.Mica) => 0.30,
+                    (true, WindowMaterialStyle.FrostedGlass) => 0.26,
+                    (true, WindowMaterialStyle.LiquidGlass) => 0.22,
+                    (false, WindowMaterialStyle.Mica) => 0.28,
+                    (false, WindowMaterialStyle.FrostedGlass) => 0.24,
+                    _ => 0.20
+                };
+
                 return new MainWindowBackgroundRenderState(
                     EffectiveMode: MainWindowBackgroundEffectiveMode.LiquidRainbow,
                     FallbackReason: MainWindowBackgroundFallbackReason.None,
@@ -138,8 +216,13 @@ internal static class MainWindowBackgroundPolicy
                     ShowLiquidRainbow: true,
                     ShowLocalImage: false,
                     ShowContrastScrim: true,
-                    ContrastScrimOpacity: input.IsLightTheme ? 0.56 : 0.50,
-                    ShouldAnimateLiquidRainbow: shouldAnimate);
+                    ContrastScrimOpacity: scrimOpacity,
+                    ShouldAnimateLiquidRainbow: shouldAnimate,
+                    EffectiveMaterialStyle: style,
+                    EffectiveBackdrop: backdrop,
+                    ShowFrostedGlassOverlay: showFrosted,
+                    ShowLiquidGlassOverlay: showLiquidGlass,
+                    UseTransparentContentBackdrop: true);
             }
 
             case MainWindowBackgroundMode.LocalImage:
@@ -151,13 +234,26 @@ internal static class MainWindowBackgroundPolicy
                         FallbackReason: input.ImageLoadFailed
                             ? MainWindowBackgroundFallbackReason.ImageLoadFailed
                             : MainWindowBackgroundFallbackReason.MissingImage,
-                        ShowCustomSurface: false,
+                        ShowCustomSurface: showLiquidGlass,
                         ShowLiquidRainbow: false,
                         ShowLocalImage: false,
                         ShowContrastScrim: false,
                         ContrastScrimOpacity: 0.0,
-                        ShouldAnimateLiquidRainbow: false);
+                        ShouldAnimateLiquidRainbow: false,
+                        EffectiveMaterialStyle: style,
+                        EffectiveBackdrop: backdrop,
+                        ShowFrostedGlassOverlay: showFrosted,
+                        ShowLiquidGlassOverlay: showLiquidGlass,
+                        UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica);
                 }
+
+                var imageScrimOpacity = (input.IsLightTheme, style) switch
+                {
+                    (true, WindowMaterialStyle.Mica) => 0.56,
+                    (true, _) => 0.48,
+                    (false, WindowMaterialStyle.Mica) => 0.50,
+                    _ => 0.42
+                };
 
                 return new MainWindowBackgroundRenderState(
                     EffectiveMode: MainWindowBackgroundEffectiveMode.LocalImage,
@@ -166,20 +262,30 @@ internal static class MainWindowBackgroundPolicy
                     ShowLiquidRainbow: false,
                     ShowLocalImage: true,
                     ShowContrastScrim: true,
-                    ContrastScrimOpacity: input.IsLightTheme ? 0.68 : 0.62,
-                    ShouldAnimateLiquidRainbow: false);
+                    ContrastScrimOpacity: imageScrimOpacity,
+                    ShouldAnimateLiquidRainbow: false,
+                    EffectiveMaterialStyle: style,
+                    EffectiveBackdrop: backdrop,
+                    ShowFrostedGlassOverlay: showFrosted,
+                    ShowLiquidGlassOverlay: showLiquidGlass,
+                    UseTransparentContentBackdrop: true);
             }
 
             default:
                 return new MainWindowBackgroundRenderState(
                     EffectiveMode: MainWindowBackgroundEffectiveMode.Default,
                     FallbackReason: MainWindowBackgroundFallbackReason.None,
-                    ShowCustomSurface: false,
+                    ShowCustomSurface: showLiquidGlass,
                     ShowLiquidRainbow: false,
                     ShowLocalImage: false,
                     ShowContrastScrim: false,
                     ContrastScrimOpacity: 0.0,
-                    ShouldAnimateLiquidRainbow: false);
+                    ShouldAnimateLiquidRainbow: false,
+                    EffectiveMaterialStyle: style,
+                    EffectiveBackdrop: backdrop,
+                    ShowFrostedGlassOverlay: showFrosted,
+                    ShowLiquidGlassOverlay: showLiquidGlass,
+                    UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica);
         }
     }
 
@@ -190,21 +296,39 @@ internal static class MainWindowBackgroundPolicy
         _ => DefaultModeDescription
     };
 
+    internal static string GetMaterialStyleLabel(WindowMaterialStyle style) => style switch
+    {
+        WindowMaterialStyle.FrostedGlass => FrostedGlassStyleLabel,
+        WindowMaterialStyle.LiquidGlass => LiquidGlassStyleLabel,
+        _ => MicaStyleLabel
+    };
+
+    internal static string GetMaterialStyleDescription(WindowMaterialStyle style) => style switch
+    {
+        WindowMaterialStyle.FrostedGlass => FrostedGlassStyleDescription,
+        WindowMaterialStyle.LiquidGlass => LiquidGlassStyleDescription,
+        _ => MicaStyleDescription
+    };
+
     internal static string GetPreviewBadgeText(MainWindowBackgroundRenderState state)
     {
         if (state.FallbackReason == MainWindowBackgroundFallbackReason.HighContrast)
             return "高对比度回退";
 
+        var styleText = GetMaterialStyleLabel(state.EffectiveMaterialStyle);
+
         if (state.FallbackReason is MainWindowBackgroundFallbackReason.MissingImage
             or MainWindowBackgroundFallbackReason.ImageLoadFailed)
-            return "已回退为默认";
+            return $"默认 · {styleText}";
 
         return state.EffectiveMode switch
         {
             MainWindowBackgroundEffectiveMode.LiquidRainbow =>
-                state.ShouldAnimateLiquidRainbow ? "液态彩虹" : "液态彩虹 · 静态",
-            MainWindowBackgroundEffectiveMode.LocalImage => "本地图片",
-            _ => "系统云母"
+                state.ShouldAnimateLiquidRainbow
+                    ? $"液态彩虹 · {styleText}"
+                    : $"液态彩虹（静态）· {styleText}",
+            MainWindowBackgroundEffectiveMode.LocalImage => $"本地图片 · {styleText}",
+            _ => styleText
         };
     }
 }
