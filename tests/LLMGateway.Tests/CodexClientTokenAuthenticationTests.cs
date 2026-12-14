@@ -265,21 +265,107 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Equal(expected, CodexConnectionModeSettings.Parse(CodexConnectionModeSettings.Serialize(expected)));
     }
 
-    [Fact]
-    public void Statistics_sync_keeps_only_gateway_entries_and_updates_bundled_visibility()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Statistics_sync_preserves_native_selector_rows_and_never_promotes_hidden_models(bool reviewAvailable)
     {
         const string bundled = """
-            {"models":[{"slug":"gpt-registered","visibility":"hide","supported_in_api":false},
-                       {"slug":"codex-auto-review","visibility":"hide"},{"slug":"gpt-reserve","visibility":"hide"}]}
+            {"models":[{"slug":"gpt-registered","visibility":"list","priority":36,"context_window":900000,
+                        "auto_compact_token_limit":720000,"default_reasoning_level":"high",
+                        "supported_reasoning_levels":[{"effort":"high","description":"native"}],
+                        "service_tiers":[{"id":"priority","name":"Native Fast"}],"multi_agent_version":"native",
+                        "base_instructions":"native"},
+                       {"slug":"gpt-hidden","visibility":"hide","supported_in_api":false},
+                       {"slug":"codex-auto-review","visibility":"hide"},{"slug":"gpt-reserve","visibility":"hide"},
+                       {"slug":"gpt-unavailable","visibility":"list"}],"native_top_level":true}
             """;
         const string gateway = """
-            {"connection_mode":"statistics","models":[{"slug":"gpt-registered","visibility":"list","supported_in_api":true}]}
+            {"connection_mode":"statistics","native_auto_review_available":false,
+             "models":[{"slug":"gpt-hidden","visibility":"list","supported_in_api":true},
+                       {"slug":"gpt-registered","visibility":"list","priority":0,"context_window":32000,
+                        "auto_compact_token_limit":28800,"default_reasoning_level":"low","service_tiers":[]},
+                       {"slug":"gpt-reserve","visibility":"list"}]}
             """;
-        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway));
-        var item = Assert.Single(merged.RootElement.GetProperty("models").EnumerateArray());
-        Assert.Equal("list", item.GetProperty("visibility").GetString());
-        Assert.True(item.GetProperty("supported_in_api").GetBoolean());
+        using var native = JsonDocument.Parse(bundled);
+        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(bundled,
+            reviewAvailable ? gateway.Replace(":false", ":true", StringComparison.Ordinal) : gateway));
+        var displayed = merged.RootElement.GetProperty("models").EnumerateArray().ToArray();
+        var expected = native.RootElement.GetProperty("models").EnumerateArray().Take(reviewAvailable ? 3 : 2).ToArray();
+        Assert.Equal(expected.Length, displayed.Length);
+        for (var index = 0; index < expected.Length; index++)
+            Assert.True(JsonElement.DeepEquals(expected[index], displayed[index]));
+        Assert.True(merged.RootElement.GetProperty("native_top_level").GetBoolean());
         Assert.False(merged.RootElement.TryGetProperty("connection_mode", out _));
+    }
+
+    [Fact]
+    public void Statistics_sync_can_append_an_oauth_alias_without_fabricating_native_metadata()
+    {
+        const string native = """
+            {"models":[{"slug":"gpt-current","visibility":"list","base_instructions":"native","shell_type":"shell_command"}]}
+            """;
+        const string gateway = """
+            {"connection_mode":"statistics","models":[{"slug":"llmgw_stats_account_alias","display_name":"New GPT","visibility":"list",
+                                                       "supported_in_api":true,"context_window":1000000}]}
+            """;
+        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(native, gateway));
+        var entry = Assert.Single(merged.RootElement.GetProperty("models").EnumerateArray());
+        Assert.Equal("llmgw_stats_account_alias", entry.GetProperty("slug").GetString());
+        Assert.Equal("list", entry.GetProperty("visibility").GetString());
+    }
+
+    [Fact]
+    public void Statistics_alias_preserves_known_native_metadata_and_hidden_visibility()
+    {
+        const string native = """
+            {"models":[{"slug":"gpt-native","visibility":"list","context_window":900000,"auto_compact_token_limit":800000,
+                        "service_tiers":[{"id":"priority"}],"priority":2},
+                       {"slug":"gpt-hidden","visibility":"hide","priority":3}]}
+            """;
+        const string gateway = """
+            {"connection_mode":"statistics",
+             "native_model_slugs":{"llmgw_stats_native":"gpt-native","llmgw_stats_hidden":"gpt-hidden"},
+             "models":[{"slug":"llmgw_stats_native","display_name":"Account 2","visibility":"list","context_window":32000},
+                       {"slug":"llmgw_stats_hidden","visibility":"list"}]}
+            """;
+        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(native, gateway));
+        var rows = merged.RootElement.GetProperty("models").EnumerateArray().ToArray();
+        Assert.Equal(2, rows.Length);
+        Assert.Equal("llmgw_stats_native", rows[0].GetProperty("slug").GetString());
+        Assert.Equal("Account 2", rows[0].GetProperty("display_name").GetString());
+        Assert.Equal(900000, rows[0].GetProperty("context_window").GetInt32());
+        Assert.Equal(800000, rows[0].GetProperty("auto_compact_token_limit").GetInt32());
+        Assert.Equal("priority", rows[0].GetProperty("service_tiers")[0].GetProperty("id").GetString());
+        Assert.Equal("hide", rows[1].GetProperty("visibility").GetString());
+    }
+
+    [Fact]
+    public void Statistics_sync_refuses_a_catalog_without_a_selectable_native_model()
+    {
+        const string native = """{"models":[{"slug":"gpt-hidden","visibility":"hide"},{"slug":"gpt-native","visibility":"list"}]}""";
+        const string gateway = """{"connection_mode":"statistics","models":[{"slug":"gpt-hidden","visibility":"list"},{"slug":"gpt-not-selectable","visibility":"hide"}]}""";
+        Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(native, gateway));
+    }
+
+    [Fact]
+    public async Task Statistics_keeps_native_review_available_without_a_public_model_mapping()
+    {
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+
+        using var catalog = new HttpRequestMessage(HttpMethod.Get, "/v1/models/codex");
+        catalog.Headers.Authorization = new AuthenticationHeaderValue("Bearer", RawLocalApiKey);
+        using var list = await _client.SendAsync(catalog);
+        Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+        using var document = JsonDocument.Parse(await list.Content.ReadAsStringAsync());
+        Assert.True(document.RootElement.GetProperty("native_auto_review_available").GetBoolean());
+        Assert.DoesNotContain(document.RootElement.GetProperty("models").EnumerateArray(),
+            static row => row.GetProperty("slug").GetString() == CodexInternalModels.AutoReview);
+
+        await AssertCodexStatusAsync(CodexInternalModels.AutoReview, HttpStatusCode.OK);
+        Assert.Single(_executor.Requests);
     }
 
     [Fact]

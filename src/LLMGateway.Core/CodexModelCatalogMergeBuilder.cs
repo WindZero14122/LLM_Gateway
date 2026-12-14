@@ -90,6 +90,71 @@ public static class CodexModelCatalogMergeBuilder
             }
         }
 
+        if (ReadString(gatewayRoot, "connection_mode") == "statistics")
+        {
+            // The installed client owns these declarations in statistics mode.
+            // Preserve every matching native row; do not promote a hidden
+            // native model just because the Gateway inventory contains it.
+            var nativeModels = new JsonArray();
+            var selectableCount = 0;
+            var reviewAvailable = gatewayRoot["native_auto_review_available"] is JsonValue review &&
+                review.TryGetValue<bool>(out var available) && available;
+            foreach (var native in bundledModels)
+            {
+                var slug = ReadRequiredString(native, "slug", nameof(bundledCatalogJson));
+                if (CodexInternalModels.IsAutoReviewModel(slug))
+                {
+                    if (reviewAvailable && IsNativeHidden(native)) nativeModels.Add(native.DeepClone());
+                    continue;
+                }
+
+                if (slug == "gpt-reserve" || !exposedBySlug.ContainsKey(slug)) continue;
+                nativeModels.Add(native.DeepClone());
+                if (ReadString(native, "visibility") == "list") selectableCount++;
+            }
+            // An alias may select another OAuth account for a known native
+            // model. Keep that model's full native row (including visibility).
+            // Only use the fallback template when the bundle truly lacks it.
+            var sourceSlugs = gatewayRoot["native_model_slugs"] as JsonObject;
+            JsonObject? nativeTemplate = null;
+            var priority = bundledModels.Select(static model =>
+                    model["priority"] is JsonValue value && value.TryGetValue<int>(out var order) ? order : 0)
+                .DefaultIfEmpty(0).Max();
+            foreach (var model in gatewayModels)
+            {
+                var slug = ReadRequiredString(model, "slug", nameof(gatewayCatalogJson));
+                if (bundledBySlug.ContainsKey(slug) || ReadString(model, "visibility") != "list") continue;
+
+                var sourceSlug = (sourceSlugs is null ? null : ReadString(sourceSlugs, slug)) ?? slug;
+                if (sourceSlug == "gpt-reserve" || CodexInternalModels.IsAutoReviewModel(sourceSlug)) continue;
+
+                JsonObject added;
+                if (bundledBySlug.TryGetValue(sourceSlug, out var nativeModel))
+                {
+                    added = (JsonObject)nativeModel.DeepClone();
+                    added["slug"] = slug;
+                    added["display_name"] = ReadString(model, "display_name") ?? slug;
+                    if (added.ContainsKey("public_model_id")) added["public_model_id"] = slug;
+                }
+                else
+                {
+                    added = CreateRoutedModel(nativeTemplate ??= SelectSafeTemplate(bundledModels), model);
+                }
+
+                if (priority < int.MaxValue) priority++;
+                added["priority"] = priority;
+                if (ReadString(added, "visibility") == "list") selectableCount++;
+                nativeModels.Add(added);
+            }
+
+            if (selectableCount == 0)
+                throw new ArgumentException("No locally installed Codex model matches the usable GPT OAuth inventory.", nameof(gatewayCatalogJson));
+
+            var nativeResult = (JsonObject)bundledRoot.DeepClone();
+            nativeResult["models"] = nativeModels;
+            return nativeResult.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+        }
+
         var needsTemplate = gatewayModels.Any(model => !bundledBySlug.ContainsKey(
             ReadRequiredString(model, "slug", nameof(gatewayCatalogJson))));
         var template = needsTemplate ? SelectSafeTemplate(bundledModels) : null;
@@ -106,15 +171,6 @@ public static class CodexModelCatalogMergeBuilder
             {
                 var retained = (JsonObject)native.DeepClone();
                 AdoptGatewayModelCapabilities(retained, gatewayModel);
-                // In statistics mode the authoritative selection is the registered OAuth
-                // inventory, not a bundled visibility flag carried over from an older CLI.
-                if (ReadString(gatewayRoot, "connection_mode") == "statistics" &&
-                    ReadString(gatewayModel, "visibility") == "list" &&
-                    !CodexInternalModels.IsAutoReviewModel(slug) && slug != "gpt-reserve")
-                {
-                    retained["visibility"] = "list";
-                    retained["supported_in_api"] = true;
-                }
                 merged.Add(retained);
                 emitted.Add(slug);
             }

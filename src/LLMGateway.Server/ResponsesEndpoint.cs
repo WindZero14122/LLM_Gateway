@@ -218,11 +218,11 @@ public static class ResponsesEndpoint
         {
             var routeResolver = internalRouteResolver ??
                 context.RequestServices.GetRequiredService<CodexInternalModelRouteResolver>();
-            var resolution = await routeResolver.ResolveThreadTitleAsync(
-                catalog,
-                modelId,
-                CodexClientToken.GetAuthenticated(context),
-                context.RequestAborted).ConfigureAwait(false);
+            var resolution = statistics
+                ? await routeResolver.ResolveStatisticsFeatureAsync(modelId, catalog, runtime.CurrentSnapshot.Catalog,
+                    authenticatedCodex!, context.RequestAborted).ConfigureAwait(false)
+                : await routeResolver.ResolveThreadTitleAsync(catalog, modelId, authenticatedCodex,
+                    context.RequestAborted).ConfigureAwait(false);
             internalRoute = await ResolveInternalRouteOrWriteErrorAsync(
                 context,
                 resolution,
@@ -240,10 +240,11 @@ public static class ResponsesEndpoint
         {
             var routeResolver = internalRouteResolver ??
                 context.RequestServices.GetRequiredService<CodexInternalModelRouteResolver>();
-            var resolution = await routeResolver.ResolveAutoReviewAsync(
-                catalog,
-                CodexClientToken.GetAuthenticated(context),
-                context.RequestAborted).ConfigureAwait(false);
+            var resolution = statistics
+                ? await routeResolver.ResolveStatisticsFeatureAsync(modelId, catalog, runtime.CurrentSnapshot.Catalog,
+                    authenticatedCodex!, context.RequestAborted).ConfigureAwait(false)
+                : await routeResolver.ResolveAutoReviewAsync(catalog, authenticatedCodex,
+                    context.RequestAborted).ConfigureAwait(false);
             internalRoute = await ResolveInternalRouteOrWriteErrorAsync(
                 context,
                 resolution,
@@ -452,9 +453,11 @@ public static class ResponsesEndpoint
                 return;
             }
 
+            var clientVersions = context.Request.Headers["Version"];
             codexExecutionCapture = new CodexExecutionCapture
             {
                 PreserveNativeWirePayload = true,
+                NativeClientVersion = clientVersions.Count == 1 ? CodexClientVersion.Normalize(clientVersions[0]) : null,
                 RequestBodyLimitBytes = routedBodyLimit,
                 ReplayAccountBinding = codexAccountBinding
             };

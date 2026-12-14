@@ -78,7 +78,10 @@ public sealed class CodexModelCatalogSyncService
             throw new InvalidOperationException("The Codex and Gateway model catalogs could not be merged safely.");
         }
 
-        var orderedCatalog = CodexModelSelectorOrder.Apply(mergedCatalog, modelSelectorOrder);
+        using var gatewayDocument = JsonDocument.Parse(gatewayCatalog);
+        var orderedCatalog = IsStatisticsCatalog(gatewayDocument.RootElement)
+            ? mergedCatalog
+            : CodexModelSelectorOrder.Apply(mergedCatalog, modelSelectorOrder);
         var (modelCount, normalizedCatalog) = ValidateAndNormalizeCatalog(orderedCatalog);
         var declarations = ValidateContextDeclarations(gatewayCatalog, normalizedCatalog);
         var catalogPath = _directories.GetFilePath(Path.Combine("CodexIntegration", "models.json"));
@@ -93,6 +96,32 @@ public sealed class CodexModelCatalogSyncService
             model.TryGetProperty("slug", out var slug) && slug.ValueKind == JsonValueKind.String && slug.GetString() == CodexInternalModels.AutoReview &&
             model.TryGetProperty("visibility", out var visibility) && visibility.ValueKind == JsonValueKind.String && visibility.GetString() == "hide");
         return new CodexModelCatalogSyncResult(catalogPath, modelCount, cliVersion, hash, declarations, approvalPresent, declarationsHash);
+    }
+
+    /// <summary>Best-effort version probe; never reads the user's normal Codex profile.</summary>
+    internal async Task<string?> TryReadInstalledVersionAsync(CancellationToken cancellationToken = default)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var cliPath = CodexCliLocator.Find(Environment.GetEnvironmentVariable, File.Exists,
+                registeredDesktopCliPath: CodexDesktopPackageLocator.FindCliPath);
+            if (cliPath is null) return null;
+            var isolatedHome = _directories.GetFilePath(Path.Combine("CodexIntegration", "cli-home"));
+            Directory.CreateDirectory(isolatedHome);
+            var version = await ReadCliVersionAsync(cliPath, isolatedHome, timeout.Token).ConfigureAwait(false);
+            return CodexClientVersion.ParseCliOutput(version);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            Win32Exception or InvalidOperationException or TimeoutException)
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -174,6 +203,15 @@ public sealed class CodexModelCatalogSyncService
                 throw new InvalidOperationException("The final Codex model catalog contains an invalid or duplicate slug.");
         }
 
+        if (IsStatisticsCatalog(gateway.RootElement))
+        {
+            // Native declarations may differ or omit fields and Codex supplies
+            // the defaults. Do not require the Gateway's external-mode values.
+            return finalModels.Where(static entry => !CodexInternalModels.IsAutoReviewModel(entry.Key))
+                .Select(static entry => ReadContextDeclaration(entry.Key, entry.Value))
+                .OrderBy(static declaration => declaration.Slug, StringComparer.Ordinal).ToArray();
+        }
+
         var result = new List<CodexContextDeclaration>();
         foreach (var source in gateway.RootElement.GetProperty("models").EnumerateArray())
         {
@@ -196,14 +234,20 @@ public sealed class CodexModelCatalogSyncService
             var compact = ReadNullableInt64(source, "auto_compact_token_limit");
             if (context is not > 0 || maximum is not > 0 || percent is not (> 0 and <= 100) || compact is not > 0 || compact > maximum)
                 throw new InvalidOperationException("A Gateway context declaration is missing or outside supported bounds.");
-            result.Add(new(slug,
-                ReadNullableInt64(final, "context_window"),
-                ReadNullableInt64(final, "max_context_window"),
-                ReadNullableInt64(final, "effective_context_window_percent"),
-                ReadNullableInt64(final, "auto_compact_token_limit")));
+            result.Add(ReadContextDeclaration(slug, final));
         }
         return result.OrderBy(static declaration => declaration.Slug, StringComparer.Ordinal).ToArray();
     }
+
+    private static bool IsStatisticsCatalog(JsonElement gateway) =>
+        gateway.TryGetProperty("connection_mode", out var mode) &&
+        mode.ValueKind == JsonValueKind.String && mode.GetString() == "statistics";
+
+    private static CodexContextDeclaration ReadContextDeclaration(string slug, JsonElement model) => new(slug,
+        ReadNullableInt64(model, "context_window"),
+        ReadNullableInt64(model, "max_context_window"),
+        ReadNullableInt64(model, "effective_context_window_percent"),
+        ReadNullableInt64(model, "auto_compact_token_limit"));
 
     private static long? ReadNullableInt64(JsonElement model, string field) =>
         model.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var number) ? number : null;

@@ -94,6 +94,38 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(0, tokens.InvalidateCount);
     }
 
+    [Theory]
+    [InlineData(true, true, "0.178.1-alpha.2", "0.178.1-alpha.2")]
+    [InlineData(true, true, "invalid version", null)]
+    [InlineData(true, true, null, null)]
+    [InlineData(true, false, "0.178.1", null)]
+    [InlineData(false, true, "0.178.1", null)]
+    public async Task Only_the_native_statistics_path_and_builtin_profile_use_valid_client_versions(
+        bool statistics, bool builtIn, string? suppliedVersion, string? detectedVersion)
+    {
+        using var transport = new HttpClient(new Handler(request =>
+        {
+            Assert.Equal(detectedVersion ?? CodexOAuthDefaults.ClientVersion, Assert.Single(request.Headers.GetValues("Version")));
+            Assert.Equal(detectedVersion is null ? "fixture/default" : "codex_cli_rs/" + detectedVersion,
+                Assert.Single(request.Headers.GetValues("User-Agent")));
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }));
+        var profile = CodexCompatibilityProfile.Create(CodexOAuthDefaults.ResponsesEndpoint, "test", "fixture/default")
+            with { UseDetectedClientVersion = builtIn };
+        var executor = new CodexResponsesExecutor(new FakeTokens(), new CodexResponsesClient(transport, profile));
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", "{\"model\":\"m\"}", false,
+            useFastMode: false, allowTransportRetry: false,
+            executionCapture: new CodexExecutionCapture
+            {
+                PreserveNativeWirePayload = statistics,
+                NativeClientVersion = suppliedVersion
+            },
+            sessionId: null, forwardedHeaders: null, cancellationToken: CancellationToken.None);
+
+        Assert.Equal(200, response.StatusCode);
+    }
+
     [Fact]
     public async Task Turn_state_is_not_retried_with_a_different_account_identity()
     {

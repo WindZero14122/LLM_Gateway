@@ -18,6 +18,20 @@ public sealed class CodexModelCatalogDeclarationSyncTests
         Assert.Equal(334800, declaration.AutoCompactTokenLimit);
     }
 
+    [Fact]
+    public void Statistics_uses_native_context_window_and_allows_native_defaults()
+    {
+        const string gateway = """
+            {"connection_mode":"statistics","models":[{"slug":"gpt-native","context_window":32000},
+                                                       {"slug":"gpt-not-installed","context_window":40000}]}
+            """;
+        const string merged = """{"models":[{"slug":"gpt-native","context_window":900000}]}""";
+        var declaration = Assert.Single(CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, merged));
+        Assert.Equal("gpt-native", declaration.Slug);
+        Assert.Equal(900000, declaration.ContextWindow);
+        Assert.Null(declaration.AutoCompactTokenLimit);
+    }
+
     [Theory]
     [InlineData("max_context_window", "null")]
     [InlineData("effective_context_window_percent", "90")]

@@ -28,10 +28,12 @@ public static class CodexModelCatalogEndpoint
 
         var contextWindowSettings = runtimeConfiguration.CodexContextWindowSettings;
         var statistics = runtimeConfiguration.CodexConnectionMode == CodexConnectionMode.Statistics;
-        var catalogModels = statistics
-            ? (await CodexStatisticsCatalog.BuildAsync(runtimeConfiguration.CurrentSnapshot.Catalog, accounts,
-                    CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false))
-                .Select(entry => CreateDirectModelInfo(entry.Exposed, entry.Model, entry.Provider, entry.Exposed.PublicModelId))
+        var statisticsEntries = statistics
+            ? await CodexStatisticsCatalog.BuildAsync(runtimeConfiguration.CurrentSnapshot.Catalog, accounts,
+                CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false)
+            : null;
+        var catalogModels = statisticsEntries is not null
+            ? statisticsEntries.Select(entry => CreateDirectModelInfo(entry.Exposed, entry.Model, entry.Provider, entry.Exposed.PublicModelId))
             : catalog.GetEnabledModels()
                 // Hidden first-party feature IDs are resolved internally and must not
                 // become selectable merely because an old explicit mapping exists.
@@ -40,7 +42,7 @@ public static class CodexModelCatalogEndpoint
                 .Select(model => CreateModelInfo(model, catalog))
                 .OfType<CodexCatalogModel>();
         var models = catalogModels
-            .Select(model => model with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
+            .Select(model => statistics ? model : model with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
             .DistinctBy(static model => model.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => (object)new
             {
@@ -82,35 +84,45 @@ public static class CodexModelCatalogEndpoint
                     : Array.Empty<string>()
             }).ToList();
 
-        if (!statistics)
+        var token = CodexClientToken.GetAuthenticated(context);
+        // The local app requests an inventory without a Codex client identity.
+        // Preserve a bundled hidden row when there is a usable account; the
+        // actual approval request must still bind to exactly one account.
+        var nativeReviewAvailable = statisticsEntries is not null && token is null
+            ? statisticsEntries.Count != 0
+            : (statisticsEntries is not null
+                ? await internalRouteResolver.ResolveStatisticsFeatureAsync(CodexInternalModels.AutoReview, catalog,
+                    runtimeConfiguration.CurrentSnapshot.Catalog, token!, context.RequestAborted).ConfigureAwait(false)
+                : await internalRouteResolver.ResolveAutoReviewAsync(catalog, token,
+                    context.RequestAborted).ConfigureAwait(false)).Status == CodexInternalRouteStatus.Available;
+        if (!statistics && nativeReviewAvailable)
         {
-            var internalRoute = await internalRouteResolver.ResolveAutoReviewAsync(
-                catalog,
-                CodexClientToken.GetAuthenticated(context),
-                context.RequestAborted).ConfigureAwait(false);
-            if (internalRoute.Status == CodexInternalRouteStatus.Available)
+            var internalModel = new Dictionary<string, object?>
             {
-                var internalModel = new Dictionary<string, object?>
-                {
-                    ["slug"] = CodexInternalModels.AutoReview,
-                    ["display_name"] = CodexInternalModels.AutoReview,
-                    ["visibility"] = "hide",
-                    ["supported_in_api"] = true
-                };
-                if (contextWindowSettings.Enabled)
-                {
-                    internalModel[CodexInternalModels.UnifiedContextWindowCapProperty] = contextWindowSettings.TokenCount;
-                }
-                models.Add(internalModel);
+                ["slug"] = CodexInternalModels.AutoReview,
+                ["display_name"] = CodexInternalModels.AutoReview,
+                ["visibility"] = "hide",
+                ["supported_in_api"] = true
+            };
+            if (contextWindowSettings.Enabled)
+            {
+                internalModel[CodexInternalModels.UnifiedContextWindowCapProperty] = contextWindowSettings.TokenCount;
             }
+            models.Add(internalModel);
         }
 
-        var catalogJson = statistics
-            ? JsonSerializer.Serialize(new { models, connection_mode = "statistics" })
-            : JsonSerializer.Serialize(new { models });
-        var orderedCatalogJson = CodexModelSelectorOrder.Apply(
-            catalogJson,
-            await runtimeConfiguration.GetCodexModelSelectorOrderAsync(context.RequestAborted).ConfigureAwait(false));
+        var orderedCatalogJson = statisticsEntries is not null
+            ? JsonSerializer.Serialize(new
+            {
+                models,
+                connection_mode = "statistics",
+                native_auto_review_available = nativeReviewAvailable,
+                native_model_slugs = statisticsEntries.ToDictionary(
+                    entry => CodexModelIdAlias.ToCatalogSlug(entry.Exposed.PublicModelId, entry.Exposed.StableId),
+                    entry => entry.Model.ModelId, StringComparer.Ordinal)
+            })
+            : CodexModelSelectorOrder.Apply(JsonSerializer.Serialize(new { models }),
+                await runtimeConfiguration.GetCodexModelSelectorOrderAsync(context.RequestAborted).ConfigureAwait(false));
         context.Response.ContentType = "application/json; charset=utf-8";
         await context.Response.WriteAsync(orderedCatalogJson, context.RequestAborted).ConfigureAwait(false);
     }

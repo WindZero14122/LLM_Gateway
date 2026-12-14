@@ -172,7 +172,8 @@ public sealed class CodexOAuthRuntimeConfiguration : ICodexConfigurationAccessor
             Read(CodexOAuthSettingKeys.UserAgent, "UserAgent"),
             Read(CodexOAuthSettingKeys.ClientVersion, "ClientVersion"),
             Read(CodexOAuthSettingKeys.ProtocolRevision, "ProtocolRevision"),
-            Read(CodexOAuthSettingKeys.ProtocolProfileId, "ProtocolProfileId"));
+            Read(CodexOAuthSettingKeys.ProtocolProfileId, "ProtocolProfileId")) with
+            { UseDetectedClientVersion = useBuiltInDefaults };
         var modelCatalogProfile = useBuiltInDefaults
             ? compatibilityProfile with
             {

@@ -87,6 +87,9 @@ public static class CodexStatisticsCatalog
         }
     }
 
+    internal static IEnumerable<Provider> FeatureProviders(GatewayCatalogSnapshot catalog) =>
+        Candidates(catalog).Select(static entry => entry.Provider).DistinctBy(static provider => provider.Id);
+
     internal static async Task<IReadOnlyList<Entry>> BuildAsync(
         GatewayCatalogSnapshot catalog, CodexAccountResolver accounts, CodexClientToken? token,
         CancellationToken cancellationToken)

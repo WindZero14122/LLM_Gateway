@@ -293,7 +293,8 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                     lease.ChatGptAccountId,
                     effectiveSessionId,
                     routingHeaders,
-                    preserveNativeSessionId: passthrough).ConfigureAwait(false);
+                    preserveNativeSessionId: passthrough,
+                    detectedClientVersion: passthrough ? executionCapture?.NativeClientVersion : null).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {

@@ -12,6 +12,7 @@ public sealed class CodexExecutionCapture : IOAuthExecutionCapture
     internal CodexReplayAccountBinding? ReplayAccountBinding { get; init; }
     internal bool IsAutoReviewRequest { get; init; }
     internal bool PreserveNativeWirePayload { get; init; }
+    internal string? NativeClientVersion { get; init; }
     public string? RawRequestJson { get; internal set; }
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
     public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }

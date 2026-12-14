@@ -29,11 +29,12 @@ public sealed class CodexResponsesClient
         string? chatGptAccountId = null,
         string? sessionId = null,
         IReadOnlyDictionary<string, string>? forwardedHeaders = null,
-        bool preserveNativeSessionId = false)
+        bool preserveNativeSessionId = false,
+        string? detectedClientVersion = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accessToken);
         ArgumentException.ThrowIfNullOrWhiteSpace(rawJson);
-        var profile = _configuration.CompatibilityProfile;
+        var profile = _configuration.CompatibilityProfile.WithDetectedClientVersion(detectedClientVersion);
         if (!profile.Enabled)
         {
             throw new OAuthTokenException("codex_protocol_profile_unconfigured", "The Codex execution protocol profile is not configured.");
