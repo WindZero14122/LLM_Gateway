@@ -15,6 +15,7 @@ public sealed partial class SidebarBrowserPage
 {
     private DispatcherQueueTimer? _toolbarBlurTimer;
     private bool _toolbarBlurAllowed;
+    private bool _toolbarBlurAppearanceKnown;
     private bool _toolbarBlurLight;
     private bool _toolbarBlurBusy;
     private int _toolbarBlurRevision;
@@ -31,6 +32,7 @@ public sealed partial class SidebarBrowserPage
     private void ApplyToolbarBackdrop(bool isLight, bool highContrast, bool transparency)
     {
         if (_closed) return;
+        _toolbarBlurAppearanceKnown = true;
         _toolbarBlurAllowed = !highContrast && transparency;
         _toolbarBlurLight = isLight;
         TopBarOverlay.Background = new SolidColorBrush(highContrast
@@ -60,6 +62,20 @@ public sealed partial class SidebarBrowserPage
         ++_toolbarBlurRevision;
         ToolbarBlurLayer.Background = null;
         ToolbarBlurLayer.Visibility = Visibility.Collapsed;
+    }
+
+    private async Task WaitForToolbarBlurAsync(long generation)
+    {
+        // Allow WebView2 to produce the first frame without letting a stalled page block the toolbar.
+        var deadline = Environment.TickCount64 + 300;
+        while (!_closed && generation == _toolbarAnimationGeneration && ToolbarPopup.IsOpen &&
+               (!_toolbarBlurAppearanceKnown || _toolbarBlurAllowed) &&
+               ToolbarBlurLayer.Visibility != Visibility.Visible &&
+               Environment.TickCount64 < deadline)
+        {
+            QueueToolbarBlur();
+            await Task.Delay(16);
+        }
     }
 
     private void QueueToolbarBlur() => _ = RefreshToolbarBlurAsync();

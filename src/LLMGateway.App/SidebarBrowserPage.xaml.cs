@@ -75,6 +75,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private EventHandler<object>? _toolbarAnimationCompletedHandler;
     private SidebarBrowserToolbarVisualPhase _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
     private long _toolbarAnimationGeneration;
+    private bool _toolbarEntrancePreparing;
     private bool _statusIsError;
 
     private bool IsToolbarLogicallyOpen =>
@@ -879,20 +880,56 @@ public sealed partial class SidebarBrowserPage : UserControl
         var generation = StopToolbarAnimation();
 
         _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
+        TopBarOverlayTransform.Y = motion.From;
+        if (previousPhase == SidebarBrowserToolbarVisualPhase.Closed)
+        {
+            // Open invisibly to lay out the popup and sample the viewport before revealing it.
+            _toolbarEntrancePreparing = true;
+            TopBarContainer.IsHitTestVisible = false;
+            TopBarOverlay.Opacity = 0;
+            if (!ToolbarPopup.IsOpen) ToolbarPopup.IsOpen = true;
+            _ = RevealToolbarWhenBackdropReadyAsync(motion, generation);
+            return;
+        }
+
+        BeginToolbarEntrance(motion, generation);
+    }
+
+    private async Task RevealToolbarWhenBackdropReadyAsync(SidebarTopSlide motion, long generation)
+    {
+        await WaitForToolbarBlurAsync(generation);
+        if (_closed || generation != _toolbarAnimationGeneration ||
+            _toolbarVisualPhase != SidebarBrowserToolbarVisualPhase.Opening || !ToolbarPopup.IsOpen)
+            return;
+
+        // Layout can change the popup height while its first backdrop is being prepared.
+        motion = SidebarTopSlide.Resolve(TopBarOverlay.ActualHeight, BrowserLayer.ActualHeight,
+            motion.From, opening: true, fromClosed: true);
+        BeginToolbarEntrance(motion, generation);
+    }
+
+    private void BeginToolbarEntrance(SidebarTopSlide motion, long generation)
+    {
+        _toolbarEntrancePreparing = false;
         TopBarContainer.IsHitTestVisible = true;
         TopBarOverlayTransform.Y = motion.From;
-        if (!ToolbarPopup.IsOpen) ToolbarPopup.IsOpen = true;
-
         StartToolbarStoryboard(
             motion,
             SidebarTopSlide.EntranceDuration,
             EasingMode.EaseOut,
             generation,
             isClosing: false);
+        TopBarOverlay.Opacity = 1;
     }
 
     private void StartToolbarExitAnimation()
     {
+        if (_toolbarEntrancePreparing)
+        {
+            HideToolbarImmediate();
+            return;
+        }
+
         // Capture live animated properties before Stop() reverts them to local values.
         var motion = SidebarTopSlide.Resolve(TopBarContainer.ActualHeight, BrowserLayer.ActualHeight,
             TopBarOverlayTransform.Y, opening: false);
@@ -1004,6 +1041,8 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void ResetToolbarVisuals()
     {
+        _toolbarEntrancePreparing = false;
+        TopBarOverlay.Opacity = 1;
         TopBarOverlayTransform.Y = 0.0;
         TopBarContainer.IsHitTestVisible = true;
     }

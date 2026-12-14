@@ -241,6 +241,28 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
+    public void Browser_toolbar_prepares_backdrop_before_reveal_and_retains_it_until_closed()
+    {
+        var root = FindRepositoryRoot();
+        var browser = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        var blur = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarBrowserPage.ToolbarBlur.cs"));
+        var entrance = browser[browser.IndexOf("    private void StartToolbarEntranceAnimation", StringComparison.Ordinal)..
+            browser.IndexOf("    private void StartToolbarExitAnimation", StringComparison.Ordinal)];
+        Assert.True(entrance.IndexOf("TopBarOverlay.Opacity = 0;", StringComparison.Ordinal) <
+                    entrance.IndexOf("ToolbarPopup.IsOpen = true;", StringComparison.Ordinal));
+        Assert.True(entrance.IndexOf("await WaitForToolbarBlurAsync(generation);", StringComparison.Ordinal) <
+                    entrance.IndexOf("BeginToolbarEntrance(motion, generation);", entrance.IndexOf("await ", StringComparison.Ordinal), StringComparison.Ordinal));
+        Assert.Contains("generation != _toolbarAnimationGeneration", entrance, StringComparison.Ordinal);
+        Assert.Contains("Environment.TickCount64 < deadline", blur, StringComparison.Ordinal);
+
+        var exit = browser[browser.IndexOf("    private void StartToolbarExitAnimation", StringComparison.Ordinal)..
+            browser.IndexOf("    private void StartToolbarStoryboard", StringComparison.Ordinal)];
+        Assert.Contains("_toolbarEntrancePreparing", exit, StringComparison.Ordinal);
+        Assert.DoesNotContain("ClearToolbarBlur", exit, StringComparison.Ordinal);
+        Assert.Contains("ToolbarPopup.Closed += (_, _) => StopToolbarBlur()", blur, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Sidebar_is_revealed_only_after_saved_layout_is_restored()
     {
         var repoRoot = FindRepositoryRoot();
