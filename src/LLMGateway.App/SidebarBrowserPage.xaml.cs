@@ -1589,9 +1589,12 @@ public sealed partial class SidebarBrowserPage : UserControl
         ClearToolbarBlur();
         _progressCheckCoordinator?.OnTabActivated(tabId);
         foreach (var (id, webView) in _webViews)
+        {
             webView.Visibility = string.Equals(id, tabId, StringComparison.Ordinal)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
+            UpdateWebViewMemoryTarget(id, webView);
+        }
 
         var active = _tabs.ActiveTab;
         if (active is null) return;
@@ -1824,6 +1827,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             if (!_webViews.TryGetValue(tabId, out var current) || current != webView) return;
 
             var core = webView.CoreWebView2;
+            UpdateWebViewMemoryTarget(tabId, webView);
             core.Settings.AreHostObjectsAllowed = false;
             core.Settings.IsWebMessageEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
@@ -1919,6 +1923,27 @@ public sealed partial class SidebarBrowserPage : UserControl
         finally
         {
             _webViewInitializations.Remove(tabId);
+        }
+    }
+
+    private void UpdateWebViewMemoryTarget(string tabId, WebView2 webView)
+    {
+        try
+        {
+            if (webView.CoreWebView2 is not { } core) return;
+
+            // Low is a working-set hint, not suspension: hidden tabs keep their live
+            // document and network connections, and restore Normal as soon as shown.
+            var target = _isPaneActive && string.Equals(tabId, _tabs.ActiveTabId, StringComparison.Ordinal)
+                ? CoreWebView2MemoryUsageTargetLevel.Normal
+                : CoreWebView2MemoryUsageTargetLevel.Low;
+            if (core.MemoryUsageTargetLevel != target)
+                core.MemoryUsageTargetLevel = target;
+        }
+        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or
+            InvalidOperationException or NotImplementedException or NotSupportedException)
+        {
+            // The installed runtime may not support the hint, or the tab may be closing.
         }
     }
 

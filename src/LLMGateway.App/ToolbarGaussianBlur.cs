@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace LLMGateway.App;
 
 internal static class ToolbarGaussianBlur
@@ -19,40 +21,58 @@ internal static class ToolbarGaussianBlur
 
         var horizontalKernel = Kernel(sigmaX);
         var verticalKernel = Kernel(sigmaY);
-        var horizontal = new float[cropWidth * height * 3];
         var result = new byte[cropWidth * cropHeight * 4];
         var xr = horizontalKernel.Length / 2;
         var yr = verticalKernel.Length / 2;
-        for (var row = 0; row < height; row++)
-        for (var column = 0; column < cropWidth; column++)
+        // Only rows touched by the vertical kernel can contribute to the crop.
+        var firstRow = Math.Max(0, y - yr);
+        var lastRow = Math.Min(height - 1, y + cropHeight - 1 + yr);
+        var horizontal = ArrayPool<float>.Shared.Rent(checked(cropWidth * (lastRow - firstRow + 1) * 3));
+        try
         {
-            var target = (row * cropWidth + column) * 3;
-            for (var k = -xr; k <= xr; k++)
+            for (var row = firstRow; row <= lastRow; row++)
+            for (var column = 0; column < cropWidth; column++)
             {
-                var index = (row * width + Math.Clamp(x + column + k, 0, width - 1)) * 4;
-                var weight = horizontalKernel[k + xr];
-                horizontal[target] += source[index] * weight;
-                horizontal[target + 1] += source[index + 1] * weight;
-                horizontal[target + 2] += source[index + 2] * weight;
+                var target = ((row - firstRow) * cropWidth + column) * 3;
+                float blue = 0, green = 0, red = 0;
+                for (var k = -xr; k <= xr; k++)
+                {
+                    var index = (row * width + Math.Clamp(x + column + k, 0, width - 1)) * 4;
+                    var weight = horizontalKernel[k + xr];
+                    blue += source[index] * weight;
+                    green += source[index + 1] * weight;
+                    red += source[index + 2] * weight;
+                }
+                horizontal[target] = blue;
+                horizontal[target + 1] = green;
+                horizontal[target + 2] = red;
             }
-        }
 
-        ReadOnlySpan<byte> tint = light ? [255, 251, 248] : [42, 29, 23];
-        var strength = light ? 0.68f : 0.63f;
-        for (var row = 0; row < cropHeight; row++)
-        for (var column = 0; column < cropWidth; column++)
-        {
-            var offset = (row * cropWidth + column) * 4;
-            for (var channel = 0; channel < 3; channel++)
+            ReadOnlySpan<byte> tint = light ? [255, 251, 248] : [42, 29, 23];
+            var strength = light ? 0.68f : 0.63f;
+            for (var row = 0; row < cropHeight; row++)
+            for (var column = 0; column < cropWidth; column++)
             {
-                var value = 0f;
-                for (var k = -yr; k <= yr; k++)
-                    value += horizontal[(Math.Clamp(y + row + k, 0, height - 1) * cropWidth + column) * 3 + channel] * verticalKernel[k + yr];
-                result[offset + channel] = (byte)Math.Clamp((int)MathF.Round(value * (1 - strength) + tint[channel] * strength), 0, 255);
+                var offset = (row * cropWidth + column) * 4;
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var value = 0f;
+                    for (var k = -yr; k <= yr; k++)
+                    {
+                        var sourceRow = Math.Clamp(y + row + k, 0, height - 1) - firstRow;
+                        value += horizontal[(sourceRow * cropWidth + column) * 3 + channel] * verticalKernel[k + yr];
+                    }
+                    result[offset + channel] = (byte)Math.Clamp((int)MathF.Round(value * (1 - strength) + tint[channel] * strength), 0, 255);
+                }
+                result[offset + 3] = 255;
             }
-            result[offset + 3] = 255;
+
+            return result;
         }
-        return result;
+        finally
+        {
+            ArrayPool<float>.Shared.Return(horizontal, clearArray: true);
+        }
     }
 
     private static float[] Kernel(double sigma)

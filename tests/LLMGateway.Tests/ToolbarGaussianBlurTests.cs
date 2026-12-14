@@ -37,4 +37,22 @@ public class ToolbarGaussianBlurTests
         Assert.Equal((256, 144), ToolbarGaussianBlur.DownsampleSize(3840, 2160));
         Assert.Equal((64, 512), ToolbarGaussianBlur.DownsampleSize(512, 4096));
     }
+    [Fact]
+    public void Repeated_frames_reuse_workspace_without_leaking_previous_colors()
+    {
+        const int width = 256, height = 512, cropHeight = 160;
+        var pixels = new byte[width * height * 4];
+        for (var i = 2; i < pixels.Length; i += 4) pixels[i] = 255;
+        _ = ToolbarGaussianBlur.Apply(pixels, width, height, 0, 0, width, cropHeight, 3, 3, false);
+        Array.Clear(pixels);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        var frame = ToolbarGaussianBlur.Apply(pixels, width, height, 0, height - cropHeight,
+            width, cropHeight, 3, 3, false);
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.InRange(allocated, frame.Length, frame.Length + 8192);
+        Assert.Equal(new byte[] { 26, 18, 14, 255 }, frame.Take(4).ToArray());
+        Assert.Equal(frame.Take(4), frame.TakeLast(4));
+    }
+
 }

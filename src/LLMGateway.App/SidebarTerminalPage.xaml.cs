@@ -389,6 +389,10 @@ public sealed partial class SidebarTerminalPage : UserControl
     {
         if (_session is not { } session) return;
         var output = session.TakeOutput();
+        // Reading the native TextBox can copy the entire transcript. An idle poll
+        // has nothing to apply, so do not marshal the text or selection.
+        if (output.Text.Length == 0 && !output.CommandCompleted && !output.Omitted) return;
+
         var currentText = TerminalBox.Text;
         var input = currentText.StartsWith(_transcript, StringComparison.Ordinal)
             ? currentText[_transcript.Length..]
@@ -410,7 +414,6 @@ public sealed partial class SidebarTerminalPage : UserControl
             _waitingForCommand = false;
         }
 
-        if (output.Text.Length == 0 && !output.CommandCompleted && !output.Omitted) return;
         TrimTranscript();
         RenderTerminal(input, followTail, selectionStart, selectionLength);
         UpdateTerminalEditability();
