@@ -15,7 +15,8 @@ public sealed class CodexAccountModelCatalogService(
 
     public async Task<IReadOnlyList<CodexSiwcModel>> GetModelsAsync(
         string providerId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? detectedClientVersion = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         IReadOnlyList<CodexSiwcModel> models;
@@ -36,7 +37,8 @@ public sealed class CodexAccountModelCatalogService(
 
             var discovered = await _codexClient.DiscoverCodexModelsAsync(
                 new OAuthAccountContext(lease.AccountId, null, lease.AccessToken, metadata),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                detectedClientVersion).ConfigureAwait(false);
             models = discovered.Select(model => new CodexSiwcModel(model.UpstreamModelId, model.DisplayName)).ToArray();
         }
 

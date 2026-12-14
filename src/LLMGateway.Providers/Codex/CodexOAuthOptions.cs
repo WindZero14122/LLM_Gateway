@@ -1,3 +1,5 @@
+using LLMGateway.Core;
+
 namespace LLMGateway.Providers.Codex;
 
 /// <summary>
@@ -110,6 +112,16 @@ public sealed record CodexCompatibilityProfile(
     string ClientVersion = CodexOAuthDefaults.ClientVersion,
     bool Enabled = true)
 {
+    // Only built-in account profiles should select a version from a caller.
+    public bool UseDetectedClientVersion { get; init; }
+
+    public CodexCompatibilityProfile WithDetectedClientVersion(string? value)
+    {
+        if (!UseDetectedClientVersion || CodexClientVersion.Normalize(value) is not { } version)
+            return this;
+        return this with { ClientVersion = version, UserAgent = "codex_cli_rs/" + version };
+    }
+
     public static CodexCompatibilityProfile Create(
         Uri responsesEndpoint,
         string originator,

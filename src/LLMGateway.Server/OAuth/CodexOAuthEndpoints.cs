@@ -83,7 +83,10 @@ public static class CodexOAuthEndpoints
 
         try
         {
-            var discovered = await catalogService.GetModelsAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+            var versions = context.Request.Query["codexClientVersion"];
+            var detectedClientVersion = versions.Count == 1 ? versions[0] : null;
+            var discovered = await catalogService.GetModelsAsync(provider.Id, cancellationToken, detectedClientVersion)
+                .ConfigureAwait(false);
             return Results.Ok(new
             {
                 models = discovered.Select(model => new

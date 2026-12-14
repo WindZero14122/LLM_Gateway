@@ -38,11 +38,23 @@ public sealed class CodexOAuthRuntimeConfigurationTests : IDisposable
         Assert.Equal(runtime.ModelCatalogProfile.ClientVersion, runtime.CompatibilityProfile.ClientVersion);
         Assert.Equal(runtime.ModelCatalogProfile.UserAgent, runtime.CompatibilityProfile.UserAgent);
 
+        var detected = "0.177.9";
+        _ = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"),
+            detectedClientVersion: detected);
+        Assert.Equal(detected, handler.LastVersion);
+        Assert.Equal(detected, handler.LastClientVersion);
+        Assert.Equal("codex_cli_rs/" + detected, handler.LastUserAgent);
+
+        _ = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"),
+            detectedClientVersion: "0.177.9&client_version=9.9.9");
+        Assert.Equal(CodexOAuthDefaults.ModelsClientVersion, handler.LastVersion);
+
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.UseBuiltInDefaults, "false");
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.ClientVersion, "0.155.7");
         await repository.SetAppSettingAsync(CodexOAuthSettingKeys.UserAgent, "custom-client/0.155.7");
         await runtime.ReloadAsync();
-        var customModels = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"));
+        var customModels = await client.DiscoverCodexModelsAsync(new OAuthAccountContext("account", null, "test-access"),
+            detectedClientVersion: detected);
         Assert.Equal("gpt-6.1-sol", Assert.Single(customModels).UpstreamModelId);
         Assert.Equal("0.155.7", handler.LastVersion);
         Assert.Equal("custom-client/0.155.7", handler.LastUserAgent);

@@ -47,11 +47,17 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
             ? ResolveAsync(modelId, catalog, clientToken, cancellationToken)
             : Task.FromResult<(CodexInternalRouteStatus, CodexInternalModelRoute?)>((CodexInternalRouteStatus.NotAvailable, null));
 
+    internal Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveStatisticsFeatureAsync(
+        string modelId, GatewayCatalog catalog, GatewayCatalogSnapshot snapshot,
+        CodexClientToken clientToken, CancellationToken cancellationToken) =>
+        ResolveAsync(modelId, catalog, clientToken, cancellationToken, CodexStatisticsCatalog.FeatureProviders(snapshot));
+
     private async Task<(CodexInternalRouteStatus Status, CodexInternalModelRoute? Route)> ResolveAsync(
         string modelId,
         GatewayCatalog catalog,
         CodexClientToken? clientToken,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IEnumerable<Provider>? statisticsProviders = null)
     {
         ArgumentNullException.ThrowIfNull(catalog);
         if (!CodexInternalModels.IsInternalModel(modelId))
@@ -59,7 +65,7 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
             return (CodexInternalRouteStatus.NotAvailable, null);
         }
 
-        var providers = catalog.GetEnabledModels()
+        var providers = statisticsProviders?.ToArray() ?? catalog.GetEnabledModels()
             .Where(static exposed => exposed.DirectMapping is { IsEnabled: true } && exposed.IsEnabled)
             .Select(exposed => catalog.FindById(exposed.DirectMapping!.ProviderModelId))
             .Where(static model => model is { IsEnabled: true })
@@ -82,9 +88,12 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
         }
 
         var matches = new List<(Provider Provider, OAuthAccount Account)>();
+        var statisticsAccounts = statisticsProviders is null ? null : new CodexAccountResolver(_credentials);
         foreach (var provider in providers)
         {
-            var account = await _credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+            var account = statisticsAccounts is not null
+                ? await statisticsAccounts.ResolveExactAccountAsync(provider, clientToken!, cancellationToken).ConfigureAwait(false)
+                : await _credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
             if (account is null ||
                 account.Kind != OAuthProviderKind.Codex ||
                 !string.Equals(account.ProviderId, provider.Id, StringComparison.Ordinal))
@@ -92,7 +101,7 @@ public sealed class CodexInternalModelRouteResolver(IOAuthCredentialRepository c
                 continue;
             }
 
-            if (clientToken is null || MatchesClientIdentity(account, clientToken))
+            if (statisticsAccounts is not null || clientToken is null || MatchesClientIdentity(account, clientToken))
             {
                 matches.Add((provider, account));
             }

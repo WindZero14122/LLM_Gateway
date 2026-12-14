@@ -13601,6 +13601,11 @@ private void UpdateGatewayStatus()
         };
         var url = GatewayHost.BuildListenUrl(app.GatewayPort) +
                   $"/admin/oauth/{oauthRoute}/models?providerId=" + Uri.EscapeDataString(provider.Id);
+        if (provider.Kind == ProviderKind.CodexOAuth &&
+            await new CodexModelCatalogSyncService(_dataDirectories, SharedHttpClient).TryReadInstalledVersionAsync() is { } localVersion)
+        {
+            url += "&codexClientVersion=" + Uri.EscapeDataString(localVersion);
+        }
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
         using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);

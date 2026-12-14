@@ -332,26 +332,31 @@ public sealed class CodexOAuthClient
     /// <summary>Fetches only the account-scoped Codex catalog using the supplied legacy OAuth lease.</summary>
     public async Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverCodexModelsAsync(
         OAuthAccountContext account,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? detectedClientVersion = null)
         => await DiscoverCodexModelsCoreAsync(
             account,
             CodexOAuthDefaults.ModelsClientVersion,
             "codex_cli_rs/" + CodexOAuthDefaults.ModelsClientVersion,
             true,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            detectedClientVersion).ConfigureAwait(false);
 
     private async Task<IReadOnlyList<DiscoveredOAuthModel>> DiscoverCodexModelsCoreAsync(
         OAuthAccountContext account,
         string builtInClientVersion,
         string builtInUserAgent,
         bool forAccountImport,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? detectedClientVersion = null)
     {
         ArgumentNullException.ThrowIfNull(account);
         EnsureConfigured(_configuration.OAuthOptions);
         ArgumentException.ThrowIfNullOrWhiteSpace(account.AccessToken);
 
-        var profile = forAccountImport ? _configuration.ModelCatalogProfile : _configuration.CompatibilityProfile;
+        var profile = forAccountImport
+            ? _configuration.ModelCatalogProfile.WithDetectedClientVersion(detectedClientVersion)
+            : _configuration.CompatibilityProfile;
         var responsesEndpoint = profile.Enabled ? profile.ResponsesEndpoint : CodexOAuthDefaults.ResponsesEndpoint;
         var originator = profile.Enabled ? profile.Originator : CodexOAuthDefaults.Originator;
         var userAgent = profile.Enabled ? profile.UserAgent : builtInUserAgent;
