@@ -62,70 +62,74 @@
                         <Border.RenderTransform>
                             <TranslateTransform x:Name="TopBarOverlayTransform" />
                         </Border.RenderTransform>
-                        <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6" Padding="1,0,1,1">
-                            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4" Margin="7,8,7,0">
-                                <Button x:Name="TabsButton" Click="TabsButton_Click"
-                                        PointerEntered="TabsButton_PointerEntered"
-                                        PointerExited="TabsButton_PointerExited"
-                                        PointerCanceled="TabsButton_PointerExited"
-                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                        MinWidth="40" Height="32" Padding="8,0"
-                                        AutomationProperties.AutomationId="SidebarBrowserTabsButton" AutomationProperties.Name="浏览器标签">
-                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
-                                        <TextBlock x:Name="TabsButtonTitleText" Text="快捷起始页"
-                                                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                                   VerticalAlignment="Center" />
-                                        <TextBlock Grid.Column="1" Text="▾" VerticalAlignment="Center" Opacity="0.8" />
-                                    </Grid>
-                                </Button>
-                                <Button x:Name="BackButton" Grid.Column="1" Click="Back_Click" IsEnabled="False" Width="32" Height="32" Padding="0"
-                                        AutomationProperties.AutomationId="SidebarBrowserBackButton" AutomationProperties.Name="后退" ToolTipService.ToolTip="后退">
-                                    <SymbolIcon Symbol="Back" />
-                                </Button>
-                                <Button x:Name="ReloadButton" Grid.Column="2" Click="Reload_Click" IsEnabled="False" Width="32" Height="32" Padding="0"
-                                        AutomationProperties.AutomationId="SidebarBrowserReloadButton" AutomationProperties.Name="刷新网页" ToolTipService.ToolTip="刷新网页">
-                                    <Grid>
-                                        <SymbolIcon x:Name="ReloadIcon" Symbol="Refresh" />
-                                        <TextBlock x:Name="StopIcon" Text="■" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
-                                    </Grid>
-                                </Button>
-                                <Button x:Name="HomeButton" Grid.Column="3" Click="Home_Click" Width="32" Height="32" Padding="0"
-                                        AutomationProperties.AutomationId="SidebarBrowserHomeButton" AutomationProperties.Name="主页" ToolTipService.ToolTip="主页">
-                                    <SymbolIcon Symbol="Home" />
-                                </Button>
-                                <ToggleButton x:Name="FavoriteButton" Grid.Column="4" Click="FavoriteButton_Click" Width="32" Height="32" Padding="0"
-                                              AutomationProperties.AutomationId="SidebarBrowserFavoriteButton" AutomationProperties.Name="收藏当前网页"
-                                              ToolTipService.ToolTip="收藏当前网页">
-                                    <SymbolIcon Symbol="Favorite" />
-                                </ToggleButton>
-                                <ToggleButton x:Name="PinButton" Grid.Column="5" Click="PinButton_Click" Width="32" Height="32" Padding="0"
-                                              AutomationProperties.AutomationId="SidebarBrowserPinButton" AutomationProperties.Name="固定工具栏"
-                                              ToolTipService.ToolTip="固定工具栏">
-                                    <SymbolIcon Symbol="Pin" />
-                                </ToggleButton>
-                            </Grid>
-                            <AutoSuggestBox x:Name="AddressBox" Grid.Row="1" Margin="7,0" HorizontalAlignment="Stretch" PlaceholderText="输入网址或搜索"
-                                            QuerySubmitted="AddressBox_QuerySubmitted" TextChanged="AddressBox_TextChanged"
-                                            SuggestionChosen="AddressBox_SuggestionChosen"
-                                            GotFocus="AddressBox_GotFocus" LostFocus="AddressBox_LostFocus"
-                                            PreviewKeyDown="AddressBox_PreviewKeyDown" KeyDown="AddressBox_KeyDown"
-                                            AutomationProperties.AutomationId="SidebarBrowserAddressBox" AutomationProperties.Name="网页地址或搜索内容" />
+                        <Grid>
+                            <Border x:Name="ToolbarBlurLayer" CornerRadius="{Binding CornerRadius, ElementName=TopBarOverlay}"
+                                    IsHitTestVisible="False" Visibility="Collapsed" />
+                            <Grid RowDefinitions="Auto,Auto,Auto,*" RowSpacing="6" Padding="1,0,1,1">
+                                <Grid Grid.Row="0" ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="4" Margin="7,8,7,0">
+                                    <Button x:Name="TabsButton" Click="TabsButton_Click"
+                                            PointerEntered="TabsButton_PointerEntered"
+                                            PointerExited="TabsButton_PointerExited"
+                                            PointerCanceled="TabsButton_PointerExited"
+                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                            MinWidth="40" Height="32" Padding="8,0"
+                                            AutomationProperties.AutomationId="SidebarBrowserTabsButton" AutomationProperties.Name="浏览器标签">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
+                                            <TextBlock x:Name="TabsButtonTitleText" Text="快捷起始页"
+                                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                                       VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="1" Text="▾" VerticalAlignment="Center" Opacity="0.8" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="BackButton" Grid.Column="1" Click="Back_Click" IsEnabled="False" Width="32" Height="32" Padding="0"
+                                            AutomationProperties.AutomationId="SidebarBrowserBackButton" AutomationProperties.Name="后退" ToolTipService.ToolTip="后退">
+                                        <SymbolIcon Symbol="Back" />
+                                    </Button>
+                                    <Button x:Name="ReloadButton" Grid.Column="2" Click="Reload_Click" IsEnabled="False" Width="32" Height="32" Padding="0"
+                                            AutomationProperties.AutomationId="SidebarBrowserReloadButton" AutomationProperties.Name="刷新网页" ToolTipService.ToolTip="刷新网页">
+                                        <Grid>
+                                            <SymbolIcon x:Name="ReloadIcon" Symbol="Refresh" />
+                                            <TextBlock x:Name="StopIcon" Text="■" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Grid>
+                                    </Button>
+                                    <Button x:Name="HomeButton" Grid.Column="3" Click="Home_Click" Width="32" Height="32" Padding="0"
+                                            AutomationProperties.AutomationId="SidebarBrowserHomeButton" AutomationProperties.Name="主页" ToolTipService.ToolTip="主页">
+                                        <SymbolIcon Symbol="Home" />
+                                    </Button>
+                                    <ToggleButton x:Name="FavoriteButton" Grid.Column="4" Click="FavoriteButton_Click" Width="32" Height="32" Padding="0"
+                                                  AutomationProperties.AutomationId="SidebarBrowserFavoriteButton" AutomationProperties.Name="收藏当前网页"
+                                                  ToolTipService.ToolTip="收藏当前网页">
+                                        <SymbolIcon Symbol="Favorite" />
+                                    </ToggleButton>
+                                    <ToggleButton x:Name="PinButton" Grid.Column="5" Click="PinButton_Click" Width="32" Height="32" Padding="0"
+                                                  AutomationProperties.AutomationId="SidebarBrowserPinButton" AutomationProperties.Name="固定工具栏"
+                                                  ToolTipService.ToolTip="固定工具栏">
+                                        <SymbolIcon Symbol="Pin" />
+                                    </ToggleButton>
+                                </Grid>
+                                <AutoSuggestBox x:Name="AddressBox" Grid.Row="1" Margin="7,0" HorizontalAlignment="Stretch" PlaceholderText="输入网址或搜索"
+                                                QuerySubmitted="AddressBox_QuerySubmitted" TextChanged="AddressBox_TextChanged"
+                                                SuggestionChosen="AddressBox_SuggestionChosen"
+                                                GotFocus="AddressBox_GotFocus" LostFocus="AddressBox_LostFocus"
+                                                PreviewKeyDown="AddressBox_PreviewKeyDown" KeyDown="AddressBox_KeyDown"
+                                                AutomationProperties.AutomationId="SidebarBrowserAddressBox" AutomationProperties.Name="网页地址或搜索内容" />
 
-                            <Grid x:Name="FindBar" Grid.Row="2" Margin="7,0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4"
-                                  Visibility="Collapsed">
-                                <TextBox x:Name="FindBox" PlaceholderText="查找网页内容" KeyDown="FindBox_KeyDown" TextChanged="FindBox_TextChanged"
-                                         AutomationProperties.AutomationId="SidebarBrowserFindBox" />
-                                <Button Grid.Column="1" Content="↑" Click="FindPrevious_Click" AutomationProperties.Name="上一个匹配项" />
-                                <Button Grid.Column="2" Content="↓" Click="FindNext_Click" AutomationProperties.Name="下一个匹配项" />
-                                <TextBlock x:Name="FindMatchText" Grid.Column="3" VerticalAlignment="Center" MinWidth="42" TextAlignment="Center" />
-                                <Button Grid.Column="4" Content="×" Click="CloseFind_Click" AutomationProperties.Name="关闭查找" />
+                                <Grid x:Name="FindBar" Grid.Row="2" Margin="7,0" ColumnDefinitions="*,Auto,Auto,Auto,Auto" ColumnSpacing="4"
+                                      Visibility="Collapsed">
+                                    <TextBox x:Name="FindBox" PlaceholderText="查找网页内容" KeyDown="FindBox_KeyDown" TextChanged="FindBox_TextChanged"
+                                             AutomationProperties.AutomationId="SidebarBrowserFindBox" />
+                                    <Button Grid.Column="1" Content="↑" Click="FindPrevious_Click" AutomationProperties.Name="上一个匹配项" />
+                                    <Button Grid.Column="2" Content="↓" Click="FindNext_Click" AutomationProperties.Name="下一个匹配项" />
+                                    <TextBlock x:Name="FindMatchText" Grid.Column="3" VerticalAlignment="Center" MinWidth="42" TextAlignment="Center" />
+                                    <Button Grid.Column="4" Content="×" Click="CloseFind_Click" AutomationProperties.Name="关闭查找" />
+                                </Grid>
+                                <StackPanel x:Name="BrowserActions"
+                                            Grid.Row="3"
+                                            Padding="7,0,7,7"
+                                            Spacing="2"
+                                            AutomationProperties.AutomationId="SidebarBrowserActions"
+                                            AutomationProperties.Name="浏览器操作" />
                             </Grid>
-                            <StackPanel x:Name="BrowserActions"
-                                        Grid.Row="3"
-                                        Padding="7,0,7,7"
-                                        Spacing="2"
-                                        AutomationProperties.AutomationId="SidebarBrowserActions"
-                                        AutomationProperties.Name="浏览器操作" />
                         </Grid>
                     </Border>
                 </Grid>

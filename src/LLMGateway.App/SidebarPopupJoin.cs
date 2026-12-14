@@ -36,6 +36,9 @@ internal sealed class SidebarPopupJoin : IDisposable
         _panel = panel;
         _strip = (Grid)header.Child;
         _body = (Grid)panel.Child;
+        if (translucentBrowserPanel && _body.Children.Count == 2 &&
+            _body.Children[0] is Border { Name: "ToolbarBlurLayer" } && _body.Children[1] is Grid foreground)
+            _body = foreground;
         _stripPadding = _strip.Padding;
         _bodyPadding = _body.Padding;
         _stripFill = _strip.Background;
@@ -49,7 +52,7 @@ internal sealed class SidebarPopupJoin : IDisposable
         _panelRadius = panel.CornerRadius;
         _light = header.ActualTheme == ElementTheme.Light;
         _liquid = state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass;
-        _translucentBrowserPanel = _liquid && translucentBrowserPanel;
+        _translucentBrowserPanel = translucentBrowserPanel;
 
         var radius = _headerRadius.TopLeft;
         header.CornerRadius = new CornerRadius(radius, radius, 0, 0);
@@ -70,7 +73,7 @@ internal sealed class SidebarPopupJoin : IDisposable
 
         if (state.EffectiveMaterialStyle == WindowMaterialStyle.Mica)
         {
-            header.Background = panel.Background;
+            if (!translucentBrowserPanel) header.Background = panel.Background;
             return;
         }
 

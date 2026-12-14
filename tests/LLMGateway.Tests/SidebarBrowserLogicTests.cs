@@ -685,6 +685,14 @@ public sealed class SidebarBrowserLogicTests
         Assert.Equal("{ThemeResource SystemColorWindowColor}", (string?)hcBrush.Attribute("Color"));
         Assert.Null(hcBrush.Attribute("Opacity"));
 
+        var foregroundHost = toolbarBorder.Element(ns + "Grid")!;
+        var blurLayer = foregroundHost.Elements().First();
+        Assert.Equal(ns + "Border", blurLayer.Name);
+        Assert.Equal("ToolbarBlurLayer", (string?)blurLayer.Attribute(x + "Name"));
+        Assert.Equal("False", (string?)blurLayer.Attribute("IsHitTestVisible"));
+        Assert.Equal("{Binding CornerRadius, ElementName=TopBarOverlay}", (string?)blurLayer.Attribute("CornerRadius"));
+        Assert.Null(foregroundHost.Element(ns + "Grid")!.Attribute("Opacity"));
+
         var translateTransform = toolbarBorder
             .Element(ns + "Border.RenderTransform")!
             .Element(ns + "TranslateTransform");

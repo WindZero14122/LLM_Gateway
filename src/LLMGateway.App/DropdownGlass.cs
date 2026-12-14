@@ -67,24 +67,26 @@ public sealed class DropdownGlass : DependencyObject
         {
             overlay?.Stop();
             overlay = null;
-            if (!allowed || _preferences.Style != WindowMaterialStyle.LiquidGlass) return;
+            if (!allowed) return;
 
-            var spec = DialogAppearancePolicy.Resolve(new(_preferences.Style, _preferences.Mode, light, false, true));
-            // Unlike a dialog, a dropdown has no backing scrim; retain more tint.
+            var glass = _preferences.Style == WindowMaterialStyle.LiquidGlass;
+            var spec = DialogAppearancePolicy.Resolve(new(WindowMaterialStyle.LiquidGlass, _preferences.Mode, light, false, true));
+            // Acrylic blurs the backdrop without fading the menu's controls.
             var fill = new AcrylicBrush
             {
                 TintColor = Color.FromArgb(spec.TintA, spec.TintR, spec.TintG, spec.TintB),
-                TintOpacity = spec.TintOpacity + 0.12,
-                TintLuminosityOpacity = spec.LuminosityOpacity + 0.12,
-                FallbackColor = Color.FromArgb(236, spec.FallbackR, spec.FallbackG, spec.FallbackB)
+                TintOpacity = spec.TintOpacity + (glass ? 0.05 : 0.10),
+                TintLuminosityOpacity = spec.LuminosityOpacity + 0.06,
+                FallbackColor = Color.FromArgb(255, spec.FallbackR, spec.FallbackG, spec.FallbackB)
             };
 
             // A discrete, zero-time override preserves the underlying ThemeResource
             // expressions. Stopping it restores the *current* native theme, not a snapshot.
             overlay = new Storyboard();
             overlay.Children.Add(Override(panel, "Background", fill));
-            overlay.Children.Add(Override(panel, "BorderBrush",
-                LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge)));
+            if (glass)
+                overlay.Children.Add(Override(panel, "BorderBrush",
+                    LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge)));
             overlay.Begin();
         }
 

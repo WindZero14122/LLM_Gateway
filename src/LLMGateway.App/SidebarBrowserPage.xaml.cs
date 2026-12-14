@@ -108,11 +108,24 @@ public sealed partial class SidebarBrowserPage : UserControl
         AddKeyboardAccelerator(VirtualKey.L, FocusAddressBox);
         AddKeyboardAccelerator(VirtualKey.F, OpenFindBar);
         AddZoomKeyboardAccelerators(RootGrid);
+        InitializeToolbarBlur();
+        TopBarOverlay.Loaded += (_, _) =>
+        {
+            _toolbarAppearanceWatcher ??= WindowBackdropCoordinator.WatchAppearance(
+                TopBarOverlay, TopBarOverlay.XamlRoot, ApplyToolbarBackdrop);
+        };
+        TopBarOverlay.Unloaded += (_, _) =>
+        {
+            _toolbarAppearanceWatcher?.Dispose();
+            _toolbarAppearanceWatcher = null;
+            StopToolbarBlur();
+        };
         InitializeFlyouts();
         UpdateTabsButtonPresentation();
         UpdateToolbarState();
     }
 
+    private IDisposable? _toolbarAppearanceWatcher;
     private Thickness _toolbarInsets;
     internal event Action? ToolbarSurfaceVisibilityChanged;
     internal Border ToolbarSurface => TopBarOverlay;
@@ -169,18 +182,6 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (_closed || QuickStartOverlay is null)
             return;
-
-        MaterialSurface.Apply(TopBarOverlay, state, drawCardEdge: false);
-        if (state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass)
-        {
-            // In-app acrylic samples the XAML backdrop, not the WebView2 behind
-            // this separate Popup. Let the popup compositor blend a translucent
-            // tint with the live webpage instead; never reduce control opacity.
-            TopBarOverlay.Background = new SolidColorBrush(
-                TopBarOverlay.ActualTheme == ElementTheme.Light
-                    ? Windows.UI.Color.FromArgb(176, 248, 251, 255)
-                    : Windows.UI.Color.FromArgb(172, 23, 29, 42));
-        }
 
         if (state.UseTransparentContentBackdrop)
         {
@@ -1546,6 +1547,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void SwitchToTab(string tabId)
     {
+        ClearToolbarBlur();
         _progressCheckCoordinator?.OnTabActivated(tabId);
         foreach (var (id, webView) in _webViews)
             webView.Visibility = string.Equals(id, tabId, StringComparison.Ordinal)
@@ -1904,6 +1906,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             return;
         }
 
+        if (tabId == _tabs.ActiveTabId) ClearToolbarBlur();
         _loadingTabs.Add(tabId);
         IncrementDocumentGeneration(tabId);
         _progressCheckCoordinator?.OnNavigationStarting(tabId);
