@@ -36,7 +36,7 @@ public partial class App
             Check(fill.FallbackColor.A >= 230 && (fill.TintColor.R > 128) == (theme == ElementTheme.Light) &&
                   combo.SelectedIndex == 0 && combo.IsTabStop, $"{theme} tint matches the popup and selection stays put");
             DropdownGlass.SetPreferences(WindowMaterialStyle.Mica, MainWindowBackgroundMode.LiquidRainbow);
-            await UntilAsync(() => panel.BorderBrush is not RadialGradientBrush, $"{theme} open ComboBox returns to native material");
+            await UntilAsync(() => panel.Background is AcrylicBrush && panel.BorderBrush is not RadialGradientBrush, $"{theme} ComboBox keeps blur without the Liquid Glass rim");
             DropdownGlass.SetPreferences(WindowMaterialStyle.LiquidGlass, MainWindowBackgroundMode.LiquidRainbow);
             await UntilAsync(() => panel.BorderBrush is RadialGradientBrush, $"{theme} open ComboBox resumes glass");
             combo.IsDropDownOpen = false;
@@ -46,8 +46,8 @@ public partial class App
                 $"{theme} menu presenter gets glass");
             var presenter = Open<MenuFlyoutPresenter>()!;
             DropdownGlass.SetPreferences(WindowMaterialStyle.FrostedGlass, MainWindowBackgroundMode.Default);
-            await UntilAsync(() => presenter.BorderBrush is not RadialGradientBrush && menu.Items[0].IsEnabled,
-                $"{theme} menu returns to native on frosted glass");
+            await UntilAsync(() => presenter.Background is AcrylicBrush && presenter.BorderBrush is not RadialGradientBrush && menu.Items[0].IsEnabled,
+                $"{theme} menu retains blur and interaction on frosted glass");
             menu.Hide();
             await UntilAsync(() => Open<MenuFlyoutPresenter>() is null, $"{theme} menu dismissed");
             DropdownGlass.SetPreferences(WindowMaterialStyle.LiquidGlass, MainWindowBackgroundMode.LocalImage);

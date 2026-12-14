@@ -226,7 +226,12 @@ public sealed class SidebarWindowLayoutTests
         var tabs = Assert.Single(header.Descendants(), e => (string?)e.Attribute(xaml + "Name") == "TabStripScrollViewer");
         Assert.Equal("Enabled", (string?)tabs.Attribute("HorizontalScrollMode"));
         Assert.Contains("MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false)", window, StringComparison.Ordinal);
-        Assert.Contains("MaterialSurface.Apply(TopBarOverlay, state, drawCardEdge: false)", browser, StringComparison.Ordinal);
+        Assert.Contains("TopBarOverlay, TopBarOverlay.XamlRoot, ApplyToolbarBackdrop", browser, StringComparison.Ordinal);
+        var blur = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarBrowserPage.ToolbarBlur.cs"));
+        Assert.Contains("_toolbarBlurAllowed = !highContrast && transparency", blur, StringComparison.Ordinal);
+        Assert.Contains("core.CapturePreviewAsync", blur, StringComparison.Ordinal);
+        Assert.Contains("ToolbarPopup.Closed += (_, _) => StopToolbarBlur()", blur, StringComparison.Ordinal);
+        Assert.Contains("ToolbarBlurLayer.Background = null", blur, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(FilesToolbarOverlay, state, drawCardEdge: false)", files, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(ImageCopiedToast, state)", inspiration, StringComparison.Ordinal);
         Assert.Contains("MaterialSurface.Apply(border, _appearanceState, floating: false)", inspiration, StringComparison.Ordinal);
