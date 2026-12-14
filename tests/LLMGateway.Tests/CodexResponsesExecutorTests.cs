@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using LLMGateway.Core;
@@ -57,6 +57,41 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(2, calls);
         Assert.Equal(2, tokens.AcquireCount);
         Assert.Equal(1, tokens.InvalidateCount);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("native-session")]
+    public async Task Statistics_wire_path_does_not_normalize_synthesize_session_or_resend(string? session)
+    {
+        const string raw = """
+            {"model":"m", "temperature":0.7, "max_output_tokens":1,
+             "prompt_cache_key":"not-a-session-header", "input":[{"role":"system","content":"fixture"}]}
+            """;
+        var calls = 0;
+        using var transport = new HttpClient(new Handler(request =>
+        {
+            calls++;
+            Assert.Equal(raw, request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+            var actualSession = request.Headers.TryGetValues("session-id", out var values) ? Assert.Single(values) : null;
+            Assert.Equal(session, actualSession);
+            Assert.Equal("native-turn", Assert.Single(request.Headers.GetValues("x-codex-turn-state")));
+            return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+        }));
+        var tokens = new FakeTokens();
+        var executor = new CodexResponsesExecutor(tokens, new CodexResponsesClient(transport,
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test")));
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", raw, false,
+            useFastMode: true, allowTransportRetry: true,
+            executionCapture: new CodexExecutionCapture { PreserveNativeWirePayload = true }, sessionId: session,
+            forwardedHeaders: new Dictionary<string, string> { ["x-codex-turn-state"] = "native-turn" },
+            cancellationToken: CancellationToken.None);
+
+        Assert.Equal(401, response.StatusCode);
+        Assert.Equal(1, calls);
+        Assert.Equal(1, tokens.AcquireCount);
+        Assert.Equal(0, tokens.InvalidateCount);
     }
 
     [Fact]

@@ -102,6 +102,7 @@ public static class ResponsesEndpoint
         var upstreamResponseTooLarge = false;
         var rejectedByProviderAdmission = false;
         var rejectedByToolOutputValidation = false;
+        var statisticsPassthrough = false;
         ResponsesCompactionCoordinator? compactionCoordinator = null;
         long? directExecutionStarted = null;
         var logger = loggerFactory.CreateLogger("LLMGateway.Server.Responses");
@@ -122,7 +123,11 @@ public static class ResponsesEndpoint
         var authenticatedCodex = CodexClientToken.GetAuthenticated(context);
         var codexClientRequest = authenticatedCodex is not null;
         var statistics = codexClientRequest && runtime.CodexConnectionMode == CodexConnectionMode.Statistics;
-        if (statistics) portableContextEnabled = false;
+        if (statistics)
+        {
+            statisticsPassthrough = true;
+            portableContextEnabled = false;
+        }
         var ingressBodyLimit = ResponsesRequestBodyBudget.GetIngressLimit(codexClientRequest);
         if (codexClientRequest && context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } maxRequestBodySizeFeature)
         {
@@ -428,6 +433,42 @@ public static class ResponsesEndpoint
 
         var upstreamProtocol = routeResolution.EffectiveProtocol!.Value;
         var upstreamModelId = routeResolution.UpstreamModelId!;
+        if (statistics)
+        {
+            // The native allowlist (including the two native helper routes above)
+            // must never dispatch to an adapter, even if that catalog changes.
+            if (provider.Kind != ProviderKind.CodexOAuth || codexAccountBinding is null || oauthAccountId is null)
+            {
+                await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable,
+                    "The native Codex route is unavailable.", "internal_model_route_unavailable").ConfigureAwait(false);
+                return;
+            }
+
+            using var gateLease = await ProviderAdmissionGate.AcquireOrRejectOpenAiAsync(context, provider,
+                context.RequestServices.GetRequiredService<TestConcurrencyGate>()).ConfigureAwait(false);
+            if (gateLease is null)
+            {
+                rejectedByProviderAdmission = true;
+                return;
+            }
+
+            codexExecutionCapture = new CodexExecutionCapture
+            {
+                PreserveNativeWirePayload = true,
+                RequestBodyLimitBytes = routedBodyLimit,
+                ReplayAccountBinding = codexAccountBinding
+            };
+            directExecutionStarted = Stopwatch.GetTimestamp();
+            // Except for translating a gateway catalog alias, send the original
+            // JSON, including any native continuation or compaction fields.
+            var nativeJson = string.Equals(modelId, upstreamModelId, StringComparison.Ordinal)
+                ? rawJson
+                : ReplaceModelId(rawJson, upstreamModelId);
+            await ForwardCodexStatisticsAsync(context, provider, oauthAccountId, nativeJson, requestWasStreaming,
+                codexResponsesExecutor, usageCapture, codexExecutionCapture, logger).ConfigureAwait(false);
+            return;
+        }
+
         var isFirstParty = provider.Kind == ProviderKind.CodexOAuth;
         var supportsNativeContinuation = isFirstParty ||
             (provider.Kind != ProviderKind.AntigravityOAuth && provider.Kind != ProviderKind.WorkBuddyOAuth && upstreamProtocol == UpstreamProtocol.Responses &&
@@ -1058,7 +1099,7 @@ public static class ResponsesEndpoint
             await FinalizeDirectStreamingDeliveryAsync(
                 context,
                 usageCapture,
-                directExecutionStarted is not null && compactionCoordinator?.Delivered != true &&
+                !statisticsPassthrough && directExecutionStarted is not null && compactionCoordinator?.Delivered != true &&
                     acpExecutionCapture?.Completed != true && !rejectedByProviderAdmission && !rejectedByToolOutputValidation,
                 () => ResponsesUsageSettler.SettleAsync(
                     context,
@@ -1161,6 +1202,52 @@ public static class ResponsesEndpoint
         return forwarded;
     }
 
+    private static async Task ForwardCodexStatisticsAsync(
+        HttpContext context, Provider provider, string accountId, string nativeJson, bool streaming,
+        ICodexResponsesExecutor executor, UsageCapture usageCapture, CodexExecutionCapture executionCapture,
+        ILogger logger)
+    {
+        using var timeout = UpstreamRequestTimeoutPolicy.BeginScope(provider, context.RequestAborted,
+            isCompactionTurn: false, recordDiagnostic: true);
+        var session = context.Request.Headers["session-id"];
+        var nativeSession = session.Count == 1 && CodexRoutingHeaders.IsValidValue(session[0]) &&
+                            session[0]!.Length <= 512 ? session[0] : null;
+        try
+        {
+            await ForwardCodexAsync(context, provider, accountId, nativeJson, streaming, executor,
+                timeout.Token, usageCapture, useFastMode: false, executionCapture, nativeSession).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // Downstream no longer needs this response.
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or CodexTransportException or
+            HttpRequestException or IOException or OAuthTokenException or UpstreamResponseTooLargeException)
+        {
+            var (status, code) = exception switch
+            {
+                OperationCanceledException when timeout.IsTimedOut => (StatusCodes.Status504GatewayTimeout, "upstream_timeout"),
+                UpstreamResponseTooLargeException => (StatusCodes.Status502BadGateway, "upstream_response_too_large"),
+                OAuthTokenException oauth => (StatusCodes.Status503ServiceUnavailable, oauth.Code),
+                CodexTransportException transport => (StatusCodes.Status502BadGateway, transport.Code),
+                _ => (StatusCodes.Status502BadGateway, "upstream_request_failed")
+            };
+            usageCapture.TransportFailureCode = status;
+            usageCapture.FailureReason = code;
+            logger.LogWarning(exception, "Native Codex relay failed request={RequestId} code={Code}",
+                context.TraceIdentifier, code);
+            if (context.Response.HasStarted)
+            {
+                // Never append a synthetic event or retry a partially delivered inference.
+                context.Abort();
+                return;
+            }
+            context.Response.Clear();
+            await WriteErrorAsync(context, status, "The gateway could not relay the native Codex response.", code)
+                .ConfigureAwait(false);
+        }
+    }
+
     internal static async Task ForwardCodexAsync(
         HttpContext context,
         Provider provider,
@@ -1178,7 +1265,7 @@ public static class ResponsesEndpoint
         try
         {
             upstream = await executor.ExecuteAsync(provider, accountId, upstreamJson, streaming, useFastMode,
-                allowTransportRetry: true, executionCapture, sessionId,
+                allowTransportRetry: executionCapture?.PreserveNativeWirePayload != true, executionCapture, sessionId,
                 ReadCodexForwardedHeaders(context.Request.Headers), cancellationToken).ConfigureAwait(false);
         }
         catch (OAuthTokenException exception) when (exception.Code == "oauth_account_changed")

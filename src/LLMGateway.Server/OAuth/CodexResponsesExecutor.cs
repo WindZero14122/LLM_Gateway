@@ -177,8 +177,10 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             throw new InvalidOperationException("The Codex Responses executor requires a CodexOAuth provider.");
         }
 
-        var preparedJson = CodexFastModeRequest.Apply(rawJson, useFastMode);
-        var normalizedJson = CodexResponsesRequestNormalizer.Normalize(preparedJson);
+        var passthrough = executionCapture?.PreserveNativeWirePayload == true;
+        var normalizedJson = passthrough
+            ? rawJson
+            : CodexResponsesRequestNormalizer.Normalize(CodexFastModeRequest.Apply(rawJson, useFastMode));
         var maxNativeRequestBytes = executionCapture?.RequestBodyLimitBytes ?? ResponsesRequestBodyBudget.CodexLimitBytes;
         var normalizedBytes = System.Text.Encoding.UTF8.GetByteCount(normalizedJson);
         if (normalizedBytes > maxNativeRequestBytes)
@@ -210,14 +212,14 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             executionCapture.RawRequestJson = normalizedJson;
         }
         // Resolve and snapshot once so transport/auth retries share the same routing state.
-        var effectiveSessionId = CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId);
+        var effectiveSessionId = passthrough ? sessionId : CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId);
         var routingHeaders = CodexRoutingHeaders.Snapshot(forwardedHeaders);
 
         var quotaSettings = _runtimeConfiguration?.QuotaProtection ??
             (_oauthProvider is not null
                 ? CodexQuotaProtectionSettings.Default
                 : new CodexQuotaProtectionSettings(false, 0m, 0m));
-        var shouldRunQuotaProtection = executionCapture?.IsAutoReviewRequest != true &&
+        var shouldRunQuotaProtection = !passthrough && executionCapture?.IsAutoReviewRequest != true &&
             quotaSettings.Enabled &&
             (quotaSettings.FiveHourRemainingThresholdPercent > 0m || quotaSettings.WeeklyRemainingThresholdPercent > 0m) &&
             (_runtimeConfiguration is not null || _oauthProvider is not null);
@@ -290,7 +292,8 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                     cancellationToken,
                     lease.ChatGptAccountId,
                     effectiveSessionId,
-                    routingHeaders).ConfigureAwait(false);
+                    routingHeaders,
+                    preserveNativeSessionId: passthrough).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is HttpRequestException or HttpIOException)
             {
@@ -306,7 +309,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                     executionCapture.FailureReason = reason;
                 }
 
-                if (allowTransportRetry && responseEnded && sendBudget.HasRemaining)
+                if (!passthrough && allowTransportRetry && responseEnded && sendBudget.HasRemaining)
                 {
                     var delay = UpstreamTransportRetryHelper.GetResponseEndedRetryDelay(attemptIndex);
                     _logger?.LogWarning(exception,
@@ -332,7 +335,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
                 executionCapture.FailureReason = response.IsSuccessStatusCode ? null : "upstream_http_error";
             }
 
-            if (response.StatusCode != (int)HttpStatusCode.Unauthorized || unauthorizedRetryUsed || !sendBudget.HasRemaining)
+            if (passthrough || response.StatusCode != (int)HttpStatusCode.Unauthorized || unauthorizedRetryUsed || !sendBudget.HasRemaining)
             {
                 return response;
             }

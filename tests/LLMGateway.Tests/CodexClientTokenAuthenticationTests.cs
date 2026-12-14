@@ -6,6 +6,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using LLMGateway.Core;
+using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
@@ -335,6 +336,66 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Single(_executor.Requests);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Statistics_preserves_native_continuation_tools_and_stream_without_gateway_replay(bool hasTerminal)
+    {
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await _configurationRepository.SetAppSettingAsync(GatewayRuntimeConfiguration.PortableContextSettingKey, "true");
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        await _configurationRepository.UpsertExposedModelAsync(new StoredExposedModel(
+            "public-native", "gpt-test", "GPT test", "direct", "auth-model", null, true, 0));
+        await runtime.ReloadAsync();
+
+        // There is no entry for this upstream ID in the gateway's replay store.
+        // A duplicate tool-call ID and an opaque checkpoint also belong to Codex,
+        // not to the gateway's portability or normalization code.
+        var raw = """
+            { "model":"gpt-test", "previous_response_id":"resp_native_not_in_gateway", "stream":true,
+              "temperature":0.7, "input":[{"type":"function_call","call_id":"c1","name":"fixture","arguments":"{}"},
+              {"type":"function_call_output","call_id":"c1","output":"fixture"},
+              {"type":"compaction","encrypted_content":"native-opaque"}] }
+            """;
+        const string delta = "event: response.output_text.delta\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"原生\"}\r\n\r\n";
+        const string end = "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_stats_native\",\"status\":\"completed\",\"usage\":{\"input_tokens\":17,\"input_tokens_details\":{\"cached_tokens\":6},\"output_tokens\":4,\"total_tokens\":21}}}\r\n\r\n";
+        var upstream = delta + (hasTerminal ? end : string.Empty);
+        _executor.StreamingResponse = upstream;
+        using var request = CreateCodexRequest(Encoding.UTF8.GetBytes(raw));
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(Encoding.UTF8.GetBytes(upstream), await response.Content.ReadAsByteArrayAsync());
+        Assert.Equal(raw, Assert.Single(_executor.Requests));
+
+        var ledger = _app.Services.GetRequiredService<IUsageLedger>();
+        UsageRecord? record = null;
+        for (var i = 0; i < 50 && record is null; i++)
+        {
+            record = (await ledger.GetRecentAsync()).FirstOrDefault(x => x.PublicModelId == "gpt-test");
+            if (record is null) await Task.Delay(40);
+        }
+        Assert.NotNull(record);
+        if (hasTerminal)
+        {
+            var tokens = Assert.Single(record.Attempts).Tokens;
+            Assert.Equal(17, tokens.InputTokens);
+            Assert.Equal(6, tokens.CachedReadTokens);
+            Assert.Equal(4, tokens.OutputTokens);
+
+            // Switching to external mode must not reveal a replay snapshot from
+            // the statistics turn that just completed.
+            await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "external");
+            await runtime.ReloadAsync();
+            const string follow = """{"model":"gpt-test","previous_response_id":"resp_stats_native","input":"next"}""";
+            using var externalRequest = CreateCodexRequest(Encoding.UTF8.GetBytes(follow));
+            using var externalResponse = await _client.SendAsync(externalRequest);
+            Assert.False(externalResponse.IsSuccessStatusCode);
+            Assert.Contains("previous_response_unavailable", await externalResponse.Content.ReadAsStringAsync());
+            Assert.Single(_executor.Requests);
+        }
+    }
+
     [Fact]
     public async Task Statistics_preflight_matches_catalog_without_writing_mode_or_needing_server()
     {
@@ -522,10 +583,17 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     private sealed class RecordingCodexExecutor : ICodexResponsesExecutor
     {
         public List<string> Requests { get; } = [];
+        public string? StreamingResponse { get; set; }
 
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
         {
             Requests.Add(rawJson);
+            if (streaming && StreamingResponse is { } sse)
+                return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(sse, Encoding.UTF8, "text/event-stream")
+                }));
+
             var id = "resp-mock-" + Requests.Count;
             var response = $$"""{"id":"{{id}}","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}""";
             return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
