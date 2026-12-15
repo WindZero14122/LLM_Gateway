@@ -111,8 +111,19 @@ public sealed class ProjectContextMcpHandoffTests
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
 
-            (clientA, httpA) = await ConnectMcpClientAsync(app, rawKeyA, "client-a", cancellationToken);
+            var port = new Uri(app.Urls.First()).Port;
+            using var exported = JsonDocument.Parse(new McpManagementCatalog().GenerateConnectionJson(
+                port, McpCredentialKind.ProjectCredential, rawKeyA, group: McpToolGroup.ProjectMemory));
+            var server = exported.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-ProjectMemory");
+            var headers = server.GetProperty("headers").EnumerateObject().ToDictionary(item => item.Name, item => item.Value.GetString()!);
+            Assert.Equal("Authorization", Assert.Single(headers).Key);
+            var projectEndpoint = new Uri(server.GetProperty("url").GetString()!).AbsolutePath;
+
+            (clientA, httpA) = await ConnectMcpClientAsync(app, rawKeyA, "client-a", cancellationToken, headers, projectEndpoint);
             (clientB, httpB) = await ConnectMcpClientAsync(app, rawKeyB, "client-b", cancellationToken);
+            var noWorkspace = await clientA.CallToolAsync(ProjectContextMcpConstants.OpenToolName,
+                new Dictionary<string, object?>(), cancellationToken: cancellationToken);
+            Assert.True(noWorkspace.IsError == true);
 
             var aOpen = await CallToolAsync(clientA, ProjectContextMcpConstants.OpenToolName, cancellationToken, new Dictionary<string, object?>
             {

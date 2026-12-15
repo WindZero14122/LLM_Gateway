@@ -115,30 +115,21 @@ public sealed class McpManagementCatalog
         int port,
         McpCredentialKind credentialKind,
         string bearerKey,
-        string? workspaceId = null,
         McpConnectionFormat format = McpConnectionFormat.ClaudeJson,
         McpToolGroup? group = null)
     {
         if (format == McpConnectionFormat.CodexToml)
-            return GenerateCodexToml(port, credentialKind, bearerKey, workspaceId, group);
+            return GenerateCodexToml(port, credentialKind, bearerKey, group);
 
         if (!Enum.IsDefined(format))
             throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown MCP connection format.");
-        ValidateConnectionArguments(port, credentialKind, bearerKey, workspaceId);
+        ValidateConnectionArguments(port, credentialKind, bearerKey);
         var (url, serverName) = GetConnection(port, credentialKind, group);
 
-        var isProjectCredential = credentialKind == McpCredentialKind.ProjectCredential;
         var headers = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["Authorization"] = "Bearer " + bearerKey
         };
-        if (isProjectCredential)
-        {
-            // Keep the selected workspace with the server definition so a
-            // Harness can pass it to the first workspace-scoped tool call.
-            headers[WorkspaceIdHeaderName] = workspaceId!;
-        }
-
         var server = new Dictionary<string, object>(StringComparer.Ordinal)
         {
             ["type"] = "http",
@@ -161,21 +152,19 @@ public sealed class McpManagementCatalog
         int port,
         McpCredentialKind credentialKind,
         string bearerKey,
-        string? workspaceId = null,
         McpConnectionFormat format = McpConnectionFormat.ClaudeJson,
         McpToolGroup? group = null) =>
         format == McpConnectionFormat.CodexToml
-            ? GenerateCodexToml(port, credentialKind, bearerKey, workspaceId, group)
-            : GenerateConnectionJson(port, credentialKind, bearerKey, workspaceId, format, group);
+            ? GenerateCodexToml(port, credentialKind, bearerKey, group)
+            : GenerateConnectionJson(port, credentialKind, bearerKey, format, group);
 
     private static string GenerateCodexToml(
         int port,
         McpCredentialKind credentialKind,
         string bearerKey,
-        string? workspaceId,
         McpToolGroup? group)
     {
-        ValidateConnectionArguments(port, credentialKind, bearerKey, workspaceId);
+        ValidateConnectionArguments(port, credentialKind, bearerKey);
         var (url, serverName) = GetConnection(port, credentialKind, group);
         var lines = new List<string>
         {
@@ -188,7 +177,6 @@ public sealed class McpManagementCatalog
             lines.Add(string.Empty);
             lines.Add($"[mcp_servers.{serverName}.http_headers]");
             lines.Add($"Authorization = \"Bearer {EscapeToml(bearerKey)}\"");
-            lines.Add($"{WorkspaceIdHeaderName} = \"{EscapeToml(workspaceId!)}\"");
         }
         else
         {
@@ -200,8 +188,7 @@ public sealed class McpManagementCatalog
     private static void ValidateConnectionArguments(
         int port,
         McpCredentialKind credentialKind,
-        string bearerKey,
-        string? workspaceId)
+        string bearerKey)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
@@ -213,8 +200,6 @@ public sealed class McpManagementCatalog
             : LocalApiKeyService.Prefix;
         if (!bearerKey.StartsWith(expectedPrefix, StringComparison.Ordinal))
             throw new ArgumentException("The bearer key prefix does not match the selected credential kind.", nameof(bearerKey));
-        if (credentialKind == McpCredentialKind.ProjectCredential && string.IsNullOrWhiteSpace(workspaceId))
-            throw new ArgumentException("A workspace ID is required for project credentials.", nameof(workspaceId));
     }
 
     private static string EscapeToml(string value) =>

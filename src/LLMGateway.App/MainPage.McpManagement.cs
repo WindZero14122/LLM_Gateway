@@ -17,7 +17,6 @@ namespace LLMGateway.App;
 public sealed partial class MainPage
 {
     private readonly ObservableCollection<McpProjectRow> _mcpProjects = [];
-    private readonly ObservableCollection<McpWorkspaceRow> _mcpWorkspaces = [];
     private readonly ObservableCollection<McpCredentialRow> _mcpCredentialItems = [];
     private readonly SemaphoreSlim _mcpManagementRefreshLock = new(1, 1);
     private bool _mcpManagementVisible;
@@ -25,7 +24,6 @@ public sealed partial class MainPage
     private bool _mcpNotifyRefresh;
     private DispatcherQueueTimer? _mcpRefreshTimer;
     private bool _loadingMcpProjectSelection;
-    private bool _loadingMcpWorkspaceSelection;
     private bool _mcpManagementRefreshRunning;
     private bool _projectCredentialOperationRunning;
     private bool _mcpLocalConfigRunning;
@@ -39,7 +37,6 @@ public sealed partial class MainPage
     public ObservableCollection<McpLocalGroupRow> McpLocalGroups { get; } = [];
     public ObservableCollection<McpToolRow> McpProjectTools { get; } = [];
     public ObservableCollection<McpProjectRow> McpProjects => _mcpProjects;
-    public ObservableCollection<McpWorkspaceRow> McpWorkspaces => _mcpWorkspaces;
     public ObservableCollection<McpCredentialRow> McpCredentialItems => _mcpCredentialItems;
     private int McpToolCount => McpLocalGroups.Sum(group => group.Tools.Count) + McpProjectTools.Count;
 
@@ -242,45 +239,23 @@ public sealed partial class MainPage
     {
         try
         {
-            var selectedWorkspaceId = (McpWorkspaceCombo.SelectedItem as McpWorkspaceRow)?.Id;
-            var (workspaces, workspaceError) = await service.ListWorkspacesAsync(project.Id);
             var (credentials, credentialError) = await service.ListCredentialsAsync(project.Id);
             if (version != Volatile.Read(ref _mcpProjectLoadVersion))
                 return;
 
-            if (workspaceError is not null)
-            {
-                _mcpWorkspaces.Clear();
-                _mcpCredentialItems.Clear();
-                _mcpWorkspaceLoadSelection(null);
-                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取工作区", workspaceError.Message);
-                return;
-            }
             if (credentialError is not null)
             {
-                _mcpWorkspaces.Clear();
                 _mcpCredentialItems.Clear();
-                _mcpWorkspaceLoadSelection(null);
                 SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取凭据列表", credentialError.Message);
                 return;
             }
 
-            var workspaceRows = (workspaces ?? Array.Empty<ContextWorkspace>())
-                .Where(static workspace => workspace.IsActive)
-                .Select(static workspace => new McpWorkspaceRow(workspace))
-                .ToArray();
             var credentialRows = (credentials ?? Array.Empty<ProjectMemoryCredentialInfo>())
                 .Select(static credential => new McpCredentialRow(credential))
                 .ToArray();
-            var selectedWorkspace = workspaceRows.FirstOrDefault(workspace => workspace.Id == selectedWorkspaceId)
-                ?? workspaceRows.FirstOrDefault();
-
             if (version != Volatile.Read(ref _mcpProjectLoadVersion))
                 return;
 
-            _mcpWorkspaces.Clear();
-            foreach (var workspace in workspaceRows)
-                _mcpWorkspaces.Add(workspace);
             _mcpCredentialItems.Clear();
             foreach (var credential in credentialRows)
                 _mcpCredentialItems.Add(credential);
@@ -288,14 +263,11 @@ public sealed partial class MainPage
             if (version != Volatile.Read(ref _mcpProjectLoadVersion))
                 return;
 
-            _mcpWorkspaceLoadSelection(selectedWorkspace);
             var canIssue = !project.IsArchived;
             McpCredentialNameTextBox.IsEnabled = canIssue && !_projectCredentialOperationRunning;
-            McpIssueCredentialButton.IsEnabled = canIssue && !_projectCredentialOperationRunning && selectedWorkspace is not null;
+            McpIssueCredentialButton.IsEnabled = canIssue && !_projectCredentialOperationRunning;
             if (project.IsArchived)
                 SetMcpManagementStatus(InfoBarSeverity.Warning, "项目已归档", "已归档的项目不能签发新凭据。");
-            else if (selectedWorkspace is null)
-                SetMcpManagementStatus(InfoBarSeverity.Informational, "没有可用工作区", "请先在项目记忆页面添加一个工作区，再生成凭据。");
             else if (notify)
                 SetMcpManagementStatus(InfoBarSeverity.Success, "MCP 已刷新", $"已加载 {McpToolCount} 个工具和 {credentials?.Count ?? 0} 个项目凭据。");
 
@@ -305,19 +277,6 @@ public sealed partial class MainPage
         {
             if (version == _mcpProjectLoadVersion)
                 SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目详情", "请检查网关状态后重新选择项目。");
-        }
-    }
-
-    private void _mcpWorkspaceLoadSelection(McpWorkspaceRow? workspace)
-    {
-        _loadingMcpWorkspaceSelection = true;
-        try
-        {
-            McpWorkspaceCombo.SelectedItem = workspace;
-        }
-        finally
-        {
-            _loadingMcpWorkspaceSelection = false;
         }
     }
 
@@ -342,31 +301,22 @@ public sealed partial class MainPage
         }
     }
 
-    private void McpWorkspaceCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (!_projectCredentialOperationRunning && !_loadingMcpWorkspaceSelection && McpProjectCombo.SelectedItem is McpProjectRow project)
-            McpIssueCredentialButton.IsEnabled = !project.Project.IsArchived && McpWorkspaceCombo.SelectedItem is McpWorkspaceRow;
-    }
-
     private void McpIssueCredentialButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null)
             return;
 
-        if (McpProjectCombo.SelectedItem is not McpProjectRow projectRow ||
-            McpWorkspaceCombo.SelectedItem is not McpWorkspaceRow workspaceRow ||
-            workspaceRow.Workspace.ProjectId != projectRow.Id || !workspaceRow.Workspace.IsActive)
+        if (McpProjectCombo.SelectedItem is not McpProjectRow projectRow || projectRow.Project.IsArchived)
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "请先选择项目和工作区", "签发项目凭据前，请先选择一个项目和工作区。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "请选择未归档的项目", "项目凭据仅能访问所选项目。");
             return;
         }
         var project = projectRow.Project;
-        var workspace = workspaceRow.Workspace;
 
         var name = McpCredentialNameTextBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(name))
         {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "请填写凭据名称", "请为该客户端或工作区命名，方便以后识别和撤销。");
+            SetMcpManagementStatus(InfoBarSeverity.Warning, "请填写凭据名称", "请为该客户端或用途命名，方便以后识别和撤销。");
             McpCredentialNameTextBox.Focus(FocusState.Programmatic);
             return;
         }
@@ -390,7 +340,7 @@ public sealed partial class MainPage
             }
 
             McpCredentialNameTextBox.Text = string.Empty;
-            await ShowIssuedProjectCredentialAsync(issued, workspace.Id);
+            await ShowIssuedProjectCredentialAsync(issued);
             var version = Interlocked.Increment(ref _mcpProjectLoadVersion);
             await LoadMcpProjectDetailsWithoutLockAsync(services.GetRequiredService<ProjectMemoryManagementService>(), project, version);
         }
@@ -404,13 +354,12 @@ public sealed partial class MainPage
         }
     }, nameof(McpIssueCredentialButton_Click), ShowAsyncEventFailure);
 
-    private async Task ShowIssuedProjectCredentialAsync(ProjectMemoryCredentialIssue issue, string workspaceId)
+    private async Task ShowIssuedProjectCredentialAsync(ProjectMemoryCredentialIssue issue)
     {
         var format = CreateMcpConnectionFormatComboBox("McpIssuedCredentialFormatComboBox");
         var configurationText = GenerateMcpConnectionText(
             McpCredentialKind.ProjectCredential,
             issue.RawKey,
-            workspaceId,
             GetSelectedMcpConnectionFormat(format),
             McpToolGroup.ProjectMemory);
         var configurationPreview = CreateSecretTextBlock(configurationText);
@@ -426,6 +375,7 @@ public sealed partial class MainPage
         content.Children.Add(new TextBlock { Text = "项目凭据", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         content.Children.Add(CreateSecretTextBlock(issue.RawKey));
         content.Children.Add(new TextBlock { Text = "MCP 客户端配置", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        content.Children.Add(new TextBlock { Text = "配置不绑定工作区。首次调用 project_context_open 时，请传入已登记的工作区绝对路径或 ID。", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(format);
         content.Children.Add(configurationPreview);
 
@@ -445,7 +395,6 @@ public sealed partial class MainPage
             configurationText = GenerateMcpConnectionText(
                 McpCredentialKind.ProjectCredential,
                 issue.RawKey,
-                workspaceId,
                 GetSelectedMcpConnectionFormat(format),
                 McpToolGroup.ProjectMemory);
             configurationPreview.Text = configurationText;
@@ -546,7 +495,6 @@ public sealed partial class MainPage
         var configurationText = GenerateMcpConnectionText(
             McpCredentialKind.LocalApiKey,
             rawKey,
-            null,
             GetSelectedMcpConnectionFormat(format),
             group.Group);
         var maskedConfigurationText = MaskSecretText(configurationText, rawKey);
@@ -577,7 +525,6 @@ public sealed partial class MainPage
             configurationText = GenerateMcpConnectionText(
                 McpCredentialKind.LocalApiKey,
                 rawKey,
-                null,
                 GetSelectedMcpConnectionFormat(format),
                 group.Group);
             maskedConfigurationText = MaskSecretText(configurationText, rawKey);
@@ -667,14 +614,12 @@ public sealed partial class MainPage
     private string GenerateMcpConnectionText(
         McpCredentialKind credentialKind,
         string bearerKey,
-        string? workspaceId,
         McpConnectionFormat format,
         McpToolGroup group) =>
         ResolveMcpCatalog().GenerateConnectionText(
             ((App)Application.Current).GatewayPort,
             credentialKind,
             bearerKey,
-            workspaceId,
             format,
             group);
 
@@ -708,8 +653,6 @@ public sealed partial class MainPage
     public static string GetMcpToolNameAutomationId(string toolName) => "McpToolName_" + toolName;
     public static string GetMcpToolDescriptionAutomationId(string toolName) => "McpToolDescription_" + toolName;
     public static string GetMcpToolParametersAutomationId(string toolName) => "McpToolParameters_" + toolName;
-    public static string GetMcpWorkspacePathAutomationId(string id) => "McpWorkspacePath_" + id;
-    public static string GetMcpWorkspaceMachineAutomationId(string id) => "McpWorkspaceMachine_" + id;
 
     private static string GetMcpSettingsButtonName(McpSettingsDestination destination) => destination switch
     {
@@ -755,11 +698,9 @@ public sealed partial class MainPage
         _projectCredentialOperationRunning = isBusy;
         if (!isBusy) SchedulePendingMcpRefresh();
         McpProjectCombo.IsEnabled = !isBusy;
-        McpWorkspaceCombo.IsEnabled = !isBusy;
         McpCredentialNameTextBox.IsEnabled = !isBusy && McpProjectCombo.SelectedItem is McpProjectRow project && !project.Project.IsArchived;
         McpIssueCredentialButton.IsEnabled = !isBusy &&
-            McpProjectCombo.SelectedItem is McpProjectRow selectedProject && !selectedProject.Project.IsArchived &&
-            McpWorkspaceCombo.SelectedItem is McpWorkspaceRow selectedWorkspace && selectedWorkspace.Workspace.IsActive;
+            McpProjectCombo.SelectedItem is McpProjectRow selectedProject && !selectedProject.Project.IsArchived;
         McpToolCatalogItemsControl.IsEnabled = !isBusy;
         McpToolCatalogItemsControl.Opacity = isBusy ? 0.72 : 1.0;
     }
@@ -785,11 +726,7 @@ public sealed partial class MainPage
     private void ClearMcpProjectSelectionDetails()
     {
         _mcpProjectLoadVersion++;
-        _mcpWorkspaces.Clear();
         _mcpCredentialItems.Clear();
-        _loadingMcpWorkspaceSelection = true;
-        McpWorkspaceCombo.SelectedItem = null;
-        _loadingMcpWorkspaceSelection = false;
         McpCredentialNameTextBox.Text = string.Empty;
         McpCredentialNameTextBox.IsEnabled = false;
         McpIssueCredentialButton.IsEnabled = false;
@@ -829,11 +766,6 @@ public sealed partial class MainPage
         try
         {
             _mcpManagementResponsiveNarrow = narrow;
-            McpProjectSelectionGrid.ColumnSpacing = narrow ? 0 : 10;
-            McpProjectSelectionGrid.RowSpacing = narrow ? 10 : 0;
-            McpProjectSelectionGrid.ColumnDefinitions[1].Width = narrow ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
-            Grid.SetRow(McpWorkspaceCombo, narrow ? 1 : 0);
-            Grid.SetColumn(McpWorkspaceCombo, narrow ? 0 : 1);
 
             McpCredentialInputGrid.ColumnSpacing = narrow ? 0 : 10;
             McpCredentialInputGrid.RowSpacing = narrow ? 10 : 0;
@@ -941,22 +873,6 @@ public sealed class McpProjectRow
     internal ContextProject Project { get; }
     public string Id { get; }
     public string Name { get; }
-}
-
-public sealed class McpWorkspaceRow
-{
-    public McpWorkspaceRow(ContextWorkspace workspace)
-    {
-        Workspace = workspace;
-        Id = workspace.Id;
-        RootPath = workspace.RootPath;
-        MachineId = workspace.MachineId;
-    }
-
-    internal ContextWorkspace Workspace { get; }
-    public string Id { get; }
-    public string RootPath { get; }
-    public string MachineId { get; }
 }
 
 public sealed class McpCredentialRow

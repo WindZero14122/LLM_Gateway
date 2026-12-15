@@ -93,7 +93,7 @@ CLI stores are text-only by design. The gateway generates and records embeddings
 
 ## 3. 标准 MCP 工具定义
 
-从桌面「项目记忆」组生成的新配置使用 `/mcp/project-memory`，旧 `/mcp` 配置仍兼容。客户端使用 `Authorization: Bearer sk-project-...` 鉴权；桌面生成的配置携带所选工作区的 `X-LLMGateway-Workspace-Id`。
+从桌面「项目记忆」组生成的新配置使用 `/mcp/project-memory`，旧 `/mcp` 配置仍兼容。客户端使用 `Authorization: Bearer sk-project-...` 鉴权；桌面生成的 JSON / TOML 不绑定工作区。首次调用 project_context_open 时传入已登记的工作区绝对路径或 ID；已导入的旧配置仍可用原工作区请求头。
 
 | 工具名 | 用途 | 关键参数 | 返回值 |
 |---|---|---|---|
