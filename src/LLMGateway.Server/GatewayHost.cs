@@ -158,6 +158,7 @@ public static class GatewayHost
             preflightCache: services.GetRequiredService<CodexLiveQuotaPreflightCache>()));
         builder.Services.AddSingleton<ICodexResponsesExecutor>(static services => services.GetRequiredService<CodexResponsesExecutor>());
         builder.Services.AddSingleton<CodexAccountResolver>();
+        builder.Services.AddSingleton<ICodexStatisticsModelDiscovery, CodexStatisticsModelDiscovery>();
         builder.Services.AddSingleton<CodexInternalModelRouteResolver>();
         builder.Services.AddSingleton<CodexChatCompletionsAdapter>();
         builder.Services.AddSingleton<ResponsesChatCompletionsAdapter>();

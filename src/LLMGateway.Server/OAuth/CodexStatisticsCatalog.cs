@@ -6,7 +6,7 @@ using LLMGateway.Infrastructure.Persistence;
 namespace LLMGateway.Server.OAuth;
 
 /// <summary>
-/// Codex statistics mode is a separate projection of registered first-party models.
+/// Codex statistics mode projects registered and account-discovered first-party models.
 /// Never consult public mappings, implicit aliases or pools here: any of those could
 /// shadow a native GPT slug and send the user's conversation to a third party.
 /// </summary>
@@ -88,34 +88,118 @@ public static class CodexStatisticsCatalog
     }
 
     internal static IEnumerable<Provider> FeatureProviders(GatewayCatalogSnapshot catalog) =>
-        Candidates(catalog).Select(static entry => entry.Provider).DistinctBy(static provider => provider.Id);
+        catalog.Providers.Where(static provider => provider is { IsEnabled: true, Kind: ProviderKind.CodexOAuth });
+
+    public static async Task<bool> HasUsableAccountAsync(
+        IStoredGatewayConfigurationRepository repository, IOAuthCredentialRepository accounts)
+    {
+        var stored = await repository.LoadRuntimeSnapshotAsync([], CancellationToken.None).ConfigureAwait(false);
+        var providers = stored.Providers.Where(p => p.Enabled && p.Kind == ProviderKind.CodexOAuth)
+            .Select(p => new Provider(p.Id, p.Name, p.BaseUrl, p.Kind, true)).ToArray();
+        var lookup = await new CodexAccountResolver(accounts)
+            .GetUsableCatalogAccountsAsync(providers, CancellationToken.None).ConfigureAwait(false);
+        return providers.Any(provider => lookup.ContainsKey(provider.Id));
+    }
+
+    internal static string? ReadClientVersion(HttpContext context)
+    {
+        var versions = context.Request.Headers["Version"];
+        return versions.Count == 1 ? CodexClientVersion.Normalize(versions[0]) : null;
+    }
+
+    private static string DiscoveredAlias(string providerId, string modelId) =>
+        AliasPrefix + Convert.ToHexString(SHA256.HashData(
+            JsonSerializer.SerializeToUtf8Bytes(new[] { "official-model", providerId, modelId }))).ToLowerInvariant();
+
+    private static bool IsSelectableGpt(string id) =>
+        id.Length is > 4 and <= 128 && id.StartsWith("gpt-", StringComparison.Ordinal) &&
+        id.All(static c => char.IsAsciiLetterOrDigit(c) || c is '-' or '.' or '_') &&
+        !string.Equals(id, "gpt-reserve", StringComparison.OrdinalIgnoreCase) &&
+        !CodexOAuthModelPresets.IsRetired(id);
+
+    private static Entry MakeDiscoveredEntry(Provider provider, DiscoveredOAuthModel discovered, string slug)
+    {
+        var id = discovered.UpstreamModelId;
+        var preset = CodexOAuthModelPresets.TryGet(provider.Kind, id);
+        var alias = DiscoveredAlias(provider.Id, id);
+        var model = new ProviderModel(alias, provider.Id, id, discovered.Capabilities, true,
+            discovered.DisplayName, preset?.Pricing, reasoningEfforts: discovered.ReasoningEfforts,
+            contextWindowTokens: preset?.ContextTokens, preserveContextWindow: true);
+        var label = slug == id ? discovered.DisplayName : $"{provider.Name} · {discovered.DisplayName}";
+        return new Entry(ExposedModel.Direct(slug, label,
+            new DirectModelMapping(model.Id, upstreamModelId: id)), model, provider);
+    }
+
+    private static async Task<(Provider Provider, IReadOnlyList<DiscoveredOAuthModel> Models)> DiscoverAsync(
+        ICodexStatisticsModelDiscovery discovery, Provider provider, OAuthAccount account,
+        string? version, CancellationToken cancellationToken) =>
+        (provider, await discovery.ReadAsync(account, version, cancellationToken).ConfigureAwait(false));
 
     internal static async Task<IReadOnlyList<Entry>> BuildAsync(
         GatewayCatalogSnapshot catalog, CodexAccountResolver accounts, CodexClientToken? token,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ICodexStatisticsModelDiscovery? discovery = null, string? version = null)
     {
         var entries = Candidates(catalog).ToArray();
-        var providers = entries.Select(e => e.Provider).DistinctBy(p => p.Id).ToArray();
+        var providers = FeatureProviders(catalog).OrderBy(provider => provider.Id, StringComparer.Ordinal).ToArray();
+        IReadOnlyDictionary<string, OAuthAccount> usable;
         if (token is null)
         {
-            // Only the dedicated /models/codex sync endpoint accepts a local API key here.
-            var usable = await accounts.GetUsableCatalogProvidersAsync(providers, cancellationToken).ConfigureAwait(false);
-            return entries.Where(e => usable.Contains(e.Provider.Id)).ToArray();
+            usable = await accounts.GetUsableCatalogAccountsAsync(providers, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var exact = new Dictionary<string, OAuthAccount>(StringComparer.Ordinal);
+            foreach (var provider in providers)
+                if (await accounts.ResolveExactAccountAsync(provider, token, cancellationToken).ConfigureAwait(false) is { } account &&
+                    account.IsUsable(DateTimeOffset.UtcNow))
+                    exact.Add(provider.Id, account);
+            usable = exact;
         }
 
-        var matching = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var provider in providers)
-            if (await accounts.ResolveExactAccountAsync(provider, token, cancellationToken).ConfigureAwait(false) is { } account &&
-                account.IsUsable(DateTimeOffset.UtcNow))
-                matching.Add(provider.Id);
-        return entries.Where(e => matching.Contains(e.Provider.Id)).ToArray();
+        var results = entries.Where(e => usable.ContainsKey(e.Provider.Id)).ToList();
+        if (discovery is null) return results;
+
+        var reserved = new HashSet<string>(entries.Select(e => e.Exposed.PublicModelId), StringComparer.OrdinalIgnoreCase);
+        // Preserve registered identities even if their source is temporarily unavailable.
+        foreach (var id in catalog.ProviderModels.Where(m =>
+                     catalog.FindProviderById(m.ProviderId)?.Kind == ProviderKind.CodexOAuth).Select(m => m.ModelId))
+            if (IsSelectableGpt(id)) reserved.Add(id);
+        var known = entries.ToLookup(e => e.Provider.Id, e => e.Model.ModelId, StringComparer.Ordinal);
+        var discovered = await Task.WhenAll(providers.Where(p => usable.ContainsKey(p.Id) &&
+                p.Protocol != UpstreamProtocol.OpenAiDecisions)
+            .Select(p => DiscoverAsync(discovery, p, usable[p.Id], version, cancellationToken))).ConfigureAwait(false);
+        foreach (var group in discovered)
+            foreach (var model in group.Models.Where(m => IsSelectableGpt(m.UpstreamModelId))
+                         .DistinctBy(m => m.UpstreamModelId, StringComparer.OrdinalIgnoreCase))
+            {
+                var id = model.UpstreamModelId;
+                if (known[group.Provider.Id].Contains(id, StringComparer.OrdinalIgnoreCase)) continue;
+                var slug = reserved.Add(id) ? id : DiscoveredAlias(group.Provider.Id, id);
+                results.Add(MakeDiscoveredEntry(group.Provider, model, slug));
+            }
+        return results;
     }
 
     internal static async Task<CodexInternalModelRoute?> ResolveAsync(
         GatewayCatalogSnapshot catalog, CodexAccountResolver accounts, CodexClientToken token,
-        string slug, CancellationToken cancellationToken)
+        string slug, CancellationToken cancellationToken, ICodexStatisticsModelDiscovery? discovery = null, string? version = null)
     {
         var entry = Candidates(catalog).FirstOrDefault(e => string.Equals(e.Exposed.PublicModelId, slug, StringComparison.Ordinal));
+        if (entry is null && discovery is not null &&
+            (IsSelectableGpt(slug) || (slug.Length == AliasPrefix.Length + 64 && slug.StartsWith(AliasPrefix, StringComparison.Ordinal))))
+        {
+            var discovered = await BuildAsync(catalog, accounts, token, cancellationToken, discovery, version).ConfigureAwait(false);
+            var matches = discovered.Where(e => e.Model.Id.StartsWith(AliasPrefix, StringComparison.Ordinal) &&
+                (string.Equals(e.Exposed.PublicModelId, slug, StringComparison.Ordinal) ||
+                 string.Equals(DiscoveredAlias(e.Provider.Id, e.Model.ModelId), slug, StringComparison.Ordinal))).Take(2).ToArray();
+            if (matches.Length == 1)
+            {
+                entry = matches[0];
+                if (!string.Equals(entry.Exposed.PublicModelId, slug, StringComparison.Ordinal))
+                    entry = entry with { Exposed = ExposedModel.Direct(slug, entry.Exposed.DisplayName,
+                        new DirectModelMapping(entry.Model.Id, upstreamModelId: entry.Model.ModelId)) };
+            }
+        }
         if (entry is null ||
             await accounts.ResolveExactAccountAsync(entry.Provider, token, cancellationToken).ConfigureAwait(false) is not { } account ||
             !account.IsUsable(DateTimeOffset.UtcNow))

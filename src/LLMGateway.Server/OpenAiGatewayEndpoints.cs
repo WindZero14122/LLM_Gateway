@@ -30,7 +30,8 @@ public static class OpenAiGatewayEndpoints
             CodexClientToken.GetAuthenticated(context) is { } token)
         {
             entries = (await CodexStatisticsCatalog.BuildAsync(runtime.CurrentSnapshot.Catalog, accounts,
-                token, context.RequestAborted).ConfigureAwait(false)).Select(entry => entry.Exposed);
+                token, context.RequestAborted, context.RequestServices.GetService<ICodexStatisticsModelDiscovery>(),
+                CodexStatisticsCatalog.ReadClientVersion(context)).ConfigureAwait(false)).Select(entry => entry.Exposed);
         }
         else
         {
