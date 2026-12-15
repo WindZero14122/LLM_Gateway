@@ -146,7 +146,7 @@ public sealed class ProjectMemoryManagementService(
         if (!credential.IsActive)
             return (false, Invalid("Credential has already been revoked."));
 
-        var revoked = await _repository.RevokeCredentialAsync(credentialId, cancellationToken).ConfigureAwait(false);
+        var revoked = await _repository.RevokeCredentialAsync(projectId, credentialId, cancellationToken).ConfigureAwait(false);
         return revoked
             ? (true, null)
             : (false, Invalid("Credential was not found in this project."));

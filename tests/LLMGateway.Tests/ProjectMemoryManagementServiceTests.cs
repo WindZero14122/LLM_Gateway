@@ -222,7 +222,7 @@ public sealed class ProjectMemoryManagementServiceTests
     }
 
     [Fact]
-    public async Task Credential_list_reports_expired_and_revoked_states()
+    public async Task Credential_list_keeps_expired_and_deletes_revoked()
     {
         await using var fixture = await Fixture.CreateAsync();
         var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
@@ -251,10 +251,8 @@ public sealed class ProjectMemoryManagementServiceTests
         Assert.False(expiredInfo.IsActive);
         Assert.True(expiredInfo.IsExpired);
         Assert.False(expiredInfo.IsRevoked);
-        var revokedInfo = Assert.Single(credentials, item => item.Id == revoked.Credential.Id);
-        Assert.False(revokedInfo.IsActive);
-        Assert.False(revokedInfo.IsExpired);
-        Assert.True(revokedInfo.IsRevoked);
+        Assert.DoesNotContain(credentials, item => item.Id == revoked.Credential.Id);
+        Assert.Null(await fixture.Repository.GetCredentialByIdAsync(revoked.Credential.Id));
     }
 
     [Fact]
@@ -284,7 +282,8 @@ public sealed class ProjectMemoryManagementServiceTests
         var (revokedAgain, repeatError) = await service.RevokeCredentialAsync(fixture.ProjectId, issued.Credential.Id);
         Assert.False(revokedAgain);
         Assert.Equal(ProjectContextErrorCodes.InvalidArgument, repeatError?.Code);
-        Assert.Contains("already been revoked", repeatError!.Message, StringComparison.Ordinal);
+        Assert.Contains("not found", repeatError!.Message, StringComparison.Ordinal);
+        Assert.Null(await fixture.Repository.GetCredentialByHashAsync(stored.KeyHash));
     }
 
     [Fact]

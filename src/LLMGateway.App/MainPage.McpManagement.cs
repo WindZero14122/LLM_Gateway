@@ -361,7 +361,7 @@ public sealed partial class MainPage
             McpCredentialKind.ProjectCredential,
             issue.RawKey,
             GetSelectedMcpConnectionFormat(format),
-            McpToolGroup.ProjectMemory);
+            McpToolGroup.ProjectMemory, issue.Credential.ProjectId);
         var configurationPreview = CreateSecretTextBlock(configurationText);
         var content = new StackPanel { Spacing = 10 };
         content.Children.Add(new InfoBar
@@ -377,13 +377,15 @@ public sealed partial class MainPage
         content.Children.Add(new TextBlock { Text = "MCP 客户端配置", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         content.Children.Add(new TextBlock { Text = "配置不绑定工作区。首次调用 project_context_open 时，请传入已登记的工作区绝对路径或 ID。", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(format);
+        var codexEntry = CreateCodexMcpEntryPanel(McpCredentialKind.ProjectCredential, issue.RawKey, McpToolGroup.ProjectMemory, issue.Credential.ProjectId);
+        content.Children.Add(codexEntry);
         content.Children.Add(configurationPreview);
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = $"已签发项目凭据：{issue.Credential.Name}",
-            PrimaryButtonText = "复制完整配置",
+            PrimaryButtonText = "复制 Codex TOML",
             SecondaryButtonText = "复制密钥",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
@@ -396,15 +398,18 @@ public sealed partial class MainPage
                 McpCredentialKind.ProjectCredential,
                 issue.RawKey,
                 GetSelectedMcpConnectionFormat(format),
-                McpToolGroup.ProjectMemory);
+                McpToolGroup.ProjectMemory, issue.Credential.ProjectId);
             configurationPreview.Text = configurationText;
+            var isCodex = GetSelectedMcpConnectionFormat(format) == McpConnectionFormat.CodexToml;
+            codexEntry.Visibility = isCodex ? Visibility.Visible : Visibility.Collapsed;
+            dialog.PrimaryButtonText = isCodex ? "复制 Codex TOML" : "复制 JSON";
         };
 
         var result = await ShowMcpContentDialogAsync(dialog);
         if (result == ContentDialogResult.Primary)
-            CopyTextToClipboard(configurationText);
+            CopyMcpSecretToClipboard(configurationText);
         else if (result == ContentDialogResult.Secondary)
-            CopyTextToClipboard(issue.RawKey);
+            CopyMcpSecretToClipboard(issue.RawKey);
 
         SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥仅显示这一次；若需再次导出配置，请重新签发凭据。");
     }
@@ -425,8 +430,8 @@ public sealed partial class MainPage
         {
             XamlRoot = XamlRoot,
             Title = "撤销项目凭据？",
-            Content = $"撤销后，“{row.Name}”将立即失效且无法恢复。",
-            PrimaryButtonText = "撤销凭据",
+            Content = $"撤销会删除“{row.Name}”，旧凭据立即失效，项目记忆和会话记录保留。",
+            PrimaryButtonText = "撤销并删除",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close
         };
@@ -451,7 +456,7 @@ public sealed partial class MainPage
                 return;
             }
 
-            SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已撤销", $"“{row.Name}”已失效。");
+            SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已删除", $"“{row.Name}”已失效。");
             var version = Interlocked.Increment(ref _mcpProjectLoadVersion);
             await LoadMcpProjectDetailsWithoutLockAsync(services.GetRequiredService<ProjectMemoryManagementService>(), project, version);
         }
@@ -508,16 +513,18 @@ public sealed partial class MainPage
         var content = new StackPanel { Spacing = 10 };
         content.Children.Add(new TextBlock { Text = "默认遮罩密钥；该 Local API Key 可访问支持它的全部网关工具。", TextWrapping = TextWrapping.Wrap });
         content.Children.Add(format);
+        var codexEntry = CreateCodexMcpEntryPanel(McpCredentialKind.LocalApiKey, rawKey, group.Group);
+        content.Children.Add(codexEntry);
         content.Children.Add(reveal);
-        content.Children.Add(new ScrollViewer { MaxHeight = 420, Content = preview });
+        content.Children.Add(preview);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = $"MCP 导入配置：{group.DisplayName}",
-            PrimaryButtonText = "复制完整配置",
+            PrimaryButtonText = "复制 Codex TOML",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
-            Content = content
+            Content = new ScrollViewer { MaxHeight = 520, Content = content }
         };
 
         format.SelectionChanged += (_, _) =>
@@ -529,11 +536,14 @@ public sealed partial class MainPage
                 group.Group);
             maskedConfigurationText = MaskSecretText(configurationText, rawKey);
             preview.Text = reveal.IsChecked == true ? configurationText : maskedConfigurationText;
+            var isCodex = GetSelectedMcpConnectionFormat(format) == McpConnectionFormat.CodexToml;
+            codexEntry.Visibility = isCodex ? Visibility.Visible : Visibility.Collapsed;
+            dialog.PrimaryButtonText = isCodex ? "复制 Codex TOML" : "复制 JSON";
         };
 
         if (await ShowMcpContentDialogAsync(dialog) == ContentDialogResult.Primary)
         {
-            CopyTextToClipboard(configurationText);
+            CopyMcpSecretToClipboard(configurationText);
             SetMcpManagementStatus(InfoBarSeverity.Success, "已复制配置", "已将完整 MCP 配置（含密钥）复制到剪贴板。");
         }
     }
@@ -615,13 +625,59 @@ public sealed partial class MainPage
         McpCredentialKind credentialKind,
         string bearerKey,
         McpConnectionFormat format,
-        McpToolGroup group) =>
-        ResolveMcpCatalog().GenerateConnectionText(
-            ((App)Application.Current).GatewayPort,
-            credentialKind,
-            bearerKey,
-            format,
-            group);
+        McpToolGroup group,
+        string? projectId = null)
+    {
+        var port = ((App)Application.Current).GatewayPort;
+        return format == McpConnectionFormat.CodexToml
+            ? McpManagementCatalog.GenerateCodexToml(port, credentialKind, bearerKey, group, projectId)
+            : ResolveMcpCatalog().GenerateConnectionText(port, credentialKind, bearerKey, format, group);
+    }
+
+    private StackPanel CreateCodexMcpEntryPanel(
+        McpCredentialKind kind, string rawKey, McpToolGroup group, string? projectId = null)
+    {
+        var entry = McpManagementCatalog.GetCodexEntry(((App)Application.Current).GatewayPort, kind, group, projectId);
+        var panel = new StackPanel { Spacing = 6 };
+        AutomationProperties.SetAutomationId(panel, "McpCodexEntryFields");
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Codex 添加条目",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+        });
+        panel.Children.Add(new TextBlock { Text = "Codex → 设置 → MCP 服务器 → 添加服务器。", TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(CreateSecretTextBlock($"名称：{entry.ServerName}"));
+        panel.Children.Add(CreateSecretTextBlock("传输：Streamable HTTP"));
+        panel.Children.Add(CreateSecretTextBlock($"URL：{entry.Url}"));
+        panel.Children.Add(CreateSecretTextBlock($"HTTP 标头：Authorization: Bearer {MaskSecret(rawKey)}"));
+        var copyAuth = new Button { Content = "复制 Authorization 值" };
+        AutomationProperties.SetAutomationId(copyAuth, "McpCodexCopyAuthorizationButton");
+        copyAuth.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(() =>
+        {
+            CopyMcpSecretToClipboard("Bearer " + rawKey);
+            return Task.CompletedTask;
+        }, "McpCodexCopyAuthorization", ShowAsyncEventFailure);
+        panel.Children.Add(copyAuth);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "如果客户端没有 HTTP 标头输入框，复制下方 TOML 到本机 ~/.codex/config.toml 后重启。不要把含密钥的条目贴进对话或提交到仓库。",
+            TextWrapping = TextWrapping.Wrap
+        });
+        return panel;
+    }
+
+    private static void CopyMcpSecretToClipboard(string value)
+    {
+        var package = new DataPackage();
+        package.SetText(value);
+        Clipboard.SetContentWithOptions(package, new ClipboardContentOptions
+        {
+            IsAllowedInHistory = false,
+            IsRoamable = false
+        });
+        Clipboard.Flush();
+    }
+
 
     private static McpConnectionFormat GetSelectedMcpConnectionFormat(ComboBox format)
     {
@@ -630,7 +686,7 @@ public sealed partial class MainPage
             return selected;
         }
 
-        return McpConnectionFormat.ClaudeJson;
+        return McpConnectionFormat.CodexToml;
     }
 
     private static ComboBox CreateMcpConnectionFormatComboBox(string automationId)
@@ -638,12 +694,11 @@ public sealed partial class MainPage
         var combo = new ComboBox
         {
             Header = "客户端格式",
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            SelectedIndex = 0
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
-        combo.Items.Add(new ComboBoxItem { Content = "Claude JSON", Tag = McpConnectionFormat.ClaudeJson });
-        combo.Items.Add(new ComboBoxItem { Content = "Codex JSON", Tag = McpConnectionFormat.CodexJson });
-        combo.Items.Add(new ComboBoxItem { Content = "Codex TOML", Tag = McpConnectionFormat.CodexToml });
+        combo.Items.Add(new ComboBoxItem { Content = "Codex 添加条目 / TOML", Tag = McpConnectionFormat.CodexToml });
+        combo.Items.Add(new ComboBoxItem { Content = "通用 JSON（Claude 等）", Tag = McpConnectionFormat.ClaudeJson });
+        combo.SelectedIndex = 0;
         AutomationProperties.SetAutomationId(combo, automationId);
         AutomationProperties.SetName(combo, "选择客户端的 MCP 配置格式");
         return combo;

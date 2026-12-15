@@ -1,4 +1,6 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure;
@@ -37,6 +39,8 @@ public sealed record McpToolCatalogItem(
     McpCredentialKind CredentialKind,
     string ParameterSummary,
     McpSettingsDestination SettingsDestination);
+
+public sealed record McpCodexEntry(string ServerName, string Url);
 
 public sealed class McpManagementCatalog
 {
@@ -158,14 +162,32 @@ public sealed class McpManagementCatalog
             ? GenerateCodexToml(port, credentialKind, bearerKey, group)
             : GenerateConnectionJson(port, credentialKind, bearerKey, format, group);
 
-    private static string GenerateCodexToml(
+    public static McpCodexEntry GetCodexEntry(
+        int port,
+        McpCredentialKind credentialKind,
+        McpToolGroup? group = null,
+        string? projectId = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
+        var (url, serverName) = GetConnection(port, credentialKind, group);
+        if (credentialKind == McpCredentialKind.ProjectCredential && !string.IsNullOrWhiteSpace(projectId))
+        {
+            var digest = SHA256.HashData(Encoding.UTF8.GetBytes(projectId));
+            serverName += "-" + Convert.ToHexString(digest.AsSpan(0, 8)).ToLowerInvariant();
+        }
+        return new McpCodexEntry(serverName, url);
+    }
+
+    public static string GenerateCodexToml(
         int port,
         McpCredentialKind credentialKind,
         string bearerKey,
-        McpToolGroup? group)
+        McpToolGroup? group = null,
+        string? projectId = null)
     {
         ValidateConnectionArguments(port, credentialKind, bearerKey);
-        var (url, serverName) = GetConnection(port, credentialKind, group);
+        var (serverName, url) = GetCodexEntry(port, credentialKind, group, projectId);
         var lines = new List<string>
         {
             $"[mcp_servers.{serverName}]",

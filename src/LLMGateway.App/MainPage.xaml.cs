@@ -11707,7 +11707,7 @@ private void UpdateGatewayStatus()
                 Title = "请立即保存 Local API Key",
                 PrimaryButtonText = "我已保存",
                 DefaultButton = ContentDialogButton.Primary,
-                Content = new StackPanel
+                Content = new ScrollViewer { MaxHeight = 520, Content = new StackPanel
                 {
                     Spacing = 8,
                     Children =
@@ -11715,9 +11715,10 @@ private void UpdateGatewayStatus()
                         nameBox,
                         new TextBlock { Text = "Key 已加密保存在本机，之后可随时在列表中查看或复制。请勿分享给他人。", TextWrapping = TextWrapping.Wrap },
                         keyText,
-                        copyButton
+                        copyButton,
+                        CreateLocalKeyEnvironmentPanel(rawKey)
                     }
-                }
+                } }
             };
             var result = await GatewayDialog.ShowAsync(dialog);
             if (result == ContentDialogResult.Primary)
@@ -11934,16 +11935,17 @@ private void UpdateGatewayStatus()
             Title = $"Local API Key：{key.Name}",
             PrimaryButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new StackPanel
+            Content = new ScrollViewer { MaxHeight = 520, Content = new StackPanel
             {
                 Spacing = 8,
                 Children =
                 {
                     new TextBlock { Text = "Key 已加密保存在本机，仅在查看或复制时临时读取。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                     keyText,
-                    copyButton
+                    copyButton,
+                    CreateLocalKeyEnvironmentPanel(rawKey)
                 }
-            }
+            } }
         };
         await GatewayDialog.ShowAsync(dialog);
     }, nameof(ApiKeyShow_Click), ShowAsyncEventFailure);

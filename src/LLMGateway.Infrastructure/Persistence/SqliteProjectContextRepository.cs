@@ -672,7 +672,7 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         await using var db = new GatewayDbContext(_options);
         var rows = await db.ProjectContextCredentials.AsNoTracking()
-            .Where(r => r.ProjectId == projectId)
+            .Where(r => r.ProjectId == projectId && r.IsActive)
             .OrderBy(r => r.CreatedAtUtc)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -709,15 +709,17 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         return ToContract(row);
     }
 
-    public async Task<bool> RevokeCredentialAsync(string credentialId, CancellationToken cancellationToken = default)
+    public async Task<bool> RevokeCredentialAsync(string projectId, string credentialId, CancellationToken cancellationToken = default)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
         ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
         await using var db = new GatewayDbContext(_options);
-        var row = await db.ProjectContextCredentials.FirstOrDefaultAsync(r => r.Id == credentialId, cancellationToken).ConfigureAwait(false);
-        if (row is null) return false;
-        row.IsActive = false;
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        return true;
+        // Delete only the authorization row; historical sessions and project data have no cascading dependency.
+        var removed = await db.ProjectContextCredentials
+            .Where(row => row.ProjectId == projectId && row.Id == credentialId && row.IsActive)
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return removed == 1;
     }
 
     public async Task<IReadOnlyList<ContextEvent>> GetEventsAsync(string projectId, long afterCursor, int limit = 50, CancellationToken cancellationToken = default)

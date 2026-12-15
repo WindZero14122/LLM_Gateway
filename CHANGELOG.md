@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.5
+
+- MCP 凭据窗口默认显示 Codex 的服务器名、Streamable HTTP 地址及认证条目，可复制 TOML；不同项目使用独立的 Codex 服务器名，通用 JSON 仍可选择。
+
+- Key 页面可把网关生成的 Local API Key 保存到 Windows 当前用户的环境变量，不覆盖已有值。
+- 项目 MCP 凭据撤销后立即删除，不影响记忆、工作区及会话历史。
+
 ## 1.8.4
 
 - 安装包内置视频剪辑 MCP。连接页可检测 FFmpeg、ffprobe 和 Python，缺少时提供下载入口，选择素材目录后可复制本地客户端配置。
