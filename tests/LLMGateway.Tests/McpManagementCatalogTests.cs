@@ -86,40 +86,37 @@ public sealed class McpManagementCatalogTests
     }
 
     [Fact]
-    public void GenerateConnectionJson_Creates_Project_Configuration_With_Workspace()
+    public void GenerateConnectionJson_Creates_Portable_Project_Configuration()
     {
         const string key = "sk-project-test-key";
-        const string workspaceId = "workspace-123";
 
         using var json = JsonDocument.Parse(_catalog.GenerateConnectionJson(
-            14567, McpCredentialKind.ProjectCredential, key, workspaceId));
+            14567, McpCredentialKind.ProjectCredential, key));
         var server = json.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-Project");
 
         Assert.Equal("http", server.GetProperty("type").GetString());
         Assert.Equal("http://127.0.0.1:14567/mcp", server.GetProperty("url").GetString());
         Assert.Equal("Bearer " + key, server.GetProperty("headers").GetProperty("Authorization").GetString());
-        Assert.Equal(workspaceId, server.GetProperty("headers").GetProperty(McpManagementCatalog.WorkspaceIdHeaderName).GetString());
+        Assert.Equal("Authorization", Assert.Single(server.GetProperty("headers").EnumerateObject()).Name);
         Assert.False(server.TryGetProperty("workspaceId", out _));
     }
 
     [Fact]
-    public void GenerateConnectionText_CodexJson_Uses_Http_Transport_And_Preserves_Project_Headers()
+    public void GenerateConnectionText_CodexJson_Uses_Http_And_Only_Project_Authorization()
     {
         const string key = "sk-project-test-key";
-        const string workspaceId = "workspace-123";
 
         var text = _catalog.GenerateConnectionText(
             9234,
             McpCredentialKind.ProjectCredential,
             key,
-            workspaceId,
             McpConnectionFormat.CodexJson);
         using var json = JsonDocument.Parse(text);
         var server = json.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-Project");
 
         Assert.Equal("http", server.GetProperty("type").GetString());
         Assert.Equal("Bearer " + key, server.GetProperty("headers").GetProperty("Authorization").GetString());
-        Assert.Equal(workspaceId, server.GetProperty("headers").GetProperty(McpManagementCatalog.WorkspaceIdHeaderName).GetString());
+        Assert.Equal("Authorization", Assert.Single(server.GetProperty("headers").EnumerateObject()).Name);
     }
 
     [Fact]
@@ -158,39 +155,21 @@ public sealed class McpManagementCatalogTests
     }
 
     [Fact]
-    public void GenerateConnectionText_CodexToml_Includes_Authorization_And_Workspace_Headers()
+    public void GenerateConnectionText_CodexToml_Includes_Project_Authorization_Without_Workspace()
     {
         const string key = "sk-project-test-key";
-        const string workspaceId = "workspace-123";
 
         var text = _catalog.GenerateConnectionText(
             9234,
             McpCredentialKind.ProjectCredential,
             key,
-            workspaceId,
             McpConnectionFormat.CodexToml);
 
         Assert.Contains("[mcp_servers.LLMGateway-Project]", text, StringComparison.Ordinal);
         Assert.Contains("url = \"http://127.0.0.1:9234/mcp\"", text, StringComparison.Ordinal);
         Assert.Contains("[mcp_servers.LLMGateway-Project.http_headers]", text, StringComparison.Ordinal);
         Assert.Contains("Authorization = \"Bearer " + key + "\"", text, StringComparison.Ordinal);
-        Assert.Contains(McpManagementCatalog.WorkspaceIdHeaderName + " = \"" + workspaceId + "\"", text, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void GenerateConnectionText_CodexToml_Escapes_Quoted_Project_Workspace()
-    {
-        const string key = "sk-project-test-key";
-        const string workspaceId = "workspace\\\"quoted";
-
-        var text = _catalog.GenerateConnectionText(
-            9234,
-            McpCredentialKind.ProjectCredential,
-            key,
-            workspaceId,
-            McpConnectionFormat.CodexToml);
-
-        Assert.Contains(McpManagementCatalog.WorkspaceIdHeaderName + " = \"workspace\\\\\\\"quoted\"", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
     }
 
     [Theory]
@@ -202,12 +181,11 @@ public sealed class McpManagementCatalogTests
         string bearerKey)
     {
         const int port = 9234;
-        const string workspaceId = "workspace-123";
         var expectedUrl = GatewayHost.BuildMcpEndpointUrl(port);
 
         foreach (var format in Enum.GetValues<McpConnectionFormat>())
         {
-            var text = _catalog.GenerateConnectionText(port, credentialKind, bearerKey, workspaceId, format);
+            var text = _catalog.GenerateConnectionText(port, credentialKind, bearerKey, format);
             string actualServerName;
             string? actualUrl;
 
@@ -231,17 +209,8 @@ public sealed class McpManagementCatalogTests
                 actualUrl = urlLine[urlPrefix.Length..^1];
 
                 if (credentialKind == McpCredentialKind.ProjectCredential)
-                {
                     Assert.Contains($"[mcp_servers.{expectedServerName}.http_headers]", lines);
-                    Assert.Contains(
-                        McpManagementCatalog.WorkspaceIdHeaderName + $" = \"{workspaceId}\"",
-                        lines);
-                }
-                else
-                {
-                    Assert.DoesNotContain(lines, line =>
-                        line.StartsWith(McpManagementCatalog.WorkspaceIdHeaderName + " = ", StringComparison.Ordinal));
-                }
+                Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
             }
             else
             {
@@ -251,15 +220,8 @@ public sealed class McpManagementCatalogTests
                 actualUrl = server.Value.GetProperty("url").GetString();
 
                 var headers = server.Value.GetProperty("headers");
-                if (credentialKind == McpCredentialKind.ProjectCredential)
-                {
-                    Assert.Equal(workspaceId,
-                        headers.GetProperty(McpManagementCatalog.WorkspaceIdHeaderName).GetString());
-                }
-                else
-                {
-                    Assert.False(headers.TryGetProperty(McpManagementCatalog.WorkspaceIdHeaderName, out _));
-                }
+                Assert.Equal("Bearer " + bearerKey, headers.GetProperty("Authorization").GetString());
+                Assert.False(headers.TryGetProperty(McpManagementCatalog.WorkspaceIdHeaderName, out _));
             }
 
             Assert.Equal(expectedServerName, actualServerName);
@@ -277,14 +239,12 @@ public sealed class McpManagementCatalogTests
     }
 
     [Fact]
-    public void GenerateConnectionJson_Rejects_Mismatched_Credential_And_Missing_Workspace()
+    public void GenerateConnectionJson_Rejects_Mismatched_Credential()
     {
         Assert.Throws<ArgumentException>(() =>
             _catalog.GenerateConnectionJson(8317, McpCredentialKind.LocalApiKey, "sk-project-test-key"));
         Assert.Throws<ArgumentException>(() =>
-            _catalog.GenerateConnectionJson(8317, McpCredentialKind.ProjectCredential, "sk-project-test-key"));
-        Assert.Throws<ArgumentException>(() =>
-            _catalog.GenerateConnectionJson(8317, McpCredentialKind.ProjectCredential, "sk-local-test-key", "workspace-123"));
+            _catalog.GenerateConnectionJson(8317, McpCredentialKind.ProjectCredential, "sk-local-test-key"));
     }
 
     [Fact]
@@ -304,7 +264,7 @@ public sealed class McpManagementCatalogTests
         {
             var project = group == McpToolGroup.ProjectMemory;
             var credential = project ? McpCredentialKind.ProjectCredential : McpCredentialKind.LocalApiKey;
-            var text = _catalog.GenerateConnectionText(9234, credential, project ? "sk-project-test" : "sk-local-test", "workspace-123", format, group);
+            var text = _catalog.GenerateConnectionText(9234, credential, project ? "sk-project-test" : "sk-local-test", format, group);
             var url = "http://127.0.0.1:9234" + path;
             if (format == McpConnectionFormat.CodexToml)
             {
@@ -318,7 +278,7 @@ public sealed class McpManagementCatalogTests
                 Assert.Equal(serverName, server.Name);
                 Assert.Equal(url, server.Value.GetProperty("url").GetString());
             }
-            Assert.Equal(project, text.Contains(McpManagementCatalog.WorkspaceIdHeaderName, StringComparison.Ordinal));
+            Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
         }
         Assert.Throws<ArgumentException>(() => _catalog.GenerateConnectionText(9234, McpCredentialKind.LocalApiKey, "sk-local-test", group: McpToolGroup.ProjectMemory));
     }

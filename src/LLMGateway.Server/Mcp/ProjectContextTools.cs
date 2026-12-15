@@ -67,7 +67,7 @@ public sealed class ProjectContextTools(
     private readonly ProjectCatalogSynchronizer? _catalogSynchronizer = catalogSynchronizer;
 
     [McpServerTool(Name = ProjectContextMcpConstants.OpenToolName, Title = "Open Project Context")]
-    [Description("Call first in a new workspace. Returns core standards, current objective, latest checkpoint, required documents and a handoff workflow.")]
+    [Description("Call first with the registered workspacePath or workspaceId. The project credential does not pick a workspace. Returns core standards, current objective, latest checkpoint and handoff workflow.")]
     public async Task<string> OpenContextAsync(
         [Description("Registered workspace ID; omit when passing workspacePath.")] string? workspaceId = null,
         [Description("Optional stable key for this session; omit for a fresh session.")] string? clientSessionKey = null,
