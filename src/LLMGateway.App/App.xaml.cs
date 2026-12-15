@@ -906,17 +906,21 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     private bool _resolvingProviderChangesForExit;
 
-    private void ExitApp() => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private void ExitApp() => _ = UiAsyncEventGuard.RunSafeAsync(() => ExitForUpdateAsync(null), nameof(ExitApp));
+
+    private GatewayUpdateClient.VerifiedInstaller? _pendingUpdate;
+
+    internal async Task<bool> ExitForUpdateAsync(GatewayUpdateClient.VerifiedInstaller? installer)
     {
-        if (_isExiting || _resolvingProviderChangesForExit) return;
+        if (_isExiting || _resolvingProviderChangesForExit) return false;
         _resolvingProviderChangesForExit = true;
         try
         {
-            if (_window is MainWindow { CurrentPage: { } page } && !await page.ResolveProviderChangesBeforeExitAsync()) return;
+            if (_window is MainWindow { CurrentPage: { } page } && !await page.ResolveProviderChangesBeforeExitAsync()) return false;
         }
         catch (Exception)
         {
-            return;
+            return false;
         }
         finally
         {
@@ -929,20 +933,68 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             if (WebDavAutoSync is { } sync)
                 await sync.StopAsync();
-            await StopGatewayAsync();
+            if (installer is null)
+                await StopGatewayAsync();
+            else
+                await StopGatewayCoreAsync(requireCleanStop: true);
         }
         catch (Exception exception)
         {
             WriteDiagnosticLog(GatewayLogEvent.BackendShutdownFailure, exception);
+            if (installer is not null)
+            {
+                installer.Dispose();
+                installer = null;
+                MessageBoxW(_mainWindowHandle, "网关未能正常停止。已取消更新，请重新打开后重试。", "LLM Gateway", 0x10);
+            }
         }
         finally
         {
             if (_inspirationWindow is { } inspirationWindow)
                 await inspirationWindow.CloseForApplicationExitAsync();
             _inspirationWindow = null;
+            _pendingUpdate = installer;
             _window?.Close();
         }
-    }, nameof(ExitApp));
+        return true;
+    }
+
+    // Called only after the XAML message loop exits. No arbitrary command line, URL or package path
+    // is accepted from another process. Inno Setup shows progress and won't restart the app.
+    internal void LaunchPendingUpdate()
+    {
+        if (_pendingUpdate is not { } package) return;
+        _pendingUpdate = null;
+        using (package)
+        {
+            try
+            {
+                package.Launch(GetInstalledDirectory() ?? throw new InvalidOperationException());
+            }
+            catch (Exception)
+            {
+                MessageBoxW(IntPtr.Zero, "无法启动安装程序。请重新打开 LLM Gateway 检查更新。", "LLM Gateway", 0x10);
+            }
+        }
+    }
+
+    internal static string? GetInstalledDirectory()
+    {
+        try
+        {
+            const string key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{A4DD2E28-7463-4C51-9C6B-2B4171495BC2}_is1";
+            using var registration = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(key);
+            return GatewayUpdateClient.ResolveInstallDirectory(
+                registration?.GetValue("Inno Setup: App Path") as string,
+                registration?.GetValue("DisplayVersion") as string,
+                typeof(App).Assembly.GetName().Version!, Environment.ProcessPath);
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private async Task LoadGatewayPortAsync()
     {
         try
@@ -967,7 +1019,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         WebApplication? host = null;
         try
         {
-            if (_gateway is not null)
+            if (_isExiting || _gateway is not null)
             {
                 return;
             }
@@ -1058,7 +1110,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     }
 
     /// <summary>Stops the in-process gateway, if running.</summary>
-    public async Task StopGatewayAsync()
+    public Task StopGatewayAsync() => StopGatewayCoreAsync(requireCleanStop: false);
+
+    private async Task StopGatewayCoreAsync(bool requireCleanStop)
     {
         await StopProgressChecksAsync();
         await _gatewayLock.WaitAsync();
@@ -1085,6 +1139,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 }
                 catch (Exception exception)
                 {
+                    if (requireCleanStop) throw;
                     WriteDiagnosticLog(GatewayLogEvent.BackendShutdownFailure, exception);
                 }
             }

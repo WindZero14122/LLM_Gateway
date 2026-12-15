@@ -687,6 +687,7 @@ public sealed partial class MainPage : Page
         }
         StartHomeRefreshTimerIfVisible();
         ((App)Application.Current).PublishCodexConnectionState(this);
+        _ = UiAsyncEventGuard.RunSafeAsync(InitializeUpdateCheckAsync, nameof(InitializeUpdateCheckAsync));
     }, nameof(Page_Loaded), ShowAsyncEventFailure);
 
     private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -695,6 +696,7 @@ public sealed partial class MainPage : Page
         _inlinePane = null;
         _inlineMotion?.Stop();
         _inlineMotion = null;
+        CancelUpdate();
         if (XamlRoot is { } root) ContentCard.RemoveHost(root);
         DeactivateUsagePage();
         DetachStatisticsScrollViewers();
@@ -1615,6 +1617,7 @@ private void UpdateGatewayStatus()
                         AboutCopyVersionButton.IsEnabled = true;
                     }
                     _aboutSectionInitialized = true;
+                    RenderUpdateState();
                 }
                 UpdateGatewayUrls();
                 break;

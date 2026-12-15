@@ -1160,6 +1160,25 @@
                         </Border>
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                             <StackPanel Spacing="8">
+                                <TextBlock Text="软件更新" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                <TextBlock x:Name="UpdateStatusText" Text="从 GitHub 检查最新正式版。"
+                                           AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="UpdateStatus"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                <ProgressBar x:Name="UpdateProgress" Visibility="Collapsed" Maximum="100"
+                                             AutomationProperties.Name="更新进度" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="UpdateActionButton" Content="检查更新" Click="UpdateAction_Click"
+                                            AutomationProperties.AutomationId="UpdateAction" />
+                                    <Button x:Name="UpdateCancelButton" Content="取消" Click="UpdateCancel_Click"
+                                            AutomationProperties.AutomationId="UpdateCancel" Visibility="Collapsed" />
+                                </StackPanel>
+                                <CheckBox x:Name="CheckOnStartupBox" Click="CheckOnStartup_Click"
+                                          Content="打开主窗口时检查更新" IsEnabled="False"
+                                          AutomationProperties.AutomationId="CheckOnStartup" />
+                            </StackPanel>
+                        </Border>
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                            <StackPanel Spacing="8">
                                 <TextBlock Text="运行信息" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                 <TextBlock x:Name="AboutGatewayStatusText" AutomationProperties.AutomationId="AboutGatewayStatus"
                                            Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
