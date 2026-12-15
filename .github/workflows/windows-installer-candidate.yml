@@ -94,6 +94,14 @@ jobs:
               $env:LLMGATEWAY_DATA_DIRECTORY) {
             throw 'The disposable runner is not clean for its default data-directory test.'
           }
+          foreach ($name in @('media_workspace.py', 'media_workspace_mcp.py')) {
+            $installedScript = Join-Path $installDirectory "tools/media-workspace/$name"
+            $sourceScript = Join-Path $PWD "tools/media-workspace/$name"
+            if (-not (Test-Path -LiteralPath $installedScript -PathType Leaf) -or
+                (Get-FileHash -LiteralPath $installedScript).Hash -ne (Get-FileHash -LiteralPath $sourceScript).Hash) {
+              throw "Installer did not ship the expected local media script: $name"
+            }
+          }
           $exe = Join-Path $installDirectory 'LLMGateway.exe'
           $app = Start-Process -FilePath $exe -WorkingDirectory $installDirectory -PassThru
           try {
