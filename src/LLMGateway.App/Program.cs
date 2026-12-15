@@ -15,6 +15,12 @@ internal static class Program
     [STAThread]
     private static void Main()
     {
+        if (!GatewayUpdateClient.TryAcquireInstallLease(AppContext.BaseDirectory, out var lease))
+        {
+            Environment.ExitCode = 1;
+            return;
+        }
+        using var installLease = lease;
         var args = Environment.GetCommandLineArgs();
         if (!AutoStartManager.IsSilentLaunch(args) ||
             args.Any(a => a.Equals("/installer-shutdown", StringComparison.OrdinalIgnoreCase)))
@@ -30,13 +36,15 @@ internal static class Program
     private static void StartXaml(SilentSession? session)
     {
         WinRT.ComWrappersSupport.InitializeComWrappers();
+        App? app = null;
         Microsoft.UI.Xaml.Application.Start(_ =>
         {
             SynchronizationContext.SetSynchronizationContext(
                 new Microsoft.UI.Dispatching.DispatcherQueueSynchronizationContext(
                     Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread()));
-            new App(session);
+            app = new App(session);
         });
+        app?.LaunchPendingUpdate();
     }
 }
 

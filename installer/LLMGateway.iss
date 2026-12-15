@@ -38,12 +38,157 @@ function WaitForSingleObject(Handle: THandle; Milliseconds: LongWord): LongWord;
 function ReleaseMutex(MutexHandle: THandle): Boolean;
   external 'ReleaseMutex@kernel32.dll stdcall';
 
+type
+  TUpdateFileTime = record
+    Low, High: LongWord;
+  end;
+
+var
+  UpdateLease: THandle;
+
+function OpenProcess(DesiredAccess: LongWord; InheritHandle: Boolean; ProcessId: LongWord): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function GetProcessTimes(Process: THandle; var Created, Exited, Kernel, User: TUpdateFileTime): Boolean;
+  external 'GetProcessTimes@kernel32.dll stdcall';
+function LastWin32Error(): LongWord;
+  external 'GetLastError@kernel32.dll stdcall';
+function CreateFile(Name: String; Access, Share: LongWord; Security: LongWord;
+  Disposition, Flags: LongWord; Template: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+
+function RmStartSession(var Session: LongWord; Flags: LongWord; Key: String): LongWord;
+  external 'RmStartSession@Rstrtmgr.dll stdcall';
+function RmEndSession(Session: LongWord): LongWord;
+  external 'RmEndSession@Rstrtmgr.dll stdcall';
+function RmRegisterResources(Session, FileCount: LongWord; var FileName: String;
+  AppCount: LongWord; Applications: LongWord; ServiceCount: LongWord; Services: LongWord): LongWord;
+  external 'RmRegisterResources@Rstrtmgr.dll stdcall';
+function RmGetList(Session: LongWord; var Required, Available: LongWord;
+  Applications: LongWord; var RebootReasons: LongWord): LongWord;
+  external 'RmGetList@Rstrtmgr.dll stdcall';
+
+function PositiveDecimal(const Value: String): Int64;
+var
+  I: Integer;
+begin
+  Result := -1;
+  if Value = '' then Exit;
+  for I := 1 to Length(Value) do
+    if (Value[I] < '0') or (Value[I] > '9') then Exit;
+  Result := StrToInt64Def(Value, -1);
+end;
+
+function WaitForUpdateParent(const PidText, StartText: String): Boolean;
+var
+  Pid, Started: Int64;
+  Process: THandle;
+  Created, Exited, Kernel, User: TUpdateFileTime;
+begin
+  Result := False;
+  Pid := PositiveDecimal(PidText);
+  Started := PositiveDecimal(StartText);
+  if (Pid <= 0) or (Pid > $7fffffff) or (Started <= 0) then Exit;
+
+  { Synchronize + query-limited; never request terminate rights. }
+  Process := OpenProcess($00101000, False, Pid);
+  if Process = 0 then
+  begin
+    { INVALID_PARAMETER: the requested process no longer exists. Access denied or any other
+      failure is not evidence of exit. }
+    Result := LastWin32Error() = 87;
+    Exit;
+  end;
+  try
+    if not GetProcessTimes(Process, Created, Exited, Kernel, User) then Exit;
+    if Int64(Created.High) * 4294967296 + Int64(Created.Low) <> Started then Exit;
+    Result := WaitForSingleObject(Process, 20000) = 0;
+  finally
+    CloseHandle(Process);
+  end;
+end;
+
+function InstalledGatewayFilesAreIdle: Boolean;
+var
+  Session, Required, Available, Reasons: LongWord;
+  Key, FileName: String;
+begin
+  Result := False;
+  Key := StringOfChar(#0, 33);
+  if RmStartSession(Session, 0, Key) <> 0 then Exit;
+  try
+    FileName := ExpandConstant('{app}\LLMGateway.exe');
+    if not FileExists(FileName) then Exit;
+    if RmRegisterResources(Session, 1, FileName, 0, 0, 0, 0) <> 0 then Exit;
+    FileName := ExpandConstant('{app}\LLMGateway.dll');
+    if not FileExists(FileName) then Exit;
+    if RmRegisterResources(Session, 1, FileName, 0, 0, 0, 0) <> 0 then Exit;
+    Required := 0;
+    Available := 0;
+    Reasons := 0;
+    { ERROR_MORE_DATA means some process is still using the installation. No shutdown or
+      reboot actions are attempted. Any other nonzero result also fails closed. }
+    Result := (RmGetList(Session, Required, Available, 0, Reasons) = 0) and
+      (Required = 0) and (Reasons = 0);
+  finally
+    RmEndSession(Session);
+  end;
+end;
+
+procedure ReleaseUpdateLease;
+begin
+  if UpdateLease <> 0 then
+  begin
+    CloseHandle(UpdateLease);
+    UpdateLease := 0;
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  ReleaseUpdateLease;
+end;
+
+function PrepareInAppUpdate(const PidText, StartText: String): String;
+begin
+  Result := '未能确认发起更新的 LLM Gateway 已退出。请关闭应用后重新检查更新。';
+  if not WaitForUpdateParent(PidText, StartText) then Exit;
+
+  Result := '原安装文件仍在使用或无法验证。请退出从此目录启动的所有 LLM Gateway 实例后重试。';
+  { Hold the installation-directory lease through replacement, then check for older
+    copies that do not acquire it. Custom data roots do not bypass the lease. }
+  if UpdateLease = 0 then
+  begin
+    UpdateLease := CreateFile(ExpandConstant('{app}\.llmgateway-update.lock'),
+      $C0000000, 0, 0, 4, $80, 0);
+    if UpdateLease = THandle(-1) then
+    begin
+      UpdateLease := 0;
+      Exit;
+    end;
+  end;
+  if not InstalledGatewayFilesAreIdle() then
+  begin
+    ReleaseUpdateLease;
+    Exit;
+  end;
+  Result := '';
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExitEvent, InstanceMutex: THandle;
   WaitResult: LongWord;
+  UpdatePid, UpdateStart: String;
 begin
   Result := '';
+  UpdatePid := ExpandConstant('{param:UPDATEPID|}');
+  UpdateStart := ExpandConstant('{param:UPDATESTART|}');
+  if (UpdatePid <> '') or (UpdateStart <> '') then
+  begin
+    Result := PrepareInAppUpdate(UpdatePid, UpdateStart);
+    if Result <> '' then Log(Result);
+    Exit;
+  end;
   { Signal supported running instances without launching an older executable.
     Custom data roots and legacy versions are handled by Restart Manager. }
   ExitEvent := OpenEvent($0002, False, 'Local\LLMGateway.SingleInstance.InstallerExit');
