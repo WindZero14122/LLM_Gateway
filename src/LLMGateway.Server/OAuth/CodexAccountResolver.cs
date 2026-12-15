@@ -13,10 +13,10 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
 
     // Catalog synchronization uses a local key, not a caller's ChatGPT identity.
     // Include legacy account-keyed registrations only if there is no provider-keyed binding.
-    internal async Task<IReadOnlySet<string>> GetUsableCatalogProvidersAsync(
+    internal async Task<IReadOnlyDictionary<string, OAuthAccount>> GetUsableCatalogAccountsAsync(
         IEnumerable<Provider> providers, CancellationToken cancellationToken)
     {
-        var result = new HashSet<string>(StringComparer.Ordinal);
+        var result = new Dictionary<string, OAuthAccount>(StringComparer.Ordinal);
         var now = DateTimeOffset.UtcNow;
         if (_repository is ICodexOAuthAccountLookup lookup)
         {
@@ -24,8 +24,9 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
             foreach (var group in registered.GroupBy(account => account.ProviderId, StringComparer.Ordinal))
             {
                 var bound = group.FirstOrDefault(account => account.Id == group.Key);
-                if (bound?.IsUsable(now) ?? group.Any(account => account.IsUsable(now)))
-                    result.Add(group.Key);
+                var account = bound ?? group.OrderBy(candidate => candidate.Id, StringComparer.Ordinal)
+                    .FirstOrDefault(candidate => candidate.IsUsable(now));
+                if (account?.IsUsable(now) == true) result.Add(group.Key, account);
             }
         }
         else
@@ -33,7 +34,7 @@ public sealed class CodexAccountResolver(IOAuthCredentialRepository repository)
             foreach (var provider in providers)
                 if (await ResolveProviderAccountAsync(provider, cancellationToken).ConfigureAwait(false) is { } account &&
                     account.IsUsable(now))
-                    result.Add(provider.Id);
+                    result.Add(provider.Id, account);
         }
         return result;
     }

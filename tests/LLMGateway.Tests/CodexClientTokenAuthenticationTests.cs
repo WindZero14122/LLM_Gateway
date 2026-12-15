@@ -33,6 +33,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     private readonly string _trustedToken = CodexClientTokenFactory.Create();
     private SqliteOAuthCredentialRepository _oauthRepository = null!;
     private RecordingCodexExecutor _executor = null!;
+    private readonly StatisticsDiscovery _discovery = new();
 
     public async Task InitializeAsync()
     {
@@ -61,7 +62,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         _app.Use(async (context, next) =>
         {
             var services = context.RequestServices;
-            context.RequestServices = new ExecutorOverrideServiceProvider(services, _executor);
+            context.RequestServices = new ExecutorOverrideServiceProvider(services, _executor, _discovery);
             try { await next(); }
             finally { context.RequestServices = services; }
         });
@@ -483,6 +484,62 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Statistics_exposes_and_routes_account_gpt_without_local_models_but_external_does_not()
+    {
+        await _configurationRepository.DeleteProviderModelAsync("auth-model");
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        _discovery.Slugs = ["gpt-new-native", "gpt-reserve", "codex-auto-review", "other-provider/model", "gpt-5.6-terra"];
+        var runtime = _app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await runtime.ReloadAsync();
+        Assert.True(await CodexStatisticsCatalog.HasUsableAccountAsync(_configurationRepository, _oauthRepository));
+        Assert.Equal(new[] { "gpt-new-native" }, await ReadModeIdsAsync("/v1/models/codex", local: true));
+        Assert.Equal(new[] { "gpt-new-native" }, await ReadModeIdsAsync("/v1/models/codex"));
+        Assert.All(_discovery.Accounts, account => Assert.Equal(CodexClientTokenFactory.AccountId, account));
+
+        const string body = """{"model":"gpt-new-native","input":"hello","reasoning":{"effort":"high"}}""";
+        using var own = CreateCodexRequest(Encoding.UTF8.GetBytes(body));
+        using var response = await _client.SendAsync(own);
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        Assert.Equal(body, Assert.Single(_executor.Requests));
+        var stored = await _configurationRepository.LoadRuntimeSnapshotAsync([]);
+        Assert.Empty(stored.ProviderModels);
+
+        var discoveryCalls = _discovery.Accounts.Count;
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "external");
+        await runtime.ReloadAsync();
+        Assert.DoesNotContain("gpt-new-native", await ReadModeIdsAsync("/v1/models/codex", local: true));
+        using var external = CreateCodexRequest(Encoding.UTF8.GetBytes(body));
+        using var externalResponse = await _client.SendAsync(external);
+        Assert.False(externalResponse.IsSuccessStatusCode);
+        Assert.Equal(discoveryCalls, _discovery.Accounts.Count);
+        Assert.Single(_executor.Requests);
+    }
+
+    [Fact]
+    public async Task Statistics_discovered_model_is_not_routed_using_a_different_oauth_account()
+    {
+        const string foreign = "foreign-provider";
+        await _configurationRepository.DeleteProviderModelAsync("auth-model");
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        await _configurationRepository.UpsertProviderAsync(
+            new StoredProvider(foreign, foreign, "", "", true, 0, Kind: ProviderKind.CodexOAuth));
+        var expiry = DateTimeOffset.UtcNow.AddHours(1);
+        var other = new OAuthAccount(foreign, foreign, OAuthProviderKind.Codex, foreign, null, null,
+            true, OAuthAccountState.Ready, expiry, null, null, null, null, null, "{}");
+        await _oauthRepository.SaveAsync(other, new OAuthCredential(foreign,
+            new OAuthSecretProtector().Protect("synthetic-foreign"), null, null, "Bearer", expiry, null, 1));
+        _discovery.PerAccount[foreign] = ["gpt-foreign"];
+        _discovery.PerAccount[CodexClientTokenFactory.AccountId] = ["gpt-own"];
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+        Assert.Equal(new[] { "gpt-foreign", "gpt-own" }, await ReadModeIdsAsync("/v1/models/codex", local: true));
+        _discovery.Accounts.Clear();
+        Assert.Equal(new[] { "gpt-own" }, await ReadModeIdsAsync("/v1/models/codex"));
+        await AssertCodexStatusAsync("gpt-foreign", HttpStatusCode.NotFound);
+        Assert.All(_discovery.Accounts, account => Assert.Equal(CodexClientTokenFactory.AccountId, account));
+        Assert.Empty(_executor.Requests);
+    }
+
+    [Fact]
     public async Task Statistics_preflight_matches_catalog_without_writing_mode_or_needing_server()
     {
         var stored = new SqliteGatewayConfigurationRepository(_directories);
@@ -661,9 +718,28 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         }
     }
 
-    private sealed class ExecutorOverrideServiceProvider(IServiceProvider inner, ICodexResponsesExecutor executor) : IServiceProvider
+    private sealed class ExecutorOverrideServiceProvider(IServiceProvider inner, ICodexResponsesExecutor executor,
+        ICodexStatisticsModelDiscovery discovery) : IServiceProvider
     {
-        public object? GetService(Type serviceType) => serviceType == typeof(ICodexResponsesExecutor) ? executor : inner.GetService(serviceType);
+        public object? GetService(Type serviceType) => serviceType == typeof(ICodexResponsesExecutor) ? executor
+            : serviceType == typeof(ICodexStatisticsModelDiscovery) ? discovery : inner.GetService(serviceType);
+    }
+
+    private sealed class StatisticsDiscovery : ICodexStatisticsModelDiscovery
+    {
+        public string[] Slugs { get; set; } = [];
+        public Dictionary<string, string[]> PerAccount { get; } = new(StringComparer.Ordinal);
+        public List<string> Accounts { get; } = [];
+
+        public Task<IReadOnlyList<DiscoveredOAuthModel>> ReadAsync(
+            OAuthAccount account, string? version, CancellationToken cancellationToken)
+        {
+            lock (Accounts) Accounts.Add(account.Id);
+            IReadOnlyList<DiscoveredOAuthModel> models = PerAccount.GetValueOrDefault(account.Id, Slugs).Select(slug =>
+                new DiscoveredOAuthModel(slug, slug, CapabilityProfile.FromSupported(Capability.TextGeneration),
+                    [ReasoningEffort.High], "{}")).ToArray();
+            return Task.FromResult(models);
+        }
     }
 
     private sealed class RecordingCodexExecutor : ICodexResponsesExecutor

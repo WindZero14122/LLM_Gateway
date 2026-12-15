@@ -64,7 +64,7 @@ public sealed class CodexModelCatalogSyncService
 
         var cliVersion = await ReadCliVersionAsync(cliPath, isolatedHome, cancellationToken).ConfigureAwait(false);
         var bundledCatalog = await ReadBundledCatalogAsync(cliPath, isolatedHome, cancellationToken).ConfigureAwait(false);
-        var gatewayCatalog = await ReadGatewayCatalogAsync(gatewayPort, localApiKey, cancellationToken).ConfigureAwait(false);
+        var gatewayCatalog = await ReadGatewayCatalogAsync(gatewayPort, localApiKey, CodexClientVersion.ParseCliOutput(cliVersion), cancellationToken).ConfigureAwait(false);
 
         string mergedCatalog;
         try
@@ -303,12 +303,14 @@ public sealed class CodexModelCatalogSyncService
     private async Task<string> ReadGatewayCatalogAsync(
         int gatewayPort,
         string localApiKey,
+        string? clientVersion,
         CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(GatewayTimeout);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{gatewayPort}/v1/models/codex");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
+        if (clientVersion is not null) request.Headers.TryAddWithoutValidation("Version", clientVersion);
 
         HttpResponseMessage response;
         try

@@ -77,11 +77,11 @@ public sealed partial class MainPage
             try
             {
                 if (requested == CodexConnectionMode.Statistics &&
-                    !await CodexStatisticsCatalog.HasUsableModelsAsync(_repository, _oauthRepository).ConfigureAwait(true))
+                    !await CodexStatisticsCatalog.HasUsableAccountAsync(_repository, _oauthRepository).ConfigureAwait(true))
                 {
                     CodexConnectionView.SelectedMode = previous;
                     await ShowMessageAsync("暂无可用的 GPT OAuth 模型",
-                        "请先启用 GPT OAuth 供应商、登录并添加可用的文本模型。连接模式未变。", null);
+                        "请先启用 GPT OAuth 供应商并登录。统计模式会直接读取账号的模型列表。", null);
                     return;
                 }
 

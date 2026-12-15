@@ -203,7 +203,9 @@ public static class ResponsesEndpoint
         // ID must never fall back to an explicit mapping, pool or third-party alias.
         CodexInternalModelRoute? internalRoute = statistics
             ? await CodexStatisticsCatalog.ResolveAsync(runtime.CurrentSnapshot.Catalog, codexAccountResolver,
-                authenticatedCodex!, modelId, context.RequestAborted).ConfigureAwait(false)
+                authenticatedCodex!, modelId, context.RequestAborted,
+                context.RequestServices.GetService<ICodexStatisticsModelDiscovery>(),
+                CodexStatisticsCatalog.ReadClientVersion(context)).ConfigureAwait(false)
             : null;
         ExposedModel? exposedModel = statistics ? internalRoute?.ExposedModel : catalog.FindEnabledByPublicModelId(modelId);
         var isAutoReviewRequest = CodexInternalModels.IsAutoReviewModel(modelId) &&

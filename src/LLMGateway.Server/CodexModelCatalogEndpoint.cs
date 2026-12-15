@@ -30,7 +30,9 @@ public static class CodexModelCatalogEndpoint
         var statistics = runtimeConfiguration.CodexConnectionMode == CodexConnectionMode.Statistics;
         var statisticsEntries = statistics
             ? await CodexStatisticsCatalog.BuildAsync(runtimeConfiguration.CurrentSnapshot.Catalog, accounts,
-                CodexClientToken.GetAuthenticated(context), context.RequestAborted).ConfigureAwait(false)
+                CodexClientToken.GetAuthenticated(context), context.RequestAborted,
+                context.RequestServices.GetService<ICodexStatisticsModelDiscovery>(),
+                CodexStatisticsCatalog.ReadClientVersion(context)).ConfigureAwait(false)
             : null;
         var catalogModels = statisticsEntries is not null
             ? statisticsEntries.Select(entry => CreateDirectModelInfo(entry.Exposed, entry.Model, entry.Provider, entry.Exposed.PublicModelId))
