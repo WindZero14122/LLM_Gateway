@@ -109,7 +109,7 @@ public interface IProjectContextRepository
         IReadOnlyList<string> scopes,
         DateTime? expiresAtUtc = null,
         CancellationToken cancellationToken = default);
-    Task<bool> RevokeCredentialAsync(string credentialId, CancellationToken cancellationToken = default);
+    Task<bool> RevokeCredentialAsync(string projectId, string credentialId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ContextEvent>> GetEventsAsync(string projectId, long afterCursor, int limit = 50, CancellationToken cancellationToken = default);
     Task<long> GetLatestEventCursorAsync(string ProjectId, CancellationToken cancellationToken = default);

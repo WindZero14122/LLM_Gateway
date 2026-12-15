@@ -138,6 +138,39 @@ public sealed class McpManagementCatalogTests
     }
 
     [Fact]
+    public void CodexEntry_ProjectNamesAreStableAndDistinctAndMatchExport()
+    {
+        var catalog = new McpManagementCatalog();
+        const string key = "sk-project-test-credential";
+        const int port = 8317;
+        var a = McpManagementCatalog.GetCodexEntry(port, McpCredentialKind.ProjectCredential,
+            McpToolGroup.ProjectMemory, "project-a");
+        var b = McpManagementCatalog.GetCodexEntry(port, McpCredentialKind.ProjectCredential,
+            McpToolGroup.ProjectMemory, "project-b");
+        var t = McpManagementCatalog.GenerateCodexToml(port, McpCredentialKind.ProjectCredential, key,
+            McpToolGroup.ProjectMemory, "project-a");
+        Assert.Equal(a, McpManagementCatalog.GetCodexEntry(port, McpCredentialKind.ProjectCredential,
+            McpToolGroup.ProjectMemory, "project-a"));
+        Assert.NotEqual(a.ServerName, b.ServerName);
+        Assert.Equal("http://127.0.0.1:8317/mcp/project-memory", a.Url);
+        Assert.Contains($"[mcp_servers.{a.ServerName}]", t);
+        Assert.Contains($"[mcp_servers.{a.ServerName}.http_headers]", t);
+        Assert.Contains($"url = \"{a.Url}\"", t);
+        Assert.Contains($"Authorization = \"Bearer {key}\"", t);
+        Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, t);
+        Assert.DoesNotContain(b.ServerName, t);
+
+        var local = McpManagementCatalog.GetCodexEntry(port, McpCredentialKind.LocalApiKey, McpToolGroup.Search);
+        var ignoredProjectId = McpManagementCatalog.GetCodexEntry(port, McpCredentialKind.LocalApiKey,
+            McpToolGroup.Search, "project-a");
+        Assert.Equal(local, ignoredProjectId);
+        Assert.DoesNotContain("Authorization", a.ToString());
+        Assert.NotEmpty(catalog.GenerateConnectionJson(port, McpCredentialKind.ProjectCredential, key,
+            McpConnectionFormat.ClaudeJson, McpToolGroup.ProjectMemory));
+    }
+
+
+    [Fact]
     public void GenerateConnectionText_Local_CodexToml_Includes_Authorization_Without_Workspace_Header()
     {
         const string key = "sk-local-test-key";

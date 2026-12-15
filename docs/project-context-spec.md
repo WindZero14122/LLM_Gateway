@@ -95,6 +95,8 @@ CLI stores are text-only by design. The gateway generates and records embeddings
 
 从桌面「项目记忆」组生成的新配置使用 `/mcp/project-memory`，旧 `/mcp` 配置仍兼容。客户端使用 `Authorization: Bearer sk-project-...` 鉴权；桌面生成的 JSON / TOML 不绑定工作区。首次调用 project_context_open 时传入已登记的工作区绝对路径或 ID；已导入的旧配置仍可用原工作区请求头。
 
+Codex：在凭据窗口选择「Codex 添加条目 / TOML」。桌面端「设置 → MCP 服务器 → 添加服务器」中的名称、传输方式和 URL 按窗口填写。客户端没有 HTTP 标头输入框时，复制 TOML 到本机 ~/.codex/config.toml，重启 Codex。每个项目的服务器名不同，不要为不同项目复用同一名称。TOML 含密钥，不要提交或分享。
+
 | 工具名 | 用途 | 关键参数 | 返回值 |
 |---|---|---|---|
 | `project_context_open` | 开启项目会话，获取必读文档与当前焦点 | `workspaceId`, `clientSessionKey`, `workstreamId?`, `phase?`, `moduleTags?` | `sessionId`, `requiredDocuments`, `latestCheckpoint`, `eventCursor` |
