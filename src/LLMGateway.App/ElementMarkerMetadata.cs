@@ -32,7 +32,7 @@ internal static class ElementMarkerMetadata
     private static readonly HashSet<string> StaticAutomationIds = new(StringComparer.Ordinal)
     {
         "HomeFloatingActionBar", "SidebarBrowserToolbar", "SidebarFilesToolbar",
-        "SidebarTerminalTabButton", "HomeBaseUrlActionGroup", "GatewayStartStopButton",
+        "SidebarTerminalTabButton", "KeyApiEndpointCard", "KeyApiEndpointText", "ChangeGatewayPortButton", "GatewayStartStopButton",
         "CopyApiBaseUrlButton", "OpenExternalSidebarButton", "MaterialStyleLiquidGlassOption",
         "MaterialStyleFrostedGlassOption", "MainWindowBackgroundModeSelector"
     };

@@ -575,22 +575,32 @@ public sealed class SidebarWindowLayoutTests
         var actions = primaryGroup.Parent!;
         Assert.Equal("HomeHeaderActions", (string?)actions.Attribute(x + "Name"));
         Assert.Equal(floatingBar, actions.Parent);
-        var portControls = Assert.Single(primaryGroup.ElementsBeforeSelf(), element => element.Name == ui + "Border");
-        Assert.Equal("HomeBaseUrlActionGroup", (string?)portControls.Attribute(x + "Name"));
-        Assert.Equal((string?)launcher.Attribute("Height"), (string?)portControls.Attribute("Height"));
-        Assert.All(portControls.Descendants(ui + "Button"), button =>
-            Assert.Equal("Stretch", (string?)button.Attribute("VerticalAlignment")));
-        Assert.Contains(portControls.Descendants(ui + "Button"),
-            button => (string?)button.Attribute("Click") == "ChangeGatewayPortButton_Click");
-        Assert.Contains(portControls.Descendants(ui + "Button"),
-            button => (string?)button.Attribute("Click") == "CopyApiBaseUrlButton_Click");
+        Assert.Single(actions.Elements());
+        var keySection = Assert.Single(markup.Descendants(ui + "StackPanel"),
+            element => (string?)element.Attribute(x + "Name") == "KeysSection");
+        var endpointCard = Assert.Single(keySection.Elements(ui + "Border"),
+            element => (string?)element.Attribute(x + "Name") == "KeyApiEndpointCard");
+        Assert.Equal("MaterialCard_Loaded", (string?)endpointCard.Attribute("Loaded"));
+        Assert.Equal("MaterialCard_Unloaded", (string?)endpointCard.Attribute("Unloaded"));
+        var keyList = Assert.Single(keySection.Elements(ui + "ListView"));
+        Assert.True(XNode.DocumentOrderComparer.Compare(endpointCard, keyList) < 0);
+        Assert.Equal(new[] { "CopyApiBaseUrlButton_Click", "ChangeGatewayPortButton_Click" },
+            endpointCard.Descendants(ui + "Button").Select(button => (string?)button.Attribute("Click")).ToArray());
         var homeSection = Assert.Single(markup.Descendants(ui + "Grid"),
             grid => (string?)grid.Attribute(x + "Name") == "HomeSection");
         Assert.Contains(homeSection.Elements(ui + "ScrollViewer"),
             scroller => (string?)scroller.Attribute(x + "Name") == "HomeScrollViewer");
 
         var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
-        Assert.Contains("HomeBaseUrlActionGroup.Height = actionHeight;", source, StringComparison.Ordinal);
+        var toast = Assert.Single(homeSection.Elements(ui + "Border"),
+            element => (string?)element.Attribute(x + "Name") == "GatewayStatusToastSurface");
+        Assert.Equal("Bottom", (string?)toast.Attribute("VerticalAlignment"));
+        Assert.Equal("Right", (string?)toast.Attribute("HorizontalAlignment"));
+        Assert.Equal("GatewayInfoBar", (string?)Assert.Single(toast.Elements(ui + "InfoBar")).Attribute(x + "Name"));
+        Assert.Contains("GatewayInfoBar.IsOpen", (string)toast.Attribute("Visibility")!, StringComparison.Ordinal);
+        Assert.Contains("MaterialSurface.Apply(GatewayStatusToastSurface, state);", source, StringComparison.Ordinal);
+        Assert.Contains("barBottomMargin + HomeFloatingActionBar.ActualHeight + 8", source, StringComparison.Ordinal);
+        Assert.Contains("endpoint.Text = apiBaseUrl;", source, StringComparison.Ordinal);
         Assert.Contains("OpenExternalSidebarButton.Height = actionHeight;", source, StringComparison.Ordinal);
         Assert.Contains("GatewayStartStopButton.Height = actionHeight;", source, StringComparison.Ordinal);
         var handler = source.IndexOf("private void OpenExternalSidebarButton_Click(", StringComparison.Ordinal);

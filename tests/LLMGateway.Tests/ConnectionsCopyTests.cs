@@ -54,8 +54,31 @@ public sealed class ConnectionsCopyTests
 
         var mcpGroup = connectionsSection.Descendants()
             .Single(el => (string?)el.Attribute(x + "Name") == "ConnectionsMcpGroup");
-        Assert.Equal(new[] { "MediaMcpCard", "McpManagementCard" },
-            mcpGroup.Elements(ns + "Border").Select(element => (string?)element.Attribute(x + "Name")).ToArray());
+        Assert.Equal(new[] { "McpManagementCard", "McpToolCatalogItemsControl", "McpProjectMemoryCard", "MediaMcpCard" },
+            mcpGroup.Elements().Select(element => (string?)element.Attribute(x + "Name")).ToArray());
+        var catalog = mcpGroup.Element(ns + "ItemsControl")!;
+        var categorySurface = Assert.Single(catalog.Element(ns + "ItemsControl.ItemTemplate")!
+            .Element(ns + "DataTemplate")!.Elements(ns + "Border"));
+        Assert.Equal("MaterialCard_Loaded", (string?)categorySurface.Attribute("Loaded"));
+        Assert.Equal("MaterialCard_Unloaded", (string?)categorySurface.Attribute("Unloaded"));
+        var projectCard = Assert.Single(mcpGroup.Elements(ns + "Border"),
+            element => (string?)element.Attribute(x + "Name") == "McpProjectMemoryCard");
+        Assert.Equal("McpProjectContextPanel", (string?)projectCard.Elements().Single().Attribute(x + "Name"));
+        Assert.Equal("MaterialCard_Loaded", (string?)projectCard.Attribute("Loaded"));
+        var mediaCard = mcpGroup.Elements().Last();
+        Assert.Equal("MediaMcpCard_Loaded", (string?)mediaCard.Attribute("Loaded"));
+        Assert.Equal("MaterialCard_Unloaded", (string?)mediaCard.Attribute("Unloaded"));
+        var mediaCode = File.ReadAllText(Path.Combine(appDir, "MainPage.MediaMcp.cs"));
+        Assert.Contains("MaterialCard_Loaded(sender, e);", mediaCode, StringComparison.Ordinal);
+        var toolDetails = Assert.Single(mediaCard.Descendants(ns + "Expander"));
+        Assert.Equal("False", (string?)toolDetails.Attribute("IsExpanded"));
+        Assert.Contains(toolDetails.Descendants(), element => (string?)element.Attribute(x + "Name") == "MediaMcpFFmpegStatus");
+        var primaryActions = Assert.Single(mediaCard.Descendants(ns + "Grid"),
+            element => (string?)element.Attribute(x + "Name") == "MediaMcpPrimaryActions");
+        Assert.DoesNotContain(primaryActions.Ancestors(), element => element == toolDetails);
+        Assert.Equal(3, primaryActions.Elements(ns + "Button").Count());
+        Assert.Contains("Grid.SetRow(second, inline ? 0 : 1);", mediaCode, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetColumn(third, inline ? 2 : 0);", mediaCode, StringComparison.Ordinal);
         Assert.DoesNotContain("SettingsApiBaseUrlText", mainPageXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("SettingsApiBaseUrlText", mainPageCode, StringComparison.Ordinal);
         Assert.Contains("CopyApiBaseUrlButton", mainPageXaml, StringComparison.Ordinal);
