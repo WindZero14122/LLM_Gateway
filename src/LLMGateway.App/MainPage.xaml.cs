@@ -495,10 +495,6 @@ public sealed partial class MainPage : Page
                 Grid.SetRow(ProviderDetailModelsPanel, narrow ? 1 : 0);
                 Grid.SetColumn(ProviderDetailModelsPanel, narrow ? 0 : 1);
 
-                ProviderKeyRow.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-                DetailKeyBox.Width = compact ? double.NaN : 280;
-                DetailKeyBox.HorizontalAlignment = HorizontalAlignment.Stretch;
-                DetailKeyToggleButton.HorizontalAlignment = HorizontalAlignment.Left;
                 ProviderModelsActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
                 ProviderModelsActions.HorizontalAlignment = compact ? HorizontalAlignment.Left : HorizontalAlignment.Right;
                 Grid.SetRow(ProviderModelsActions, compact ? 1 : 0);
@@ -843,6 +839,7 @@ public sealed partial class MainPage : Page
         {
             if (IsProviderDetailVisible())
             {
+                SetDetailKeyRevealed(false);
                 NotifyOAuthQuotaDetailLeft(_currentProvider);
             }
             _homeLoadVersion++;
@@ -1210,6 +1207,7 @@ private void UpdateGatewayStatus()
         }
         if (selectedTag != "providers" && IsProviderDetailVisible())
         {
+            SetDetailKeyRevealed(false);
             NotifyOAuthQuotaDetailLeft(_currentProvider);
         }
         if (selectedItem is not null)
@@ -5030,6 +5028,7 @@ private void UpdateGatewayStatus()
         ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Visible;
         ProviderDetailPanel.Visibility = Visibility.Collapsed;
+        SetDetailKeyRevealed(false);
         if (_snapshot is not null)
         {
             ReloadModelCards(_snapshot,
@@ -5058,6 +5057,7 @@ private void UpdateGatewayStatus()
         var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
         var isBuiltIn = IsBuiltInProvider(provider);
         _loadingProviderDetails = true;
+        SetDetailKeyRevealed(false);
         DetailNameBox.Text = provider.Name;
         ConfigureAcpButton.Visibility = provider.Kind == ProviderKind.AcpAgent ? Visibility.Visible : Visibility.Collapsed;
         var isBasalt = provider.Kind == ProviderKind.Basalt;
@@ -5123,8 +5123,6 @@ private void UpdateGatewayStatus()
         DetailEnabledBox.IsOn = provider.Enabled;
         DetailConcurrencyBox.Value = provider.TestConcurrency;
         DetailTimeoutBox.Value = provider.TimeoutSeconds is { } timeoutSeconds ? timeoutSeconds : double.NaN;
-        DetailKeyBox.PasswordRevealMode = PasswordRevealMode.Hidden;
-        DetailKeyToggleButton.Content = "显示";
         LoadProviderCredentialDraft(provider);
         _loadingProviderDetails = false;
         AddProviderButton.Visibility = Visibility.Collapsed;
@@ -5295,10 +5293,70 @@ private void UpdateGatewayStatus()
 
     private void DetailKeyToggleButton_Click(object sender, RoutedEventArgs e)
     {
-        // 在密文与明文之间切换：PasswordRevealMode 在部分主题下不显示内置眼睛，用显式按钮替代。
-        var reveal = DetailKeyBox.PasswordRevealMode != PasswordRevealMode.Visible;
-        DetailKeyBox.PasswordRevealMode = reveal ? PasswordRevealMode.Visible : PasswordRevealMode.Hidden;
-        DetailKeyToggleButton.Content = reveal ? "隐藏" : "显示";
+        SetDetailKeyRevealed(DetailKeyToggleButton.IsChecked == true &&
+            ProviderKeyRow.Visibility == Visibility.Visible && DetailKeyToggleButton.IsEnabled);
+    }
+
+    private void SetDetailKeyRevealed(bool reveal)
+    {
+        if (reveal)
+        {
+            DetailRevealedKeyBox.Text = DetailKeyBox.Password;
+            DetailRevealedKeyBox.Visibility = Visibility.Visible;
+            DetailKeyBox.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            DetailRevealedKeyBox.Visibility = Visibility.Collapsed;
+            DetailRevealedKeyBox.Text = string.Empty;
+            DetailRevealedKeyBox.ClearUndoRedoHistory();
+            DetailKeyBox.Visibility = Visibility.Visible;
+        }
+
+        DetailKeyToggleButton.IsChecked = reveal;
+        var action = reveal ? "隐藏 API Key" : "显示 API Key";
+        AutomationProperties.SetName(DetailKeyToggleButton, action);
+        ToolTipService.SetToolTip(DetailKeyToggleButton, action);
+    }
+
+    private void DetailRevealedKeyBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (DetailRevealedKeyBox.Visibility == Visibility.Visible &&
+            DetailKeyBox.Password != DetailRevealedKeyBox.Text)
+        {
+            DetailKeyBox.Password = DetailRevealedKeyBox.Text;
+        }
+    }
+
+    private static void CopySelectedProviderKey(TextBox box)
+    {
+        var selection = box.SelectedText;
+        if (box.Visibility != Visibility.Visible || selection.Length == 0) return;
+        try
+        {
+            var data = new DataPackage();
+            data.SetText(selection);
+            Clipboard.SetContentWithOptions(data, new ClipboardContentOptions
+            {
+                IsAllowedInHistory = false,
+                IsRoamable = false
+            });
+        }
+        catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or UnauthorizedAccessException)
+        {
+            // Do not fall back to a clipboard copy that could be synced to another device.
+        }
+    }
+
+    private void DetailRevealedKeyBox_CopyingToClipboard(object sender, TextControlCopyingToClipboardEventArgs e)
+    {
+        e.Handled = true;
+        CopySelectedProviderKey(DetailRevealedKeyBox);
+    }
+
+    private void DetailRevealedKeyBox_CuttingToClipboard(object sender, TextControlCuttingToClipboardEventArgs e)
+    {
+        e.Handled = true;
     }
 
     private void DetailTimeoutBox_ValueChanged(NumberBox sender, NumberBoxValueChangedEventArgs args)
@@ -6028,9 +6086,10 @@ private void UpdateGatewayStatus()
                 ? "单 Key 模式 · 未配置 API Key"
                 : $"单 Key 模式 · {GetProviderCredentialMask(legacy.ProtectedApiKey)}";
         }
+        if (showManagedEditor) SetDetailKeyRevealed(false);
         ProviderKeyRow.Visibility = showManagedEditor ? Visibility.Collapsed : Visibility.Visible;
         DetailKeyBox.IsEnabled = !showManagedEditor && !_providerDetailsSavePending;
-        DetailKeyToggleButton.Visibility = Visibility.Collapsed;
+        DetailKeyToggleButton.IsEnabled = DetailKeyBox.IsEnabled;
         ProviderCredentialList.Visibility = Visibility.Visible;
         ProviderCredentialEmptyState.Visibility = _providerCredentialDraft.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         ProviderCredentialBulkActions.Visibility = _providerCredentialDraft.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
@@ -6213,6 +6272,11 @@ private void UpdateGatewayStatus()
 
     private void DetailKeyBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
+        if (DetailRevealedKeyBox is { Visibility: Visibility.Visible } &&
+            DetailRevealedKeyBox.Text != DetailKeyBox.Password)
+        {
+            DetailRevealedKeyBox.Text = DetailKeyBox.Password;
+        }
         if (_currentProvider?.Kind == ProviderKind.OpenAiCompatibleApiKey)
             UpdateProviderCredentialDraftStatus();
         else QueueProviderAutoSave();
@@ -6798,7 +6862,7 @@ private void UpdateGatewayStatus()
         _providerDetailsSavePending = true;
         _providerAutoSaveError = null;
         // Keep focus in the next text field while blocking edits to the snapshot being saved.
-        var textInputs = new[] { DetailNameBox, DetailUrlBox, ProviderNetworkProxyBox };
+        var textInputs = new[] { DetailNameBox, DetailUrlBox, DetailRevealedKeyBox, ProviderNetworkProxyBox };
         var previousReadOnly = textInputs.Select(static input => input.IsReadOnly).ToArray();
         foreach (var input in textInputs) input.IsReadOnly = true;
         var inputs = new Control[] { DetailProtocolBox, DetailKeyBox, DetailKeyToggleButton, DetailEnabledBox,
@@ -7246,6 +7310,7 @@ private void UpdateGatewayStatus()
             ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
             ProviderListPanel.Visibility = Visibility.Visible;
             ProviderDetailPanel.Visibility = Visibility.Collapsed;
+            SetDetailKeyRevealed(false);
             await AfterSaveAsync();
         }
         catch (Exception exception)

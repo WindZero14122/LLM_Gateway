@@ -285,7 +285,7 @@ public sealed class ProviderDetailUiContractTests
     {
         var repoRoot = FindRepositoryRoot();
         var doc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
-        foreach (var name in new[] { "DetailNameBox", "DetailUrlBox", "DetailKeyBox", "ProviderNetworkProxyBox" })
+        foreach (var name in new[] { "DetailNameBox", "DetailUrlBox", "DetailKeyBox", "DetailRevealedKeyBox", "ProviderNetworkProxyBox" })
         {
             var input = Assert.Single(doc.Descendants(), element =>
                 (string?)element.Attribute(XamlNamespace + "Name") == name);
@@ -303,6 +303,31 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("await FlushProviderAutoSaveAsync();", blur, StringComparison.Ordinal);
         Assert.Contains("VirtualKey.Enter", enter, StringComparison.Ordinal);
         Assert.Contains("await FlushProviderAutoSaveAsync();", enter, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Single_provider_key_has_a_masked_editor_and_an_opt_in_copyable_editor()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var xaml = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        var keyRow = Assert.Single(xaml.Descendants(), e => (string?)e.Attribute(XamlNamespace + "Name") == "ProviderKeyRow");
+        var masked = Assert.Single(keyRow.Elements(), e => e.Name.LocalName == "PasswordBox");
+        var revealed = Assert.Single(keyRow.Elements(), e => e.Name.LocalName == "TextBox");
+        Assert.Equal("Hidden", (string?)masked.Attribute("PasswordRevealMode"));
+        Assert.Equal("Collapsed", (string?)revealed.Attribute("Visibility"));
+        Assert.Equal("False", (string?)revealed.Attribute("IsTextPredictionEnabled"));
+        Assert.Equal("DetailRevealedKeyBox_CopyingToClipboard", (string?)revealed.Attribute("CopyingToClipboard"));
+        Assert.Single(keyRow.Elements(), e => e.Name.LocalName == "ToggleButton");
+
+        var source = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        var mode = ExtractMethod(source, "private void ApplyProviderCredentialMode()", "private void RefreshProviderCredentialRows(");
+        Assert.Contains("ProviderKeyRow.Visibility = showManagedEditor ? Visibility.Collapsed : Visibility.Visible", mode, StringComparison.Ordinal);
+        Assert.Contains("if (showManagedEditor) SetDetailKeyRevealed(false)", mode, StringComparison.Ordinal);
+        Assert.DoesNotContain("DetailKeyToggleButton.Visibility = Visibility.Collapsed", mode, StringComparison.Ordinal);
+        Assert.Contains("DetailKeyBox.Password = DetailRevealedKeyBox.Text", source, StringComparison.Ordinal);
+        Assert.Contains("DetailRevealedKeyBox.ClearUndoRedoHistory()", source, StringComparison.Ordinal);
+        Assert.Contains("IsAllowedInHistory = false", source, StringComparison.Ordinal);
+        Assert.Contains("IsRoamable = false", source, StringComparison.Ordinal);
     }
 
     [Fact]
