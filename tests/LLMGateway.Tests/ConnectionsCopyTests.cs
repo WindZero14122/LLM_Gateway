@@ -54,7 +54,8 @@ public sealed class ConnectionsCopyTests
 
         var mcpGroup = connectionsSection.Descendants()
             .Single(el => (string?)el.Attribute(x + "Name") == "ConnectionsMcpGroup");
-        Assert.Equal("McpManagementCard", (string?)Assert.Single(mcpGroup.Elements(ns + "Border")).Attribute(x + "Name"));
+        Assert.Equal(new[] { "MediaMcpCard", "McpManagementCard" },
+            mcpGroup.Elements(ns + "Border").Select(element => (string?)element.Attribute(x + "Name")).ToArray());
         Assert.DoesNotContain("SettingsApiBaseUrlText", mainPageXaml, StringComparison.Ordinal);
         Assert.DoesNotContain("SettingsApiBaseUrlText", mainPageCode, StringComparison.Ordinal);
         Assert.Contains("CopyApiBaseUrlButton", mainPageXaml, StringComparison.Ordinal);
