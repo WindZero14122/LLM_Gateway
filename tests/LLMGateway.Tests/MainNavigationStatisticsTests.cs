@@ -246,7 +246,7 @@ public sealed class MainNavigationStatisticsTests
     }
 
     [Fact]
-    public void Home_empty_state_and_port_tooltip_are_visible_without_removing_the_log_entrance()
+    public void Home_empty_state_remains_visible_and_port_tooltip_moves_to_key_page()
     {
         var markup = ReadMainPageXaml();
         var home = Named(markup, "HomeSection");
@@ -257,7 +257,9 @@ public sealed class MainNavigationStatisticsTests
         Assert.Equal("Collapsed", Value(list, "Visibility"));
         Assert.Null(list.Attribute("Height"));
         Assert.Equal("360", Value(list, "MaxHeight"));
-        var port = Assert.Single(home.Descendants(), node => Value(node, "Click") == "ChangeGatewayPortButton_Click");
+        Assert.DoesNotContain(home.Descendants(), node => Value(node, "Click") == "ChangeGatewayPortButton_Click");
+        var port = Assert.Single(Named(markup, "KeysSection").Descendants(),
+            node => Value(node, "Click") == "ChangeGatewayPortButton_Click");
         Assert.Equal("修改网关端口", Value(port, "ToolTipService.ToolTip"));
         var mainCode = ReadMainPageSource();
         Assert.Contains("_recentRequests.CollectionChanged += (_, _) => UpdateRecentRequestsVisibility();", mainCode, StringComparison.Ordinal);

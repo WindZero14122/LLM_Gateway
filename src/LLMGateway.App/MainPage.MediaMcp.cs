@@ -10,7 +10,35 @@ public sealed partial class MainPage
     private string? _mediaProjectFolder;
     private string? _mediaFfmpegFolder;
 
-    private void MediaMcpCard_Loaded(object sender, RoutedEventArgs e) => RefreshMediaMcp();
+    private void MediaMcpCard_Loaded(object sender, RoutedEventArgs e)
+    {
+        MaterialCard_Loaded(sender, e);
+        RefreshMediaMcp();
+    }
+    private void MediaMcpPrimaryActions_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is Grid grid && MediaMcpCopyCodex is { } codex && MediaMcpCopyJson is { } json)
+            ArrangeMediaMcpActions(grid, e.NewSize.Width, codex, json);
+    }
+
+    private void MediaMcpToolActions_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is Grid grid && MediaMcpPickToolsButton is { } pick && MediaMcpToolFolderReset is { } reset)
+            ArrangeMediaMcpActions(grid, e.NewSize.Width, pick, reset);
+    }
+
+    private static void ArrangeMediaMcpActions(Grid grid, double width, Button second, Button third)
+    {
+        // Use the measured card content, not the outer window (which may have an open navigation pane).
+        var inline = width >= 420;
+        grid.ColumnSpacing = inline ? 8 : 0;
+        grid.RowSpacing = inline ? 0 : 8;
+        Grid.SetRow(second, inline ? 0 : 1);
+        Grid.SetRow(third, inline ? 0 : 2);
+        Grid.SetColumn(second, inline ? 1 : 0);
+        Grid.SetColumn(third, inline ? 2 : 0);
+    }
+
     private void MediaMcpRefresh_Click(object sender, RoutedEventArgs e) => RefreshMediaMcp();
 
     private void RefreshMediaMcp()
@@ -31,7 +59,7 @@ public sealed partial class MainPage
         MediaMcpProjectPath.Text = hasProject ? _mediaProjectFolder! : "尚未选择素材目录";
         MediaMcpCopyJson.IsEnabled = MediaMcpCopyCodex.IsEnabled = available && hasProject && _mediaTools.Ready;
         MediaMcpStatus.Text = !available ? "剪辑组件缺失，请修复安装。" :
-            !_mediaTools.Ready ? "找到所需工具后才能复制配置。" :
+            !_mediaTools.Ready ? "剪辑工具未就绪。展开下方设置补齐工具后，即可复制配置。" :
             !hasProject ? "选一个专门存放这次剪辑素材的目录。" : "复制配置并添加到客户端后，把原片放进项目的 inbox。";
     }
 

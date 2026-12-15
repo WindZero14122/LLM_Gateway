@@ -312,17 +312,18 @@ public sealed partial class MainPage : Page
         UpdateHomeFloatingActionBarLayout();
     }
 
+    private Visibility GatewayToastVisibility(bool open) => open ? Visibility.Visible : Visibility.Collapsed;
+
     private void UpdateHomeFloatingActionBarLayout()
     {
         if (HomeSection is null || HomeContentStackPanel is null || HomeFloatingActionBar is null ||
-            HomeHeaderActions is null || HomeBaseUrlActionGroup is null || HomePrimaryActionGroup is null)
+            HomePrimaryActionGroup is null)
         {
             return;
         }
 
         var availableWidth = HomeSection.ActualWidth > 0 ? HomeSection.ActualWidth : ActualWidth;
         var compact = HomeFloatingBarLayoutRules.ShouldUseCompactFloatingBar(availableWidth);
-        var stackGroups = HomeFloatingBarLayoutRules.ShouldStackFloatingBarGroups(availableWidth);
         var ultraCompact = availableWidth > 0 && availableWidth < 260.0;
 
         var horizontalMargin = _responsiveWideMargin ? 36.0 : 16.0;
@@ -333,27 +334,17 @@ public sealed partial class MainPage : Page
         var barRightMargin = ultraCompact ? 12.0 : compact ? 18.0 : 24.0;
         var barBottomMargin = ultraCompact ? 12.0 : compact ? 14.0 : 20.0;
         HomeFloatingActionShadow.Margin = HomeFloatingActionBar.Margin = new Thickness(barLeftMargin, 0, barRightMargin, barBottomMargin);
+        if (GatewayStatusToastSurface is { } toast)
+            toast.Margin = new Thickness(barLeftMargin, 12, barRightMargin,
+                barBottomMargin + HomeFloatingActionBar.ActualHeight + 8);
         HomeFloatingActionBar.Padding = ultraCompact ? new Thickness(4) : compact ? new Thickness(6) : new Thickness(8);
         if (availableWidth > 0)
         {
             HomeFloatingActionBar.MaxWidth = Math.Max(120.0, availableWidth - barLeftMargin - barRightMargin);
         }
 
-        HomeHeaderActions.ColumnSpacing = ultraCompact ? 6 : compact ? 6 : 10;
-        HomeHeaderActions.RowSpacing = ultraCompact ? 6 : 8;
         HomePrimaryActionGroup.Spacing = ultraCompact ? 6 : compact ? 8 : 10;
         var actionHeight = ultraCompact ? 42.0 : compact ? 48.0 : 56.0;
-        HomeBaseUrlActionGroup.Height = actionHeight;
-
-        if (CopyApiBaseUrlButton is not null)
-        {
-            CopyApiBaseUrlButton.Padding = ultraCompact ? new Thickness(8, 5, 8, 5) : new Thickness(12, 7, 12, 7);
-            CopyApiBaseUrlButton.FontSize = ultraCompact ? 12 : 14;
-        }
-        if (ChangeGatewayPortButton is not null)
-        {
-            ChangeGatewayPortButton.Padding = ultraCompact ? new Thickness(8, 5, 8, 5) : new Thickness(10, 7, 10, 7);
-        }
         if (OpenExternalSidebarButton is not null)
         {
             OpenExternalSidebarButton.Height = actionHeight;
@@ -365,12 +356,6 @@ public sealed partial class MainPage : Page
             GatewayStartStopButton.Height = actionHeight;
             GatewayStartStopButton.MinWidth = actionHeight;
         }
-
-        Grid.SetColumnSpan(HomeBaseUrlActionGroup, stackGroups ? 2 : 1);
-        HomeBaseUrlActionGroup.HorizontalAlignment = stackGroups ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        Grid.SetRow(HomePrimaryActionGroup, stackGroups ? 1 : 0);
-        Grid.SetColumn(HomePrimaryActionGroup, stackGroups ? 0 : 1);
-        Grid.SetColumnSpan(HomePrimaryActionGroup, stackGroups ? 2 : 1);
 
         var clearanceBottom = HomeFloatingBarLayoutRules.ComputeBottomClearance(
             baseBottomMargin,
@@ -971,7 +956,8 @@ private void UpdateGatewayStatus()
     private void UpdateLocalApiUsageHint()
     {
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(((App)Application.Current).GatewayPort);
-        LocalApiUsageHint.Text = $"客户端填写：Base URL 为 {apiBaseUrl}，API Key 为 sk-local-xxxx。Key 已加密保存在本机。";
+        if (KeyApiEndpointText is { } endpoint) endpoint.Text = apiBaseUrl;
+        if (LocalApiUsageHint is { } hint) hint.Text = "客户端填写上方地址和下方任意已启用的 Key。Key 已加密保存在本机。";
     }
 
 
@@ -12336,7 +12322,6 @@ private void UpdateGatewayStatus()
 
     private void ApplyCardMaterial(Border card, MainWindowBackgroundRenderState state)
         => MaterialSurface.Apply(card, state, floating: false,
-            drawCardEdge: !ReferenceEquals(card, HomeBaseUrlActionGroup),
             preserveBoundBorder: card.Name == "ProviderModelCardSurface");
 
     private void QuotaReferenceView_Loaded(object sender, RoutedEventArgs args)
@@ -12349,6 +12334,8 @@ private void UpdateGatewayStatus()
     {
         MaterialSurface.Apply(McpStatusToastSurface, state);
         LiquidGlassSurface.SetLensSource(McpStatusToastSurface, _lensSource);
+        MaterialSurface.Apply(GatewayStatusToastSurface, state);
+        LiquidGlassSurface.SetLensSource(GatewayStatusToastSurface, _lensSource);
         MaterialSurface.Apply(HomeFloatingActionBar, state);
         LiquidGlassSurface.SetLensSource(HomeFloatingActionBar, _lensSource);
         AntigravityQuotaReferenceView?.ApplyAppearanceState(state);
