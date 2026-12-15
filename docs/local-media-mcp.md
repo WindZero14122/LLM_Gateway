@@ -1,8 +1,10 @@
 # 本地剪辑 MCP：让 Agent 操作 LLM Gateway 媒体工作区
 
-剪辑工具通过 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 运行。客户端在同一台电脑启动一个进程，并由启动参数绑定一个项目。它不是公开 HTTP 服务，也没有捆进桌面安装包。使用 Python 3.10+、FFmpeg 和 ffprobe；预览/导出需 FFmpeg 支持 libx264、AAC 和 mov_text。
+剪辑工具通过 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) 运行。客户端在同一台电脑启动一个进程，并由启动参数绑定一个项目。它不是公开 HTTP 服务。Windows 桌面安装包自 1.8.4 起包含两个 Python 脚本，不包含 Python、FFmpeg 或 ffprobe。使用 Python 3.10+、FFmpeg 和 ffprobe；预览/导出需 FFmpeg 支持 libx264、AAC 和 mov_text。
 
 ## 连接客户端
+
+Windows：打开「连接 → MCP → 视频剪辑 MCP」。选择专用素材目录，复制 Codex TOML 或通用 MCP JSON。网关检查 PATH 中的工具，也可以手选包含 FFmpeg 和 ffprobe 的文件夹。两者来自同一个 [Windows FFmpeg 下载包](https://ffmpeg.org/download.html)。缺少 Python 时请安装 [Python Windows 版](https://www.python.org/downloads/windows/)并加入 PATH。检查只查找文件，不会下载、运行或修改客户端。剪辑配置不含密钥，转写仍需另行配置和授权。
 
 在支持本地 stdio 的客户端里添加如下启动配置（这是常见 JSON 格式；配置入口以客户端为准）：
 

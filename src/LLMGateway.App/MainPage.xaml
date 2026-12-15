@@ -704,6 +704,36 @@
                         </StackPanel>
 
                         <StackPanel x:Name="ConnectionsMcpGroup" Spacing="12">
+
+                        <Border x:Name="MediaMcpCard" Padding="16" CornerRadius="8"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                Loaded="MediaMcpCard_Loaded" AutomationProperties.AutomationId="MediaMcpCard">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="视频剪辑 MCP" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="裁切、拼接、加字幕和旁白，直接在本机预览和导出。" TextWrapping="Wrap" />
+                                <TextBlock x:Name="MediaMcpFFmpegStatus" TextWrapping="Wrap" />
+                                <TextBlock x:Name="MediaMcpFFprobeStatus" TextWrapping="Wrap" />
+                                <TextBlock x:Name="MediaMcpPythonStatus" TextWrapping="Wrap" />
+                                <HyperlinkButton x:Name="MediaMcpFFmpegDownload"
+                                                 Content="下载 FFmpeg 和 ffprobe（同一个 Windows 压缩包）"
+                                                 NavigateUri="https://ffmpeg.org/download.html" Visibility="Collapsed" />
+                                <HyperlinkButton x:Name="MediaMcpPythonDownload" Content="下载 Python（Windows）"
+                                                 NavigateUri="https://www.python.org/downloads/windows/" Visibility="Collapsed" />
+                                <StackPanel Spacing="8" HorizontalAlignment="Left">
+                                    <Button Content="重新检测" Click="MediaMcpRefresh_Click" />
+                                    <Button Content="选择 FFmpeg 工具目录" Click="MediaMcpPickTools_Click" />
+                                    <Button x:Name="MediaMcpToolFolderReset" Content="恢复自动检测"
+                                            Click="MediaMcpToolFolderReset_Click" Visibility="Collapsed" />
+                                </StackPanel>
+                                <TextBlock x:Name="MediaMcpProjectPath" TextWrapping="Wrap" />
+                                <StackPanel Spacing="8" HorizontalAlignment="Left">
+                                    <Button Content="选择素材目录" Click="MediaMcpPickProject_Click" />
+                                    <Button x:Name="MediaMcpCopyCodex" Content="复制 Codex 配置" IsEnabled="False" Click="MediaMcpCopy_Click" />
+                                    <Button x:Name="MediaMcpCopyJson" Content="复制 MCP JSON" IsEnabled="False" Click="MediaMcpCopy_Click" />
+                                </StackPanel>
+                                <TextBlock x:Name="MediaMcpStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                        </Border>
                         <!-- MCP 管理与下游 Harness 连接配置 -->
                         <Border x:Name="McpManagementCard"
                                 Padding="16"

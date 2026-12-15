@@ -77,6 +77,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Content Include="..\..\tools\media-workspace\media_workspace.py;..\..\tools\media-workspace\media_workspace_mcp.py">
+      <Link>tools\media-workspace\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
     <Content Include="..\..\eng\Migrate-DataDirectory.ps1">
       <Link>tools\Migrate-DataDirectory.ps1</Link>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>

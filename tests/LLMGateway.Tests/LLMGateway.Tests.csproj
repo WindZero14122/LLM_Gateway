@@ -29,6 +29,7 @@
   <ItemGroup>
     <Compile Include="..\..\src\LLMGateway.App\BasaltDeploymentCoordinator.cs" Link="App\BasaltDeploymentCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\UiAsyncEventGuard.cs" Link="App\UiAsyncEventGuard.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\MediaMcpDesktopConfig.cs" Link="App\MediaMcpDesktopConfig.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ModelTestPayloadFormatter.cs" Link="App\ModelTestPayloadFormatter.cs" />
     <Compile Include="..\..\src\LLMGateway.App\GatewayUpdateClient.cs" Link="App\GatewayUpdateClient.cs" />
