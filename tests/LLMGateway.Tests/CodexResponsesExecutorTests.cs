@@ -80,7 +80,8 @@ public sealed class CodexResponsesExecutorTests
         }));
         var tokens = new FakeTokens();
         var executor = new CodexResponsesExecutor(tokens, new CodexResponsesClient(transport,
-            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test")));
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test")),
+            oauthProvider: CreateQuotaProvider(_ => UsageResponse(HttpStatusCode.OK)));
         using var response = await executor.ExecuteAsync(
             new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth), "a", raw, false,
             useFastMode: true, allowTransportRetry: true,
@@ -530,8 +531,10 @@ public sealed class CodexResponsesExecutorTests
                 Encoding.UTF8,
                 "application/json")
         };
-    [Fact]
-    public async Task Quota_protection_blocks_request_when_remaining_percent_below_3_percent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Quota_protection_blocks_request_when_remaining_percent_below_3_percent(bool statistics)
     {
         var tokens = new FakeTokens();
         var sends = 0;
@@ -543,7 +546,7 @@ public sealed class CodexResponsesExecutorTests
             CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
         var quotaProvider = CreateQuotaProvider(_ => UsageResponse(HttpStatusCode.OK, 97.5m));
         var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
-        var capture = new CodexExecutionCapture();
+        var capture = new CodexExecutionCapture { PreserveNativeWirePayload = statistics };
         var (context, store, session, output) = DiagnosticResponseTests.Fixture("/v1/responses", 409, "application/json");
         var previousDiagnostic = DiagnosticExecution.Current;
         DiagnosticExecution.Current = session;
@@ -701,8 +704,10 @@ public sealed class CodexResponsesExecutorTests
         Assert.Equal(2, sends);
     }
 
-    [Fact]
-    public async Task Quota_protection_allows_resolved_auto_review_request_without_live_read()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Quota_protection_allows_resolved_auto_review_request_without_live_read(bool statistics)
     {
         var tokens = new FakeTokens();
         var sends = 0;
@@ -719,7 +724,12 @@ public sealed class CodexResponsesExecutorTests
             return UsageResponse(HttpStatusCode.OK, 99.5m);
         });
         var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
-        var capture = new CodexExecutionCapture { IsAutoReviewRequest = true };
+        var capture = new CodexExecutionCapture
+        {
+            PreserveNativeWirePayload = statistics,
+            IsAutoReviewRequest = !statistics,
+            HasAuthenticatedAutoReviewRoute = statistics
+        };
 
         using var response = await executor.ExecuteAsync(
             new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),

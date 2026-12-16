@@ -219,7 +219,11 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             (_oauthProvider is not null
                 ? CodexQuotaProtectionSettings.Default
                 : new CodexQuotaProtectionSettings(false, 0m, 0m));
-        var shouldRunQuotaProtection = !passthrough && executionCapture?.IsAutoReviewRequest != true &&
+        // Native relay preserves the wire payload; it does not opt out of quota checks.
+        var exemptAutoReview = passthrough
+            ? executionCapture?.HasAuthenticatedAutoReviewRoute == true
+            : executionCapture?.IsAutoReviewRequest == true;
+        var shouldRunQuotaProtection = !exemptAutoReview &&
             quotaSettings.Enabled &&
             (quotaSettings.FiveHourRemainingThresholdPercent > 0m || quotaSettings.WeeklyRemainingThresholdPercent > 0m) &&
             (_runtimeConfiguration is not null || _oauthProvider is not null);
