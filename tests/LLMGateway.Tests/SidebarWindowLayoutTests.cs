@@ -507,6 +507,23 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
+    public void Hiding_main_window_invalidates_usage_without_loading_the_providers_section()
+    {
+        var appRoot = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var source = File.ReadAllText(Path.Combine(appRoot, "MainPage.xaml.cs"));
+        var clearStart = source.IndexOf("private void ClearCodexModelUsage()", StringComparison.Ordinal);
+        var clearEnd = source.IndexOf("private async void CodexModelUsageRead_Click", StringComparison.Ordinal);
+        Assert.True(clearStart >= 0 && clearEnd > clearStart);
+        var clear = source[clearStart..clearEnd];
+        var invalidate = clear.IndexOf("_codexModelUsageVersion++;", StringComparison.Ordinal);
+        Assert.True(invalidate >= 0 && invalidate < clear.IndexOf("if (CodexModelUsageRows", StringComparison.Ordinal));
+        Assert.Contains("if (CodexModelUsageRows is { } rows) rows.Children.Clear();", clear, StringComparison.Ordinal);
+        Assert.Contains("if (CodexModelUsageStatus is { } status) status.Text = string.Empty;", clear, StringComparison.Ordinal);
+        Assert.Contains("if (CodexModelUsageReadButton is { } button) button.IsEnabled = true;", clear, StringComparison.Ordinal);
+        Assert.DoesNotContain("FindName(", clear, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Main_window_does_not_hide_when_explorer_drops_the_tray_icon()
     {
         var appRoot = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");

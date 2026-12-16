@@ -8047,9 +8047,10 @@ private void UpdateGatewayStatus()
     private void ClearCodexModelUsage()
     {
         _codexModelUsageVersion++;
-        CodexModelUsageRows.Children.Clear();
-        CodexModelUsageStatus.Text = string.Empty;
-        CodexModelUsageReadButton.IsEnabled = true;
+        // Hiding the window or changing sections can stop polling before Providers is loaded.
+        if (CodexModelUsageRows is { } rows) rows.Children.Clear();
+        if (CodexModelUsageStatus is { } status) status.Text = string.Empty;
+        if (CodexModelUsageReadButton is { } button) button.IsEnabled = true;
     }
 
     private async void CodexModelUsageRead_Click(object sender, RoutedEventArgs e)
