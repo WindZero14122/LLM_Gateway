@@ -5,6 +5,7 @@ using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Providers.Codex;
 using LLMGateway.Server;
 using LLMGateway.Server.OAuth;
 using Microsoft.AspNetCore.Builder;
@@ -22,6 +23,8 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
     private SqliteGatewayConfigurationRepository _repository = null!;
     private WebApplication _app = null!;
     private HttpClient _client = null!;
+    private readonly PaceTransport _paceTransport = new();
+    private readonly PaceTokens _paceTokens = new();
 
     public async Task InitializeAsync()
     {
@@ -36,7 +39,12 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
             DateTime.UtcNow,
             null));
 
-        _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories);
+        _app = GatewayHost.CreateHost("http://127.0.0.1:0", _directories, null, services =>
+        {
+            services.AddSingleton<IOAuthTokenCoordinator>(_paceTokens);
+            services.AddSingleton(_ => new CodexOAuthClient(new HttpClient(_paceTransport),
+                CodexOAuthOptions.Create(new Uri("https://test.invalid/authorize"), new Uri("https://test.invalid/token"), "fixture")));
+        });
         await _app.StartAsync();
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
     }
@@ -54,6 +62,201 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         {
             // Temporary cleanup is best effort and does not change endpoint assertions.
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Live_quota_pace_uses_only_account_history_and_no_extra_upstream_requests(bool rejectFirst)
+    {
+        const string provider = "codex-live-pace";
+        const string chatGptAccount = "fixture-chatgpt-account";
+        const string subject = "fixture-subject";
+        var now = DateTimeOffset.UtcNow;
+        var reset = DateTimeOffset.FromUnixTimeSeconds(now.AddMinutes(40).ToUnixTimeSeconds());
+        var weekReset = DateTimeOffset.FromUnixTimeSeconds(now.AddDays(3).ToUnixTimeSeconds());
+        var scope = OAuthAccountScopeKey.FromCodexIdentity(chatGptAccount, subject)!;
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            provider, "OpenAI fixture", string.Empty, string.Empty, true, 0, Kind: ProviderKind.CodexOAuth));
+        await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
+            new OAuthAccount(provider, provider, OAuthProviderKind.Codex, "Fixture", null, subject, true,
+                OAuthAccountState.Ready, now.AddHours(1), null, null, null, null, null, "{}"),
+            new OAuthCredential(provider, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
+
+        var history = new SqliteCodexOAuthQuotaHistoryStore(_directories);
+        var sample = new CodexOAuthUsageSnapshot(now.AddMinutes(-20), "codex", "plus",
+            new CodexOAuthUsageWindow(20m, 300, reset),
+            new CodexOAuthUsageWindow(10m, 10_080, weekReset), null);
+        await history.RecordAsync(provider, provider, scope, sample);
+        await history.RecordAsync(provider, provider, scope, sample with
+        {
+            FetchedAtUtc = now.AddMinutes(-10),
+            Primary = sample.Primary! with { UsedPercent = 40m }
+        });
+        await history.RecordAsync(provider, provider, OAuthAccountScopeKey.FromCodexIdentity("other-chatgpt", "other-subject")!, sample with
+        {
+            FetchedAtUtc = now.AddMinutes(-5),
+            Primary = sample.Primary! with { UsedPercent = 90m }
+        });
+
+        _paceTokens.Lease = new OAuthAccessTokenLease(provider, "fixture-token", now.AddHours(1),
+            AccountSubjectId: subject, ChatGptAccountId: chatGptAccount);
+        var calls = 0;
+        _paceTransport.Respond = upstream =>
+        {
+            Assert.Equal(HttpMethod.Get, upstream.Method);
+            Assert.Equal(CodexOAuthDefaults.UsageEndpoint, upstream.RequestUri);
+            Assert.Equal(chatGptAccount, Assert.Single(upstream.Headers.GetValues("ChatGPT-Account-Id")));
+            if (Interlocked.Increment(ref calls) == 1 && rejectFirst)
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new
+                {
+                    limit_id = "codex",
+                    plan_type = "plus",
+                    rate_limit = new
+                    {
+                        primary_window = new { used_percent = 60, window_minutes = 300, reset_at = reset.ToUnixTimeSeconds() },
+                        secondary_window = new { used_percent = 10, window_minutes = 10_080, reset_at = weekReset.ToUnixTimeSeconds() }
+                    }
+                })
+            };
+        };
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"/admin/oauth/codex/usage?providerId={provider}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        using var response = await _client.SendAsync(request);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, body);
+        using var json = System.Text.Json.JsonDocument.Parse(body);
+        var primary = json.RootElement.GetProperty("primary");
+        Assert.Equal(40m, primary.GetProperty("remainingPercent").GetDecimal());
+        Assert.Equal("LikelyExhaustedEarly", primary.GetProperty("paceStatus").GetString());
+        Assert.True(primary.GetProperty("projectedEarlyBySeconds").GetDouble() > 0);
+        Assert.Equal("InsufficientData", json.RootElement.GetProperty("secondary").GetProperty("paceStatus").GetString());
+        Assert.Equal(rejectFirst ? 2 : 1, calls);
+        Assert.Equal(rejectFirst ? 1 : 0, _paceTokens.Invalidations);
+    }
+
+    private sealed class PaceTransport : HttpMessageHandler
+    {
+        public Func<HttpRequestMessage, HttpResponseMessage>? Respond { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult((Respond ?? throw new InvalidOperationException("Unexpected live quota request."))(request));
+    }
+
+    private sealed class PaceTokens : IOAuthTokenCoordinator
+    {
+        public OAuthAccessTokenLease? Lease { get; set; }
+        public int Invalidations { get; private set; }
+
+        public Task<OAuthAccessTokenLease> AcquireAsync(string accountId, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(accountId, Lease?.AccountId);
+            return Task.FromResult(Lease!);
+        }
+
+        public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
+        {
+            Assert.Equal(accountId, Lease?.AccountId);
+            Assert.Equal(OAuthInvalidationReason.AccessTokenRejected, reason);
+            Invalidations++;
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task Model_usage_requires_key_and_reads_current_account_without_prices_or_upstream()
+    {
+        const string provider = "codex-model-usage-provider";
+        const string account = "account-test";
+        const string subject = "subject-test";
+        var now = DateTimeOffset.UtcNow;
+        var scope = OAuthAccountScopeKey.FromCodexIdentity(account, subject)!;
+        await _repository.UpsertProviderAsync(new StoredProvider(
+            provider, "OpenAI", string.Empty, string.Empty, true, 0, Kind: ProviderKind.CodexOAuth));
+        await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
+            new OAuthAccount(provider, provider, OAuthProviderKind.Codex, "OpenAI", null, subject, true,
+                OAuthAccountState.Ready, now.AddHours(1), null, null, null, null, null,
+                System.Text.Json.JsonSerializer.Serialize(new { chatgptAccountId = account })),
+            new OAuthCredential(provider, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
+        await new SqliteUsageLedger(_directories).RecordAsync(new UsageRecord(
+            "model-usage-current", now.AddMinutes(-1), "public-alias", false, 200, 120,
+            [new UsageAttempt(provider, "alias", "observed-upstream", 200, true, false,
+                new UsageTokens(100, 20, null, 9, null, null), 20, 120, OAuthAccountScopeKey: scope),
+             new UsageAttempt(provider, "alias", "different-account-model", 200, true, false,
+                new UsageTokens(900, 0, null, 20, null, null), 20, 120, OAuthAccountScopeKey: "other-account")]));
+
+        var url = $"/admin/oauth/codex/model-usage?providerId={provider}&lookbackDays=100";
+        using var unauthorized = await _client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthorized.StatusCode);
+
+        using var missing = new HttpRequestMessage(HttpMethod.Get, url);
+        missing.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        using var missingResponse = await _client.SendAsync(missing);
+        Assert.Equal(HttpStatusCode.BadRequest, missingResponse.StatusCode);
+
+        using var stale = new HttpRequestMessage(HttpMethod.Get, url);
+        stale.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        stale.Headers.Add(LLMGateway.Server.OAuth.CodexOAuthEndpoints.ModelUsageAccountScopeHeader, "different-scope");
+        using var staleResponse = await _client.SendAsync(stale);
+        Assert.Equal(HttpStatusCode.Conflict, staleResponse.StatusCode);
+        Assert.DoesNotContain("different-account-model", await staleResponse.Content.ReadAsStringAsync());
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        request.Headers.Add(LLMGateway.Server.OAuth.CodexOAuthEndpoints.ModelUsageAccountScopeHeader, scope);
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var json = await response.Content.ReadAsStringAsync();
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        Assert.Equal(7, doc.RootElement.GetProperty("lookbackDays").GetInt32());
+        var row = Assert.Single(doc.RootElement.GetProperty("observations").GetProperty("models").EnumerateArray());
+        Assert.Equal("observed-upstream", row.GetProperty("upstreamModelId").GetString());
+        Assert.Equal(20L, row.GetProperty("cachedInputTokens").GetInt64());
+        Assert.Equal(80L, row.GetProperty("uncachedInputTokens").GetInt64());
+        Assert.Equal(1, row.GetProperty("uncachedInputMeasuredAttempts").GetInt32());
+        Assert.DoesNotContain(scope, json, StringComparison.Ordinal);
+
+        // Keep the same provider and replace only its logged-in identity.
+        const string nextAccount = "account-replacement";
+        const string nextSubject = "subject-replacement";
+        var nextScope = OAuthAccountScopeKey.FromCodexIdentity(nextAccount, nextSubject)!;
+        await new SqliteOAuthCredentialRepository(_directories).SaveAsync(
+            new OAuthAccount(provider, provider, OAuthProviderKind.Codex, "Replacement", null, nextSubject, true,
+                OAuthAccountState.Ready, now.AddHours(1), null, null, null, null, null,
+                System.Text.Json.JsonSerializer.Serialize(new { chatgptAccountId = nextAccount })),
+            new OAuthCredential(provider, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 2));
+        await new SqliteUsageLedger(_directories).RecordAsync(new UsageRecord(
+            "model-usage-replacement", now.AddMinutes(-1), "public-alias", false, 200, 120,
+            [new UsageAttempt(provider, "alias", "replacement-model", 200, true, false,
+                new UsageTokens(7, 2, null, 1, null, null), 20, 120, OAuthAccountScopeKey: nextScope)]));
+
+        using var former = new HttpRequestMessage(HttpMethod.Get, url);
+        former.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        former.Headers.Add(CodexOAuthEndpoints.ModelUsageAccountScopeHeader, scope);
+        using var formerResponse = await _client.SendAsync(former);
+        Assert.Equal(HttpStatusCode.Conflict, formerResponse.StatusCode);
+        var formerJson = await formerResponse.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("observed-upstream", formerJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("replacement-model", formerJson, StringComparison.Ordinal);
+
+        using var replacement = new HttpRequestMessage(HttpMethod.Get, url);
+        replacement.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+        replacement.Headers.Add(CodexOAuthEndpoints.ModelUsageAccountScopeHeader, nextScope);
+        using var replacementResponse = await _client.SendAsync(replacement);
+        Assert.Equal(HttpStatusCode.OK, replacementResponse.StatusCode);
+        var replacementJson = await replacementResponse.Content.ReadAsStringAsync();
+        using var replacementDoc = System.Text.Json.JsonDocument.Parse(replacementJson);
+        var replacementRow = Assert.Single(replacementDoc.RootElement.GetProperty("observations")
+            .GetProperty("models").EnumerateArray());
+        Assert.Equal("replacement-model", replacementRow.GetProperty("upstreamModelId").GetString());
+        Assert.Equal(5L, replacementRow.GetProperty("uncachedInputTokens").GetInt64());
+        Assert.DoesNotContain(scope, replacementJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(nextScope, replacementJson, StringComparison.Ordinal);
     }
 
     [Fact]

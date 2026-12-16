@@ -14,12 +14,15 @@ public sealed record CodexOAuthModelTestRequest(
 
 public static class CodexOAuthEndpoints
 {
+    public const string ModelUsageAccountScopeHeader = "X-Gateway-Expected-OAuth-Scope";
+
     public static IEndpointRouteBuilder MapCodexOAuthEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapGet("/admin/oauth/codex/configuration", GetConfigurationStatusAsync);
         endpoints.MapGet("/admin/oauth/codex/models", GetModelsAsync);
         endpoints.MapGet("/admin/oauth/codex/usage", GetUsageAsync);
         endpoints.MapGet("/admin/oauth/codex/quota-estimate", GetQuotaEstimateAsync);
+        endpoints.MapGet("/admin/oauth/codex/model-usage", GetModelUsageAsync);
         endpoints.MapPost("/admin/oauth/codex/test", TestModelAsync);
         endpoints.MapPost("/admin/oauth/codex/browser/start", StartBrowserLoginAsync);
         endpoints.MapGet("/admin/oauth/codex/browser/{transactionId}", GetBrowserLoginStatusAsync);
@@ -279,7 +282,7 @@ public static class CodexOAuthEndpoints
             var lease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
             var accountScopeKey = OAuthAccountScopeKey.FromCodexIdentity(lease.ChatGptAccountId, lease.AccountSubjectId);
             var usage = await ReadUsageAsync(account, lease, oauthProvider, cancellationToken).ConfigureAwait(false);
-            await TryRecordUsageAsync(
+            var pace = await TryRecordUsageAndReadPaceAsync(
                 historyStore,
                 loggerFactory,
                 provider.Id,
@@ -288,7 +291,7 @@ public static class CodexOAuthEndpoints
                 usage,
                 cancellationToken).ConfigureAwait(false);
 
-            return Results.Ok(ToUsageResponse(provider.Id, usage));
+            return Results.Ok(ToUsageResponse(provider.Id, usage, pace.Primary, pace.Secondary));
         }
         catch (OAuthTokenException exception) when (exception.Code == "codex_usage_http_401")
         {
@@ -304,7 +307,7 @@ public static class CodexOAuthEndpoints
                 var retryLease = await tokenCoordinator.AcquireAsync(account.Id, cancellationToken).ConfigureAwait(false);
                 var accountScopeKey = OAuthAccountScopeKey.FromCodexIdentity(retryLease.ChatGptAccountId, retryLease.AccountSubjectId);
                 var usage = await ReadUsageAsync(account, retryLease, oauthProvider, cancellationToken).ConfigureAwait(false);
-                await TryRecordUsageAsync(
+                var pace = await TryRecordUsageAndReadPaceAsync(
                     historyStore,
                     loggerFactory,
                     provider.Id,
@@ -312,7 +315,7 @@ public static class CodexOAuthEndpoints
                     accountScopeKey,
                     usage,
                     cancellationToken).ConfigureAwait(false);
-                return Results.Ok(ToUsageResponse(provider.Id, usage));
+                return Results.Ok(ToUsageResponse(provider.Id, usage, pace.Primary, pace.Secondary));
             }
             catch (OAuthTokenException retryException)
             {
@@ -338,7 +341,7 @@ public static class CodexOAuthEndpoints
         }
     }
 
-    private static async Task TryRecordUsageAsync(
+    private static async Task<(OAuthQuotaPace? Primary, OAuthQuotaPace? Secondary)> TryRecordUsageAndReadPaceAsync(
         ICodexOAuthQuotaHistoryStore historyStore,
         ILoggerFactory loggerFactory,
         string providerId,
@@ -351,7 +354,7 @@ public static class CodexOAuthEndpoints
         {
             loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
                 .LogWarning("Skipped Codex OAuth quota history write for provider {ProviderId} because the account identity was incomplete.", providerId);
-            return;
+            return (null, null);
         }
 
         try
@@ -365,6 +368,88 @@ public static class CodexOAuthEndpoints
             loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
                 .LogWarning(exception, "Failed to persist Codex OAuth quota observation for provider {ProviderId}.", providerId);
         }
+
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var prior = await historyStore.GetAsync(
+                    providerId, accountId, accountScopeKey, now.AddDays(-3), now, cancellationToken)
+                .ConfigureAwait(false);
+            // Only the just-fetched, account-scoped observation can anchor the displayed cycle.
+            var history = prior.Where(row => row.FetchedAtUtc < usage.FetchedAtUtc).Append(usage).ToArray();
+            return (
+                usage.Primary is null ? null : CodexOAuthQuotaPaceCalculator.Estimate(history, secondary: false, now),
+                usage.Secondary is null ? null : CodexOAuthQuotaPaceCalculator.Estimate(history, secondary: true, now));
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            loggerFactory.CreateLogger("LLMGateway.Server.OAuth.CodexOAuthEndpoints")
+                .LogWarning(exception, "Failed to read Codex OAuth quota pace for provider {ProviderId}.", providerId);
+            return (null, null);
+        }
+    }
+
+    private static async Task<IResult> GetModelUsageAsync(
+        HttpContext context,
+        GatewayAuthenticator authenticator,
+        IStoredGatewayConfigurationRepository configuration,
+        IOAuthCredentialRepository credentials,
+        SqliteProviderQuotaUsageReader reader,
+        CancellationToken cancellationToken)
+    {
+        if (await RejectNonLoopbackAsync(context).ConfigureAwait(false) ||
+            await GatewayEndpointAuthentication.TryAuthenticateLocalApiKeyAsync(context, authenticator).ConfigureAwait(false))
+            return Results.Empty;
+
+        if (!context.Request.Headers.TryGetValue(ModelUsageAccountScopeHeader, out var expectedScope) ||
+            expectedScope.Count != 1 || string.IsNullOrWhiteSpace(expectedScope[0]))
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The expected Codex OAuth account is required.", "oauth_account_identity_missing", "invalid_request"));
+
+        var requestedProviderId = context.Request.Query["providerId"].ToString();
+        if (string.IsNullOrWhiteSpace(requestedProviderId))
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "A Codex OAuth provider ID is required.", "oauth_provider_id_required", "invalid_request"));
+
+        var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
+        var provider = snapshot.Providers.FirstOrDefault(candidate => candidate.Kind == ProviderKind.CodexOAuth &&
+            string.Equals(candidate.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase));
+        if (provider is null)
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The requested Codex OAuth provider was not found.", "oauth_provider_missing", "invalid_request"));
+
+        var account = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        if (account is not { Kind: OAuthProviderKind.Codex, Enabled: true } ||
+            account.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled ||
+            !string.Equals(account.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase))
+            return Results.NotFound(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account was not found.", "oauth_account_missing", "invalid_request"));
+
+        var scope = OAuthAccountScopeKey.FromCodexAccount(account);
+        if (scope is null)
+            return Results.BadRequest(OpenAiApiErrorResponse.Create(
+                "The Codex account identity is incomplete.", "oauth_account_identity_missing", "invalid_request"));
+
+        if (!string.Equals(scope, expectedScope[0], StringComparison.Ordinal))
+            return Results.Conflict(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account changed. Refresh and try again.", "oauth_account_changed", "invalid_request"));
+
+        var text = context.Request.Query["lookbackDays"].ToString();
+        var days = int.TryParse(text, out var parsed) ? Math.Clamp(parsed, 1, 7) : 7;
+        var now = DateTimeOffset.UtcNow;
+        var result = await reader.ReadCodexModelUsageAsync(provider.Id, scope, now.AddDays(-days), now, cancellationToken)
+            .ConfigureAwait(false);
+        var current = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
+        if (current is not { Kind: OAuthProviderKind.Codex, Enabled: true } ||
+            current.State is OAuthAccountState.LoginRequired or OAuthAccountState.Revoked or OAuthAccountState.Invalid or OAuthAccountState.Disabled ||
+            !string.Equals(current.Id, account.Id, StringComparison.Ordinal) ||
+            !string.Equals(current.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(scope, OAuthAccountScopeKey.FromCodexAccount(current), StringComparison.Ordinal))
+            return Results.Conflict(OpenAiApiErrorResponse.Create(
+                "The Codex OAuth account changed. Refresh and try again.", "oauth_account_changed", "invalid_request"));
+
+        context.Response.Headers.CacheControl = "no-store";
+        return Results.Ok(new { providerId = provider.Id, lookbackDays = days, observations = result });
     }
 
     private static async Task<IResult> GetQuotaEstimateAsync(
@@ -598,15 +683,15 @@ public static class CodexOAuthEndpoints
             cancellationToken).ConfigureAwait(false);
     }
 
-    private static object ToUsageResponse(string providerId, CodexOAuthUsageSnapshot usage)
+    private static object ToUsageResponse(string providerId, CodexOAuthUsageSnapshot usage, OAuthQuotaPace? primaryPace, OAuthQuotaPace? secondaryPace)
         => new
         {
             providerId,
             fetchedAtUtc = usage.FetchedAtUtc,
             limitId = usage.LimitId,
             planType = usage.PlanType,
-            primary = ToUsageWindowResponse(usage.Primary),
-            secondary = ToUsageWindowResponse(usage.Secondary),
+            primary = ToUsageWindowResponse(usage.Primary, primaryPace),
+            secondary = ToUsageWindowResponse(usage.Secondary, secondaryPace),
             credits = usage.Credits is null
                 ? null
                 : new
@@ -617,7 +702,7 @@ public static class CodexOAuthEndpoints
                 }
         };
 
-    private static object? ToUsageWindowResponse(CodexOAuthUsageWindow? window)
+    private static object? ToUsageWindowResponse(CodexOAuthUsageWindow? window, OAuthQuotaPace? pace)
         => window is null
             ? null
             : new
@@ -625,7 +710,9 @@ public static class CodexOAuthEndpoints
                 usedPercent = window.UsedPercent,
                 remainingPercent = window.RemainingPercent,
                 windowMinutes = window.WindowMinutes,
-                resetsAtUtc = window.ResetsAtUtc
+                resetsAtUtc = window.ResetsAtUtc,
+                paceStatus = pace?.Status.ToString(),
+                projectedEarlyBySeconds = pace?.ProjectedEarlyBy?.TotalSeconds
             };
 
     private static async Task<IResult> TestModelAsync(

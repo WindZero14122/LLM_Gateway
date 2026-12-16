@@ -128,6 +128,33 @@ public sealed class SidebarCostPresentationTests
     }
 
     [Fact]
+    public void Codex_quota_pace_keeps_windows_separate_and_hides_old_or_failed_predictions()
+    {
+        var snapshot = SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(
+            """
+            {"fetchedAtUtc":"2026-10-01T03:00:00Z","planType":"plus",
+              "primary":{"usedPercent":80,"windowMinutes":300,"resetsAtUtc":"2026-10-01T03:10:00Z","paceStatus":"LikelyExhaustedEarly"},
+              "secondary":{"usedPercent":20,"windowMinutes":10080,"resetsAtUtc":"2026-10-02T03:10:00Z","paceStatus":"unexpected_status"}}
+            """));
+        var view = OAuthQuotaReferencePresentation.FromCodex("OpenAI", snapshot);
+        var slots = Assert.Single(view.Groups).Windows;
+        Assert.Equal(2, slots.Count);
+        Assert.True(slots[0].ShowsPace);
+        Assert.Equal(OAuthQuotaPaceStatus.LikelyExhaustedEarly, slots[0].Pace?.Status);
+        Assert.Null(slots[1].Pace);
+        var fetched = snapshot.FetchedAtUtc;
+        var reset = slots[0].ResetsAtUtc;
+        Assert.Equal("可能提前用完", OAuthQuotaReferencePresentation.FormatCodexPace(slots[0].Pace, fetched, reset, fetched.AddMinutes(9), false));
+        Assert.Equal("暂无法预测", OAuthQuotaReferencePresentation.FormatCodexPace(slots[0].Pace, fetched, reset, fetched.AddMinutes(1), true));
+        Assert.Equal("暂无法预测", OAuthQuotaReferencePresentation.FormatCodexPace(slots[0].Pace, fetched, reset, fetched.AddMinutes(10), false));
+        Assert.Equal("暂无法预测", OAuthQuotaReferencePresentation.FormatCodexPace(slots[0].Pace, fetched, reset?.AddHours(1), fetched.AddMinutes(16), false));
+        Assert.Equal(reset, OAuthQuotaReferencePresentation.GetCodexPaceExpiry(slots[0].Pace, fetched, reset, fetched, false));
+        Assert.Equal(fetched.AddMinutes(15), OAuthQuotaReferencePresentation.GetCodexPaceExpiry(slots[0].Pace, fetched, reset?.AddHours(1), fetched, false));
+        Assert.Null(OAuthQuotaReferencePresentation.GetCodexPaceExpiry(slots[0].Pace, fetched, reset?.AddHours(1), fetched.AddMinutes(15), false));
+        Assert.Null(OAuthQuotaReferencePresentation.GetCodexPaceExpiry(slots[1].Pace, fetched, reset, fetched, false));
+    }
+
+    [Fact]
     public void Quota_payload_preserves_real_timestamp_and_partial_window_information()
     {
         var snapshot = SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(

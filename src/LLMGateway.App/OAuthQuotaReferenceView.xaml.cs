@@ -75,6 +75,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
 
     private OAuthQuotaReferencePresentation? _presentation;
     private DateTimeOffset _now = DateTimeOffset.UtcNow;
+    private bool _paceUnavailable;
     private bool _showHeader = true;
     private bool _showGroupDescription = true;
     private bool _hasEntered;
@@ -121,6 +122,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     {
         _presentation = presentation;
         _now = now;
+        _paceUnavailable = isCached;
         _showHeader = showHeader;
         if (showGroupDescription is { } showDescription)
         {
@@ -157,6 +159,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             foreach (var slot in group.Windows)
             {
                 slot.ResetText.Text = FormatReset(slot.CurrentWindow);
+                UpdateQuotaSideText(slot);
             }
         }
     }
@@ -165,6 +168,10 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
     {
         _now = attemptedAt;
         _freshness.RecordWarning(OAuthQuotaWarning.RefreshFailed);
+        _paceUnavailable = true;
+        foreach (var group in _renderedGroups)
+            foreach (var slot in group.Windows)
+                UpdateQuotaSideText(slot);
         RenderHeader();
     }
 
@@ -586,7 +593,7 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             chargeFromFraction: shouldCharge ? fromFraction : null);
 
         slot.UsedText.Text = "已用 " + (window.UsedPercent is { } used ? ProviderQuotaText.Percent(used) : "—");
-        slot.RemainingText.Text = "剩余 " + (window.RemainingPercent is { } left ? ProviderQuotaText.Percent(left) : "—");
+        UpdateQuotaSideText(slot);
         slot.ResetText.Text = FormatReset(window);
 
         if (!string.IsNullOrWhiteSpace(window.EstimateStatus))
@@ -599,6 +606,19 @@ public sealed partial class OAuthQuotaReferenceView : UserControl
             slot.EstimateStatusText.Text = string.Empty;
             slot.EstimateStatusText.Visibility = Visibility.Collapsed;
         }
+    }
+
+    private void UpdateQuotaSideText(RenderedWindowSlot slot)
+    {
+        var window = slot.CurrentWindow;
+        if (!window.ShowsPace)
+        {
+            slot.RemainingText.Text = "剩余 " + (window.RemainingPercent is { } left ? ProviderQuotaText.Percent(left) : "—");
+            return;
+        }
+
+        slot.RemainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(
+            window.Pace, _presentation?.FetchedAtUtc, window.ResetsAtUtc, _now, _paceUnavailable);
     }
 
     private string FormatReset(OAuthQuotaReferenceWindow window)

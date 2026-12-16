@@ -32,4 +32,27 @@ public static class CodexUsageAttemptMapper
             transportAttempts,
             failureReason,
             oauthAccountScopeKey);
+
+    internal static IReadOnlyList<UsageAttempt> ApplyVerifiedAutoReviewLocalAccounting(
+        ProviderKind providerKind,
+        CodexExecutionCapture? capture,
+        IReadOnlyList<UsageAttempt> attempts)
+    {
+        if (providerKind != ProviderKind.CodexOAuth ||
+            capture is not { UpstreamRequestSent: true, HasAuthenticatedAutoReviewRoute: true })
+        {
+            return attempts;
+        }
+
+        return attempts.Select(static attempt =>
+            CodexInternalModels.IsAutoReviewModel(attempt.UpstreamModelId) &&
+            !string.IsNullOrWhiteSpace(attempt.OAuthAccountScopeKey)
+                ? attempt with
+                {
+                    EstimatedCost = 0m,
+                    PriceSnapshot = new UsagePriceSnapshot(0m, 0m, 0m, 0m, "CNY"),
+                    CostSource = "gateway-codex-auto-review-zero"
+                }
+                : attempt).ToArray();
+    }
 }

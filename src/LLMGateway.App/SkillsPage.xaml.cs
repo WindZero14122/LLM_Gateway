@@ -433,6 +433,20 @@ public sealed partial class SkillsPage : Page
                     Grid.SetRow(DetailActionsPanel, compactDetail ? 1 : 0);
                     Grid.SetColumn(DetailActionsPanel, compactDetail ? 0 : 1);
                     DetailActionsPanel.HorizontalAlignment = compactDetail ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+                    DetailActionsPanel.Orientation = compactDetail ? Orientation.Vertical : Orientation.Horizontal;
+                    DetailBreadcrumbPanel.RowSpacing = compactDetail ? 8 : 0;
+                    DetailBreadcrumbSeparator.Visibility = compactDetail ? Visibility.Collapsed : Visibility.Visible;
+                    Grid.SetRow(SkillTitleText, compactDetail ? 1 : 0);
+                    Grid.SetColumn(SkillTitleText, compactDetail ? 0 : 2);
+                    Grid.SetColumnSpan(SkillTitleText, compactDetail ? 5 : 1);
+                    SkillTitleText.TextWrapping = compactDetail ? TextWrapping.Wrap : TextWrapping.NoWrap;
+                    SkillTitleText.TextTrimming = compactDetail ? TextTrimming.None : TextTrimming.CharacterEllipsis;
+                    Grid.SetRow(SkillVersionBadge, compactDetail ? 2 : 0);
+                    Grid.SetColumn(SkillVersionBadge, compactDetail ? 0 : 3);
+                    SkillVersionBadge.HorizontalAlignment = compactDetail ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
+                    Grid.SetRow(DetailStatusBadge, compactDetail ? 2 : 0);
+                    Grid.SetColumn(DetailStatusBadge, compactDetail ? 2 : 4);
+                    DetailStatusBadge.HorizontalAlignment = compactDetail ? HorizontalAlignment.Left : HorizontalAlignment.Stretch;
                     UpdateDetailActionButtonsVisibility();
 
                     BrowseWorkspace.ColumnDefinitions[0].Width = compactDetail ? new GridLength(0) : new GridLength(260);
@@ -1307,7 +1321,7 @@ public sealed partial class SkillsPage : Page
             return;
         }
 
-        var compact = (_requestedPageWidth > 0 ? _requestedPageWidth : PageRoot.ActualWidth) < CompactDetailThreshold;
+        var compact = (PageRoot.ActualWidth > 0 ? PageRoot.ActualWidth : _requestedPageWidth) < CompactDetailThreshold;
         EditButton.Visibility = Visibility.Visible;
         OpenSkillFolderButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         ExportButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;

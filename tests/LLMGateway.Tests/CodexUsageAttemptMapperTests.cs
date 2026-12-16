@@ -41,4 +41,38 @@ public sealed class CodexUsageAttemptMapperTests
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, attempt.StatusCode);
         Assert.False(attempt.IsWinner);
     }
+
+    [Fact]
+    public void Verified_internal_review_preserves_tokens_and_records_a_known_local_zero()
+    {
+        var sent = new CodexExecutionCapture { HasAuthenticatedAutoReviewRoute = true, UpstreamRequestSent = true };
+        var original = new UsageAttempt("oauth", "hidden", CodexInternalModels.AutoReview, 200, true, false,
+            new UsageTokens(10, 3, null, 5, null, 15), 120, 500,
+            EstimatedCost: 4m, OAuthAccountScopeKey: "scope");
+        var attempt = Assert.Single(CodexUsageAttemptMapper.ApplyVerifiedAutoReviewLocalAccounting(
+            ProviderKind.CodexOAuth, sent, [original]));
+        Assert.Equal(0m, attempt.EstimatedCost);
+        Assert.Equal(0m, UsageCostConversion.SumToReportingCny([attempt]));
+        Assert.Equal(original.Tokens, attempt.Tokens);
+        Assert.Equal(original.OAuthAccountScopeKey, attempt.OAuthAccountScopeKey);
+        Assert.Equal("gateway-codex-auto-review-zero", attempt.CostSource);
+        Assert.Equal(4m, original.EstimatedCost);
+    }
+
+    [Fact]
+    public void Review_accounting_rejects_unverified_or_nonexact_attempts()
+    {
+        var sent = new CodexExecutionCapture { HasAuthenticatedAutoReviewRoute = true, UpstreamRequestSent = true };
+        var ordinary = new CodexExecutionCapture { IsAutoReviewRequest = true, UpstreamRequestSent = true };
+        var review = new UsageAttempt("oauth", "hidden", CodexInternalModels.AutoReview, 200, true, false,
+            UsageTokens.Unknown, null, 500, OAuthAccountScopeKey: "scope");
+        Assert.Equal(review, Assert.Single(CodexUsageAttemptMapper.ApplyVerifiedAutoReviewLocalAccounting(
+            ProviderKind.CodexOAuth, ordinary, [review])));
+        Assert.Equal(review, Assert.Single(CodexUsageAttemptMapper.ApplyVerifiedAutoReviewLocalAccounting(
+            ProviderKind.AcpAgent, sent, [review])));
+        var alias = review with { UpstreamModelId = "alias" };
+        var unscoped = review with { OAuthAccountScopeKey = null };
+        Assert.Equal(new[] { alias, unscoped }, CodexUsageAttemptMapper.ApplyVerifiedAutoReviewLocalAccounting(
+            ProviderKind.CodexOAuth, sent, [alias, unscoped]));
+    }
 }

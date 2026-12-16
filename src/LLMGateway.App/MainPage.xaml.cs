@@ -150,6 +150,9 @@ public sealed partial class MainPage : Page
     private readonly DispatcherTimer _asyncEventErrorInfoBarHideTimer = new() { Interval = TimeSpan.FromSeconds(7) };
     // 限额参考：OAuth 按账号额度调度，普通供应商每分钟局部刷新；离开详情立即停止。
     private readonly DispatcherTimer _quotaRefreshTimer = new() { Interval = TimeSpan.FromMinutes(1) };
+    private readonly DispatcherTimer _codexPaceExpiryTimer = new();
+    private DateTimeOffset? _codexShortPaceExpiresAt;
+    private DateTimeOffset? _codexWeeklyPaceExpiresAt;
     private readonly SqliteProviderQuotaUsageReader _quotaUsageReader;
     private readonly SqliteAntigravityOAuthQuotaHistoryStore _antigravityOAuthQuotaHistoryStore;
     private int _quotaLoadVersion;
@@ -273,6 +276,7 @@ public sealed partial class MainPage : Page
         _gatewayInfoBarHideTimer.Tick += GatewayInfoBarHideTimer_Tick;
         _asyncEventErrorInfoBarHideTimer.Tick += AsyncEventErrorInfoBarHideTimer_Tick;
         _quotaRefreshTimer.Tick += QuotaRefreshTimer_Tick;
+        _codexPaceExpiryTimer.Tick += (_, _) => UpdateCodexPaceExpiry();
         _quotaAutoSaveTimer.Tick += QuotaAutoSaveTimer_Tick;
         _providerAutoSaveTimer.Tick += ProviderAutoSaveTimer_Tick;
         ApplySectionVisibility("home");
@@ -716,6 +720,7 @@ public sealed partial class MainPage : Page
     private void StopQuotaPolling()
     {
         _quotaRefreshTimer.Stop();
+        ClearCodexPaceExpiry();
         if (_quotaLifetime is not null)
         {
             _oauthQuotaLoadVersion++;
@@ -729,10 +734,49 @@ public sealed partial class MainPage : Page
                 QuotaOAuthEstimateButton.IsEnabled = true;
             }
         }
+        ClearCodexModelUsage();
         _quotaLifetime?.Cancel();
         _quotaLifetime?.Dispose();
         _quotaLifetime = null;
         _displayQuotaProvider = null;
+    }
+
+    private void ClearCodexPaceExpiry()
+    {
+        _codexPaceExpiryTimer.Stop();
+        var now = DateTimeOffset.UtcNow;
+        if (_codexShortPaceExpiresAt is not null)
+            QuotaFiveHourRemainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(null, null, null, now, true);
+        if (_codexWeeklyPaceExpiresAt is not null)
+            QuotaWeekRemainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(null, null, null, now, true);
+        _codexShortPaceExpiresAt = null;
+        _codexWeeklyPaceExpiresAt = null;
+    }
+
+    private void UpdateCodexPaceExpiry()
+    {
+        _codexPaceExpiryTimer.Stop();
+        var now = DateTimeOffset.UtcNow;
+        if (_codexShortPaceExpiresAt is { } shortExpiry && shortExpiry <= now)
+        {
+            QuotaFiveHourRemainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(null, null, null, now, true);
+            _codexShortPaceExpiresAt = null;
+        }
+        if (_codexWeeklyPaceExpiresAt is { } weeklyExpiry && weeklyExpiry <= now)
+        {
+            QuotaWeekRemainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(null, null, null, now, true);
+            _codexWeeklyPaceExpiresAt = null;
+        }
+
+        var next = _codexShortPaceExpiresAt;
+        if (_codexWeeklyPaceExpiresAt is { } weekly && (next is null || weekly < next.Value))
+            next = weekly;
+        if (next is { } expiry)
+        {
+            // Local expiry only; quota polling keeps its own cadence.
+            _codexPaceExpiryTimer.Interval = TimeSpan.FromMilliseconds(Math.Max(50, (expiry - now).TotalMilliseconds));
+            _codexPaceExpiryTimer.Start();
+        }
     }
 
     private void ArmQuotaTimer()
@@ -5161,6 +5205,9 @@ private void UpdateGatewayStatus()
 
     private DateTimeOffset? _lastQuotaFetchedAtUtc;
     private string? _displayedOAuthQuotaIdentity;
+    private int _codexModelUsageVersion;
+    private static readonly JsonSerializerOptions CodexModelUsageJson = new(JsonSerializerDefaults.Web);
+    private sealed record CodexModelUsageResponse(string ProviderId, CodexModelUsageSlice Observations);
     private (string? Limit, int? Primary, int? Secondary)? _displayedCodexQuotaPeriods;
     private readonly OAuthQuotaRolloverTracker _codexOAuthRolloverTracker = new();
     private readonly Dictionary<string, OAuthQuotaFreshnessState> _oauthQuotaFreshnessByProvider = new(StringComparer.Ordinal);
@@ -7997,6 +8044,122 @@ private void UpdateGatewayStatus()
         });
     }
 
+    private void ClearCodexModelUsage()
+    {
+        _codexModelUsageVersion++;
+        CodexModelUsageRows.Children.Clear();
+        CodexModelUsageStatus.Text = string.Empty;
+        CodexModelUsageReadButton.IsEnabled = true;
+    }
+
+    private async void CodexModelUsageRead_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentProvider is not { Kind: ProviderKind.CodexOAuth } provider ||
+            _quotaLifetime is not { } lifetime)
+            return;
+
+        ClearCodexModelUsage();
+        var version = _codexModelUsageVersion;
+        var token = lifetime.Token;
+        bool Current() => version == _codexModelUsageVersion && !token.IsCancellationRequested &&
+            lifetime == _quotaLifetime && _currentProvider?.Id == provider.Id &&
+            _currentProvider.Kind == ProviderKind.CodexOAuth && IsProviderDetailVisible();
+
+        CodexModelUsageReadButton.IsEnabled = false;
+        CodexModelUsageStatus.Text = "正在读取…";
+        try
+        {
+            var app = (App)Application.Current;
+            var key = ResolveLocalApiKeyForDisplay();
+            if (!app.GatewayRunning || string.IsNullOrWhiteSpace(key))
+            {
+                CodexModelUsageStatus.Text = "启动网关并启用本机 API Key 后再试。";
+                return;
+            }
+
+            var initial = await ResolveCodexQuotaProviderAsync(provider, token);
+            if (!Current()) return;
+            if (string.IsNullOrEmpty(initial.AccountScopeKey))
+            {
+                CodexModelUsageStatus.Text = "登录 OpenAI 账号后再试。";
+                return;
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                GatewayHost.BuildListenUrl(app.GatewayPort) + "/admin/oauth/codex/model-usage?providerId=" +
+                Uri.EscapeDataString(provider.Id) + "&lookbackDays=7");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            request.Headers.Add(CodexOAuthEndpoints.ModelUsageAccountScopeHeader, initial.AccountScopeKey);
+            using var response = await SharedHttpClient.SendAsync(request, token);
+            var body = response.IsSuccessStatusCode
+                ? JsonSerializer.Deserialize<CodexModelUsageResponse>(
+                    await response.Content.ReadAsStringAsync(token), CodexModelUsageJson)
+                : null;
+            if (!Current()) return;
+            var confirmed = await ResolveCodexQuotaProviderAsync(provider, token);
+            if (!Current()) return;
+            if (confirmed.Key != initial.Key || confirmed.AccountScopeKey != initial.AccountScopeKey)
+            {
+                CodexModelUsageStatus.Text = "账号已切换，请重新读取。";
+                return;
+            }
+
+            if (body?.Observations?.Models is not { } rows || body.ProviderId != provider.Id)
+            {
+                CodexModelUsageStatus.Text = "暂时无法读取本机记录，请稍后重试。";
+                return;
+            }
+
+            CodexModelUsageStatus.Text = rows.Count == 0 ? "最近 7 天没有此账号的网关记录。"
+                : body.Observations.IsTruncated ? "仅显示请求尝试最多的 64 个模型；历史记录未区分标准与 Fast。"
+                : "历史记录未区分标准与 Fast。";
+
+            foreach (var row in rows.Take(64))
+            {
+                var summary = new StackPanel { Spacing = 2 };
+                summary.Children.Add(new TextBlock { Text = row.UpstreamModelId,
+                    TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+                summary.Children.Add(new TextBlock
+                {
+                    Text = $"{row.RequestCount:N0} 个请求 · {row.AttemptCount:N0} 次尝试",
+                    TextWrapping = TextWrapping.Wrap
+                });
+                summary.Children.Add(new TextBlock
+                {
+                    Text = $"未缓存输入 {Metric(row.UncachedInputTokens, row.UncachedInputMeasuredAttempts, row.AttemptCount)} · " +
+                        $"缓存输入 {Metric(row.CachedInputTokens, row.CacheMeasuredAttempts, row.AttemptCount)} · " +
+                        $"输出 {Metric(row.OutputTokens, row.OutputMeasuredAttempts, row.AttemptCount)}",
+                    TextWrapping = TextWrapping.Wrap, Opacity = 0.76
+                });
+                var reference = row.ApiShortStandardReference;
+                summary.Children.Add(new TextBlock
+                {
+                    Text = reference is null
+                        ? "短上下文 Standard API 参考：暂无可核算记录"
+                        : $"短上下文 Standard API 参考：{reference.TokenSubtotalUsd:0.########} USD · 覆盖 {reference.CoveredAttemptCount:N0}/{row.AttemptCount:N0} 次尝试（仅 Token，不是套餐扣费）",
+                    TextWrapping = TextWrapping.Wrap, Opacity = 0.76
+                });
+                CodexModelUsageRows.Children.Add(summary);
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException
+            or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            if (Current()) CodexModelUsageStatus.Text = "暂时无法读取本机记录，请稍后重试。";
+        }
+        finally
+        {
+            if (Current())
+            {
+                CodexModelUsageReadButton.IsEnabled = true;
+                RaiseLiveRegionChanged(CodexModelUsageStatus);
+            }
+        }
+
+        static string Metric(long? value, int observed, int attempts) => value is null
+            ? "未知" : observed < attempts ? $"{value:N0}（{observed}/{attempts} 次有记录）" : $"{value:N0}";
+    }
+
     private async Task RefreshCodexOAuthQuotaEstimateAsync(StoredProvider? provider)
     {
         if (provider is null || provider.Kind != ProviderKind.CodexOAuth || _quotaLifetime is null)
@@ -8194,6 +8357,7 @@ private void UpdateGatewayStatus()
     // Both refresh and estimate paths check their own request version before updating the shared display.
     private void ApplyOAuthQuotaError(StoredProvider provider, OAuthQuotaWarning warning)
     {
+        ClearCodexPaceExpiry();
         var freshness = GetOAuthQuotaFreshness(provider.Id);
         if (warning == OAuthQuotaWarning.AccountUnavailable)
         {
@@ -8205,7 +8369,12 @@ private void UpdateGatewayStatus()
         UpdateOAuthQuotaReferenceHeader(provider.Id, DateTimeOffset.UtcNow);
         SetQuotaStatus(warning == OAuthQuotaWarning.AccountUnavailable
             ? "请检查账号登录状态。" : "暂时无法获取最新额度，请稍后重试。");
-        if (_oauthQuotaHasDisplayedSnapshot) return;
+        if (_oauthQuotaHasDisplayedSnapshot)
+        {
+            QuotaFiveHourRemainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(null, null, null, DateTimeOffset.UtcNow, true);
+            QuotaWeekRemainingText.Text = QuotaFiveHourRemainingText.Text;
+            return;
+        }
 
         ResetOAuthQuotaRing(QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText, "暂不可用");
         ResetOAuthQuotaRing(QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText, "暂不可用");
@@ -8363,8 +8532,14 @@ private void UpdateGatewayStatus()
             _codexOAuthRolloverTracker.Reset();
             _displayedCodexQuotaPeriods = periods;
         }
-        ApplyOAuthQuotaRing(snapshot.Primary, "primary", snapshot.FetchedAtUtc, isCached, QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText);
-        ApplyOAuthQuotaRing(snapshot.Secondary, "secondary", snapshot.FetchedAtUtc, isCached, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
+        var paceNow = DateTimeOffset.UtcNow;
+        ApplyOAuthQuotaRing(snapshot.Primary, "primary", snapshot.FetchedAtUtc, isCached, paceNow, QuotaFiveHourRing, QuotaFiveHourUsedText, QuotaFiveHourRemainingText, QuotaFiveHourWindowText, QuotaFiveHourBaselineText);
+        ApplyOAuthQuotaRing(snapshot.Secondary, "secondary", snapshot.FetchedAtUtc, isCached, paceNow, QuotaWeekRing, QuotaWeekUsedText, QuotaWeekRemainingText, QuotaWeekWindowText, QuotaWeekBaselineText);
+        _codexShortPaceExpiresAt = OAuthQuotaReferencePresentation.GetCodexPaceExpiry(snapshot.Primary?.Pace,
+            snapshot.FetchedAtUtc, snapshot.Primary?.ResetsAtUtc, paceNow, isCached);
+        _codexWeeklyPaceExpiresAt = OAuthQuotaReferencePresentation.GetCodexPaceExpiry(snapshot.Secondary?.Pace,
+            snapshot.FetchedAtUtc, snapshot.Secondary?.ResetsAtUtc, paceNow, isCached);
+        UpdateCodexPaceExpiry();
         QuotaMonthRing.Update(0d, QuotaRingState.Unknown, "—");
 
         var creditsText = snapshot.Credits is { } credits
@@ -8398,6 +8573,8 @@ private void UpdateGatewayStatus()
 
     private void ResetOAuthQuotaDisplay()
     {
+        ClearCodexPaceExpiry();
+        ClearCodexModelUsage();
         _oauthQuotaEstimateActivity.Invalidate();
         _oauthQuotaHasDisplayedSnapshot = false;
         _displayedOAuthQuotaIdentity = null;
@@ -8432,13 +8609,14 @@ private void UpdateGatewayStatus()
     private static OAuthQuotaWindowView? ToOAuthQuotaWindowView(CodexOAuthUsageWindow? window)
         => window is null
             ? null
-            : new OAuthQuotaWindowView(window.UsedPercent, window.RemainingPercent, window.WindowMinutes, window.ResetsAtUtc);
+            : new OAuthQuotaWindowView(window.UsedPercent, window.RemainingPercent, window.WindowMinutes, window.ResetsAtUtc, window.DisplayPace);
 
     private void ApplyOAuthQuotaRing(
         OAuthQuotaWindowView? window,
         string windowKey,
         DateTimeOffset fetchedAtUtc,
         bool isCached,
+        DateTimeOffset paceNow,
         QuotaRing ring,
         TextBlock usedText,
         TextBlock remainingText,
@@ -8474,9 +8652,8 @@ private void UpdateGatewayStatus()
         usedText.Text = used is { } usedForText
             ? "已用 " + ProviderQuotaText.Percent(usedForText)
             : "已用：未知";
-        remainingText.Text = remainingPercent is { } remainingForText
-            ? "剩余 " + ProviderQuotaText.Percent(remainingForText)
-            : "剩余：未知";
+        remainingText.Text = OAuthQuotaReferencePresentation.FormatCodexPace(
+            window.Pace, fetchedAtUtc, window.ResetsAtUtc, paceNow, isCached);
         windowText.Text = FormatOAuthQuotaWindowDetails(window);
         windowText.Visibility = string.IsNullOrWhiteSpace(windowText.Text) ? Visibility.Collapsed : Visibility.Visible;
         sourceText.Text = string.Empty;
@@ -8610,7 +8787,8 @@ private void UpdateGatewayStatus()
         decimal? UsedPercent,
         decimal? RemainingPercent,
         int? WindowMinutes,
-        DateTimeOffset? ResetsAtUtc);
+        DateTimeOffset? ResetsAtUtc,
+        OAuthQuotaPace? Pace = null);
 
     private sealed record OAuthQuotaCreditsView(
         bool? HasCredits,
@@ -8879,6 +9057,7 @@ private void UpdateGatewayStatus()
         QuotaFiveHourCard.Visibility = isAntigravityOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaWeekCard.Visibility = isAntigravityOAuth ? Visibility.Collapsed : Visibility.Visible;
         QuotaMonthCard.Visibility = isOAuth ? Visibility.Collapsed : Visibility.Visible;
+        CodexModelUsagePanel.Visibility = isCodexOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthMetaText.Visibility = isCodexOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateText.Visibility = isCodexOAuth ? Visibility.Visible : Visibility.Collapsed;
         QuotaOAuthEstimateButton.Visibility = isOAuth ? Visibility.Visible : Visibility.Collapsed;
