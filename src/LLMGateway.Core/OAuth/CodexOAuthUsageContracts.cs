@@ -22,6 +22,9 @@ public sealed record CodexOAuthUsageWindow(
     int? WindowMinutes,
     DateTimeOffset? ResetsAtUtc)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public OAuthQuotaPace? DisplayPace { get; init; }
+
     public decimal? RemainingPercent => UsedPercent is { } used
         ? Math.Clamp(100m - used, 0m, 100m)
         : null;

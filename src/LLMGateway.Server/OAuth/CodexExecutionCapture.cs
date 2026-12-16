@@ -11,6 +11,7 @@ public sealed class CodexExecutionCapture : IOAuthExecutionCapture
     internal long RequestBodyLimitBytes { get; init; } = ResponsesRequestBodyBudget.CodexLimitBytes;
     internal CodexReplayAccountBinding? ReplayAccountBinding { get; init; }
     internal bool IsAutoReviewRequest { get; init; }
+    internal bool HasAuthenticatedAutoReviewRoute { get; init; }
     internal bool PreserveNativeWirePayload { get; init; }
     internal string? NativeClientVersion { get; init; }
     public string? RawRequestJson { get; internal set; }

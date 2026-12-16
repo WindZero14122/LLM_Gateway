@@ -267,6 +267,12 @@ internal static class ResponsesUsageSettler
                 usageCapture.OAuthAccountScopeKey);
         }
 
+        if (selectedProvider is { } provider)
+        {
+            attempts = CodexUsageAttemptMapper.ApplyVerifiedAutoReviewLocalAccounting(
+                provider.Kind, codexExecutionCapture, attempts);
+        }
+
         return compactionLocalFallback
             ? attempts.Select(static attempt => attempt with { IsWinner = false }).ToArray()
             : attempts;

@@ -426,6 +426,7 @@
 
                 <Grid x:Name="DetailBreadcrumbPanel"
                       ColumnDefinitions="Auto,Auto,*,Auto,Auto"
+                      RowDefinitions="Auto,Auto,Auto"
                       ColumnSpacing="8"
                       VerticalAlignment="Center">
                     <Button x:Name="BackToCatalogButton"
@@ -438,11 +439,12 @@
                             <TextBlock Text="技能" VerticalAlignment="Center" />
                         </StackPanel>
                     </Button>
-                    <TextBlock Grid.Column="1" Text="/" Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
+                    <TextBlock x:Name="DetailBreadcrumbSeparator" Grid.Column="1" Text="/" Foreground="{ThemeResource TextFillColorTertiaryBrush}" VerticalAlignment="Center" />
                     <TextBlock x:Name="SkillTitleText"
                                Grid.Column="2"
                                Style="{ThemeResource SubtitleTextBlockStyle}"
                                TextTrimming="CharacterEllipsis"
+                               HorizontalAlignment="Stretch"
                                VerticalAlignment="Center"
                                AutomationProperties.AutomationId="SkillTitleText" />
                     <Border x:Name="SkillVersionBadge"

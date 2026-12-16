@@ -459,6 +459,7 @@ public static class ResponsesEndpoint
             codexExecutionCapture = new CodexExecutionCapture
             {
                 PreserveNativeWirePayload = true,
+                HasAuthenticatedAutoReviewRoute = isAutoReviewRequest && internalRoute is not null && authenticatedCodex is not null,
                 NativeClientVersion = clientVersions.Count == 1 ? CodexClientVersion.Normalize(clientVersions[0]) : null,
                 RequestBodyLimitBytes = routedBodyLimit,
                 ReplayAccountBinding = codexAccountBinding
@@ -635,6 +636,7 @@ public static class ResponsesEndpoint
             {
                 RequestBodyLimitBytes = routedBodyLimit,
                 ReplayAccountBinding = codexAccountBinding,
+                HasAuthenticatedAutoReviewRoute = isAutoReviewRequest && internalRoute is not null && authenticatedCodex is not null,
                 IsAutoReviewRequest = isAutoReviewRequest && internalRoute is not null
             };
             if (requestWasStreaming)

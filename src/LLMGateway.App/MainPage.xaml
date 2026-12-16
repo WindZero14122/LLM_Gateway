@@ -1673,6 +1673,15 @@
                                                     <TextBlock x:Name="QuotaOAuthMetaText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" VerticalAlignment="Center" />
                                                     <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" />
                                                 </Grid>
+                                                <Border x:Name="CodexModelUsagePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" Visibility="Collapsed">
+                                                    <StackPanel Spacing="8">
+                                                        <TextBlock Text="按模型查看用量" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                                        <TextBlock Text="仅统计最近 7 天此账号经过网关的请求，不代表套餐额度扣减。" TextWrapping="Wrap" Opacity="0.72" />
+                                                        <Button x:Name="CodexModelUsageReadButton" Content="读取本机记录" Click="CodexModelUsageRead_Click" />
+                                                        <TextBlock x:Name="CodexModelUsageStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
+                                                        <StackPanel x:Name="CodexModelUsageRows" Spacing="8" />
+                                                    </StackPanel>
+                                                </Border>
                                                 <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
                                                 <Grid ColumnSpacing="8">
                                                     <Grid.ColumnDefinitions>

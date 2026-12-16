@@ -1,5 +1,6 @@
 using LLMGateway.Core;
 using LLMGateway.Core.Antigravity;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Quota;
 
 namespace LLMGateway.App;
@@ -107,7 +108,43 @@ internal sealed record OAuthQuotaReferencePresentation(
         var remaining = window.RemainingPercent;
         var state = ProviderQuotaUsageCalculator.GetRemainingRingState(window.UsedPercent, 100m);
         windows.Add(new(label, window.UsedPercent, remaining, window.ResetsAtUtc, null,
-            ProviderQuotaUsageCalculator.GetRemainingSweepFraction(window.UsedPercent, 100m), state, Key: key));
+            ProviderQuotaUsageCalculator.GetRemainingSweepFraction(window.UsedPercent, 100m), state, Key: key,
+            ShowsPace: true, Pace: window.DisplayPace));
+    }
+
+    internal static string FormatCodexPace(
+        OAuthQuotaPace? pace,
+        DateTimeOffset? fetchedAtUtc,
+        DateTimeOffset? resetsAtUtc,
+        DateTimeOffset now,
+        bool unavailable)
+    {
+        var status = GetCodexPaceExpiry(pace, fetchedAtUtc, resetsAtUtc, now, unavailable) is not null
+            ? pace?.Status : null;
+        return status switch
+        {
+            OAuthQuotaPaceStatus.OnTrack => "预计够用",
+            OAuthQuotaPaceStatus.NearLimit => "接近临界",
+            OAuthQuotaPaceStatus.LikelyExhaustedEarly => "可能提前用完",
+            _ => "暂无法预测"
+        };
+    }
+
+    internal static DateTimeOffset? GetCodexPaceExpiry(
+        OAuthQuotaPace? pace,
+        DateTimeOffset? fetchedAtUtc,
+        DateTimeOffset? resetsAtUtc,
+        DateTimeOffset now,
+        bool unavailable)
+    {
+        var maxAge = TimeSpan.FromMinutes(15);
+        if (unavailable || pace?.Status is not (OAuthQuotaPaceStatus.OnTrack or OAuthQuotaPaceStatus.NearLimit
+            or OAuthQuotaPaceStatus.LikelyExhaustedEarly)
+            || fetchedAtUtc is not { } fetched || fetched > now || now - fetched >= maxAge
+            || resetsAtUtc is not { } reset || reset <= now)
+            return null;
+
+        return reset - fetched <= maxAge ? reset : fetched + maxAge;
     }
 
     private static AntigravityQuotaWindowKind GetAntigravityWindowKind(AntigravityQuotaBucket bucket)
@@ -176,6 +213,8 @@ internal sealed record OAuthQuotaReferenceWindow(
     string? EstimateStatus = null,
     string? EstimateReference = null,
     LLMGateway.Core.OAuth.OAuthQuotaEstimateMetadata? EstimateMetadata = null,
-    string? Key = null);
+    string? Key = null,
+    bool ShowsPace = false,
+    OAuthQuotaPace? Pace = null);
 
 

@@ -406,6 +406,73 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
         Assert.Equal(1, result.PrimaryDiagnostic.UnknownAttemptCount);
     }
 
+    [Fact]
+    public async Task Model_usage_only_includes_exact_account_and_counts_requests_once_per_model()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var ledger = new SqliteUsageLedger(directories);
+        var time = DateTimeOffset.UtcNow.AddHours(-1);
+        UsageAttempt Attempt(string provider, string? scope, string model, long? input, long? cache, long? output)
+            => new(provider, "same-alias", model, 200, true, false,
+                new UsageTokens(input, cache, null, output, null, null), 20, 100,
+                OAuthAccountScopeKey: scope);
+
+        await ledger.RecordAsync(Record("in", time,
+            Attempt("provider", AccountScopeKey, "real-a", 100, 25, 10),
+            Attempt("provider", AccountScopeKey, "real-a", null, null, null),
+            Attempt("provider", AccountScopeKey, "real-b", 0, null, 0),
+            Attempt("provider", AccountScopeKey, "real-b", 10, 14, null),
+            Attempt("provider", AccountScopeKey, "real-c", 8, 8, null)));
+        await ledger.RecordAsync(Record("outside-scope", time,
+            Attempt("provider", "other-scope", "real-a", 900, 800, 50),
+            Attempt("provider", null, "real-a", 900, 800, 50),
+            Attempt("other-provider", AccountScopeKey, "real-a", 900, 800, 50)));
+        await ledger.RecordAsync(Record("end-exclusive", time.AddMinutes(1),
+            Attempt("provider", AccountScopeKey, "real-a", 900, 800, 50)));
+
+        var reader = new SqliteProviderQuotaUsageReader(directories);
+        var slice = await reader.ReadCodexModelUsageAsync("provider", AccountScopeKey, time, time.AddMinutes(1));
+        Assert.False(slice.IsTruncated);
+        Assert.Collection(slice.Models,
+            row => Assert.Equal(new CodexModelUsageObservation("real-a", 1, 2, 100, 1, 25, 1, 10, 1, 75, 1), row),
+            row => Assert.Equal(new CodexModelUsageObservation("real-b", 1, 2, 10, 2, null, 0, 0, 1, null, 0), row),
+            row => Assert.Equal(new CodexModelUsageObservation("real-c", 1, 1, 8, 1, 8, 1, null, 0, 0, 1), row));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            reader.ReadCodexModelUsageAsync("provider", AccountScopeKey, time, time.AddDays(8)));
+    }
+
+    [Fact]
+    public async Task Api_short_reference_uses_only_complete_coherent_attempts_for_verified_exact_model()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var ledger = new SqliteUsageLedger(directories);
+        var time = DateTimeOffset.UtcNow.AddHours(-1);
+        UsageAttempt Attempt(string model, long? input, long? cache, long? output, long? write = null)
+            => new("provider", "alias", model, 200, true, false,
+                new UsageTokens(input, cache, write, output, null, null), 20, 100,
+                OAuthAccountScopeKey: AccountScopeKey);
+
+        await ledger.RecordAsync(Record("reference", time,
+            Attempt("gpt-6.3-astra", 272_000, 20_000, 1_000),
+            Attempt("gpt-6.3-astra", 272_001, 20_000, 1_000),
+            Attempt("gpt-6.3-astra", 100, null, 1_000),
+            Attempt("gpt-6.3-astra", 100, 101, 1_000),
+            Attempt("gpt-6.3-astra", 100, 5, null),
+            Attempt("gpt-6.3-astra", 100, 5, 10, 7),
+            Attempt("gpt-6.3-astra-alias", 100, 5, 10),
+            Attempt("codex-auto-review", 100, 5, 10),
+            Attempt("gpt-6-luna", 0, 0, 0)));
+
+        var result = await new SqliteProviderQuotaUsageReader(directories)
+            .ReadCodexModelUsageAsync("provider", AccountScopeKey, time, time.AddMinutes(1));
+        Assert.Equal(new CodexApiShortStandardReference(2.064m, 1),
+            Assert.Single(result.Models, row => row.UpstreamModelId == "gpt-6.3-astra").ApiShortStandardReference);
+        Assert.Equal(new CodexApiShortStandardReference(0m, 1),
+            Assert.Single(result.Models, row => row.UpstreamModelId == "gpt-6-luna").ApiShortStandardReference);
+        Assert.All(result.Models.Where(row => row.UpstreamModelId is "codex-auto-review" or "gpt-6.3-astra-alias"),
+            row => Assert.Null(row.ApiShortStandardReference));
+    }
+
     private async Task<LocalAppDataDirectoryProvider> CreateDataDirectoryAsync()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);

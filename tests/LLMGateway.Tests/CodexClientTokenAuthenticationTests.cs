@@ -369,6 +369,65 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Single(_executor.Requests);
     }
 
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(false, false, false)]
+    public async Task Auto_review_local_zero_is_limited_to_authenticated_native_calls(bool statistics, bool stream, bool authenticated)
+    {
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
+        if (!statistics)
+        {
+            // The external route uses the provider-keyed primary account, unlike statistics.
+            var native = (await _oauthRepository.FindAccountAsync(CodexClientTokenFactory.AccountId))!;
+            var credential = (await _oauthRepository.GetCredentialAsync(native.Id))!;
+            await _oauthRepository.SaveAsync(
+                native with
+                {
+                    Id = "auth-provider",
+                    MetadataJson = JsonSerializer.Serialize(new { chatgptAccountId = CodexClientTokenFactory.AccountId })
+                },
+                credential with { AccountId = "auth-provider" });
+        }
+        await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, statistics ? "statistics" : "external");
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+
+        const string completed = """{"id":"resp-review","object":"response","status":"completed","output":[],"usage":{"input_tokens":17,"input_tokens_details":{"cached_tokens":6},"output_tokens":4,"total_tokens":21}}""";
+        _executor.JsonResponse = completed;
+        _executor.StreamingResponse = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + completed + "}\n\n";
+        _executor.RecordSyntheticSend = true;
+        using var request = CreateCodexRequest(JsonSerializer.SerializeToUtf8Bytes(new { model = CodexInternalModels.AutoReview, stream, input = "fixture" }));
+        if (!authenticated)
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", RawLocalApiKey);
+            request.Headers.Remove("chatgpt-account-id");
+        }
+        using var response = await _client.SendAsync(request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var payload = await response.Content.ReadAsStringAsync();
+        if (statistics) Assert.Equal(stream ? _executor.StreamingResponse : completed, payload);
+        Assert.Single(_executor.Requests);
+
+        var ledger = _app.Services.GetRequiredService<IUsageLedger>();
+        UsageRecord? record = null;
+        for (var i = 0; i < 50 && record is null; i++)
+        {
+            record = (await ledger.GetRecentAsync()).FirstOrDefault(x => x.PublicModelId == CodexInternalModels.AutoReview);
+            if (record is null) await Task.Delay(40);
+        }
+        Assert.NotNull(record);
+        var attempt = Assert.Single(record.Attempts);
+        Assert.Equal(17, attempt.Tokens.InputTokens);
+        Assert.Equal(6, attempt.Tokens.CachedReadTokens);
+        Assert.Equal(4, attempt.Tokens.OutputTokens);
+        Assert.Equal("test-oauth-scope", attempt.OAuthAccountScopeKey);
+        Assert.Equal(authenticated ? 0m : (decimal?)null, attempt.EstimatedCost);
+        Assert.Equal(authenticated, attempt.CostSource == "gateway-codex-auto-review-zero");
+    }
+
     [Fact]
     public async Task Statistics_isolated_from_public_mapping_race_and_disabled_model_switches_until_external_reload()
     {
@@ -747,6 +806,21 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         public List<string> Requests { get; } = [];
         public string? StreamingResponse { get; set; }
 
+        public string? JsonResponse { get; set; }
+        public bool RecordSyntheticSend { get; set; }
+
+        public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming,
+            bool useFastMode, bool allowTransportRetry, CodexExecutionCapture? executionCapture, string? sessionId,
+            IReadOnlyDictionary<string, string>? forwardedHeaders, CancellationToken cancellationToken)
+        {
+            if (RecordSyntheticSend && executionCapture is not null)
+            {
+                executionCapture.OAuthAccountScopeKey = "test-oauth-scope";
+                executionCapture.UpstreamRequestSent = true;
+            }
+            return ExecuteAsync(provider, accountId, CodexFastModeRequest.Apply(rawJson, useFastMode), streaming, cancellationToken);
+        }
+
         public Task<UpstreamResponse> ExecuteAsync(Provider provider, string accountId, string rawJson, bool streaming, CancellationToken cancellationToken = default)
         {
             Requests.Add(rawJson);
@@ -760,7 +834,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
             var response = $$"""{"id":"{{id}}","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}""";
             return Task.FromResult(new UpstreamResponse(new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(response, Encoding.UTF8, "application/json")
+                Content = new StringContent(JsonResponse ?? response, Encoding.UTF8, "application/json")
             }));
         }
     }

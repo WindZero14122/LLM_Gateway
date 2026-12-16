@@ -80,6 +80,22 @@ public partial class App : Application
                 return;
             }
 
+            if (arguments.Contains("--detail-responsive", StringComparer.Ordinal))
+            {
+                ResetFixturesForRound();
+                frame.Navigate(typeof(SkillsPage));
+                var page = (SkillsPage)frame.Content;
+                var grid = Control<GridView>(page, "SkillsGrid");
+                await UntilAsync(() => grid.Items.Count == 5, "Skill fixture loads");
+                var card = grid.Items.Cast<SkillCardViewModel>().Single(item => item.Item.Name == "alpha");
+                await page.OpenSkillDetailAsync(card.Item);
+                await UntilAsync(() => Control<Grid>(page, "DetailView").Visibility == Visibility.Visible,
+                    "Skill detail opens");
+                await CheckResponsiveDetailAsync(frame, page);
+                Finish(null);
+                return;
+            }
+
             if (arguments.Contains("--catalog-layout", StringComparer.Ordinal))
             {
                 ResetFixturesForRound();
@@ -233,6 +249,8 @@ public partial class App : Application
                     Control<TextBlock>(page, "SkillDescriptionText").Text == "Alpha test skill." &&
                     Control<TextBlock>(page, "SkillVersionText").Text == "v1.2.3",
                     "详情页标题、完整说明与版本徽章");
+
+                await CheckResponsiveDetailAsync(frame, page);
 
                 var filesList = Control<ListView>(page, "FilesList");
                 await UntilAsync(() => filesList.Items.Count >= 5, "详情文件树加载");
@@ -539,6 +557,48 @@ public partial class App : Application
             await Task.Delay(50);
         }
         throw new TimeoutException(name + "超时");
+    }
+
+    private async Task CheckResponsiveDetailAsync(Frame frame, SkillsPage page)
+    {
+        var detailTitle = Control<TextBlock>(page, "SkillTitleText");
+        var detailHeader = Control<Grid>(page, "DetailBreadcrumbPanel");
+        var detailActions = Control<StackPanel>(page, "DetailActionsPanel");
+        var pageRoot = Control<Grid>(page, "PageRoot");
+        var previousFrameWidth = frame.Width;
+        var previousTitle = detailTitle.Text;
+        try
+        {
+            detailTitle.Text = "a-very-long-skill-name-that-must-not-be-squeezed-by-the-badges " +
+                "很长的技能标题用来验证窄窗口下整行换行";
+            frame.Width = 440;
+            await UntilAsync(() => Grid.GetColumnSpan(detailTitle) == 5 &&
+                detailHeader.ActualWidth > 0 && detailTitle.ActualWidth >= 0.95 * detailHeader.ActualWidth &&
+                detailTitle.ActualHeight >= 1.55 * detailTitle.FontSize, "Narrow detail gives the long title nearly the full row and wraps");
+            Check(Grid.GetRow(detailTitle) == 1 &&
+                detailTitle.TextWrapping == TextWrapping.Wrap &&
+                Control<TextBlock>(page, "DetailBreadcrumbSeparator").Visibility == Visibility.Collapsed &&
+                detailActions.Orientation == Orientation.Vertical, "Narrow title, badges and actions use separate rows");
+
+            frame.Width = 1000;
+            await UntilAsync(() => Grid.GetColumnSpan(detailTitle) == 1 &&
+                detailActions.Orientation == Orientation.Horizontal, "Wide detail restores horizontal actions");
+            Check(detailTitle.TextTrimming == TextTrimming.CharacterEllipsis &&
+                Control<TextBlock>(page, "DetailBreadcrumbSeparator").Visibility == Visibility.Visible,
+                "Wide detail restores breadcrumb and title trimming");
+        }
+        catch (TimeoutException error)
+        {
+            throw new TimeoutException(
+                $"{error.Message}: frame={frame.ActualWidth}, page={pageRoot.ActualWidth}, " +
+                $"header={detailHeader.ActualWidth}, title={detailTitle.ActualWidth}, " +
+                $"span={Grid.GetColumnSpan(detailTitle)}, alignment={detailTitle.HorizontalAlignment}", error);
+        }
+        finally
+        {
+            detailTitle.Text = previousTitle;
+            frame.Width = previousFrameWidth;
+        }
     }
 
     private void Finish(Exception? error)

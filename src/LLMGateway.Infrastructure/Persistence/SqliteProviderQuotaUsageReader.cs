@@ -21,6 +21,92 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         _options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite($"Data Source={databasePath}").Options;
     }
 
+    // Counts retained ledger observations, not subscription quota deductions.
+    // Historical rows do not record independently verified response speed tiers.
+    public async Task<CodexModelUsageSlice> ReadCodexModelUsageAsync(
+        string providerId,
+        string oauthAccountScopeKey,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(oauthAccountScopeKey);
+        if (toUtc <= fromUtc || toUtc - fromUtc > TimeSpan.FromDays(7))
+            throw new ArgumentOutOfRangeException(nameof(fromUtc), "Choose a positive window no longer than seven days.");
+
+        const int maxModels = 64;
+        const int codexApiShortInputLimit = 272_000;
+        await using var db = new GatewayDbContext(_options);
+        var rows = await db.UpstreamAttempts.AsNoTracking()
+            .Where(a => a.ProviderId == providerId && a.OAuthAccountScopeKey == oauthAccountScopeKey
+                && a.UpstreamModelId != "")
+            .Join(db.LogicalRequests.AsNoTracking(), a => a.LogicalRequestId, r => r.Id,
+                (a, r) => new { Attempt = a, r.StartedAtUtc })
+            .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime)
+            .Select(row => new
+            {
+                row.Attempt,
+                ReferenceEligible = row.Attempt.InputTokens >= 0 && row.Attempt.InputTokens <= codexApiShortInputLimit
+                    && row.Attempt.CachedReadTokens >= 0 && row.Attempt.CachedReadTokens <= row.Attempt.InputTokens
+                    && row.Attempt.OutputTokens >= 0 && (row.Attempt.CacheWriteTokens == null || row.Attempt.CacheWriteTokens == 0)
+            })
+            .GroupBy(row => row.Attempt.UpstreamModelId)
+            .Select(group => new
+            {
+                Model = group.Key,
+                Requests = group.Select(row => row.Attempt.LogicalRequestId).Distinct().Count(),
+                Attempts = group.Count(),
+                InputCount = group.Count(r => r.Attempt.InputTokens >= 0),
+                Input = group.Sum(r => r.Attempt.InputTokens >= 0 ? r.Attempt.InputTokens : null),
+                CacheCount = group.Count(r => r.Attempt.CachedReadTokens >= 0 &&
+                    (r.Attempt.InputTokens == null || r.Attempt.CachedReadTokens <= r.Attempt.InputTokens)),
+                Cached = group.Sum(r => r.Attempt.CachedReadTokens >= 0 &&
+                    (r.Attempt.InputTokens == null || r.Attempt.CachedReadTokens <= r.Attempt.InputTokens)
+                    ? r.Attempt.CachedReadTokens : null),
+                PairedCount = group.Count(r => r.Attempt.InputTokens >= 0 && r.Attempt.CachedReadTokens >= 0
+                    && r.Attempt.CachedReadTokens <= r.Attempt.InputTokens),
+                Uncached = group.Sum(r => r.Attempt.InputTokens >= 0 && r.Attempt.CachedReadTokens >= 0
+                    && r.Attempt.CachedReadTokens <= r.Attempt.InputTokens
+                    ? r.Attempt.InputTokens - r.Attempt.CachedReadTokens : null),
+                ReferenceCount = group.Count(r => r.ReferenceEligible),
+                ReferenceUncached = group.Sum(r => r.ReferenceEligible ? r.Attempt.InputTokens - r.Attempt.CachedReadTokens : null),
+                ReferenceCached = group.Sum(r => r.ReferenceEligible ? r.Attempt.CachedReadTokens : null),
+                ReferenceOutput = group.Sum(r => r.ReferenceEligible ? r.Attempt.OutputTokens : null),
+                OutputCount = group.Count(r => r.Attempt.OutputTokens >= 0),
+                Output = group.Sum(r => r.Attempt.OutputTokens >= 0 ? r.Attempt.OutputTokens : null),
+            })
+            .OrderByDescending(row => row.Attempts).ThenBy(row => row.Model)
+            .Take(maxModels + 1)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+
+        return new(fromUtc, toUtc, rows.Count > maxModels, rows.Take(maxModels)
+            .Select(row => new CodexModelUsageObservation(row.Model, row.Requests, row.Attempts,
+                row.InputCount == 0 ? null : row.Input, row.InputCount,
+                row.CacheCount == 0 ? null : row.Cached, row.CacheCount,
+                row.OutputCount == 0 ? null : row.Output, row.OutputCount,
+                row.PairedCount == 0 ? null : row.Uncached, row.PairedCount,
+                CalculateCodexApiShortStandardReference(row.Model, row.ReferenceCount,
+                    row.ReferenceUncached ?? 0, row.ReferenceCached ?? 0, row.ReferenceOutput ?? 0)))
+            .ToArray());
+    }
+
+    // Exact IDs verified in the OpenAI Pricing Standard / Short table (2026-12-16):
+    // https://developers.openai.com/api/docs/pricing. This is a counterfactual token
+    // subtotal, excluding separate charges, not a service tier observation.
+    private static CodexApiShortStandardReference? CalculateCodexApiShortStandardReference(
+        string model, int count, long uncached, long cached, long output)
+    {
+        if (count == 0 || model is not ("gpt-6.3-astra" or "gpt-6.2-sol" or "gpt-6.1-terra" or "gpt-6-luna"))
+            return null;
+        var pricing = CodexOAuthModelPresets.TryGet(ProviderKind.CodexOAuth, model)?.Pricing;
+        if (pricing is not { Currency: "USD", InputPerMillionTokens: { } input,
+            CachedReadPerMillionTokens: { } read, OutputPerMillionTokens: { } outputRate })
+            return null;
+
+        return new((uncached * input + cached * read + output * outputRate) / 1_000_000m, count);
+    }
+
     public async Task<ProviderCostAggregate> GetCostAsync(
         string providerId,
         DateTimeOffset fromUtc,
@@ -627,3 +713,13 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         long? TotalTokens);
 }
 
+public sealed record CodexModelUsageSlice(
+    DateTimeOffset FromUtc, DateTimeOffset ToUtc, bool IsTruncated, IReadOnlyList<CodexModelUsageObservation> Models);
+
+public sealed record CodexModelUsageObservation(
+    string UpstreamModelId, int RequestCount, int AttemptCount, long? InputTokens, int InputMeasuredAttempts,
+    long? CachedInputTokens, int CacheMeasuredAttempts, long? OutputTokens, int OutputMeasuredAttempts,
+    long? UncachedInputTokens, int UncachedInputMeasuredAttempts,
+    CodexApiShortStandardReference? ApiShortStandardReference = null);
+
+public sealed record CodexApiShortStandardReference(decimal TokenSubtotalUsd, int CoveredAttemptCount);

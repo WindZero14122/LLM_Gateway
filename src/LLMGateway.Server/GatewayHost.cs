@@ -53,6 +53,13 @@ public static class GatewayHost
         string? listenUrl = null,
         IDataDirectoryProvider? dataDirectories = null,
         ProgressCheckController? progressChecks = null)
+        => CreateHost(listenUrl, dataDirectories, progressChecks, configureServices: null);
+
+    internal static WebApplication CreateHost(
+        string? listenUrl,
+        IDataDirectoryProvider? dataDirectories,
+        ProgressCheckController? progressChecks,
+        Action<IServiceCollection>? configureServices)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -335,6 +342,7 @@ public static class GatewayHost
 
         builder.Services.AddSingleton<LLMGateway.Core.Diagnostics.IDiagnosticStore>(services => new LLMGateway.Infrastructure.Diagnostics.FileDiagnosticStore(services.GetRequiredService<IDataDirectoryProvider>()));
         builder.Services.AddHostedService<LLMGateway.Server.Diagnostics.DiagnosticCleanupService>();
+        configureServices?.Invoke(builder.Services);
         var app = builder.Build();
         if (progressChecks is not null)
             app.Lifetime.ApplicationStopping.Register(() => _ = progressChecks.StopAsync());
