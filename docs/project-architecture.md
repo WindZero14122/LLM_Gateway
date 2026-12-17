@@ -130,7 +130,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - 主窗口首页以外的折叠区块通过可通知的延迟加载状态首次导航时实例化，并在首次加载后保留视觉树，以维持表单和选择状态；Skills、Project Memory 与 Usage 则通过各自的 Frame 延迟创建页面。UsagePage 自主管理统计子视图、分页和取消过期查询，仅通过只读宿主契约读取账本与当前目录快照。
 - WinUI 代码中日期/时间模板不要带 XAML 的 `{}` 转义前缀；C# 设置 `DateTimeFormatter` 时使用 `"{year.full}"` 等原始模板。修改 XAML、PRI、图标、主题或 Symbol 时使用有效枚举与真实资源。
 - 外置侧栏浏览器仅在首次进入浏览器标签后创建 WebView2，共用独立的 sidebar-browser 用户数据目录；每个 UI 标签有独立 WebView 实例，最多 8 个。网页只能在页内导航 HTTP(S)，禁用 Web 消息与宿主对象，拦截外部 URI scheme，并拒绝非 HTTP(S) 子帧导航。用户可用浏览器默认页、项目主页、最多 50 条的访问历史和全局/项目收藏；不把 Cookie 等站点隐私数据写入 Gateway 配置。
-- 外置侧栏的 Windows PowerShell 仅在用户点击启动后创建，由侧栏独立管理进程及有界内存终端历史；命令提示、输入回显和输出位于同一文本区域，不通过网关 API 或网页调用。实例内的 `Get-Content` 默认按 UTF-8 读取无 BOM 文本；其他编码可显式传 `-Encoding`。只输出 GBK 的旧程序可用 `$previous = [Console]::OutputEncoding; try { [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936); & .\legacy.exe 2>&1 | ForEach-Object { $_.ToString() } } finally { [Console]::OutputEncoding = $previous }` 让 PowerShell 先按 GBK 解码两个流，再转为终端的 UTF-8。不要省略管道：直接调用旧程序时，Windows PowerShell 可能将原始字节直接写到标准流，无法按此方式转码。默认仍以 UTF-8 处理原生程序输出，不改变 Windows 或其他应用编码。
+- 外置侧栏的 Windows PowerShell 仅在用户点击启动后创建，由侧栏独立管理进程及有界内存终端历史；命令提示、输入回显和输出位于同一文本区域，不通过网关 API 或网页调用。实例内的 `Get-Content` 默认按 UTF-8 读取无 BOM 文本；其他编码可显式传 `-Encoding`。终端依旧按 UTF-8 接收程序的原始输出，不自动猜测 GBK 等旧编码，也不改变 Windows 或其他应用的编码。
 - 侧栏浏览器工具栏通过与侧栏等宽的独立 WinUI Popup 覆盖网页，浮层接收鼠标输入，WebView2 视口维持原有尺寸。原「更多」操作直接展示在浮层内的可滚动区域。
 - 分支与测试宿主不得覆盖正在运行实例的默认输出、`gateway.db`、Codex 配置或用户数据。需要真实配置时先停服务并复制数据库到隔离目录，使用独立监听端口和显式测试凭据。
 

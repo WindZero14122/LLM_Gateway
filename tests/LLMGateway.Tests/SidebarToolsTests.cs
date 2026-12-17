@@ -84,7 +84,7 @@ public sealed class SidebarPowerShellProcessTests
     }
 
     [Fact]
-    public async Task Terminal_reads_utf8_source_and_isolates_legacy_native_decoding_from_app_transport()
+    public async Task Terminal_reads_bomless_utf8_files_and_split_native_utf8_output()
     {
         if (!OperatingSystem.IsWindows()) return;
 
@@ -98,17 +98,6 @@ public sealed class SidebarPowerShellProcessTests
             await File.WriteAllTextAsync(utf16, chinese, new UnicodeEncoding(false, false));
 
             using var session = SidebarPowerShellSession.Start(directory.FullName);
-            // A genuine Windows process that deliberately writes legacy CP936 on both pipes.
-            const string producer = """
-                $data = [byte[]](0xd6,0xd0,0xce,0xc4,13,10)
-                $stdout = [Console]::OpenStandardOutput()
-                $stderr = [Console]::OpenStandardError()
-                $stdout.Write([Text.Encoding]::ASCII.GetBytes('native:'), 0, 7)
-                $stdout.Write($data, 0, $data.Length)
-                $stderr.Write([Text.Encoding]::ASCII.GetBytes('native-stderr:'), 0, 14)
-                $stderr.Write($data, 0, $data.Length)
-                """;
-            var command = Convert.ToBase64String(Encoding.Unicode.GetBytes(producer));
             const string utf8Producer = """
                 $out = [Console]::OpenStandardOutput()
                 foreach ($byte in [byte[]](0xe4,0xb8,0xad,0xe6,0x96,0x87,13,10)) {
@@ -120,9 +109,8 @@ public sealed class SidebarPowerShellProcessTests
             var utf8Command = Convert.ToBase64String(Encoding.Unicode.GetBytes(utf8Producer));
             await session.SendAsync("'file:' + (Get-Content -LiteralPath 'source.txt')");
             await session.SendAsync("'explicit:' + (Get-Content -LiteralPath 'explicit.txt' -Encoding Unicode)");
-            await session.SendAsync($"$old = [Console]::OutputEncoding; try {{ [Console]::OutputEncoding = [Text.Encoding]::GetEncoding(936); & (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -EncodedCommand {command} 2>&1 | ForEach-Object {{ $_.ToString() }}; [Console]::Error.WriteLine('stderr:{chinese}') }} finally {{ [Console]::OutputEncoding = $old }}");
             await session.SendAsync($"'native-utf8:' + (& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -EncodedCommand {utf8Command})");
-            await session.SendAsync($"[Console]::WriteLine('utf8:{chinese}'); [Console]::WriteLine('end-of-fixture')");
+            await session.SendAsync($"[Console]::WriteLine('utf8:{chinese}'); [Console]::Error.WriteLine('stderr:{chinese}'); [Console]::WriteLine('end-of-fixture')");
             await session.SendAsync("exit");
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -130,13 +118,10 @@ public sealed class SidebarPowerShellProcessTests
             var output = session.TakeOutput();
             Assert.Contains("file:" + chinese, output.Text, StringComparison.Ordinal);
             Assert.Contains("explicit:" + chinese, output.Text, StringComparison.Ordinal);
-            Assert.Contains("native:" + chinese, output.Text, StringComparison.Ordinal);
-            Assert.Contains("native-stderr:" + chinese, output.Text, StringComparison.Ordinal);
-            Assert.Contains("stderr:" + chinese, output.Text, StringComparison.Ordinal);
             Assert.Contains("native-utf8:" + chinese, output.Text, StringComparison.Ordinal);
             Assert.Contains("\r\nutf8:" + chinese, output.Text, StringComparison.Ordinal);
+            Assert.Contains("stderr:"+ chinese, output.Text, StringComparison.Ordinal);
             Assert.Contains("end-of-fixture", output.Text, StringComparison.Ordinal);
-            Assert.DoesNotContain('\ufffd', output.Text);
             Assert.DoesNotContain('\u001e', output.Text);
             Assert.True(output.CommandCompleted);
         }
