@@ -323,21 +323,8 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
                 continue;
             }
 
-            var baseId = $"{provider.Name}/{model.DisplayName}";
-            var exposedId = baseId;
-            if (!usedIds.Add(exposedId))
-            {
-                // Provider/model database IDs are stable, so the suffix remains stable while
-                // preserving the historical friendly ID for the first non-conflicting model.
-                exposedId = $"{baseId} [{provider.Id}/{model.Id}]";
-                var suffix = 2;
-                while (!usedIds.Add(exposedId))
-                {
-                    exposedId = $"{baseId} [{provider.Id}/{model.Id}-{suffix++}]";
-                }
-            }
-
-            yield return (model, exposedId);
+            yield return (model, ImplicitModelPublicId.Allocate(
+                usedIds, provider.Id, provider.Name, model.Id, model.DisplayName));
         }
     }
 

@@ -11312,7 +11312,7 @@ private void UpdateGatewayStatus()
                 return;
             }
 
-            var publicModelId = ResolveImplicitDownstreamModelId(snapshot, model);
+            var publicModelId = ProviderModelClipboardId.Resolve(snapshot, model);
             if (string.IsNullOrWhiteSpace(publicModelId))
             {
                 await ShowMessageAsync("无法复制模型 ID", "当前配置没有可用的客户端调用 ID。", null);
@@ -11881,12 +11881,33 @@ private void UpdateGatewayStatus()
                         nameBox,
                         new TextBlock { Text = "Key 已加密保存在本机，之后可随时在列表中查看或复制。请勿分享给他人。", TextWrapping = TextWrapping.Wrap },
                         keyText,
-                        copyButton,
-                        CreateLocalKeyEnvironmentPanel(rawKey)
+                        copyButton
                     }
                 } }
             };
-            var result = await GatewayDialog.ShowAsync(dialog);
+            var selectOnceDone = false;
+            var dialogClosed = false;
+            Windows.Foundation.TypedEventHandler<ContentDialog, ContentDialogOpenedEventArgs> onOpened = (_, _) =>
+            {
+                dialog.DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (dialogClosed || selectOnceDone) return;
+                    selectOnceDone = true;
+                    nameBox.Focus(FocusState.Programmatic);
+                    nameBox.SelectAll();
+                });
+            };
+            dialog.Opened += onOpened;
+            ContentDialogResult result;
+            try
+            {
+                result = await GatewayDialog.ShowAsync(dialog);
+            }
+            finally
+            {
+                dialogClosed = true;
+                dialog.Opened -= onOpened;
+            }
             if (result == ContentDialogResult.Primary)
             {
                 var finalName = nameBox.Text.Trim();
@@ -12108,8 +12129,7 @@ private void UpdateGatewayStatus()
                 {
                     new TextBlock { Text = "Key 已加密保存在本机，仅在查看或复制时临时读取。", Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                     keyText,
-                    copyButton,
-                    CreateLocalKeyEnvironmentPanel(rawKey)
+                    copyButton
                 }
             } }
         };
@@ -13943,63 +13963,6 @@ private void UpdateGatewayStatus()
             GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson),
             model.PrimaryModelType,
             preserveContextWindow: providerKind == ProviderKind.Basalt);
-    }
-
-    private static string? ResolveImplicitDownstreamModelId(StoredGatewaySnapshot snapshot, StoredProviderModel target)
-    {
-        var providers = snapshot.Providers
-            .Select(provider => string.Equals(provider.Id, target.ProviderId, StringComparison.OrdinalIgnoreCase)
-                ? provider with { Enabled = true }
-                : provider)
-            .Select(provider => ToDomain(provider))
-            .ToArray();
-        var providerKinds = providers.ToDictionary(static provider => provider.Id, static provider => provider.Kind, StringComparer.OrdinalIgnoreCase);
-        var providerModels = snapshot.ProviderModels
-            .Select(model => string.Equals(model.Id, target.Id, StringComparison.OrdinalIgnoreCase)
-                ? model with { Enabled = true }
-                : model)
-            .Select(model => ToDomain(
-                model,
-                providerKinds.GetValueOrDefault(model.ProviderId, ProviderKind.OpenAiCompatibleApiKey)))
-            .ToArray();
-        var exposedModels = snapshot.ExposedModels.Select(stored =>
-        {
-            if (string.Equals(stored.Kind, ExposedModelKind.Race.ToString(), StringComparison.OrdinalIgnoreCase))
-            {
-                var pool = GetPool(snapshot, stored.RacePoolId);
-                IEnumerable<RaceModelMember> members = pool?.Members.Select(static member => new RaceModelMember(
-                    member.ProviderModelId,
-                    member.Priority,
-                    member.IsEnabled)) ?? [];
-                var config = new RaceModelConfig(members, pool?.AllowUnknownCapabilities ?? false);
-                return ExposedModel.Race(stored.PublicModelId, stored.DisplayName, config, stored.Enabled);
-            }
-
-            var providerModelId = string.IsNullOrWhiteSpace(stored.DirectProviderModelId)
-                ? "missing-provider-model-" + stored.Id
-                : stored.DirectProviderModelId;
-            return ExposedModel.Direct(
-                stored.PublicModelId,
-                stored.DisplayName,
-                new DirectModelMapping(providerModelId, stored.Enabled),
-                stored.Enabled);
-        }).ToArray();
-
-        var catalog = new GatewayCatalog();
-        catalog.ReplaceAll(providers, providerModels, exposedModels);
-        var configuredIds = snapshot.ExposedModels
-            .Where(static exposed => exposed.Enabled)
-            .Select(static exposed => exposed.PublicModelId)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-        // Ignore explicit mappings: the supplier card's implicit model entry is the
-        // ID generated by the same catalog logic as GET /v1/models.
-        return catalog.GetEnabledModels()
-            .Where(exposed => exposed.DirectMapping is { } mapping
-                && string.Equals(mapping.ProviderModelId, target.Id, StringComparison.OrdinalIgnoreCase))
-            .Where(exposed => !configuredIds.Contains(exposed.PublicModelId))
-            .Select(static exposed => exposed.PublicModelId)
-            .FirstOrDefault();
     }
 
     private static string StatusText(TestStatus status)

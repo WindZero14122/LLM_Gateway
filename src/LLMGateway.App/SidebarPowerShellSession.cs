@@ -12,6 +12,8 @@ internal sealed class SidebarPowerShellSession : IDisposable
         [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
         [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
         $OutputEncoding = [Console]::OutputEncoding
+        # Windows PowerShell 5.1 otherwise treats BOM-less source files as ANSI.
+        $PSDefaultParameterValues['Get-Content:Encoding'] = 'UTF8'
         $ProgressPreference = 'SilentlyContinue'
         Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop
         while ($null -ne ($__gatewayLine = [Console]::ReadLine())) {

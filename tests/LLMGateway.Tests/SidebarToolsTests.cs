@@ -1,3 +1,4 @@
+using System.Text;
 using LLMGateway.App;
 
 namespace LLMGateway.Tests;
@@ -79,6 +80,56 @@ public sealed class SidebarPowerShellProcessTests
                     await Task.Delay(100);
                 }
             }
+        }
+    }
+
+    [Fact]
+    public async Task Terminal_reads_bomless_utf8_files_and_split_native_utf8_output()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        const string chinese = "\u4e2d\u6587";
+        var directory = Directory.CreateTempSubdirectory("llmgw-shell-encoding-");
+        try
+        {
+            var utf8 = Path.Combine(directory.FullName, "source.txt");
+            var utf16 = Path.Combine(directory.FullName, "explicit.txt");
+            await File.WriteAllTextAsync(utf8, chinese, new UTF8Encoding(false));
+            await File.WriteAllTextAsync(utf16, chinese, new UnicodeEncoding(false, false));
+
+            using var session = SidebarPowerShellSession.Start(directory.FullName);
+            const string utf8Producer = """
+                $out = [Console]::OpenStandardOutput()
+                foreach ($byte in [byte[]](0xe4,0xb8,0xad,0xe6,0x96,0x87,13,10)) {
+                    $out.WriteByte($byte)
+                    $out.Flush()
+                    Start-Sleep -Milliseconds 15
+                }
+                """;
+            var utf8Command = Convert.ToBase64String(Encoding.Unicode.GetBytes(utf8Producer));
+            await session.SendAsync("'file:' + (Get-Content -LiteralPath 'source.txt')");
+            await session.SendAsync("'explicit:' + (Get-Content -LiteralPath 'explicit.txt' -Encoding Unicode)");
+            await session.SendAsync($"'native-utf8:' + (& (Join-Path $PSHOME 'powershell.exe') -NoLogo -NoProfile -NonInteractive -EncodedCommand {utf8Command})");
+            await session.SendAsync($"[Console]::WriteLine('utf8:{chinese}'); [Console]::Error.WriteLine('stderr:{chinese}'); [Console]::WriteLine('end-of-fixture')");
+            await session.SendAsync("exit");
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            await session.Completion.WaitAsync(timeout.Token);
+            var output = session.TakeOutput();
+            Assert.Contains("file:" + chinese, output.Text, StringComparison.Ordinal);
+            Assert.Contains("explicit:" + chinese, output.Text, StringComparison.Ordinal);
+            Assert.Contains("native-utf8:" + chinese, output.Text, StringComparison.Ordinal);
+            Assert.Contains("\r\nutf8:" + chinese, output.Text, StringComparison.Ordinal);
+            Assert.Contains("stderr:"+ chinese, output.Text, StringComparison.Ordinal);
+            Assert.Contains("end-of-fixture", output.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain('\u001e', output.Text);
+            Assert.True(output.CommandCompleted);
+        }
+        finally
+        {
+            File.Delete(Path.Combine(directory.FullName, "source.txt"));
+            File.Delete(Path.Combine(directory.FullName, "explicit.txt"));
+            directory.Delete();
         }
     }
 }

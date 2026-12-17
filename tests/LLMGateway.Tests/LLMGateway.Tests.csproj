@@ -92,6 +92,7 @@
     <Compile Include="..\..\src\LLMGateway.App\RacePoolDragRules.cs" Link="RacePools\RacePoolDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexModelOrderDragRules.cs" Link="Codex\CodexModelOrderDragRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\InternalModelPickerCatalog.cs" Link="RacePools\InternalModelPickerCatalog.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProviderModelClipboardId.cs" Link="App\ProviderModelClipboardId.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerCatalog.cs" Link="RacePools\RacePoolPickerCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\RacePoolPickerSelectionState.cs" Link="RacePools\RacePoolPickerSelectionState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthModelCatalogRecovery.cs" Link="OAuth\OAuthModelCatalogRecovery.cs" />
