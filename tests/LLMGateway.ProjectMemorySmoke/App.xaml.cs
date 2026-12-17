@@ -302,6 +302,24 @@ public partial class ProjectMemorySmokeApp : Application, LLMGateway.App.IProjec
             }
             }
             TryWriteProgressReport("memories-loaded");
+            var statusSurface = Control<Border>(page, "ProjectMemoryStatusToastSurface");
+            var summaryTopBeforeToast = Top(projectSummaryCard);
+            var scrollHeightBeforeToast = contentScroll.ExtentHeight;
+            page.ShowStatus("项目记忆吐司验收", InfoBarSeverity.Success);
+            await UntilAsync(() => status.IsOpen && statusSurface.ActualWidth > 0 &&
+                Math.Abs(Left(statusSurface) + statusSurface.ActualWidth - page.ActualWidth + 24) < 1 &&
+                Math.Abs(Top(statusSurface) + statusSurface.ActualHeight - page.ActualHeight + 20) < 1,
+                "成功吐司固定在项目页右下角");
+            Check(Math.Abs(Top(projectSummaryCard) - summaryTopBeforeToast) < 1 &&
+                  Math.Abs(contentScroll.ExtentHeight - scrollHeightBeforeToast) < 1,
+                "吐司不改变项目卡片位置或滚动范围");
+            await UntilAsync(() => !status.IsOpen && statusSurface.Visibility == Visibility.Collapsed,
+                "成功吐司自动收起");
+            page.ShowStatus("项目记忆告警验收", InfoBarSeverity.Warning);
+            await UntilAsync(() => status.IsOpen && status.Severity == InfoBarSeverity.Warning,
+                "警告吐司保留严重性");
+            status.IsOpen = false;
+            await UntilAsync(() => statusSurface.Visibility == Visibility.Collapsed, "关闭后隐藏整个吐司");
             if (!seedExistingProject)
             {
                 Check(projectCombo.Items.Count == 1, "空库项目没有遗留虚假选中项");

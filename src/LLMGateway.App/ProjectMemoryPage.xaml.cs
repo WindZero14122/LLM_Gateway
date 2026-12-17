@@ -26,6 +26,7 @@ public sealed partial class ProjectMemoryPage : Page
     private string? _projectRootHint;
     private readonly List<ProjectMemoryListItem> _allItems = new();
     private bool _loaded;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _statusToastTimer;
     private bool _isProjectBusy = true;
     private bool _hasLoadedProjects;
     private bool _projectLoadFailed;
@@ -119,6 +120,7 @@ public sealed partial class ProjectMemoryPage : Page
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
         _loaded = false;
+        HideStatusToast();
         _loadVersion++;
         _searchDebouncer.Cancel();
         if (_subscribed && Application.Current is IProjectMemoryGatewayStatus status)
@@ -1524,12 +1526,45 @@ public sealed partial class ProjectMemoryPage : Page
         RequestResponsiveLayout();
     }
 
-    private void ShowStatus(string message, InfoBarSeverity severity)
+    internal void ShowStatus(string message, InfoBarSeverity severity)
     {
+        if (!_loaded) return;
+        StopStatusToastTimer();
         StatusBar.Title = severity == InfoBarSeverity.Error ? "项目记忆出错" : "项目记忆";
         StatusBar.Message = message;
         StatusBar.Severity = severity;
+        ProjectMemoryStatusToastSurface.Visibility = Visibility.Visible;
         StatusBar.IsOpen = true;
+
+        // Keep warnings and failures readable until dismissed or leaving the page.
+        if (severity != InfoBarSeverity.Success && severity != InfoBarSeverity.Informational) return;
+        var timer = DispatcherQueue.CreateTimer();
+        timer.Interval = TimeSpan.FromSeconds(severity == InfoBarSeverity.Success ? 4 : 6);
+        timer.IsRepeating = false;
+        timer.Tick += (sender, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (ReferenceEquals(_statusToastTimer, sender)) HideStatusToast();
+        }, "ProjectMemoryPage.StatusToastTimer");
+        _statusToastTimer = timer;
+        timer.Start();
+    }
+
+    private void StatusBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (!sender.IsOpen) HideStatusToast();
+    }
+
+    private void HideStatusToast()
+    {
+        StopStatusToastTimer();
+        ProjectMemoryStatusToastSurface.Visibility = Visibility.Collapsed;
+        if (StatusBar.IsOpen) StatusBar.IsOpen = false;
+    }
+
+    private void StopStatusToastTimer()
+    {
+        _statusToastTimer?.Stop();
+        _statusToastTimer = null;
     }
 
     private static string[] SplitTags(string? value) =>

@@ -163,12 +163,40 @@ public sealed class ProjectCatalogUiLogicTests
 
         var scroll = Assert.Single(page.Descendants(), element => element.Name.LocalName == "ScrollViewer");
         Assert.Equal("ProjectPageScrollViewer", (string?)scroll.Attribute("AutomationProperties.AutomationId"));
-        foreach (var name in new[] { "HeaderGrid", "StatusBar", "ProjectSummaryCard", "FilterGrid", "MemoryContentText", "MemoryFooterText" })
+        foreach (var name in new[] { "HeaderGrid", "ProjectSummaryCard", "FilterGrid", "MemoryContentText", "MemoryFooterText" })
             Assert.Contains(scroll, Named(name).Ancestors());
         Assert.Equal("340", (string?)Named("MemoriesList").Attribute("MaxHeight"));
         Assert.Equal("True", (string?)Named("MemoriesList").Attribute("ScrollViewer.IsVerticalScrollChainingEnabled"));
         Assert.Same(Named("ProjectSummaryGrid"), Named("ProjectSummaryActions").Parent);
         Assert.Equal("NoWrap", (string?)Named("ProjectSummaryNameText").Attribute("TextWrapping"));
+    }
+
+    [Fact]
+    public void Project_memory_toast_floats_above_scroll_and_uses_the_window_glass_host()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var page = XDocument.Load(Path.Combine(app, "ProjectMemoryPage.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XNamespace local = "using:LLMGateway.App";
+        XElement Named(string name) => page.Descendants().Single(element => (string?)element.Attribute(x + "Name") == name);
+        var toast = Named("ProjectMemoryStatusToastSurface");
+        var status = Named("StatusBar");
+        Assert.Same(Named("ContentScrollViewer").Parent, toast.Parent);
+        Assert.Same(toast, status.Parent);
+        Assert.Equal("Right", (string?)toast.Attribute("HorizontalAlignment"));
+        Assert.Equal("Bottom", (string?)toast.Attribute("VerticalAlignment"));
+        Assert.Equal("Collapsed", (string?)toast.Attribute("Visibility"));
+        Assert.Equal("True", (string?)toast.Attribute(local + "ContentCard.IsSurface"));
+        Assert.Equal("True", (string?)toast.Attribute(local + "ContentCard.IsFloatingSurface"));
+        Assert.Equal("True", (string?)status.Attribute("IsClosable"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        var severityBrushes = status.Descendants().Where(el =>
+            ((string?)el.Attribute(x + "Key"))?.StartsWith("InfoBar", StringComparison.Ordinal) == true).ToArray();
+        Assert.Equal(4, severityBrushes.Length);
+        Assert.All(severityBrushes, brush => Assert.Equal("Transparent", (string?)brush.Attribute("Color")));
+        var shell = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("ContentCard.GetIsFloatingSurface(card)", shell, StringComparison.Ordinal);
+        Assert.Contains("LiquidGlassSurface.SetLensSource(card, _lensSource)", shell, StringComparison.Ordinal);
     }
 
     private static string FindRepositoryRoot()
