@@ -35,11 +35,12 @@
         </Style>
     </Page.Resources>
 
+    <Grid>
     <ScrollViewer x:Name="ContentScrollViewer" AutomationProperties.AutomationId="ProjectPageScrollViewer"
                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
                   HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
-    <Grid x:Name="PageRoot" Margin="12" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
+    <Grid x:Name="PageRoot" Margin="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
         <Grid x:Name="HeaderGrid" ColumnSpacing="12" RowSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -94,9 +95,7 @@
             </Grid>
         </Grid>
 
-        <InfoBar x:Name="StatusBar" Grid.Row="1" IsOpen="False" IsClosable="True" AutomationProperties.AutomationId="MemoryStatusBar" />
-
-        <Border x:Name="ProjectSummaryCard" Grid.Row="2" local:ContentCard.IsSurface="True" Padding="14,12" CornerRadius="8"
+        <Border x:Name="ProjectSummaryCard" Grid.Row="1" local:ContentCard.IsSurface="True" Padding="14,12" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                 Visibility="Collapsed"
@@ -176,7 +175,7 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="3">
+        <Grid Grid.Row="2">
             <StackPanel x:Name="LoadingStatePanel"
                         Orientation="Horizontal"
                         Spacing="10"
@@ -460,4 +459,25 @@
         </Grid>
     </Grid>
     </ScrollViewer>
+        <Border x:Name="ProjectMemoryStatusToastSurface"
+                local:ContentCard.IsSurface="True" local:ContentCard.IsFloatingSurface="True"
+                Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                Margin="16,12,24,20" MaxWidth="400" CornerRadius="12"
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                Canvas.ZIndex="90">
+            <InfoBar x:Name="StatusBar" Background="Transparent" BorderThickness="0"
+                     IsOpen="False" IsClosable="True" Closed="StatusBar_Closed"
+                     AutomationProperties.AutomationId="MemoryStatusBar"
+                     AutomationProperties.LiveSetting="Polite"
+                     AutomationProperties.Name="项目记忆状态">
+                <InfoBar.Resources>
+                    <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
+                </InfoBar.Resources>
+            </InfoBar>
+        </Border>
+    </Grid>
 </Page>

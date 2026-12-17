@@ -12501,8 +12501,12 @@ private void UpdateGatewayStatus()
     }
 
     private void ApplyCardMaterial(Border card, MainWindowBackgroundRenderState state)
-        => MaterialSurface.Apply(card, state, floating: false,
+    {
+        var floating = ContentCard.GetIsFloatingSurface(card);
+        MaterialSurface.Apply(card, state, floating: floating,
             preserveBoundBorder: card.Name == "ProviderModelCardSurface");
+        if (floating) LiquidGlassSurface.SetLensSource(card, _lensSource);
+    }
 
     private void QuotaReferenceView_Loaded(object sender, RoutedEventArgs args)
     {

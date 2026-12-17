@@ -24,6 +24,13 @@ public sealed class ContentCard : DependencyObject
     public static bool GetIsSurface(DependencyObject target) => (bool)target.GetValue(IsSurfaceProperty);
     public static void SetIsSurface(DependencyObject target, bool value) => target.SetValue(IsSurfaceProperty, value);
 
+    // Floating structural surfaces use the same backdrop and lens as shell toasts.
+    public static readonly DependencyProperty IsFloatingSurfaceProperty = DependencyProperty.RegisterAttached(
+        "IsFloatingSurface", typeof(bool), typeof(ContentCard), new PropertyMetadata(false));
+
+    public static bool GetIsFloatingSurface(DependencyObject target) => (bool)target.GetValue(IsFloatingSurfaceProperty);
+    public static void SetIsFloatingSurface(DependencyObject target, bool value) => target.SetValue(IsFloatingSurfaceProperty, value);
+
     // Keep error/disabled fills on a separate property: writing Background for
     // glass must not replace the binding when a virtualized row changes state.
     public static readonly DependencyProperty StatusFillProperty = DependencyProperty.RegisterAttached(

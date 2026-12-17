@@ -77,6 +77,7 @@ public sealed class AuditAndUsagePrivacyTests : IDisposable
     {
         var databasePath = new LocalAppDataDirectoryProvider("GatewayData", _root).GetFilePath("gateway.db");
         ClearPool($"Data Source={databasePath}");
+        ClearPool(new SqliteConnectionStringBuilder { DataSource = databasePath }.ToString());
         ClearPool(new SqliteConnectionStringBuilder { DataSource = databasePath, DefaultTimeout = 2 }.ToString());
         if (Directory.Exists(_root))
             Directory.Delete(_root, recursive: true);
