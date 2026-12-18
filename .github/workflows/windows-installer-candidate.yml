@@ -38,6 +38,7 @@ jobs:
         with:
           global-json-file: global.json
       - name: Build self-contained Inno Setup EXE
+        id: candidate
         shell: pwsh
         env:
           CANDIDATE_ARCH: ${{ matrix.architecture }}
@@ -62,7 +63,11 @@ jobs:
           & ./eng/Build-Installer.ps1 -Architecture $env:CANDIDATE_ARCH -KeepStaging:($env:CANDIDATE_SMOKE -eq 'upgrade')
           $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
           $installer = Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe" -ErrorAction Stop
-          Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw "Unexpected installer version: $version" }
+          $sha256 = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+          "installer=Release/$($installer.Name)" >> $env:GITHUB_OUTPUT
+          "sha256=$sha256" >> $env:GITHUB_OUTPUT
+          Write-Host "$sha256  $($installer.Name)"
           if ($env:CANDIDATE_SMOKE -eq 'clean') {
             $testDirectory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
             $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install.log'
@@ -261,6 +266,31 @@ jobs:
         shell: powershell
         run: |
           & ./eng/Smoke-InstallerDraft.ps1
+
+      - name: Record the accepted installer checksum
+        if: github.repository == 'WindZero14122/LLM_Gateway' && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.smoke == 'clean'
+        shell: pwsh
+        env:
+          CANDIDATE_PATH: ${{ steps.candidate.outputs.installer }}
+          CANDIDATE_SHA256: ${{ steps.candidate.outputs.sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Get-Item -LiteralPath $env:CANDIDATE_PATH
+          $sha256 = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash
+          if ($sha256 -cne $env:CANDIDATE_SHA256) { throw 'The installer changed during native acceptance.' }
+          "$($sha256.ToLowerInvariant())  $($installer.Name)" |
+            Set-Content -LiteralPath "$($installer.FullName).sha256" -Encoding ascii
+
+      - name: Preserve the accepted main installer and checksum
+        if: github.repository == 'WindZero14122/LLM_Gateway' && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.smoke == 'clean'
+        uses: actions/upload-artifact@v4
+        with:
+          name: main-verified-exe-${{ matrix.architecture }}
+          path: |
+            ${{ steps.candidate.outputs.installer }}
+            ${{ steps.candidate.outputs.installer }}.sha256
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Preserve the installer that passed native acceptance
         if: github.event_name == 'push' && github.ref == 'refs/heads/codex/publish-v1.0.0' && matrix.smoke == 'clean'
