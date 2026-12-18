@@ -544,6 +544,49 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
     }
 
     [Fact]
+    public async Task Statistics_switch_proposes_follow_main_without_writing_until_confirmed_sync()
+    {
+        await InitializeAsync();
+        await AddModelAsync("model-a", "vendor/a");
+        var coordinator = await CreateCoordinatorAsync();
+        var original = Catalog("model-a", "vendor/a");
+        await coordinator.ApplyIntegrationAsync(ProtectedKey, original, GatewayPort, connect: true, Choice("model-a", "vendor/a"));
+        var before = File.ReadAllText(_integration.GetStatus().ConfigPath);
+        var oldPreference = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
+
+        var proposal = Assert.IsType<CodexSubagentOptions>(await coordinator.PrepareStatisticsModeSwitchAsync());
+
+        Assert.True(proposal.EffectiveModelFollowsMain);
+        Assert.True(proposal.EffectiveReasoningFollowsMain);
+        Assert.Null(proposal.TargetExposedModelId);
+        Assert.Null(proposal.TargetProviderModelId);
+        Assert.Null(proposal.TargetPublicModelId);
+        Assert.Null(proposal.ReasoningEffort);
+        Assert.Equal("vendor/a", coordinator.Options.TargetPublicModelId);
+        Assert.Equal(before, File.ReadAllText(_integration.GetStatus().ConfigPath));
+        Assert.Equal(oldPreference, await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey));
+        Assert.NotEqual("statistics", await _repository.GetAppSettingAsync(CodexConnectionModeSettings.SettingKey));
+
+        await _repository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, "statistics");
+        var sync = await coordinator.ApplyIntegrationAndRefreshAsync(
+            ProtectedKey, Catalog("model-b", "gpt-fixture"), GatewayPort, connect: false, requested: proposal,
+            refresh: () => Task.CompletedTask);
+        Assert.True(sync.Outcome.WasCatalogApplied());
+        Assert.True(_integration.GetSubagentStatus().Inspection.IsFollowingMain);
+        Assert.True(coordinator.Options.EffectiveModelFollowsMain);
+        Assert.Null(await coordinator.PrepareStatisticsModeSwitchAsync());
+    }
+
+    [Fact]
+    public async Task Statistics_switch_does_not_prompt_for_native_model_choice()
+    {
+        await InitializeAsync();
+        var coordinator = await CreateCoordinatorAsync();
+        await coordinator.SaveAsync(NativeChoice("gpt-fixture", null));
+        Assert.Null(await coordinator.PrepareStatisticsModeSwitchAsync());
+    }
+
+    [Fact]
     public async Task Statistics_custom_choice_uses_exact_usable_account_and_rechecks_before_writing()
     {
         await InitializeAsync();
@@ -581,6 +624,7 @@ public sealed class CodexSubagentConfigurationCoordinatorTests : IDisposable
         Assert.Equal(candidate.CatalogSlug, _integration.GetSubagentStatus().Inspection.ManagedModelSlug);
         await coordinator.LoadAsync();
         Assert.Equal("model-z", coordinator.Options.TargetProviderModelId);
+        Assert.Null(await coordinator.PrepareStatisticsModeSwitchAsync());
         await coordinator.SaveAsync(choice);
         var before = File.ReadAllText(_integration.GetStatus().ConfigPath);
         var preference = await _repository.GetAppSettingAsync(CodexSubagentSettingKeys.ConfigurationKey);
