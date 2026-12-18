@@ -93,7 +93,11 @@ catch {
                 paths.ConfigPath,
                 paths.CatalogPath,
                 paths.BackupPath,
-                approvalConfiguration);
+                approvalConfiguration)
+            {
+                CanRepairConfiguration = configState == CodexUserConfigStatus.Invalid &&
+                    CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(config, out _)
+            };
         }
         catch
         {
@@ -106,6 +110,28 @@ catch {
                 paths.BackupPath,
                 new CodexApprovalConfigurationDiagnostic(null, null, null, false, false, false));
         }
+    }
+
+    /// <summary>Repairs only a missing, unambiguous context recovery marker.</summary>
+    public string RepairConfiguration()
+    {
+        var paths = GetPaths();
+        var (current, encoding) = ReadConfig(paths.ConfigPath);
+        if (!CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(current, out var updated))
+            throw new InvalidOperationException("当前配置无法一键修复。网关没有替换配置。");
+
+        // Store a new backup of what is being replaced, never the first-connect backup.
+        var backupPath = paths.ConfigPath + ".llm-gateway-repair-" + Guid.NewGuid().ToString("N") + ".bak";
+        AtomicWriteConfig(paths.ConfigPath, updated, encoding, expectedExists: true, expectedText: current, replacementBackupPath: backupPath);
+        var backup = ReadConfig(backupPath);
+        var actual = ReadConfig(paths.ConfigPath);
+        if (!string.Equals(backup.Text, current, StringComparison.Ordinal) ||
+            !backup.Encoding.GetPreamble().AsSpan().SequenceEqual(encoding.GetPreamble()) ||
+            !string.Equals(actual.Text, updated, StringComparison.Ordinal) ||
+            CodexUserConfigEditor.Inspect(actual.Text) != CodexUserConfigStatus.Applied)
+            throw new InvalidOperationException($"修复时配置发生变化，请核对当前文件和备份 {Path.GetFileName(backupPath)}。");
+
+        return backupPath;
     }
 
     /// <summary>Reads native root context overrides without requiring a Gateway connection.</summary>
@@ -781,7 +807,8 @@ catch {
         string contents,
         Encoding encoding,
         bool expectedExists,
-        string? expectedText)
+        string? expectedText,
+        string? replacementBackupPath = null)
     {
         var directory = Path.GetDirectoryName(path) ?? throw new InvalidOperationException("A local destination directory is required.");
         Directory.CreateDirectory(directory);
@@ -810,7 +837,10 @@ catch {
                     throw new InvalidOperationException("Codex config.toml changed while the integration was being prepared; no configuration was replaced.");
             }
 
-            MoveWithRetry(temporaryPath, path);
+            if (replacementBackupPath is not null)
+                File.Replace(temporaryPath, path, replacementBackupPath);
+            else
+                MoveWithRetry(temporaryPath, path);
         }
         finally
         {
@@ -854,6 +884,7 @@ public sealed record CodexIntegrationStatus(
     string BackupPath,
     CodexApprovalConfigurationDiagnostic ApprovalConfiguration)
 {
+    public bool CanRepairConfiguration { get; init; }
     public bool IsApplied => ConfigStatus == CodexUserConfigStatus.Applied;
 }
 

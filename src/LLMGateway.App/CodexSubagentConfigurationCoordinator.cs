@@ -159,6 +159,37 @@ public sealed class CodexSubagentConfigurationCoordinator(
         }
     }
 
+    // Projects Statistics directly; the saved mode must still be External at this point.
+    internal async Task<CodexSubagentOptions?> PrepareStatisticsModeSwitchAsync()
+    {
+        EnsureLoaded();
+        if (PreferenceSavePending)
+            throw new InvalidOperationException("请先重试保存子代理设置，再切换模式。");
+
+        var current = Options;
+        ValidatePreference(current);
+        if (current.ModelSource == CodexSubagentModelSource.Native || current.EffectiveModelFollowsMain)
+            return null;
+
+        var snapshot = await LoadCatalogSnapshotAsync();
+        var candidates = statisticsProjection is null ? [] : await statisticsProjection(snapshot);
+        if (candidates.Count(candidate => MatchesStatisticsChoice(candidate, current)) == 1)
+            return null;
+
+        // The caller must explicitly accept this shared preference change.
+        // Returning this proposal never saves it or modifies either catalog.
+        return current with
+        {
+            FollowMainAgent = true,
+            ModelFollowsMain = true,
+            ReasoningFollowsMain = true,
+            TargetExposedModelId = null,
+            TargetProviderModelId = null,
+            TargetPublicModelId = null,
+            ReasoningEffort = null
+        };
+    }
+
     public async Task ApplyIntegrationAsync(
         string protectedKey, string catalogJson, int port, bool connect, CodexSubagentOptions? requested = null)
     {

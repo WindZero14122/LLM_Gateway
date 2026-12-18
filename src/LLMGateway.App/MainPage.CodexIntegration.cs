@@ -74,6 +74,7 @@ public sealed partial class MainPage
         try
         {
             var wasConnected = _codexIntegrationManager.GetStatus().IsApplied;
+            CodexSubagentOptions? confirmedSubagentSelection = null;
             try
             {
                 if (requested == CodexConnectionMode.Statistics &&
@@ -92,6 +93,26 @@ public sealed partial class MainPage
                     return;
                 }
 
+                if (requested == CodexConnectionMode.Statistics && wasConnected)
+                {
+                    try
+                    {
+                        confirmedSubagentSelection = await SubagentConfiguration.PrepareStatisticsModeSwitchAsync();
+                    }
+                    catch (Exception exception) when (exception is not OperationCanceledException)
+                    {
+                        CodexConnectionView.SelectedMode = previous;
+                        await ShowMessageAsync("未能检查子代理设置", "切换前请先检查并保存子代理配置。当前模式和配置未更改。", exception);
+                        return;
+                    }
+
+                    if (confirmedSubagentSelection is not null && !await ConfirmStatisticsFollowMainAsync())
+                    {
+                        CodexConnectionView.SelectedMode = previous;
+                        return;
+                    }
+                }
+
                 await _repository.SetAppSettingAsync(
                     CodexConnectionModeSettings.SettingKey,
                     CodexConnectionModeSettings.Serialize(requested)).ConfigureAwait(true);
@@ -107,7 +128,7 @@ public sealed partial class MainPage
             try
             {
                 await AfterSaveAsync();
-                var sync = await RefreshCodexCatalogAfterModelSaveAsync(CodexCatalogSyncOrigin.ModeChange);
+                var sync = await RefreshCodexCatalogAfterModelSaveAsync(CodexCatalogSyncOrigin.ModeChange, confirmedSubagentSelection);
                 if (requested != CodexConnectionMode.Statistics || !wasConnected ||
                     sync.WasCatalogApplied())
                     return;
@@ -146,6 +167,24 @@ public sealed partial class MainPage
             SetCodexIntegrationBusy(_codexIntegrationBusy);
         }
     }, nameof(CodexConnectionView_ModeChanged), ShowAsyncEventFailure);
+
+    private async Task<bool> ConfirmStatisticsFollowMainAsync()
+    {
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = "当前子代理模型无法用于统计模式",
+            Content = new TextBlock
+            {
+                Text = "统计模式只能使用当前 GPT OAuth 账号可用的模型，不能沿用此子代理模型。继续会把子代理的模型和思考强度改为跟随主代理，切回外接模式后也会保留此设置。取消则不改配置。",
+                TextWrapping = TextWrapping.Wrap
+            },
+            PrimaryButtonText = "跟随主代理并切换",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close
+        };
+        return await GatewayDialog.ShowAsync(dialog) == ContentDialogResult.Primary;
+    }
 
     private async Task LoadCodexQuotaProtectionSettingAsync()
     {
@@ -275,6 +314,7 @@ public sealed partial class MainPage
 
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
+            CodexUserConfigStatus.Invalid when status.CanRepairConfiguration => "缺少网关的恢复标记，可一键补回。修复前会备份当前配置。",
             CodexUserConfigStatus.Invalid => "config.toml 与网关写入的标记冲突，请先处理冲突后再连接或恢复。",
             CodexUserConfigStatus.Applied when status.SupportFilesPresent => "已连接：保存模型后自动同步目录，重启 Codex 生效；更换 Local API Key 后需手动同步。",
             CodexUserConfigStatus.Applied => "config.toml 仍保留网关配置，但部分支持文件缺失或被改动，请恢复原配置后重新连接。",
@@ -284,6 +324,29 @@ public sealed partial class MainPage
         SetCodexIntegrationBusy(_codexIntegrationBusy);
         ((App)Application.Current).PublishCodexConnectionState(this);
     }
+
+    private void CodexRepairConfigurationButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (CodexSyncState.IsBlocked()) return;
+        string result;
+        SetCodexIntegrationBusy(true);
+        try
+        {
+            await Task.Run(_codexIntegrationManager.RepairConfiguration);
+            result = "已补回恢复标记并备份原文件。其他设置未更改。";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            result = "无法确认修复完成。请检查配置是否被其他程序修改，再刷新重试。";
+        }
+        finally
+        {
+            SetCodexIntegrationBusy(false);
+            RefreshCodexIntegrationStatus();
+        }
+
+        CodexIntegrationStatusText.Text = result;
+    }, nameof(CodexRepairConfigurationButton_Click), ShowAsyncEventFailure);
 
     internal void ApplyCodexQuotaProtectionState(bool enabled)
     {
@@ -445,7 +508,8 @@ public sealed partial class MainPage
     }, nameof(CodexIntegrationApplyButton_Click), ShowAsyncEventFailure);
 
     private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(
-        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal)
+        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal,
+        CodexSubagentOptions? confirmedSubagentSelection = null)
     {
         if (CodexSyncState.IsBlocked(origin)) return CodexCatalogSyncOutcome.Busy;
         var status = _codexIntegrationManager.GetStatus();
@@ -478,7 +542,8 @@ public sealed partial class MainPage
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
-        return await SynchronizeCodexIntegrationAsync(applyConfiguration: false, origin: origin);
+        return await SynchronizeCodexIntegrationAsync(applyConfiguration: false, origin: origin,
+            confirmedSubagentSelection: confirmedSubagentSelection);
     }
 
     private async Task<bool> WaitForGatewayReloadAsync(App app, CancellationToken cancellationToken = default)
@@ -529,7 +594,8 @@ public sealed partial class MainPage
         bool applyConfiguration,
         bool useCurrentSubagentSelection = false,
         bool interactiveDialogs = true,
-        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal)
+        CodexCatalogSyncOrigin origin = CodexCatalogSyncOrigin.Normal,
+        CodexSubagentOptions? confirmedSubagentSelection = null)
     {
         if (CodexSyncState.IsBlocked(origin))
         {
@@ -578,7 +644,7 @@ public sealed partial class MainPage
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
-        CodexSubagentOptions? requested = null;
+        var requested = confirmedSubagentSelection;
         try
         {
             if (!SubagentConfiguration.IsLoaded)

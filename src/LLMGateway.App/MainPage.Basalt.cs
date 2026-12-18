@@ -678,7 +678,12 @@ public sealed partial class MainPage
             RaiseLiveRegionChanged(supplierError);
         }
 
-        var progress = new ProgressRing { Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left, Visibility = Visibility.Collapsed };
+        var progress = new ProgressRing
+        {
+            Width = 20, Height = 20, HorizontalAlignment = HorizontalAlignment.Left,
+            IsActive = false, Visibility = Visibility.Collapsed
+        };
+        var runtimeAction = BasaltRuntimeAction.None;
 
         void Report(string text)
         {
@@ -833,7 +838,7 @@ public sealed partial class MainPage
             }
             executable.Text = path;
             await PersistSetupAsync();
-        }, showProgress: false), ShowAsyncEventFailure);
+        }), ShowAsyncEventFailure);
 
         var executableRow = new Grid { ColumnSpacing = 8 };
         executableRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 0 });
@@ -906,7 +911,7 @@ public sealed partial class MainPage
             {
                 Report("无法添加模型，当前配置未被替换。请检查模型文件和参数。");
             }
-        }, showProgress: false);
+        });
 
         _basaltRemoveModel = aliasToRemove => RunEditorActionAsync(async () =>
         {
@@ -955,7 +960,7 @@ public sealed partial class MainPage
                 await _repository.DeleteProviderModelAsync(existingModel.Id);
                 await AfterSaveAsync();
             }
-        }, showProgress: false);
+        });
 
         _basaltCreateModelEditSession = model =>
         {
@@ -1252,12 +1257,13 @@ public sealed partial class MainPage
                 return;
             }
             await PersistSetupAsync(nextUseModelConfig: targetUseModel);
-        }, showProgress: false);
+        });
 
         _basaltToggleDeploy = () =>
         {
             var unloadRequested = IsManagedRunning();
-            return RunEditorActionAsync(() => ToggleDeploymentAsync(unloadRequested), showProgress: true);
+            return RunEditorActionAsync(() => ToggleDeploymentAsync(unloadRequested),
+                unloadRequested ? BasaltRuntimeAction.Unload : BasaltRuntimeAction.Deploy);
         };
 
         async Task ToggleDeploymentAsync(bool unloadRequested)
@@ -1361,7 +1367,7 @@ public sealed partial class MainPage
             {
                 Report("实例仍在运行，但模型列表未同步。请稍后重试同步。");
             }
-        }, showProgress: false), ShowAsyncEventFailure);
+        }), ShowAsyncEventFailure);
 
         StackPanel Section(string heading, params UIElement[] children)
         {
@@ -1384,21 +1390,24 @@ public sealed partial class MainPage
         body.Children.Add(supplierForm.AdvancedExpander);
         body.Children.Add(Section("Basalt 程序", executableRow));
 
-        async Task RunEditorActionAsync(Func<Task> action, bool showProgress = true)
+        async Task RunEditorActionAsync(Func<Task> action, BasaltRuntimeAction requestedAction = BasaltRuntimeAction.None)
         {
             if (_basaltEditorBusy || _basaltEditorProviderId != provider.Id) return;
             _basaltEditorBusy = true;
-            status.Visibility = Visibility.Collapsed;
-            progress.IsActive = showProgress;
-            progress.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
-            updateButtons();
+            runtimeAction = requestedAction;
             try
             {
+                status.Visibility = Visibility.Collapsed;
+                var showProgress = runtimeAction != BasaltRuntimeAction.None;
+                progress.IsActive = showProgress;
+                progress.Visibility = showProgress ? Visibility.Visible : Visibility.Collapsed;
+                updateButtons();
                 await deployment.RunEditorActionAsync(action);
             }
             finally
             {
                 _basaltEditorBusy = false;
+                runtimeAction = BasaltRuntimeAction.None;
                 progress.IsActive = false;
                 progress.Visibility = Visibility.Collapsed;
                 updateButtons();
@@ -1494,9 +1503,7 @@ public sealed partial class MainPage
             BasaltSourceProviderButton.IsChecked = !useModelConfig;
             BasaltSourceModelButton.IsChecked = useModelConfig;
 
-            BasaltDeployToggleButton.Content = progress.IsActive
-                ? (runningNow ? "卸载中…" : "部署中…")
-                : (runningNow ? "卸载" : "部署");
+            BasaltDeployToggleButton.Content = BasaltDeploymentCoordinator.GetToggleCaption(runtimeAction, runningNow);
             BasaltDeployToggleButton.Style = runningNow
                 ? null
                 : (Style)Application.Current.Resources["AccentButtonStyle"];
@@ -1559,7 +1566,7 @@ public sealed partial class MainPage
                     };
                 foreach (var row in updated.Values)
                     ProviderModels.FirstOrDefault(card => card.Source.Id == row.Id)?.ApplyEnabled(row.Enabled);
-            }, showProgress: false);
+            });
             return committed;
         };
         _basaltNotifyLockedToggle = () =>
