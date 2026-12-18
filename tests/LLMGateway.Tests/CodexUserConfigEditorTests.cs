@@ -44,6 +44,19 @@ public sealed class CodexUserConfigEditorTests
     }
 
     [Fact]
+    public void Repair_refuses_mixed_and_bare_cr_line_endings()
+    {
+        const string original = "model_context_window = 400000\nmodel = \"gpt-6-luna\"\n[features]\nx = true";
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var broken = applied.Replace("# llm-gateway-prior-root-slot: model_context_window\n", "", StringComparison.Ordinal);
+        Assert.True(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken, out var repaired));
+        Assert.Equal(applied, repaired);
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor("# mixed\r\n" + broken, out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor("# mixed\r" + broken, out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken.Replace('\n', '\r'), out _));
+    }
+
+    [Fact]
     public void Repair_refuses_duplicate_context_metadata_even_when_gateway_block_is_intact()
     {
         const string original = "model_context_window = 400000\nmodel = \"gpt-6-luna\"\n[features]\nx = true\n";

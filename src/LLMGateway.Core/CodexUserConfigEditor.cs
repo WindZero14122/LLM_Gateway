@@ -262,6 +262,8 @@ public static class CodexUserConfigEditor
         try
         {
             var lines = Split(configText, out var newline, out var finalNewline);
+            if (newline == "\r" || !string.Equals(Join(lines, newline, finalNewline), configText, StringComparison.Ordinal))
+                return false;
             var blocks = FindBlocks(lines);
             if (blocks.Root is not { } root || blocks.Provider is not null) return false;
             var previousBase64 = ValidateRootBlock(lines, root);
@@ -285,9 +287,12 @@ public static class CodexUserConfigEditor
                     !SlotByKey.Values.Contains(lines[index], StringComparer.Ordinal) || lines[index] == ContextWindowSlot))
                 return false;
 
+            var insertionOffset = 0;
+            for (var i = 0; i < slots[0]; i++)
+                insertionOffset += lines[i].Length + newline.Length;
+            var candidate = configText.Insert(insertionOffset, ContextWindowSlot + newline);
             lines.Insert(slots[0], ContextWindowSlot);
             ValidateRootSlots(lines, root, previous);
-            var candidate = Join(lines, newline, finalNewline);
             if (Inspect(candidate) != CodexUserConfigStatus.Applied) return false;
             var restored = Split(Restore(candidate), out _, out _);
             var windows = GetRootSettings(restored, FirstTableIndex(restored)).Where(item => item.Key == "model_context_window").ToArray();
