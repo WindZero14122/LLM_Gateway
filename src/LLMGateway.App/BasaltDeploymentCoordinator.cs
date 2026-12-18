@@ -4,6 +4,8 @@ using LLMGateway.Infrastructure.Persistence;
 
 namespace LLMGateway.App;
 
+internal enum BasaltRuntimeAction { None, Deploy, Unload }
+
 // Called on the UI thread. Never hold the editor's busy flag while the user is typing.
 internal sealed class BasaltDeploymentCoordinator(
     Func<BasaltManagedConfiguration> currentSetup,
@@ -21,6 +23,13 @@ internal sealed class BasaltDeploymentCoordinator(
     public bool HasPendingChanges => _revision != _savedRevision || hasSupplierEdits();
 
     private TaskCompletionSource? _actionFinished;
+
+    internal static string GetToggleCaption(BasaltRuntimeAction action, bool isRunning) => action switch
+    {
+        BasaltRuntimeAction.Deploy => "部署中…",
+        BasaltRuntimeAction.Unload => "卸载中…",
+        _ => isRunning ? "卸载" : "部署"
+    };
 
     public void DiscardPendingChanges(Action<string> loadPersistedProfile)
     {

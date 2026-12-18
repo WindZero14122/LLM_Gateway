@@ -62,6 +62,18 @@ public sealed class BasaltDeploymentCoordinatorTests
             return Task.CompletedTask;
         });
 
+    [Theory]
+    [InlineData(0, false, "部署")]
+    [InlineData(0, true, "卸载")]
+    [InlineData(1, false, "部署中…")]
+    [InlineData(1, true, "部署中…")]
+    [InlineData(2, true, "卸载中…")]
+    [InlineData(2, false, "卸载中…")]
+    public void ButtonCaptionFollowsExplicitOperationNotChangingRuntimeState(int action, bool running, string expected)
+    {
+        Assert.Equal(expected, BasaltDeploymentCoordinator.GetToggleCaption((BasaltRuntimeAction)action, running));
+    }
+
     [Fact]
     public async Task DirtySupplierPersistsBeforeStart()
     {
