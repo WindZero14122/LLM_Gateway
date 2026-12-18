@@ -26,6 +26,57 @@ public sealed class CodexUserConfigEditorTests
         command = 'C:\\Tools\\node_repl.exe'
         """;
 
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void Repair_missing_context_anchor_preserves_all_other_content(string newline)
+    {
+        var original = string.Join(newline, "# header", "model_context_window = 400_000 # original",
+            "model = \"gpt-6-luna\"", "model_provider = \"openai\"", "[features]", "x = true", "");
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var broken = applied.Replace("# llm-gateway-prior-root-slot: model_context_window" + newline, "", StringComparison.Ordinal);
+
+        Assert.Equal(CodexUserConfigStatus.Invalid, CodexUserConfigEditor.Inspect(broken));
+        Assert.True(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken, out var repaired));
+        Assert.Equal(applied, repaired);
+        Assert.Equal(original, CodexUserConfigEditor.Restore(repaired));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(repaired, out _));
+    }
+
+    [Fact]
+    public void Repair_refuses_duplicate_context_metadata_even_when_gateway_block_is_intact()
+    {
+        const string original = "model_context_window = 400000\nmodel = \"gpt-6-luna\"\n[features]\nx = true\n";
+        const string prefix = "# llm-gateway-previous-root-base64: ";
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var broken = applied.Replace("# llm-gateway-prior-root-slot: model_context_window\n", "", StringComparison.Ordinal);
+        var encoded = broken.Split('\n').Single(line => line.StartsWith(prefix, StringComparison.Ordinal))[prefix.Length..];
+        var preserved = Encoding.UTF8.GetString(Convert.FromBase64String(encoded));
+        var duplicate = preserved.Insert(1, "\"model_context_window\":\"model_context_window = 500000\",");
+        var ambiguous = broken.Replace(encoded, Convert.ToBase64String(Encoding.UTF8.GetBytes(duplicate)), StringComparison.Ordinal);
+
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(ambiguous, out _));
+    }
+
+
+    [Fact]
+    public void Repair_refuses_other_edits_and_ambiguous_slots()
+    {
+        const string windowSlot = "# llm-gateway-prior-root-slot: model_context_window\n";
+        const string modelSlot = "# llm-gateway-prior-root-slot: model\n";
+        const string original = "model_context_window = 400000\nmodel = \"gpt-6-luna\"\n[features]\nx = true\n";
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var broken = applied.Replace(windowSlot, "", StringComparison.Ordinal);
+
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(original, out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken.Replace(modelSlot, "", StringComparison.Ordinal), out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken.Replace(modelSlot, modelSlot + modelSlot, StringComparison.Ordinal), out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken.Replace(modelSlot, modelSlot + "model_context_window = 500000\n", StringComparison.Ordinal), out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken.Replace(":8317/v1", ":8318/v1", StringComparison.Ordinal), out _));
+        Assert.False(CodexUserConfigEditor.TryRepairMissingContextWindowAnchor(broken + windowSlot, out _));
+    }
+
+
     [Fact]
     public void Apply_places_managed_root_settings_before_first_table_and_preserves_other_text()
     {

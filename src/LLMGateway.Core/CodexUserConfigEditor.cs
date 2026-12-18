@@ -254,6 +254,54 @@ public static class CodexUserConfigEditor
         }
     }
 
+    /// <summary>Previews a narrowly supported repair without touching the profile.</summary>
+    public static bool TryRepairMissingContextWindowAnchor(string? configText, out string repaired)
+    {
+        repaired = string.Empty;
+        if (configText is null) return false;
+        try
+        {
+            var lines = Split(configText, out var newline, out var finalNewline);
+            var blocks = FindBlocks(lines);
+            if (blocks.Root is not { } root || blocks.Provider is not null) return false;
+            var previousBase64 = ValidateRootBlock(lines, root);
+            using var document = JsonDocument.Parse(Convert.FromBase64String(previousBase64));
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                document.RootElement.EnumerateObject().GroupBy(property => property.Name, StringComparer.Ordinal).Any(group => group.Count() != 1))
+                return false;
+            var previous = DecodePreviousRoot(previousBase64);
+            if (!IsCurrentRootShape(lines.Skip(root.Start + 3).Take(root.End - root.Start - 3).ToArray()) ||
+                !previous.TryGetValue("model_context_window", out var previousWindow) ||
+                previousWindow is null || previousWindow.Contains('\r') || previousWindow.Contains('\n') ||
+                !Regex.IsMatch(previousWindow, @"^[ \t]*model_context_window[ \t]*=[ \t]*[1-9](?:_?[0-9])*[ \t]*(?:#[^\r\n]*)?$") ||
+                ReadPositiveInteger(previousWindow, "model_context_window") is null)
+                return false;
+
+            EnsureNoManagedSettingsOutsideBlock(lines, root, previous);
+            var slots = FindRootSlotIndices(lines);
+            // Do not reinterpret unknown, scoped, duplicated, or malformed markers.
+            if (slots.Count != lines.Count(static line => line.TrimStart().StartsWith(SlotPrefix.TrimEnd(), StringComparison.Ordinal)) ||
+                slots.Count == 0 || slots.Any(index => index <= root.End ||
+                    !SlotByKey.Values.Contains(lines[index], StringComparer.Ordinal) || lines[index] == ContextWindowSlot))
+                return false;
+
+            lines.Insert(slots[0], ContextWindowSlot);
+            ValidateRootSlots(lines, root, previous);
+            var candidate = Join(lines, newline, finalNewline);
+            if (Inspect(candidate) != CodexUserConfigStatus.Applied) return false;
+            var restored = Split(Restore(candidate), out _, out _);
+            var windows = GetRootSettings(restored, FirstTableIndex(restored)).Where(item => item.Key == "model_context_window").ToArray();
+            if (windows.Length != 1 || windows[0].Line != previousWindow) return false;
+
+            repaired = candidate;
+            return true;
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or JsonException or FormatException)
+        {
+            return false;
+        }
+    }
+
     public static string QuoteTomlString(string value)
     {
         ArgumentNullException.ThrowIfNull(value);

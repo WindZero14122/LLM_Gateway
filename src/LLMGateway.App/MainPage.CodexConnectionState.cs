@@ -28,6 +28,10 @@ public sealed partial class MainPage
         RefreshCodexConnectionBadge(status);
         CodexConnectionView.SetModeEnabled(CanEditCodexConnectionMode);
 
+        var repair = CodexConnectionView.CodexRepairConfigurationButton;
+        repair.Visibility = status.CanRepairConfiguration ? Visibility.Visible : Visibility.Collapsed;
+        repair.IsEnabled = !blocked && status.CanRepairConfiguration;
+
         _showingCodexRestore = status.IsApplied;
         var actionAllowed = !blocked &&
             status.ConfigStatus != CodexUserConfigStatus.Invalid && subagent.ConfigStatus != CodexSubagentConfigStatus.Invalid;

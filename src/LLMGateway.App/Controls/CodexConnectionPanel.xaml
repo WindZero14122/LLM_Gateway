@@ -39,6 +39,10 @@
                 </Border>
             </StackPanel>
             <TextBlock x:Name="CodexIntegrationStatusText" x:FieldModifier="public" Text="连接后会自动备份并更新 config.toml，同步模型与子代理配置；变更后需重启 Codex 生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
+            <Button x:Name="CodexRepairConfigurationButton" x:FieldModifier="public" Content="一键修复配置"
+                    Visibility="Collapsed" IsEnabled="False" HorizontalAlignment="Left"
+                    AutomationProperties.AutomationId="CodexRepairConfigurationButton"
+                    AutomationProperties.HelpText="保留当前配置备份，只补回缺失的恢复标记。" />
             <InfoBar x:Name="CodexApprovalDiagnosticBar" x:FieldModifier="public" IsOpen="False" IsClosable="False" Severity="Informational" Title="审批配置" AutomationProperties.AutomationId="CodexApprovalDiagnosticBar" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
 

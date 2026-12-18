@@ -275,6 +275,7 @@ public sealed partial class MainPage
 
         CodexIntegrationStatusText.Text = status.ConfigStatus switch
         {
+            CodexUserConfigStatus.Invalid when status.CanRepairConfiguration => "缺少网关的恢复标记，可一键补回。修复前会备份当前配置。",
             CodexUserConfigStatus.Invalid => "config.toml 与网关写入的标记冲突，请先处理冲突后再连接或恢复。",
             CodexUserConfigStatus.Applied when status.SupportFilesPresent => "已连接：保存模型后自动同步目录，重启 Codex 生效；更换 Local API Key 后需手动同步。",
             CodexUserConfigStatus.Applied => "config.toml 仍保留网关配置，但部分支持文件缺失或被改动，请恢复原配置后重新连接。",
@@ -284,6 +285,29 @@ public sealed partial class MainPage
         SetCodexIntegrationBusy(_codexIntegrationBusy);
         ((App)Application.Current).PublishCodexConnectionState(this);
     }
+
+    private void CodexRepairConfigurationButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (CodexSyncState.IsBlocked()) return;
+        string result;
+        SetCodexIntegrationBusy(true);
+        try
+        {
+            await Task.Run(_codexIntegrationManager.RepairConfiguration);
+            result = "已补回恢复标记并备份原文件。其他设置未更改。";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            result = "无法确认修复完成。请检查配置是否被其他程序修改，再刷新重试。";
+        }
+        finally
+        {
+            SetCodexIntegrationBusy(false);
+            RefreshCodexIntegrationStatus();
+        }
+
+        CodexIntegrationStatusText.Text = result;
+    }, nameof(CodexRepairConfigurationButton_Click), ShowAsyncEventFailure);
 
     internal void ApplyCodexQuotaProtectionState(bool enabled)
     {

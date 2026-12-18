@@ -13,6 +13,33 @@ public sealed class CodexIntegrationManagerTests : IDisposable
     private const string Catalog = """{"models":[{"slug":"llmgw_id_flash-id","display_name":"Flash"}]}""";
 
     [Fact]
+    public void RepairConfiguration_preserves_bom_and_first_connection_backup()
+    {
+        Directory.CreateDirectory(_profile);
+        var path = Path.Combine(_profile, "config.toml");
+        const string original = "model_context_window = 400000\r\nmodel = \"gpt-6-luna\"\r\n[features]\r\nx = true\r\n";
+        var applied = CodexUserConfigEditor.Apply(original, "catalog.json", 8317, "auth.ps1");
+        var broken = applied.Replace("# llm-gateway-prior-root-slot: model_context_window\r\n", "", StringComparison.Ordinal);
+        var manager = new CodexIntegrationManager(() => _profile);
+        var firstBackup = manager.GetStatus().BackupPath;
+        File.WriteAllText(firstBackup, "old backup");
+        var encoding = new System.Text.UTF8Encoding(true);
+        File.WriteAllText(path, broken, encoding);
+        var before = File.ReadAllBytes(path);
+
+        Assert.True(manager.GetStatus().CanRepairConfiguration);
+        var repairBackup = manager.RepairConfiguration();
+        Assert.Equal(before, File.ReadAllBytes(repairBackup));
+        Assert.Equal("old backup", File.ReadAllText(firstBackup));
+        Assert.Equal(encoding.GetPreamble().Concat(encoding.GetBytes(applied)).ToArray(), File.ReadAllBytes(path));
+        Assert.Equal(CodexUserConfigStatus.Applied, manager.GetStatus().ConfigStatus);
+        Assert.False(manager.GetStatus().CanRepairConfiguration);
+        Assert.Throws<InvalidOperationException>(() => manager.RepairConfiguration());
+        Assert.Equal(3, Directory.GetFiles(_profile).Length);
+    }
+
+
+    [Fact]
     public void ApplySubagent_rejects_disconnected_profile_without_changing_files()
     {
         Directory.CreateDirectory(_profile);

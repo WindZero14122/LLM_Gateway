@@ -20,6 +20,7 @@ public sealed partial class MainPage
         CodexSubagentApplyButton.Visibility = Microsoft.UI.Xaml.Visibility.Collapsed;
         // Subscribe only after both XAML namescopes are fully constructed.
         CodexIntegrationApplyButton.Click += CodexPrimaryAction_Click;
+        CodexConnectionView.CodexRepairConfigurationButton.Click += CodexRepairConfigurationButton_Click;
         CodexCatalogSyncButton.Click += CodexIntegrationApplyButton_Click;
         CodexConnectionView.ModeChanged += CodexConnectionView_ModeChanged;
         CodexQuotaProtectionSwitch.Toggled += CodexQuotaProtectionSwitch_Toggled;
