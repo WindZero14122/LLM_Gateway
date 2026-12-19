@@ -271,7 +271,7 @@ function Stop-HostedSmokeProcessCleanly {
     )
     # Only this workflow's fresh copied app can be signaled. The production
     # installer exit command uses the same unique, child-only data-root mutex.
-    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckProviderScrollbarEdge -or $CheckSidebarComponents)) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents)) {
         throw 'Graceful smoke shutdown is only for the hosted synthetic profile.'
     }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted smoke root'
@@ -505,7 +505,7 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    if ($CheckProviderScrollbarEdge -or $CheckSidebarComponents) {
+    if ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents) {
         # Seeing all migration history rows does not prove EF has released its
         # SQLite lock row. Killing the bootstrap in that gap can leave the next
         # launch waiting indefinitely. Never clear that lock to make CI pass.
