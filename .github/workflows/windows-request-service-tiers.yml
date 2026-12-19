@@ -12,8 +12,9 @@ on:
       - 'src/LLMGateway.App/RequestLogModelText.cs'
       - 'src/LLMGateway.Core/Usage/**'
       - 'src/LLMGateway.Infrastructure/Persistence/SqliteUsageLedger.cs'
+      - 'src/LLMGateway.Infrastructure/Persistence/GatewayDbContext.cs'
       - 'src/LLMGateway.Infrastructure/Persistence/Migrations/*UsageServiceTiers.cs'
-      - 'src/LLMGateway.Providers/OAuth/Codex*'
+      - 'src/LLMGateway.Server/OAuth/Codex*'
       - 'src/LLMGateway.Server/ResponsesDeliveryTracker.cs'
       - 'src/LLMGateway.Server/ResponsesUsageSettler.cs'
 
