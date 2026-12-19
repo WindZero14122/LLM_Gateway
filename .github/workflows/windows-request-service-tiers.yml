@@ -1,0 +1,43 @@
+name: Windows Request Service Tier UI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-request-service-tiers.yml'
+      - 'eng/Smoke-PublishedApp.ps1'
+      - 'eng/Smoke-RequestServiceTiers.ps1'
+      - 'src/LLMGateway.App/MainPage.xaml'
+      - 'src/LLMGateway.App/MainPage.xaml.cs'
+      - 'src/LLMGateway.App/RequestLogModelText.cs'
+      - 'src/LLMGateway.Core/Usage/**'
+      - 'src/LLMGateway.Infrastructure/Persistence/SqliteUsageLedger.cs'
+      - 'src/LLMGateway.Infrastructure/Persistence/Migrations/*UsageServiceTiers.cs'
+      - 'src/LLMGateway.Providers/OAuth/Codex*'
+      - 'src/LLMGateway.Server/ResponsesDeliveryTracker.cs'
+      - 'src/LLMGateway.Server/ResponsesUsageSettler.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  request-service-tiers:
+    if: github.repository == 'WindZero14122/LLM_Gateway' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish x64 offline acceptance application
+        shell: pwsh
+        run: |
+          dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o artifacts/request-service-tier-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true -p:PublishTrimmed=false -p:EnableMsixTooling=false
+          if ($LASTEXITCODE -ne 0) { throw "x64 application publish failed ($LASTEXITCODE)." }
+      - name: Verify two synthetic service-tier rows in the WinUI request log
+        shell: pwsh
+        run: |
+          & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/request-service-tier-publish -CheckRequestServiceTiers

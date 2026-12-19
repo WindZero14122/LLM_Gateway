@@ -7,10 +7,14 @@ param(
     [ValidateRange(0, 65535)]
     [int]$GatewayPort = 0,
     [string]$SqliteCli,
-    [switch]$KeepSmokeFiles
+    [switch]$KeepSmokeFiles,
+    [switch]$CheckRequestServiceTiers
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CheckRequestServiceTiers -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+    throw 'Request-log UI acceptance is only for the disposable GitHub Actions Windows runner.'
+}
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
 $startupSmokeRoot = [System.IO.Path]::GetFullPath((Join-Path $artifactsRoot 'startup-smoke')).TrimEnd('\')
@@ -342,6 +346,11 @@ try {
     }
     Write-Host "Seeded only the isolated smoke database with Gateway.Port=$GatewayPort."
 
+    if ($CheckRequestServiceTiers) {
+        . (Join-Path $PSScriptRoot 'Smoke-RequestServiceTiers.ps1')
+        Add-SmokeRequestServiceTierRows -DatabasePath $databasePath
+    }
+
     Assert-ProfileMutexAvailable -Name $profileMutexName
     if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
         throw "Loopback gateway port $GatewayPort became occupied before startup acceptance."
@@ -365,6 +374,10 @@ try {
     }
     if ($windowHandle -eq [IntPtr]::Zero) { throw "No main window appeared within $TimeoutSeconds seconds. Smoke root: $smokeDirectory" }
     if (-not $gatewayReady) { throw "Gateway port $GatewayPort did not accept a local connection within $TimeoutSeconds seconds." }
+
+    if ($CheckRequestServiceTiers) {
+        Assert-SmokeRequestServiceTiers -WindowHandle $windowHandle -ProcessId $process.Id
+    }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath
     Write-Host "Startup smoke passed: PID $($process.Id), main window '$($process.MainWindowTitle)', isolated gateway port $GatewayPort, temporary database $databasePath ($($databaseInfo.Length) bytes)."
