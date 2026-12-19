@@ -17,6 +17,7 @@ public sealed class CodexExecutionCapture : IOAuthExecutionCapture
     public string? RawRequestJson { get; internal set; }
     public UsageTokens Tokens { get; internal set; } = UsageTokens.Unknown;
     public long? TimeToFirstMeaningfulOutputMilliseconds { get; internal set; }
+    internal string? RequestedServiceTier { get; set; }
     public string? OAuthAccountScopeKey { get; internal set; }
     /// <summary>
     /// Null means the caller did not provide send evidence (compatibility path),

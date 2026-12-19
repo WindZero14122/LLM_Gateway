@@ -15,6 +15,36 @@ namespace LLMGateway.Tests;
 
 public sealed class CodexResponsesExecutorTests
 {
+    [Theory]
+    [InlineData(false, true, """{"service_tier":"default"}""", "priority")]
+    [InlineData(false, false, """{"service_tier":"auto"}""", "auto")]
+    [InlineData(true, true, """{ "service_tier" : "default" }""", "default")]
+    [InlineData(true, true, """{ "service_tier" : "unrecognized" }""", null)]
+    [InlineData(true, true, """{ "service_tier" : ["priority"] }""", null)]
+    [InlineData(true, true, """{ "service_tier" : "priority", "service_tier" : "default" }""", null)]
+    [InlineData(true, true, """{"service_tier":"\ud800"}""", null)]
+    [InlineData(true, true, """{"service_tier":"\udc00"}""", null)]
+    [InlineData(true, true, """{"service_tier":"pri\u006frity"}""", "priority")]
+    [InlineData(true, true, "{}", null)]
+    public async Task Records_only_the_final_wire_service_tier(bool native, bool fast, string body, string? expected)
+    {
+        string? sent = null;
+        var handler = new Handler(request =>
+        {
+            sent = request.Content?.ReadAsStringAsync().GetAwaiter().GetResult();
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        });
+        using var http = new HttpClient(handler);
+        var executor = new CodexResponsesExecutor(new FakeTokens(), new CodexResponsesClient(http,
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test")));
+        var capture = new CodexExecutionCapture { PreserveNativeWirePayload = native };
+        using var response = await executor.ExecuteAsync(new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a", body, streaming: false, useFastMode: fast, allowTransportRetry: false, executionCapture: capture, sessionId: null);
+
+        if (native) Assert.Equal(body, sent);
+        Assert.Equal(expected, capture.RequestedServiceTier);
+    }
+
     [Fact]
     public async Task Non_codex_provider_is_rejected_before_token_access()
     {

@@ -88,6 +88,41 @@ public static class RequestLogModelText
         return string.Join(Environment.NewLine, lines);
     }
 
+    /// <summary>Shows persisted service-tier facts without substituting request intent for the upstream report.</summary>
+    public static string ResolveServiceTierDetails(UsageRecord record, StoredGatewaySnapshot? snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+
+        var lines = new List<string>();
+        for (var index = 0; index < record.Attempts.Count; index++)
+        {
+            var attempt = record.Attempts[index];
+            var requestedTier = UsageServiceTier.Normalize(attempt.RequestedServiceTier);
+            var reportedTier = UsageServiceTier.Normalize(attempt.ReportedServiceTier);
+            var provider = snapshot?.Providers.FirstOrDefault(item =>
+                string.Equals(item.Id, attempt.ProviderId, StringComparison.OrdinalIgnoreCase));
+
+            if (requestedTier is null && reportedTier is null && provider?.Kind != ProviderKind.CodexOAuth)
+            {
+                continue;
+            }
+
+            lines.Add($"尝试 {index + 1} · {provider?.Name ?? "未知供应商"}/{attempt.UpstreamModelId}");
+            lines.Add($"请求档位：{FormatServiceTier(requestedTier)}");
+            lines.Add($"上游报告：{FormatServiceTier(reportedTier)}");
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+
+    private static string FormatServiceTier(string? tier) => tier switch
+    {
+        "default" => "Standard",
+        "priority" or "fast" => "Fast",
+        "auto" or "flex" or "scale" => tier,
+        _ => "未知"
+    };
+
     public static string Resolve(UsageRecord record, StoredGatewaySnapshot? snapshot)
     {
         ArgumentNullException.ThrowIfNull(record);

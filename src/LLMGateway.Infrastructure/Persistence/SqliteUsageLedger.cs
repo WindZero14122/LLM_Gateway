@@ -480,7 +480,9 @@ public sealed class SqliteUsageLedger : IUsageLedger
             row.PoolStage,
             SafeLogFields.ErrorCode(row.FailureReason),
             row.OAuthAccountScopeKey,
-            row.ProviderCredentialId);
+            row.ProviderCredentialId,
+            UsageServiceTier.Normalize(row.RequestedServiceTier),
+            UsageServiceTier.Normalize(row.ReportedServiceTier));
 
     private static UpstreamAttemptRow ToAttemptRow(string logicalRequestId, UsageAttempt attempt, int index)
         => new()
@@ -513,7 +515,9 @@ public sealed class SqliteUsageLedger : IUsageLedger
             PoolStage = attempt.PoolStage,
             FailureReason = SafeLogFields.ErrorCode(attempt.FailureReason),
             OAuthAccountScopeKey = attempt.OAuthAccountScopeKey,
-            ProviderCredentialId = attempt.ProviderCredentialId
+            ProviderCredentialId = attempt.ProviderCredentialId,
+            RequestedServiceTier = UsageServiceTier.Normalize(attempt.RequestedServiceTier),
+            ReportedServiceTier = UsageServiceTier.Normalize(attempt.ReportedServiceTier)
         };
 
     private static LogicalRequestStatus ParseStatus(string value)

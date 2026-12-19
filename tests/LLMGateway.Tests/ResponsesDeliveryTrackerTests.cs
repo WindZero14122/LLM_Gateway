@@ -11,6 +11,45 @@ public sealed class ResponsesDeliveryTrackerTests
 {
     private const string Complete = "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"error\":null,\"usage\":{\"input_tokens\":100,\"output_tokens\":7,\"total_tokens\":107,\"input_tokens_details\":{\"cached_tokens\":80}}}}\r\n\r\n";
 
+    [Theory]
+    [InlineData(true, "response.completed", "completed", "priority", "priority")]
+    [InlineData(false, "unused", "completed", "default", "default")]
+    [InlineData(false, "unused", "completed", "private-unrecognized", null)]
+    [InlineData(false, "unused", "failed", "priority", null)]
+    [InlineData(true, "response.in_progress", "in_progress", "priority", null)]
+    [InlineData(true, "response.failed", "failed", "priority", null)]
+    public void Service_tier_is_only_taken_from_successful_terminal_payload(
+        bool streaming, string type, string status, string tier, string? expected)
+    {
+        var tracker = new ResponsesDeliveryTracker(streaming);
+        var response = System.Text.Json.JsonSerializer.Serialize(new { status, service_tier = tier });
+        if (streaming)
+            tracker.Append(Encoding.UTF8.GetBytes($"event: {type}\ndata: {{\"type\":\"{type}\",\"response\":{response}}}\n\n"));
+        else
+            tracker.Finish(response);
+
+        Assert.Equal(expected, tracker.ReportedServiceTier);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Undecodable_optional_service_tier_leaves_terminal_success_and_usage_intact(bool streaming)
+    {
+        const string body = """{"status":"completed","service_tier":"\ud800","usage":{"input_tokens":100,"output_tokens":7,"total_tokens":107}}""";
+        var tracker = new ResponsesDeliveryTracker(streaming);
+        if (streaming)
+            tracker.Append(Encoding.UTF8.GetBytes($"event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{body}}}\n\n"));
+        else
+            tracker.Finish(body);
+
+        Assert.Null(tracker.ReportedServiceTier);
+        Assert.True(tracker.Completed);
+        Assert.False(tracker.Failed);
+        Assert.Equal(200, tracker.ResolveStatus(200, false));
+        Assert.Equal(107, tracker.Tokens.TotalTokens);
+    }
+
     [Fact]
     public void Completed_event_survives_client_abort_and_late_transport_failure()
     {
