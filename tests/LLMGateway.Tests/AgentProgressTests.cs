@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -165,11 +166,9 @@ public sealed class AgentProgressTests
         var id = Guid.NewGuid();
         await using (var broker = AgentProgressLocalBroker.Start(board))
         {
-            await using (var pipe = new NamedPipeClientStream(".", AgentProgressPipeProtocol.CurrentAccountPipeName(),
-                PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
+            using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            await using (var pipe = await AgentProgressPipeProtocol.ConnectToCurrentAccountPipeAsync(timeout.Token))
             {
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                await pipe.ConnectAsync(timeout.Token);
                 using var identity = WindowsIdentity.GetCurrent();
                 var acl = pipe.GetAccessControl();
                 Assert.True(acl.AreAccessRulesProtected);
@@ -198,6 +197,62 @@ public sealed class AgentProgressTests
             Assert.Empty(board.Snapshot().Items);
         }
         Assert.False(board.Snapshot().Enabled);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [SupportedOSPlatform("windows")]
+    public async Task Windows_explicit_owner_validation_on_connected_handle(bool matchingUser)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        var expected = matchingUser ? user : new SecurityIdentifier(WellKnownSidType.WorldSid, null);
+        var name = "LLMGateway.AgentProgress.OwnerFixture." + Guid.NewGuid().ToString("N");
+        var security = new PipeSecurity();
+        security.SetOwner(user);
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.FullControl, AccessControlType.Allow));
+        await using var server = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1,
+            PipeTransmissionMode.Byte, PipeOptions.Asynchronous, 1024, 1024, security);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var accepted = server.WaitForConnectionAsync(timeout.Token);
+
+        if (matchingUser)
+        {
+            await using var pipe = await AgentProgressPipeProtocol.ConnectToOwnedLocalPipeAsync(name, expected,
+                useFrameworkOwnerCheck: false, timeout.Token);
+            await accepted;
+            var bytes = new byte[1];
+            var received = server.ReadExactlyAsync(bytes, timeout.Token);
+            await pipe.WriteAsync(new byte[] { 0x42 }, timeout.Token);
+            await received;
+            Assert.Equal((byte)0x42, bytes[0]);
+        }
+        else
+        {
+            Assert.NotEqual(user, expected);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(async () =>
+            {
+                await using var unexpected = await AgentProgressPipeProtocol.ConnectToOwnedLocalPipeAsync(name, expected,
+                    useFrameworkOwnerCheck: false, timeout.Token);
+            });
+            await accepted;
+            Assert.Equal(0, await server.ReadAsync(new byte[1], timeout.Token));
+        }
+    }
+
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void Windows_missing_connected_security_information_is_rejected()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = Assert.IsType<SecurityIdentifier>(identity.User);
+        using var unconnected = new NamedPipeClientStream(".", "LLMGateway.AgentProgress.OwnerFixture." + Guid.NewGuid().ToString("N"),
+            PipeDirection.InOut, PipeOptions.Asynchronous);
+        Assert.Throws<InvalidOperationException>(() => AgentProgressPipeProtocol.RequireConnectedOwner(unconnected, user));
     }
 
     [Fact]

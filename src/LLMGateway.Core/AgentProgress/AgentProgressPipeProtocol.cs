@@ -28,20 +28,62 @@ public static class AgentProgressPipeProtocol
     public static string CurrentAccountPipeName()
     {
         using var identity = WindowsIdentity.GetCurrent();
-        var sid = identity.User?.Value ?? throw new InvalidOperationException("No local owner identity.");
-        var discriminator = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sid))).ToLowerInvariant();
+        var user = identity.User ?? throw new InvalidOperationException("No local owner identity.");
+        return PipeNameFor(user);
+    }
+
+    private static string PipeNameFor(SecurityIdentifier user)
+    {
+        var discriminator = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(user.Value))).ToLowerInvariant();
         return "LLMGateway.AgentProgress.v1." + discriminator[..24];
+    }
+
+    internal static Task<NamedPipeClientStream> ConnectToCurrentAccountPipeAsync(CancellationToken cancellationToken)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        var user = identity.User ?? throw new UnauthorizedAccessException("No local user identity.");
+        var owner = identity.Owner ?? throw new UnauthorizedAccessException("No local token owner.");
+        // On Windows, the framework's CurrentUserOnly compares the pipe owner to
+        // TokenOwner, which may be a group. Our broker belongs to the actual
+        // TokenUser, never that group. Always verify TokenUser on the connected
+        // handle; retain the framework check when its expected SID agrees.
+        return ConnectToOwnedLocalPipeAsync(PipeNameFor(user), user, owner == user, cancellationToken);
+    }
+
+    internal static async Task<NamedPipeClientStream> ConnectToOwnedLocalPipeAsync(string pipeName,
+        SecurityIdentifier expectedUser, bool useFrameworkOwnerCheck, CancellationToken cancellationToken)
+    {
+        var options = PipeOptions.Asynchronous;
+        if (useFrameworkOwnerCheck) options |= PipeOptions.CurrentUserOnly;
+        var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, options, TokenImpersonationLevel.Identification);
+        try
+        {
+            await pipe.ConnectAsync(cancellationToken).ConfigureAwait(false);
+            RequireConnectedOwner(pipe, expectedUser);
+            return pipe;
+        }
+        catch
+        {
+            pipe.Dispose();
+            throw;
+        }
+    }
+
+    internal static void RequireConnectedOwner(NamedPipeClientStream pipe, SecurityIdentifier expectedUser)
+    {
+        // Do not reopen by name, send a frame, or retry without authentication
+        // if the owner query is unavailable or yields a different SID.
+        if (pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) is not SecurityIdentifier owner || owner != expectedUser)
+            throw new UnauthorizedAccessException("The local activity pipe is not owned by this Windows user.");
     }
 
     public static async Task<AgentProgressResult> SendAsync(AgentProgressEnvelope request, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(2));
-        await using var pipe = new NamedPipeClientStream(".", CurrentAccountPipeName(), PipeDirection.InOut,
-            PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly, TokenImpersonationLevel.Identification);
         try
         {
-            await pipe.ConnectAsync(timeout.Token).ConfigureAwait(false);
+            await using var pipe = await ConnectToCurrentAccountPipeAsync(timeout.Token).ConfigureAwait(false);
             await WriteAsync(pipe, request, timeout.Token).ConfigureAwait(false);
             var response = new byte[1];
             await pipe.ReadExactlyAsync(response, timeout.Token).ConfigureAwait(false);
