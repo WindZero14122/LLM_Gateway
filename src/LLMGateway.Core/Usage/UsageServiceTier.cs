@@ -15,16 +15,25 @@ public static class UsageServiceTier
     {
         if (obj.ValueKind != JsonValueKind.Object) return null;
 
-        string? tier = null;
-        var found = false;
-        foreach (var property in obj.EnumerateObject())
+        try
         {
-            if (!property.NameEquals("service_tier")) continue;
-            if (found || property.Value.ValueKind != JsonValueKind.String) return null;
-            found = true;
-            tier = Normalize(property.Value.GetString());
-        }
+            string? tier = null;
+            var found = false;
+            foreach (var property in obj.EnumerateObject())
+            {
+                if (!property.NameEquals("service_tier")) continue;
+                if (found || property.Value.ValueKind != JsonValueKind.String) return null;
+                found = true;
+                tier = Normalize(property.Value.GetString());
+            }
 
-        return tier;
+            return tier;
+        }
+        catch (InvalidOperationException)
+        {
+            // JsonDocument can accept an escaped unpaired surrogate and reject it when decoded.
+            // Optional telemetry must not change request delivery or response settlement.
+            return null;
+        }
     }
 }

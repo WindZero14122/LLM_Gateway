@@ -31,6 +31,25 @@ public sealed class ResponsesDeliveryTrackerTests
         Assert.Equal(expected, tracker.ReportedServiceTier);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Undecodable_optional_service_tier_leaves_terminal_success_and_usage_intact(bool streaming)
+    {
+        const string body = """{"status":"completed","service_tier":"\ud800","usage":{"input_tokens":100,"output_tokens":7,"total_tokens":107}}""";
+        var tracker = new ResponsesDeliveryTracker(streaming);
+        if (streaming)
+            tracker.Append(Encoding.UTF8.GetBytes($"event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{body}}}\n\n"));
+        else
+            tracker.Finish(body);
+
+        Assert.Null(tracker.ReportedServiceTier);
+        Assert.True(tracker.Completed);
+        Assert.False(tracker.Failed);
+        Assert.Equal(200, tracker.ResolveStatus(200, false));
+        Assert.Equal(107, tracker.Tokens.TotalTokens);
+    }
+
     [Fact]
     public void Completed_event_survives_client_abort_and_late_transport_failure()
     {

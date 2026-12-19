@@ -22,6 +22,9 @@ public sealed class CodexResponsesExecutorTests
     [InlineData(true, true, """{ "service_tier" : "unrecognized" }""", null)]
     [InlineData(true, true, """{ "service_tier" : ["priority"] }""", null)]
     [InlineData(true, true, """{ "service_tier" : "priority", "service_tier" : "default" }""", null)]
+    [InlineData(true, true, """{"service_tier":"\ud800"}""", null)]
+    [InlineData(true, true, """{"service_tier":"\udc00"}""", null)]
+    [InlineData(true, true, """{"service_tier":"pri\u006frity"}""", "priority")]
     [InlineData(true, true, "{}", null)]
     public async Task Records_only_the_final_wire_service_tier(bool native, bool fast, string body, string? expected)
     {
