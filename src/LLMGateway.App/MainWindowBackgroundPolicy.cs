@@ -14,6 +14,13 @@ internal enum MainWindowBackgroundEffectiveMode
     LocalImage = 2
 }
 
+internal enum WindowThemeMode
+{
+    System = 0,
+    Light = 1,
+    Dark = 2
+}
+
 internal enum WindowMaterialStyle
 {
     Mica = 0,
@@ -84,6 +91,7 @@ internal readonly record struct MainWindowBackgroundRenderState(
 
 internal static class MainWindowBackgroundPolicy
 {
+    internal const string ThemeSettingKey = "Appearance.Theme";
     internal const string ModeSettingKey = "MainWindow.BackgroundMode";
     internal const string MaterialStyleSettingKey = "MainWindow.MaterialStyle";
     internal const string ImageFileSettingKey = "MainWindow.BackgroundImageFile";
@@ -94,7 +102,8 @@ internal static class MainWindowBackgroundPolicy
         ModeSettingKey,
         MaterialStyleSettingKey,
         ImageFileSettingKey,
-        ImageDisplayNameSettingKey
+        ImageDisplayNameSettingKey,
+        ThemeSettingKey
     ];
 
     internal const string DefaultModeToken = "default";
@@ -106,7 +115,11 @@ internal static class MainWindowBackgroundPolicy
     internal const string LiquidGlassStyleToken = "liquid-glass";
 
     internal const string SettingsHeader = "外观";
-    internal const string SettingsSubtitle = "自定义主窗口与侧边栏的背景及材质风格。仅保存在当前设备，不参与云同步。";
+    internal const string SettingsSubtitle = "自定义主窗口与侧边栏的主题、背景和材质。仅保存在当前设备，不参与云同步。";
+    internal const string ThemeSelectorHeader = "主题";
+    internal const string LightThemeLabel = "亮色";
+    internal const string DarkThemeLabel = "暗色";
+    internal const string SystemThemeLabel = "跟随系统";
     internal const string ModeSelectorHeader = "窗口背景";
     internal const string DefaultOptionLabel = "默认";
     internal const string LiquidRainbowOptionLabel = "液态彩虹";
@@ -117,11 +130,11 @@ internal static class MainWindowBackgroundPolicy
     internal const string FrostedGlassStyleLabel = "毛玻璃";
     internal const string LiquidGlassStyleLabel = "液态玻璃";
 
-    internal const string DefaultModeDescription = "使用当前所选材质风格的默认窗口底色，随系统浅色或深色主题自适应。";
+    internal const string DefaultModeDescription = "使用当前所选材质风格的默认窗口底色，随所选主题调整。";
     internal const string LiquidRainbowDescription = "受 Neural Expressive 启发的多层大面积柔和渐变流光，自动叠加可读性遮罩，并在减少动画或窗口隐藏/最小化时暂停。";
     internal const string LocalImageDescription = "选择本地图片作为窗口背景，自动裁剪铺满并叠加可读性遮罩。";
 
-    internal const string MicaStyleDescription = "使用 Windows 原生云母材质，随系统浅色或深色主题自适应。";
+    internal const string MicaStyleDescription = "使用 Windows 原生云母材质。";
     internal const string FrostedGlassStyleDescription = "使用 Windows 桌面亚克力与应用内磨砂模糊层，保留柔和半透明背景质感。";
     internal const string LiquidGlassStyleDescription = "Windows 视觉近似实现：在亚克力模糊之上叠加更通透的半透玻璃层与克制高光边缘。";
 
@@ -133,6 +146,42 @@ internal static class MainWindowBackgroundPolicy
     internal const string ReducedMotionNotice = "系统已开启减弱动画，液态彩虹将以静态柔和背景显示。";
     internal const string MissingImageFallbackNotice = "已保存的背景图片不可用或已被移除，当前已安全回退为默认背景。请重新选择图片。";
     internal const string ImageLoadFailedFallbackNotice = "背景图片加载失败，当前已安全回退为默认背景。请重新选择其他图片。";
+
+    internal static WindowThemeMode ParseTheme(string? stored) => stored?.Trim().ToLowerInvariant() switch
+    {
+        "light" => WindowThemeMode.Light,
+        "dark" => WindowThemeMode.Dark,
+        _ => WindowThemeMode.System
+    };
+
+    internal static string SerializeTheme(WindowThemeMode theme) => theme switch
+    {
+        WindowThemeMode.Light => "light",
+        WindowThemeMode.Dark => "dark",
+        _ => "system"
+    };
+
+    internal static WindowThemeMode ResolveTheme(WindowThemeMode theme, bool isHighContrast, bool? systemIsDark)
+    {
+        if (isHighContrast)
+            return WindowThemeMode.System;
+
+        return theme switch
+        {
+            WindowThemeMode.Light => WindowThemeMode.Light,
+            WindowThemeMode.Dark => WindowThemeMode.Dark,
+            _ => systemIsDark switch
+            {
+                true => WindowThemeMode.Dark,
+                false => WindowThemeMode.Light,
+                null => WindowThemeMode.System
+            }
+        };
+    }
+
+    // Windows reports a light foreground in dark app mode.
+    internal static bool IsLightWindowsForeground(byte red, byte green, byte blue)
+        => (2 * red + 5 * green + blue) > 8 * 128;
 
     internal static MainWindowBackgroundMode ParseMode(string? stored)
     {

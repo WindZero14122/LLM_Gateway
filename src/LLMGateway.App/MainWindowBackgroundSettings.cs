@@ -16,6 +16,7 @@ internal sealed class MainWindowBackgroundSettings(
 
     private bool _loading;
 
+    internal WindowThemeMode Theme { get; private set; } = WindowThemeMode.System;
     internal MainWindowBackgroundMode Mode { get; private set; } = MainWindowBackgroundMode.Default;
     internal WindowMaterialStyle MaterialStyle { get; private set; } = WindowMaterialStyle.Mica;
     internal string? ImageFileName { get; private set; }
@@ -46,11 +47,13 @@ internal sealed class MainWindowBackgroundSettings(
         try
         {
             var values = await _readSettings(MainWindowBackgroundPolicy.AllSettingKeys);
+            values.TryGetValue(MainWindowBackgroundPolicy.ThemeSettingKey, out var rawTheme);
             values.TryGetValue(MainWindowBackgroundPolicy.ModeSettingKey, out var rawMode);
             values.TryGetValue(MainWindowBackgroundPolicy.MaterialStyleSettingKey, out var rawMaterialStyle);
             values.TryGetValue(MainWindowBackgroundPolicy.ImageFileSettingKey, out var rawFile);
             values.TryGetValue(MainWindowBackgroundPolicy.ImageDisplayNameSettingKey, out var rawDisplayName);
 
+            Theme = MainWindowBackgroundPolicy.ParseTheme(rawTheme);
             Mode = MainWindowBackgroundPolicy.ParseMode(rawMode);
             MaterialStyle = MainWindowBackgroundPolicy.ParseMaterialStyle(rawMaterialStyle);
 
@@ -77,6 +80,7 @@ internal sealed class MainWindowBackgroundSettings(
         }
         catch (Exception exception)
         {
+            Theme = WindowThemeMode.System;
             Mode = MainWindowBackgroundMode.Default;
             MaterialStyle = WindowMaterialStyle.Mica;
             ImageFileName = null;
@@ -91,6 +95,46 @@ internal sealed class MainWindowBackgroundSettings(
         finally
         {
             _loading = false;
+            Changed?.Invoke();
+        }
+    }
+
+    internal async Task<bool> SetThemeAsync(WindowThemeMode theme)
+    {
+        if (!IsLoaded || IsSaving || !Enum.IsDefined(theme))
+            return false;
+
+        if (Theme == theme && !SaveFailed && !IsStatusError)
+            return true;
+
+        var previous = Theme;
+        IsSaving = true;
+        SaveFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        Theme = theme;
+        Changed?.Invoke();
+
+        try
+        {
+            await _writeSettings(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [MainWindowBackgroundPolicy.ThemeSettingKey] = MainWindowBackgroundPolicy.SerializeTheme(theme)
+            });
+            return true;
+        }
+        catch (Exception exception)
+        {
+            Theme = previous;
+            SaveFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
             Changed?.Invoke();
         }
     }

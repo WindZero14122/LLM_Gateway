@@ -79,6 +79,12 @@ public sealed partial class MainPage
                     : Visibility.Collapsed;
             }
 
+            if (SettingsSidebarPanel is not null)
+            {
+                SettingsSidebarPanel.Visibility = category == SettingsCategoryRules.SidebarCategory
+                    ? Visibility.Visible : Visibility.Collapsed;
+            }
+
             if (SettingsDiagnosticsPanel is not null)
             {
                 SettingsDiagnosticsPanel.Visibility = category == SettingsCategoryRules.DiagnosticsCategory

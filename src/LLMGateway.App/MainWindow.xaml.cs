@@ -15,6 +15,7 @@ namespace LLMGateway.App;
 /// </summary>
 public sealed partial class MainWindow : Window
 {
+    private readonly WindowThemeBinding _themeBinding;
     private bool _mainPageCreated;
     private bool _isHostVisible = true;
     private bool _isClosed;
@@ -25,6 +26,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         var app = (App)Application.Current;
+        _themeBinding = new WindowThemeBinding(WindowRootGrid, app.MainWindowBackgroundPreferences);
         ElementMarker.Attach(this, app.ElementMarkerPreferences, () =>
         {
             var state = BackgroundSurface.CurrentRenderState;
@@ -68,6 +70,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Changed -= OnAppWindowChanged;
         VisibilityChanged -= OnWindowVisibilityChanged;
         Closed -= OnMainWindowClosed;
+        _themeBinding.Dispose();
         BackgroundSurface.RenderStateChanged -= OnBackgroundRenderStateChanged;
         BackgroundSurface.Detach();
     }

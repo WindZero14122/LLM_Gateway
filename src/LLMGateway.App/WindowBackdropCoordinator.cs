@@ -174,6 +174,15 @@ internal static class WindowBackdropCoordinator
 
         return WatchAppearance(dialog, root, (light, highContrast, transparency) =>
         {
+            // The modal is hosted in a separate Popup tree. Match the owning
+            // window before resolving text and material brushes.
+            if (!highContrast && root?.Content is FrameworkElement owner &&
+                owner.ActualTheme is ElementTheme.Light or ElementTheme.Dark &&
+                dialog.RequestedTheme != owner.ActualTheme)
+            {
+                dialog.RequestedTheme = owner.ActualTheme;
+            }
+
             var (materialStyle, backgroundMode) = resolvePreferences();
             ApplySharedDialogAppearance(dialog, Application.Current?.Resources,
                 new DialogAppearanceInput(materialStyle, backgroundMode, light, highContrast, transparency));
@@ -186,6 +195,9 @@ internal static class WindowBackdropCoordinator
         var accessibilitySettings = AppearanceSettingsSubscriptions.Read<AccessibilitySettings?>(() => new(), null);
         var uiSettings = AppearanceSettingsSubscriptions.Read<UISettings?>(() => new(), null);
         var active = true;
+        var host = root?.Content as FrameworkElement;
+        if (ReferenceEquals(host, surface))
+            host = null;
 
         void ApplyCurrent()
         {
@@ -203,6 +215,7 @@ internal static class WindowBackdropCoordinator
                 UiAsyncEventGuard.RunSafe(ApplyCurrent, "SurfaceAppearance.SettingsChanged")));
 
         surface.ActualThemeChanged += themeChanged;
+        if (host is not null) host.ActualThemeChanged += themeChanged;
         try
         {
             if (uiSettings is not null)
@@ -229,15 +242,18 @@ internal static class WindowBackdropCoordinator
         {
             active = false;
             try { listeners.Dispose(); }
-            finally { surface.ActualThemeChanged -= themeChanged; }
+            finally
+            {
+                surface.ActualThemeChanged -= themeChanged;
+                if (host is not null) host.ActualThemeChanged -= themeChanged;
+            }
         }
     }
 
     private static bool ResolveIsLightTheme(FrameworkElement surface, XamlRoot? root)
     {
-        var theme = surface.ActualTheme;
-        if (theme == ElementTheme.Default && root?.Content is FrameworkElement rootElement)
-            theme = rootElement.ActualTheme;
+        var theme = root?.Content is FrameworkElement rootElement && rootElement.ActualTheme != ElementTheme.Default
+            ? rootElement.ActualTheme : surface.ActualTheme;
         if (theme == ElementTheme.Default && Application.Current is not null)
             return Application.Current.RequestedTheme == ApplicationTheme.Light;
         return theme == ElementTheme.Light;

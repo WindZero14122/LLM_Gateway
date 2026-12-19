@@ -29,6 +29,41 @@ public readonly record struct SidebarTabDragReleaseResult(
 
 public static class SidebarTabStripLogic
 {
+    public const string HiddenSettingKey = "Inspiration.HiddenTabs";
+
+    public static HashSet<SidebarTab> ParseHidden(string? value)
+    {
+        var hidden = new HashSet<SidebarTab>();
+        foreach (var id in (value ?? "").Split(','))
+            if (TryParseId(id, out var tab)) hidden.Add(tab);
+        if (hidden.Count == DefaultOrder.Count) hidden.Clear();
+        return hidden;
+    }
+
+    public static SidebarTab ResolveVisibleTab(IEnumerable<SidebarTab> order,
+        IReadOnlySet<SidebarTab> hidden, SidebarTab selected)
+    {
+        var available = NormalizeOrder(order).Where(tab => !hidden.Contains(tab)).ToArray();
+        if (available.Length == 0) return DefaultOrder[0];
+        return available.Contains(selected) ? selected : available[0];
+    }
+
+    public static SidebarTab[]? MoveVisibleAdjacent(IEnumerable<SidebarTab> order,
+        IReadOnlySet<SidebarTab> hidden, SidebarTab selected, int offset)
+    {
+        if (offset is not (-1 or 1) || hidden.Contains(selected)) return null;
+        var result = NormalizeOrder(order);
+        var index = Array.IndexOf(result, selected);
+        if (index < 0) return null;
+        for (var next = index + offset; next >= 0 && next < result.Length; next += offset)
+        {
+            if (hidden.Contains(result[next])) continue;
+            (result[next], result[index]) = (result[index], result[next]);
+            return result;
+        }
+        return null;
+    }
+
     public const string OrderSettingKey = "Inspiration.TabOrder";
     public const double FixedTabWidthDip = 62.0;
     public const double TabHeightDip = 32.0;

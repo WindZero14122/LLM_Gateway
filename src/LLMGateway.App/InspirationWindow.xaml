@@ -21,7 +21,7 @@
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
         <Border x:Name="TabHeaderSurface" Grid.Row="1" Margin="{StaticResource SidebarHeaderInsets}" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-          <Grid x:Name="TabHeader" ColumnDefinitions="*,Auto" ColumnSpacing="4"
+          <Grid x:Name="TabHeader" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4"
                 Padding="6,0" Background="Transparent">
             <ScrollViewer x:Name="TabStripScrollViewer" Grid.Column="0" Margin="0"
                           HorizontalAlignment="Stretch" VerticalAlignment="Center"
@@ -80,7 +80,49 @@
                             IsHitTestVisible="False" Visibility="Collapsed" />
                 </Grid>
             </ScrollViewer>
-            <Button x:Name="PageNavigationButton" Grid.Column="1"
+            <Button x:Name="AgentProgressButton" Grid.Column="1"
+                    Height="32" Padding="8,0" VerticalAlignment="Center"
+                    ToolTipService.ToolTip="查看助手任务"
+                    AutomationProperties.AutomationId="SidebarAgentProgressButton"
+                    AutomationProperties.Name="任务">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <TextBlock Text="任务" VerticalAlignment="Center" />
+                    <TextBlock x:Name="AgentProgressBadge" Visibility="Collapsed" VerticalAlignment="Center"
+                               FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                               AutomationProperties.AccessibilityView="Raw" />
+                </StackPanel>
+                <Button.Flyout>
+                    <Flyout x:Name="AgentProgressFlyout" Placement="BottomEdgeAlignedRight">
+                        <Flyout.FlyoutPresenterStyle>
+                            <Style TargetType="FlyoutPresenter">
+                                <Setter Property="Padding" Value="2" />
+                                <Setter Property="Background" Value="Transparent" />
+                                <Setter Property="BorderThickness" Value="0" />
+                            </Style>
+                        </Flyout.FlyoutPresenterStyle>
+                        <Border x:Name="AgentProgressPanel" Padding="12" CornerRadius="9"
+                                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                                AutomationProperties.AutomationId="SidebarAgentProgressPanel">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="任务" FontSize="16" FontWeight="SemiBold"
+                                           AutomationProperties.HeadingLevel="Level1" />
+                                <TextBlock x:Name="AgentProgressLastUpdate" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <TextBlock x:Name="AgentProgressHint" FontSize="12" TextWrapping="Wrap"
+                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                <ScrollViewer x:Name="AgentProgressScroll" MaxHeight="330"
+                                              HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                                              VerticalScrollBarVisibility="Auto">
+                                    <StackPanel x:Name="AgentProgressTaskList" Spacing="4"
+                                                AutomationProperties.Name="任务状态" />
+                                </ScrollViewer>
+                            </StackPanel>
+                        </Border>
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <Button x:Name="PageNavigationButton" Grid.Column="2"
                     Click="PageNavigationButton_Click"
                     PointerEntered="ProjectMenuButton_PointerEntered"
                     PointerMoved="PageNavigationButton_PointerMoved"
