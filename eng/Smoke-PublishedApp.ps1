@@ -166,9 +166,37 @@ function Stop-SmokeProcess {
     $Process.Dispose()
 }
 
+function Invoke-SmokeSqlitePython {
+    param([string]$DatabasePath, [string]$Query)
+    # Stdin preserves SQL quoting. Use the same fixed queries and batch rows as sqlite3.exe.
+    $pythonCode = @"
+import pathlib, sqlite3, sys
+uri = pathlib.Path(sys.argv[1]).resolve(strict=True).as_uri() + "?mode=rw"
+connection = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
+try:
+    sql = sys.stdin.read()
+    start = 0
+    for position, character in enumerate(sql):
+        if character == ";" and sqlite3.complete_statement(sql[start:position+1]):
+            for row in connection.execute(sql[start:position+1]):
+                print("|".join("" if v is None else str(v) for v in row))
+            start = position + 1
+    if sql[start:].strip():
+        for row in connection.execute(sql[start:]):
+            print("|".join("" if v is None else str(v) for v in row))
+finally:
+    connection.close()
+"@
+    $Query | & $script:sqlitePythonPath -I -c $pythonCode $DatabasePath
+}
+
 function Invoke-SmokeSqlite {
     param([string]$DatabasePath, [string]$Query)
-    $output = @(& $script:sqliteCliPath -batch -bail -noheader -cmd '.timeout 5000' $DatabasePath $Query 2>$null)
+    $output = if ($script:sqlitePythonPath) {
+        @(Invoke-SmokeSqlitePython -DatabasePath $DatabasePath -Query $Query)
+    } else {
+        @(& $script:sqliteCliPath -batch -bail -noheader -cmd '.timeout 5000' $DatabasePath $Query 2>$null)
+    }
     $exitCode = $LASTEXITCODE
     if ($exitCode -ne 0) {
         throw "Temporary SQLite operation failed (exit $exitCode): $Query"
@@ -224,19 +252,25 @@ foreach ($requiredScopeMarker in @('GetObjectNames', 'DataDirectoryHashLength', 
         throw "The published app assembly lacks profile-scoped single-instance marker $requiredScopeMarker. Rebuild before startup smoke."
     }
 }
+$script:sqlitePythonPath = $null
 if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
-    if ($null -eq $sqliteCommand) {
+    if ($sqliteCommand) {
+        $script:sqliteCliPath = $sqliteCommand.Source
+    } elseif ($CheckRequestServiceTiers) {
+        $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        & $script:sqlitePythonPath -I -c 'import sqlite3'
+        if ($LASTEXITCODE -ne 0) { throw 'Hosted request-log smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
+    } else {
         throw 'sqlite3.exe is required to seed a temporary Gateway.Port after the isolated bootstrap migration. Pass -SqliteCli with its exact path.'
     }
-    $script:sqliteCliPath = $sqliteCommand.Source
 } else {
     $script:sqliteCliPath = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $SqliteCli).Path)
     if ([System.IO.Path]::GetFileName($script:sqliteCliPath) -ine 'sqlite3.exe') {
         throw "The SQLite command must be sqlite3.exe: $script:sqliteCliPath"
     }
 }
-if (-not (Test-Path -LiteralPath $script:sqliteCliPath -PathType Leaf)) {
+if (-not $script:sqlitePythonPath -and -not (Test-Path -LiteralPath $script:sqliteCliPath -PathType Leaf)) {
     throw "The SQLite command does not exist: $script:sqliteCliPath"
 }
 if ($GatewayPort -eq 0) { $GatewayPort = Get-FreeLoopbackPort }
