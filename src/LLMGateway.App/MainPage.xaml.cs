@@ -12548,20 +12548,20 @@ private void UpdateGatewayStatus()
             ApplyCardMaterial(card, state);
     }
 
+    private const double NormalFrostedHintOpacity = 0.68;
+
+    public static readonly DependencyProperty FrostedHintOpacityProperty = DependencyProperty.Register(
+        nameof(FrostedHintOpacity), typeof(double), typeof(MainPage), new PropertyMetadata(NormalFrostedHintOpacity));
+
+    public double FrostedHintOpacity => (double)GetValue(FrostedHintOpacityProperty);
+
     private void ApplyFrostedHintContrast(MainWindowBackgroundRenderState state)
     {
-        // These muted labels have a 0.68 baseline; don't affect disabled/status colors,
-        // other material styles, or brush resources shared with controls and dialogs.
+        // The named hints are in x:Load sections. Publish the value without touching
+        // those controls; OneWay bindings pick it up when their sections materialize.
         var opacity = MainWindowBackgroundPolicy.ResolveFrostedHintOpacity(
-            state, ActualTheme == ElementTheme.Light, normalOpacity: 0.68);
-        VisionModelHint.Opacity = opacity;
-        InspirationReviewModelHint.Opacity = opacity;
-        InspirationPrioritySettingsHint.Opacity = opacity;
-        LocalApiUsageHint.Opacity = opacity;
-        ProjectMemoryEmbeddingModelHint.Opacity = opacity;
-        ProviderPerformanceSamplesText.Opacity = opacity;
-        QuotaReferenceDescriptionText.Opacity = opacity;
-        ProviderBalanceHintText.Opacity = opacity;
+            state, ActualTheme == ElementTheme.Light, NormalFrostedHintOpacity);
+        SetValue(FrostedHintOpacityProperty, opacity);
     }
 
     private MainWindowBackgroundRenderState? _latestWindowAppearanceState;
