@@ -101,6 +101,7 @@
     <Compile Include="..\..\src\LLMGateway.App\CardInteractiveRules.cs" Link="UI\CardInteractiveRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\StatisticsHeaderScrollRules.cs" Link="UI\StatisticsHeaderScrollRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProviderListViewportLayout.cs" Link="UI\ProviderListViewportLayout.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ModelImportCatalog.cs" Link="UI\ModelImportCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\UsageChartLayout.cs" Link="UI\UsageChartLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SettingsCategoryRules.cs" Link="UI\SettingsCategoryRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\HomeFloatingBarLayoutRules.cs" Link="UI\HomeFloatingBarLayoutRules.cs" />

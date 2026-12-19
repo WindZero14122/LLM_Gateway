@@ -598,13 +598,21 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
-    public void Model_import_gives_only_the_list_a_flexible_row_and_keeps_manual_input_above_footer()
+    public void Model_import_gives_only_the_list_a_flexible_row_and_keeps_search_and_manual_entry_above_commands()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
         Assert.Contains("GridUnitType.Star", import, StringComparison.Ordinal);
         Assert.Contains("Grid.SetRow(modelList, 1);", import, StringComparison.Ordinal);
-        Assert.Contains("Grid.SetRow(manualBox, 2);", import, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetRow(footer, 2);", import, StringComparison.Ordinal);
+        Assert.Contains("Children = { searchBox, filterStatus, manualPanel }", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.TextChanged += (_, _) => RenderCatalog();", import, StringComparison.Ordinal);
+        Assert.Contains("DefaultButton = ContentDialogButton.None", import, StringComparison.Ordinal);
+        Assert.Contains("catalog.SelectedFromSnapshot().ToList()", import, StringComparison.Ordinal);
+        Assert.Contains("Content = manualBox", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.Text,", import, StringComparison.Ordinal);
+        var save = import[import.IndexOf("dialog.PrimaryButtonClick", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("searchBox.Text", save, StringComparison.Ordinal);
         Assert.Contains("Content = contentGrid", import, StringComparison.Ordinal);
         Assert.DoesNotContain("MaxHeight = 300", import, StringComparison.Ordinal);
     }
