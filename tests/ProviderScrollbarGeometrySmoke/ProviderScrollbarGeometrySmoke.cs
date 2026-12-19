@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -127,10 +128,22 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
                 card.Source.Id.StartsWith(FixturePrefix, StringComparison.Ordinal) && !card.Source.Enabled) == 40,
                 "The production page is not showing all 40 disabled fixture rows.");
 
-            await CheckGeometryAsync("wide expanded", window, page, nav, list, 1060, 640, true, 36, 28, ElementTheme.Dark, token);
-            await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, 580, true, 16, 20, ElementTheme.Light, token);
-            await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, 580, false, 16, 20, ElementTheme.Dark, token);
-            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, 1060, 640, true, 36, 28, ElementTheme.Light, token);
+            // Ask for client sizes that fit the runner's actual work area.
+            // Still exercise both sides of the product's 900-DIP breakpoint:
+            // a desktop too small to prove the wide case fails explicitly.
+            var scale = page.XamlRoot.RasterizationScale;
+            var workArea = DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+            var wide = Math.Min(1060, (int)Math.Floor(workArea.Width / scale) - 24);
+            var height = Math.Min(640, (int)Math.Floor(workArea.Height / scale) - 48);
+            _measurements.Add(FormattableString.Invariant(
+                $"Display rasterization={scale:F2}; work area={workArea.Width}x{workArea.Height} px; wide client={wide}x{height} DIP"));
+            Require(wide >= 920 && height >= 500, "The actual work area cannot host the required wide provider layout.");
+            var narrowHeight = Math.Min(580, height);
+
+            await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Dark, token);
+            await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, narrowHeight, true, 16, 20, ElementTheme.Light, token);
+            await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
+            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Light, token);
             Finish(null);
         }
         catch (Exception error)
@@ -143,26 +156,49 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         string mode, Window window, MainPage page, NavigationView nav, ListView list,
         int width, int height, bool expanded, double expectedInset, double expectedTop, ElementTheme theme, CancellationToken token)
     {
-        _stage = mode + ": native template and layout";
+        _stage = mode + ": client size and active provider viewport";
         var scale = page.XamlRoot.RasterizationScale;
         var client = new SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale));
         window.AppWindow.ResizeClient(client);
         nav.IsPaneOpen = expanded;
         page.RequestedTheme = theme;
-        // x:Load and native scroll layout are deferred to layout/render ticks.
+        try
+        {
+            await WaitFor(() =>
+                Math.Abs(page.ActualWidth - width) <= 2 && Math.Abs(page.ActualHeight - height) <= 2 &&
+                page.ActualTheme == theme && nav.IsPaneOpen == expanded &&
+                Find<ScrollViewer>(list, "ScrollViewer") is { IsLoaded: true, ScrollableHeight: > 200 },
+                "The requested client size, theme and active scrollable provider viewport did not settle.", token);
+        }
+        catch (FixtureFailure)
+        {
+            _measurements.Add(FormattableString.Invariant(
+                $"Client wait: requested {width}x{height} DIP; actual {page.ActualWidth:F1}x{page.ActualHeight:F1} DIP; theme {page.ActualTheme}; pane open={nav.IsPaneOpen}; scroll extent={Find<ScrollViewer>(list, "ScrollViewer")?.ScrollableHeight:F1}"));
+            throw;
+        }
+
+        _stage = mode + ": native mouse indicator template";
+        var scroll = Named<ScrollViewer>(list, "ScrollViewer");
+        // A hosted desktop may leave the native indicator hidden indefinitely,
+        // giving its real template Thumb no arranged size. Request WinUI's
+        // built-in mouse indicator state in this test flavor only. This does not
+        // change the ScrollViewer policy, scrollbar template, or any alignment.
+        // No desktop cursor movement or global accessibility setting is needed.
         await WaitFor(() =>
-            Math.Abs(page.ActualWidth - width) <= 2 && Math.Abs(page.ActualHeight - height) <= 2 &&
-            page.ActualTheme == theme && nav.IsPaneOpen == expanded &&
-            Find<ScrollViewer>(list, "ScrollViewer") is { IsLoaded: true, ScrollableHeight: > 200 } &&
-            Find<ScrollBar>(list, "VerticalScrollBar") is { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 100 } &&
-            Find<FrameworkElement>(list, "VerticalThumb") is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 },
-            "Native vertical scrollbar/thumb did not acquire a measurable viewport.", token);
+        {
+            var templateBar = Find<ScrollBar>(scroll, "VerticalScrollBar");
+            if (templateBar is not { IsLoaded: true }) return false;
+            if (!VisualStateManager.GoToState(scroll, "MouseIndicator", useTransitions: false))
+                throw new FixtureFailure("The stock ScrollViewer does not expose its MouseIndicator visual state.");
+            return templateBar is { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 100 } &&
+                Find<Thumb>(templateBar, "VerticalThumb") is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } indicator &&
+                Find<FrameworkElement>(indicator, "ThumbVisual") is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 };
+        }, "The actual WinUI mouse indicator track and thumb could not be measured.", token);
 
         var split = Named<SplitView>(nav, "RootSplitView");
         var nativeLayout = (Grid)VisualTreeHelper.GetChild(split, 0);
         var pane = Named<FrameworkElement>(split, "PaneRoot");
         var host = Named<FrameworkElement>(nav, "RootContentHost");
-        var scroll = Named<ScrollViewer>(list, "ScrollViewer");
         var scrollbar = Named<ScrollBar>(scroll, "VerticalScrollBar");
         var thumb = Named<Thumb>(scrollbar, "VerticalThumb");
         var thumbVisual = Named<FrameworkElement>(thumb, "ThumbVisual");
@@ -177,6 +213,9 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         // measuring. The width toggle checks below still fail if it never did.
         await Task.Delay(300, token);
 
+        Require(VisualStateManager.GoToState(scroll, "MouseIndicator", useTransitions: false),
+            "The native mouse indicator was lost before geometry sampling.");
+        scroll.UpdateLayout();
         var pageBounds = Bounds(page, page);
         var paneBounds = ClippedBounds(pane, page);
         var occupiedWidth = nativeLayout.ColumnDefinitions[0].ActualWidth;

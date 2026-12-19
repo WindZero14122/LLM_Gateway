@@ -135,6 +135,7 @@ function Write-HostedStartupFailureSummary {
         expectedPort = $ExpectedPort
         storedPort = $null
         pendingDefaultKey = $false
+        migrationLockRows = $null
         listenerInspection = 'unavailable'
         ownedListenPorts = @()
         knownEvents = @()
@@ -149,6 +150,11 @@ function Write-HostedStartupFailureSummary {
             if ([int]::TryParse([string]$value, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
                 $summary.storedPort = $parsed
             }
+        } catch {}
+        try {
+            $lockRows = Invoke-SmokeSqlite -DatabasePath $db.FullName -Query 'SELECT COUNT(*) FROM "__EFMigrationsLock";' 2>$null
+            $parsed = 0
+            if ([int]::TryParse([string]$lockRows, [ref]$parsed)) { $summary.migrationLockRows = $parsed }
         } catch {}
     }
     # Query only the copied-app PID. The cmdlet can throw if that PID has no
@@ -253,6 +259,47 @@ function Stop-SmokeProcess {
         Write-Host "Stopped only the startup smoke process PID $smokePid."
     }
     $Process.Dispose()
+}
+
+function Stop-ProviderSmokeBootstrapCleanly {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$ExpectedExecutable,
+        [string]$SmokeRoot,
+        [hashtable]$Variables
+    )
+    # Only this workflow's fresh copied app can be signaled. The production
+    # installer exit command uses the same unique, child-only data-root mutex.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckProviderScrollbarEdge) {
+        throw 'Graceful provider bootstrap shutdown is only for the hosted synthetic profile.'
+    }
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Provider bootstrap smoke root'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Provider bootstrap EXE'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $Variables['LLMGATEWAY_DATA_DIRECTORY'] -Description 'Provider bootstrap data root'
+    $Process.Refresh()
+    if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The owned provider bootstrap is not running the expected isolated executable.'
+    }
+
+    $start = New-SmokeProcessStartInfo -Executable $ExpectedExecutable -WorkingDirectory (Split-Path -Parent $ExpectedExecutable) -Variables $Variables
+    $start.ArgumentList.Add('/installer-shutdown')
+    $shutdown = [System.Diagnostics.Process]::Start($start)
+    if ($null -eq $shutdown) { throw 'The provider bootstrap shutdown command did not start.' }
+    try {
+        if (-not $shutdown.WaitForExit(25000) -or -not $Process.WaitForExit(15000) -or $Process.ExitCode -ne 0) {
+            throw 'The isolated provider bootstrap did not exit normally. The second launch was not attempted.'
+        }
+        # The installer command can lose the race opening a mutex already closed
+        # by the first app. The owned first process's normal exit and subsequent
+        # migration-lock check are the acceptance evidence.
+        Write-Host "Isolated provider bootstrap PID $($Process.Id) exited normally (shutdown command exit $($shutdown.ExitCode))."
+    } finally {
+        if (-not $shutdown.HasExited) {
+            $shutdown.Kill()
+            [void]$shutdown.WaitForExit(10000)
+        }
+        $shutdown.Dispose()
+    }
 }
 
 function Invoke-SmokeSqlitePython {
@@ -457,7 +504,18 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    Stop-SmokeProcess -Process $process
+    if ($CheckProviderScrollbarEdge) {
+        # Seeing all migration history rows does not prove EF has released its
+        # SQLite lock row. Killing the bootstrap in that gap can leave the next
+        # launch waiting indefinitely. Never clear that lock to make CI pass.
+        Stop-ProviderSmokeBootstrapCleanly -Process $process -ExpectedExecutable $smokeExecutable -SmokeRoot $smokeDirectory -Variables $childVariables
+        $lockRows = Invoke-SmokeSqlite -DatabasePath $databasePath -Query 'SELECT COUNT(*) FROM "__EFMigrationsLock";'
+        if ($lockRows -cne '0') { throw 'The exited provider bootstrap left a SQLite migration lock; refusing to start acceptance.' }
+        Write-Host 'The isolated provider bootstrap released its SQLite migration lock before seeding.'
+        $process.Dispose()
+    } else {
+        Stop-SmokeProcess -Process $process
+    }
     $process = $null
     Write-Host "Initialization-only phase completed $appliedMigrationCount migrations in the unique temporary database."
 
