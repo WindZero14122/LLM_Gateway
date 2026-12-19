@@ -41,12 +41,17 @@ public partial class App : Application
         {
             if (arguments.Contains("--frosted-backdrop", StringComparer.Ordinal))
             {
+                var commitIndex = Array.IndexOf(arguments, "--tested-commit");
+                _diagnostics["TestedCommit"] = commitIndex >= 0 && commitIndex + 1 < arguments.Length
+                    ? arguments[commitIndex + 1]
+                    : null;
                 var frostedRoot = new Grid();
                 _window = new Window { Title = "LLM Gateway frosted backdrop acceptance (isolated)", Content = frostedRoot };
                 _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
                 _window.Activate();
                 await UntilAsync(() => frostedRoot.XamlRoot is not null, "窗口载入");
-                await CheckFrostedBackdropAsync(frostedRoot);
+                await CheckFrostedBackdropAsync(frostedRoot,
+                    requireRealBlur: arguments.Contains("--require-real-blur", StringComparer.Ordinal));
                 Finish(null);
                 return;
             }

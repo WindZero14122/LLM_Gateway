@@ -25,7 +25,7 @@ public partial class App
     private const uint PwClientOnly = 0x00000001;
     private const uint PwRenderFullContent = 0x00000002;
 
-    private async Task CheckFrostedBackdropAsync(Grid root)
+    private async Task CheckFrostedBackdropAsync(Grid root, bool requireRealBlur)
     {
         var desktopAcrylicSupported = SafeIsSupported(() => DesktopAcrylicController.IsSupported());
         var micaSupported = SafeIsSupported(() => MicaController.IsSupported());
@@ -43,7 +43,12 @@ public partial class App
 
         await RunFrostedLifecyclePhaseAsync(desktopAcrylicSupported, micaSupported);
         await RunFrostedSurfacePhaseAsync(root, micaSupported);
-        await RunFrostedComparisonPhaseAsync();
+        await RunFrostedComparisonPhaseAsync(requireRealBlur);
+        var evidence = _diagnostics["CardBlur_dark"] is CardBlurEvidence dark &&
+            _diagnostics["CardBlur_light"] is CardBlurEvidence light &&
+            dark.Status == "PASS" && light.Status == "PASS";
+        _diagnostics["RealBlurAcceptance"] = evidence ? "PASS" : "INCONCLUSIVE";
+        Check(!requireRealBlur || evidence, "Strict acceptance requires demonstrated real blur in both themes");
     }
 
     private async Task RunFrostedLifecyclePhaseAsync(bool desktopAcrylicSupported, bool micaSupported)
@@ -457,13 +462,74 @@ public partial class App
             $"{themeName} candidate Frosted ordinary card passes through more synthetic background color");
         Check(floatingLiquid.MeanChroma > floatingStock.MeanChroma + 2,
             $"{themeName} Liquid Glass is a positive control for the floating card");
-        Check(floatingProposed.MeanChroma > floatingStock.MeanChroma + 2 &&
-              floatingProposed.MaxHorizontalDiff < proposed.MaxHorizontalDiff * 0.65,
-            $"{themeName} candidate Frosted floating card keeps blur while retaining more synthetic background color");
+        Check(floatingProposed.MeanChroma > floatingStock.MeanChroma + 2,
+            $"{themeName} candidate Frosted floating card retains more synthetic background color");
+
+        // Unchanged candidate threshold. The stock Frosted and independent Liquid Glass controls
+        // must first demonstrate that this compositor/capture path can actually measure blur.
+        const double blurEdgeRatio = 0.65;
+        var stockBlur = stock.MaxHorizontalDiff > 0 && floatingStock.MaxHorizontalDiff < stock.MaxHorizontalDiff * blurEdgeRatio;
+        var liquidBlur = liquid.MaxHorizontalDiff > 0 && floatingLiquid.MaxHorizontalDiff < liquid.MaxHorizontalDiff * blurEdgeRatio;
+        var candidateBlur = proposed.MaxHorizontalDiff > 0 && floatingProposed.MaxHorizontalDiff < proposed.MaxHorizontalDiff * blurEdgeRatio;
+        if (stockBlur && liquidBlur)
+        {
+            _diagnostics[$"CardBlur_{themeName}"] = new CardBlurEvidence(
+                candidateBlur ? "PASS" : "FAIL", stockBlur, liquidBlur, candidateBlur, null);
+            Check(candidateBlur, $"{themeName} candidate Frosted floating card keeps real blur (edge ratio < {blurEdgeRatio})");
+            return;
+        }
+
+        // Match a separately rendered, identical raw backdrop pixel-for-pixel (within two 8-bit
+        // levels for colour rounding). Lack of blur is acceptable for hosted verification only
+        // when all three materials are independently proved to be their known fallback blend.
+        sample.Visibility = Visibility.Collapsed;
+        root.UpdateLayout();
+        await Task.Delay(150);
+        var raw = new RenderTargetBitmap();
+        await raw.RenderAsync(root);
+        Check(raw.PixelWidth == w && raw.PixelHeight == h,
+            $"{themeName} raw and material fallback captures align");
+        var rawBuffer = await raw.GetPixelsAsync();
+        var rawBgra = new byte[rawBuffer.Length];
+        using (var reader = DataReader.FromBuffer(rawBuffer))
+            reader.ReadBytes(rawBgra);
+
+        var expectedFallbacks = light
+            ? new[] { Color.FromArgb(165, 244, 247, 252), Color.FromArgb(115, 244, 247, 252), Color.FromArgb(58, 244, 248, 255) }
+            : new[] { Color.FromArgb(165, 22, 26, 34), Color.FromArgb(108, 22, 26, 34), Color.FromArgb(58, 20, 26, 38) };
+        var fallbackError = new int[3];
+        for (var col = 0; col < 3; col++)
+        {
+            var fallback = expectedFallbacks[col];
+            var channels = new[] { fallback.B, fallback.G, fallback.R };
+            // Dense interior grid: multiple different stripe/gradient colours, far from text,
+            // rounded corners, and the positive control's decorative border.
+            for (var sy = 63; sy <= 91; sy += 4)
+            for (var sx = 11; sx <= 89; sx += 6)
+            {
+                var x = (col * 100 + sx) * w / 300;
+                var y = sy * h / 100;
+                var i = (y * w + x) * 4;
+                for (var channel = 0; channel < 3; channel++)
+                {
+                    var expected = (channels[channel] * fallback.A + rawBgra[i + channel] * (255 - fallback.A) + 127) / 255;
+                    fallbackError[col] = Math.Max(fallbackError[col], Math.Abs(bgra[i + channel] - expected));
+                }
+            }
+        }
+        var fallbackConfirmed = !stockBlur && !liquidBlur && !candidateBlur && fallbackError.All(error => error <= 2);
+        _diagnostics[$"CardBlur_{themeName}"] = new CardBlurEvidence(
+            fallbackConfirmed ? "INCONCLUSIVE" : "FAIL", stockBlur, liquidBlur, candidateBlur, fallbackError);
+        Check(fallbackConfirmed, $"{themeName} absence of blur must match all three known fallback fills (max channel errors {string.Join("/", fallbackError)})");
+        _captureNotes.Add($"{themeName}: real blur INCONCLUSIVE; all three exact fallback blends verified. This is not release blur acceptance.");
     }
 
-    private async Task RunFrostedComparisonPhaseAsync()
+    private sealed record CardBlurEvidence(
+        string Status, bool StockRealBlur, bool LiquidRealBlur, bool CandidateRealBlur, int[]? MaxFallbackRgbError);
+
+    private async Task RunFrostedComparisonPhaseAsync(bool requireRealBlur)
     {
+        _diagnostics["BlurMode"] = requireRealBlur ? "StrictReleaseAcceptance" : "HostedVerification";
         const int winWidth = 1080;
         const int winHeight = 680;
         var compareRoot = new Grid { Background = new SolidColorBrush(Colors.Transparent) };
