@@ -18,6 +18,22 @@ function Wait-ProviderEditingSmoke {
     throw "Provider editing UI did not verify: $Description."
 }
 
+function Add-SmokeProviderEditingFixture {
+    param([string]$DatabasePath)
+    $readiness = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
+SELECT (SELECT COUNT(*) FROM providers) + (SELECT COUNT(*) FROM provider_models)
+    + (SELECT COUNT(*) FROM app_settings WHERE "Key" = 'Sync.WebDav.AutoSyncEnabled' AND lower("Value") = 'true');
+'@
+    if ($readiness -cne '0') { throw 'Provider editing requires an empty provider catalog and WebDAV automatic sync off.' }
+    [void](Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
+INSERT INTO providers
+    (Id, Name, BaseUrl, ProtectedApiKey, Kind, Protocol, Enabled, TestConcurrency, TimeoutSeconds, SortOrder, CreatedAtUtc, UpdatedAtUtc)
+VALUES
+    ('provider-systemone-fixture','CI Legacy System One','https://ws-test.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone',
+     '', 'OpenAiCompatibleApiKey', 'SystemOne', 0, 1, 5, -100, datetime('now'), datetime('now'));
+'@)
+}
+
 function Assert-SmokeProviderEditing {
     param([IntPtr]$WindowHandle, [int]$ProcessId, [string]$DatabasePath, [string]$SmokeRoot)
 
@@ -27,10 +43,11 @@ function Assert-SmokeProviderEditing {
         throw 'Provider editing requires the generated isolated startup directory.'
     }
     $fixtureReadiness = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
-SELECT (SELECT COUNT(*) FROM providers) + (SELECT COUNT(*) FROM provider_models)
-    + (SELECT COUNT(*) FROM app_settings WHERE "Key" = 'Sync.WebDav.AutoSyncEnabled' AND lower("Value") = 'true');
+SELECT (SELECT COUNT(*) FROM providers), (SELECT COUNT(*) FROM provider_models),
+       (SELECT COUNT(*) FROM providers WHERE Id='provider-systemone-fixture' AND Protocol='SystemOne' AND Enabled=0 AND ProtectedApiKey=''),
+       (SELECT COUNT(*) FROM app_settings WHERE "Key" = 'Sync.WebDav.AutoSyncEnabled' AND lower("Value") = 'true');
 '@
-    if ($fixtureReadiness -cne '0') { throw 'Provider editing requires an empty provider catalog and WebDAV automatic sync off.' }
+    if ($fixtureReadiness -cne '1|0|1|0') { throw 'Provider editing requires exactly its own disabled legacy row and no other provider or WebDAV sync.' }
 
     Add-Type -AssemblyName UIAutomationClient
     Add-Type -AssemblyName UIAutomationTypes
@@ -209,6 +226,42 @@ public static class ProviderEditingSmokeNative {
         if ($pattern.Current.Value -cne $value) { throw "The hosted UI did not accept text in $id." }
     }
 
+    function Set-OwnedSyntheticProviderKey([string]$value) {
+        if ($value -cnotin @('ci-synthetic-fixture-only', 'ci-invalid key')) { throw 'Only the fixed synthetic key fixtures may be entered.' }
+        $password = Require-OwnedProviderControl 'ProviderAddApiKeyBox' -Visible
+        # Do not read a PasswordBox's value through UI Automation.
+        $passwordPattern = $null
+        $passwordSet = $false
+        if ($password.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$passwordPattern)) {
+            try {
+                $passwordPattern.SetValue($value)
+                $passwordSet = $true
+            } catch [System.InvalidOperationException] {}
+        }
+        if (-not $passwordSet) { Send-OwnedProviderKey $password ('^a' + $value) }
+    }
+
+    function Select-OwnedProviderTemplate([string]$name) {
+        if ($name -cne 'OpenCode Zen') { throw 'Only the known built-in smoke template may be selected.' }
+        $combo = Require-OwnedProviderControl 'ProviderAddType' -Visible
+        $drop = $combo.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern)
+        $drop.Expand()
+        $option = Wait-ProviderEditingSmoke {
+            $node = Find-OwnedProviderControl $combo $byName $name -Visible
+            if (-not $node) { $node = Find-OwnedProviderControl $root $byName $name -Visible }
+            while ($node -and $node.Current.ProcessId -eq $ProcessId -and -not $node.Equals($combo)) {
+                $selected = $null
+                if ($node.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$selected)) { return $node }
+                $node = $raw.GetParent($node)
+            }
+        } "the synthetic add dialog's exact $name template"
+        $option.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        if ($drop.Current.ExpandCollapseState -eq [System.Windows.Automation.ExpandCollapseState]::Expanded) { $drop.Collapse() }
+        [void](Wait-ProviderEditingSmoke {
+            -not (Find-OwnedProviderControl $root $byId 'ProviderAddUrlBox' -Visible)
+        } 'choosing the template hid the custom upstream URL')
+    }
+
     function Open-ProviderEditingRow([string]$providerId) {
         $list = Require-OwnedProviderControl 'ProviderList' -Visible
         $item = Wait-ProviderEditingSmoke {
@@ -280,21 +333,19 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
 
         $nav = Require-OwnedProviderControl 'NavItemProviders' -Visible
         $nav.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        [void](Open-ProviderEditingRow 'provider-systemone-fixture')
+        $legacy = Require-OwnedProviderControl 'DetailSystemOneProtocol' -Visible
+        $legacyValue = $legacy.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current
+        if (-not $legacyValue.IsReadOnly -or $legacyValue.Value -cne 'System One' -or
+            (Find-OwnedProviderControl $root $byId 'DetailProtocolBox' -Visible)) {
+            throw 'The existing legacy protocol was not shown read-only or still exposed a protocol dropdown.'
+        }
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'ProviderDetailBackButton' -Visible)
+        Write-Host 'Provider editing: the existing disabled System One fixture opens with a read-only protocol.'
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'AddProviderButton' -Visible)
         Set-OwnedProviderText 'ProviderAddNameBox' $providerName
         Set-OwnedProviderText 'ProviderAddUrlBox' $endpoint
-        $password = Require-OwnedProviderControl 'ProviderAddApiKeyBox' -Visible
-        # Passwords are never read back through UI Automation. Only the fake
-        # token is entered; the app must protect it itself.
-        $passwordPattern = $null
-        $passwordSet = $false
-        if ($password.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$passwordPattern)) {
-            try {
-                $passwordPattern.SetValue($fixtureKey)
-                $passwordSet = $true
-            } catch [System.InvalidOperationException] {}
-        }
-        if (-not $passwordSet) { Send-OwnedProviderKey $password ('^a' + $fixtureKey) }
+        Set-OwnedSyntheticProviderKey $fixtureKey
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
 
         $providerId = Wait-ProviderEditingSmoke {
@@ -364,6 +415,63 @@ SELECT UpstreamModelId FROM provider_models WHERE ProviderId='$providerId' ORDER
 "@) -ceq ('SmokeAlphaModel' + [char]10 + 'SmokeBetaModel')
         } 'the filtered-out selection and the visible selection imported by their original IDs')
         Write-Host 'Provider editing: live uppercase filter matched Beta without Enter, and imported both the hidden and visible chosen model IDs.'
+
+        # Delete only the exact synthetic provider proven above. Require the
+        # confirmation to name it and test both cancellation and confirmation.
+        $detail = Require-OwnedProviderControl 'DetailNameBox' -Visible
+        if ($detail.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -cne $renamedProvider) {
+            throw 'Refusing deletion outside the exact synthetic provider detail.'
+        }
+        $confirmationName = '删除供应商「CI Renamed Provider」？'
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'ProviderDetailDeleteButton')
+        [void](Wait-ProviderEditingSmoke { Find-OwnedProviderControl $root $byName $confirmationName -Visible } 'delete confirmation for this synthetic provider')
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'CloseButton' -Visible)
+        [void](Wait-ProviderEditingSmoke { -not (Find-OwnedProviderControl $root $byName $confirmationName -Visible) } 'cancellation closed the delete confirmation')
+        if ((Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
+SELECT (SELECT COUNT(*) FROM providers WHERE Id='$providerId'),
+       (SELECT COUNT(*) FROM provider_models WHERE ProviderId='$providerId');
+"@) -cne '1|2') { throw 'Canceling provider deletion changed the synthetic provider or its models.' }
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'ProviderDetailDeleteButton')
+        [void](Wait-ProviderEditingSmoke { Find-OwnedProviderControl $root $byName $confirmationName -Visible } 'second delete confirmation for this synthetic provider')
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
+        [void](Wait-ProviderEditingSmoke {
+            (Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
+SELECT (SELECT COUNT(*) FROM providers WHERE Id='$providerId'),
+       (SELECT COUNT(*) FROM provider_models WHERE ProviderId='$providerId'),
+       (SELECT COUNT(*) FROM providers WHERE Id='provider-systemone-fixture' AND Protocol='SystemOne' AND Enabled=0 AND ProtectedApiKey='');
+"@) -ceq '0|0|1'
+        } 'confirmed deletion removed just the synthetic provider and its models, leaving legacy intact')
+        Write-Host 'Provider editing: cancel preserved both imported models; confirm removed only the named synthetic provider and its models.'
+
+        # OpenCode template addition is a local configuration operation. No test,
+        # model sync, or provider HTTP call is triggered for this template.
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'AddProviderButton' -Visible)
+        Select-OwnedProviderTemplate 'OpenCode Zen'
+        Set-OwnedProviderText 'ProviderAddNameBox' 'CI OpenCode Template'
+        Set-OwnedSyntheticProviderKey 'ci-invalid key'
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
+        [void](Wait-ProviderEditingSmoke {
+            $hint = Find-OwnedProviderControl $root $byId 'ProviderAddStatus' -Visible
+            $hint -and $hint.Current.Name -match 'OpenCode API Key'
+        } 'OpenCode template rejected the synthetic whitespace key')
+        if ((Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query "SELECT COUNT(*) FROM providers WHERE Kind='OpenCodeZenApiKey';") -cne '0') {
+            throw 'The malformed synthetic key persisted a provider.'
+        }
+        Set-OwnedSyntheticProviderKey $fixtureKey
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
+        $opened = Wait-ProviderEditingSmoke {
+            $name = Find-OwnedProviderControl $root $byId 'DetailNameBox' -Visible
+            if ($name -and $name.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq 'CI OpenCode Template') { $name }
+        } 'the template opened the persisted detail without reopening the provider card'
+        $opened.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('CI Renamed Template')
+        [void](Wait-ProviderEditingSmoke {
+            (Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
+SELECT COUNT(*) FROM providers WHERE Kind='OpenCodeZenApiKey' AND Name='CI Renamed Template'
+    AND BaseUrl='https://opencode.ai/zen/v1' AND length(PrimaryCredentialId)>0 AND length(ProtectedApiKey)>0;
+'@) -ceq '1'
+        } 'the first edit on the automatically opened template persisted')
+        Write-Host 'Provider editing: the on-demand OpenCode template rejected the malformed key and immediately saved edits against the real stored row.'
+
     } finally {
         if (-not $fixture.HasExited) {
             $fixture.Kill()

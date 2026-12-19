@@ -565,6 +565,10 @@ try {
         . (Join-Path $PSScriptRoot 'Smoke-SidebarComponents.ps1')
         Assert-SmokeSidebarFixtureReady -DatabasePath $databasePath
     }
+    if ($CheckProviderEditing) {
+        . (Join-Path $PSScriptRoot 'Smoke-ProviderEditing.ps1')
+        Add-SmokeProviderEditingFixture -DatabasePath $databasePath
+    }
 
     Assert-ProfileMutexAvailable -Name $profileMutexName
     if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
@@ -640,7 +644,6 @@ try {
     }
 
     if ($CheckProviderEditing) {
-        . (Join-Path $PSScriptRoot 'Smoke-ProviderEditing.ps1')
         Assert-SmokeProviderEditing -WindowHandle $windowHandle -ProcessId $process.Id -DatabasePath $databasePath -SmokeRoot $smokeDirectory
     }
 

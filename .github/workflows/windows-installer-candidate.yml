@@ -100,6 +100,13 @@ jobs:
             }
             Write-Host "Clean install completed on $env:CANDIDATE_ARCH."
           }
+      - name: Verify native installed progress helper and companion files
+        if: matrix.smoke == 'clean'
+        shell: pwsh
+        env:
+          CANDIDATE_ARCH: ${{ matrix.architecture }}
+        run: |
+          & ./eng/Smoke-InstalledAgentProgress.ps1 -Architecture $env:CANDIDATE_ARCH -Phase clean
       - name: Launch installed app and verify graceful installer exit
         if: matrix.smoke == 'clean'
         shell: pwsh
@@ -315,6 +322,11 @@ jobs:
           python -c "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); assert con.execute('PRAGMA quick_check').fetchone() == ('ok',); assert con.execute('SELECT Value FROM app_settings WHERE Key = ?', ('Dot.ReleaseSmoke.Sentinel',)).fetchone() == ('synthetic',); con.close()" $db
           if ($LASTEXITCODE -ne 0) { throw 'Candidate could not preserve or read the setting in the baseline database.' }
           Write-Host 'In-place x64 upgrade preserved the install path and opened the real 0.97.6 database with its fixture setting intact.'
+      - name: Verify progress helper in the upgraded installation
+        if: matrix.smoke == 'upgrade'
+        shell: pwsh
+        run: |
+          & ./eng/Smoke-InstalledAgentProgress.ps1 -Architecture x64 -Phase upgrade
       - name: Check that an invalid provider draft blocks EXE replacement
         if: matrix.smoke == 'upgrade'
         shell: powershell
