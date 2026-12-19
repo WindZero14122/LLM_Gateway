@@ -1,0 +1,49 @@
+name: Windows Sidebar Components UI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-sidebar-components.yml'
+      - 'eng/Smoke-PublishedApp.ps1'
+      - 'eng/Smoke-SidebarComponents.ps1'
+      - 'src/LLMGateway.App/**'
+      - 'src/LLMGateway.Core/AgentProgress/**'
+      - 'src/LLMGateway.Server/AgentProgress/**'
+      - 'tools/LLMGateway.AgentProgress/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sidebar-components:
+    if: github.repository == 'WindZero14122/LLM_Gateway' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish x64 app and same-owner marker helper for disposable acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $app = 'artifacts/sidebar-components-publish'
+          $helper = 'artifacts/sidebar-helper-publish'
+          dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o $app -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=false -p:PublishTrimmed=false -p:EnableMsixTooling=false
+          dotnet publish tools/LLMGateway.AgentProgress/LLMGateway.AgentProgress.csproj -c Release -r win-x64 -o $helper -p:Platform=x64 -p:PlatformTarget=x64 -p:SelfContained=true -p:PublishReadyToRun=false -p:PublishTrimmed=false
+          foreach ($name in 'lg-progress.exe','lg-progress.dll','lg-progress.deps.json','lg-progress.runtimeconfig.json') {
+            $destination = Join-Path $app $name
+            if (Test-Path -LiteralPath $destination) { throw 'The marker helper would overwrite an existing app file.' }
+            Copy-Item -LiteralPath (Join-Path $helper $name) -Destination $destination
+          }
+          & ./eng/Validate-Project.ps1 -PublishDirectory $app -Architecture x64 -RequireAgentProgress
+      - name: Exercise owned UI and restart a synthetic profile
+        shell: pwsh
+        run: |
+          & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/sidebar-components-publish -CheckSidebarComponents

@@ -1,0 +1,215 @@
+# This is called only by the disposable hosted Windows Smoke-PublishedApp lane.
+if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckSidebarComponents) {
+    throw 'Sidebar acceptance is only for the disposable hosted Windows startup smoke.'
+}
+
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+function Wait-SmokeSidebarCondition {
+    param([string]$Description, [scriptblock]$Probe)
+    $deadline = [DateTime]::UtcNow.AddSeconds(20)
+    do {
+        try {
+            $value = & $Probe
+            if ($value) { return $value }
+        } catch [System.Windows.Automation.ElementNotAvailableException] {
+            # A selection or popup may replace its UIA peer between reads.
+        }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timed out waiting for $Description."
+}
+
+function Find-SmokeSidebarElement {
+    param([int]$ProcessId, [string]$Value, [switch]$ByName)
+    $ae = [System.Windows.Automation.AutomationElement]
+    $children = [System.Windows.Automation.TreeScope]::Children
+    $descendants = [System.Windows.Automation.TreeScope]::Descendants
+    $owner = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, $ProcessId)
+    $property = if ($ByName) { $ae::NameProperty } else { $ae::AutomationIdProperty }
+    $match = [System.Windows.Automation.AndCondition]::new($owner,
+        [System.Windows.Automation.PropertyCondition]::new($property, $Value))
+    foreach ($window in $ae::RootElement.FindAll($children, $owner)) {
+        foreach ($node in $window.FindAll($descendants, $match)) {
+            if (-not $node.Current.IsOffscreen) { return $node }
+        }
+    }
+}
+
+function Select-SmokeSidebarItem {
+    param([int]$OwnerPid, [string]$Id)
+    $target = Wait-SmokeSidebarCondition $Id { Find-SmokeSidebarElement $OwnerPid $Id }
+    $pattern = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+    $pattern.Select()
+    [void](Wait-SmokeSidebarCondition "selection of $Id" {
+        $item = Find-SmokeSidebarElement $OwnerPid $Id
+        $item -and $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+    })
+}
+
+function Invoke-SmokeSidebarButton {
+    param([int]$OwnerPid, [string]$Id)
+    $target = Wait-SmokeSidebarCondition $Id {
+        $item = Find-SmokeSidebarElement $OwnerPid $Id
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+function Get-SmokeSidebarToggle {
+    param([int]$OwnerPid, [string]$Id)
+    $target = Wait-SmokeSidebarCondition $Id {
+        $item = Find-SmokeSidebarElement $OwnerPid $Id
+        if ($item -and $item.Current.IsEnabled) { $item }
+    }
+    return $target.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+}
+
+function Assert-SmokeSidebarSetting {
+    param([string]$DatabasePath, [string]$Key, [string]$Expected)
+    if ($Key -cnotin @('Appearance.Theme', 'Inspiration.HiddenTabs', 'AgentProgress.LocalReportingEnabled')) {
+        throw 'Unrecognized fixture setting.'
+    }
+    [void](Wait-SmokeSidebarCondition "persisted $Key = $Expected" {
+        (Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query ('SELECT "Value" FROM app_settings WHERE "Key" = ''{0}'';' -f $Key)) -ceq $Expected
+    })
+}
+
+function Invoke-SmokeSidebarHelper {
+    param([string]$HelperPath, [hashtable]$Variables, [hashtable]$Envelope, [int]$ExpectedCode, [string]$ExpectedReply)
+    if ([IO.Path]::GetFileName($HelperPath) -cne 'lg-progress.exe' -or
+        -not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) { throw 'The smoke helper is missing.' }
+    $si = New-SmokeProcessStartInfo -Executable $HelperPath -WorkingDirectory (Split-Path -Parent $HelperPath) -Variables $Variables
+    $si.CreateNoWindow = $true
+    $si.RedirectStandardInput = $true
+    $si.RedirectStandardOutput = $true
+    $si.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+    $si.ArgumentList.Add('submit')
+    $helper = [Diagnostics.Process]::Start($si)
+    if ($null -eq $helper) { throw 'The isolated helper did not start.' }
+    try {
+        try { $helper.StandardInput.Write(($Envelope | ConvertTo-Json -Compress -Depth 4)) }
+        finally { $helper.StandardInput.Close() }
+        $reply = $helper.StandardOutput.ReadToEndAsync()
+        if (-not $helper.WaitForExit(10000) -or -not $reply.Wait(2000) -or
+            $helper.ExitCode -ne $ExpectedCode -or $reply.Result.Trim() -cne $ExpectedReply) {
+            # This runs only on a disposable same-owner runner; never print IPC input.
+            throw "The isolated marker helper did not report the expected $ExpectedReply result."
+        }
+    } finally {
+        if (-not $helper.HasExited) { $helper.Kill(); [void]$helper.WaitForExit(10000) }
+        $helper.Dispose()
+    }
+}
+
+function Assert-SmokeSidebarFixtureReady {
+    param([string]$DatabasePath)
+    $count = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
+SELECT (SELECT COUNT(*) FROM providers)
+     + (SELECT COUNT(*) FROM app_settings WHERE ("Key" = 'Sync.WebDav.AutoSyncEnabled'
+         OR "Key" = 'AgentProgress.LocalReportingEnabled') AND lower("Value") = 'true');
+'@
+    if ($count -cne '0') { throw 'Sidebar acceptance requires a fresh profile with no provider, sync or active reporting.' }
+}
+
+function Assert-SmokeSidebarComponents {
+    param([int]$ProcessId, [string]$DatabasePath, [string]$HelperPath, [hashtable]$Variables, [switch]$AfterRestart)
+    if (-not $AfterRestart) {
+        Select-SmokeSidebarItem $ProcessId 'NavItemHome'
+        Invoke-SmokeSidebarButton $ProcessId 'OpenExternalSidebarButton'
+    } else {
+        # The app normally restores the previously open sidebar. If not, exercise
+        # the protocol-free home button again only after confirming it is absent.
+        if (-not (Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton')) {
+            Select-SmokeSidebarItem $ProcessId 'NavItemHome'
+            if (-not (Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton')) {
+                Invoke-SmokeSidebarButton $ProcessId 'OpenExternalSidebarButton'
+            }
+        }
+    }
+    [void](Wait-SmokeSidebarCondition 'the owned sidebar task button' {
+        Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton'
+    })
+    Select-SmokeSidebarItem $ProcessId 'NavItemSettings'
+    Select-SmokeSidebarItem $ProcessId 'SettingsAppearanceTab'
+    if ($AfterRestart) {
+        [void](Wait-SmokeSidebarCondition 'Dark selection restored from the fixture' {
+            $item = Find-SmokeSidebarElement $ProcessId 'AppearanceThemeDark'
+            $item -and $item.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected
+        })
+    } else {
+        # Set all three native options without changing the runner's Windows theme.
+        foreach ($choice in @(@{ Id='AppearanceThemeLight'; Value='light' }, @{ Id='AppearanceThemeSystem'; Value='system' }, @{ Id='AppearanceThemeDark'; Value='dark' })) {
+            Select-SmokeSidebarItem $ProcessId $choice.Id
+            Assert-SmokeSidebarSetting $DatabasePath 'Appearance.Theme' $choice.Value
+        }
+    }
+    Select-SmokeSidebarItem $ProcessId 'SettingsSidebarTab'
+    $inspirationId = 'SidebarTabEnabled_inspiration'
+    $inspiration = Get-SmokeSidebarToggle $ProcessId $inspirationId
+    if (-not $AfterRestart) {
+        if ($inspiration.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+            throw 'A clean sidebar profile did not start with Inspiration visible.'
+        }
+        $inspiration.Toggle()
+        Invoke-SmokeSidebarButton $ProcessId 'SaveSidebarTabSettingsButton'
+        Assert-SmokeSidebarSetting $DatabasePath 'Inspiration.HiddenTabs' 'inspiration'
+    }
+    [void](Wait-SmokeSidebarCondition 'Inspiration hidden and Files selected as fallback' {
+        $files = Find-SmokeSidebarElement $ProcessId 'SidebarFilesTabButton'
+        $files -and -not (Find-SmokeSidebarElement $ProcessId 'SidebarInspirationTabButton') -and
+        $files.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On
+    })
+    if ($AfterRestart -and $inspiration.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+        throw 'The disabled Inspiration tab did not survive restart.'
+    }
+    $reportingId = 'SettingsAgentProgressSwitch'
+    $reporting = Get-SmokeSidebarToggle $ProcessId $reportingId
+    if ($reporting.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+        throw 'Local reporting was not initially off.'
+    }
+    $reporter = [Guid]::NewGuid()
+    $id = [Guid]::NewGuid()
+    $label = 'Sidebar CI marker'
+    $start = @{ Reporter=$reporter; Command=@{ Action='Start'; Id=$id; Sequence=1; Category='Gateway'; Role='Test'; Stage='Working'; Label=$label } }
+    Invoke-SmokeSidebarHelper $HelperPath $Variables $start 3 'Unavailable'
+    if ($AfterRestart) {
+        Write-Host 'Published sidebar: theme selection, hidden tab and disabled reporting persisted across restart.'
+        return
+    }
+    $reporting.Toggle()
+    Assert-SmokeSidebarSetting $DatabasePath 'AgentProgress.LocalReportingEnabled' 'true'
+    Invoke-SmokeSidebarHelper $HelperPath $Variables $start 0 'Applied'
+    [void](Wait-SmokeSidebarCondition 'one active marker in the sidebar accessible badge' {
+        $button = Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton'
+        $button -and $button.Current.Name -ceq '任务，未结束 1 项'
+    })
+    Invoke-SmokeSidebarButton $ProcessId 'SidebarAgentProgressButton'
+    [void](Wait-SmokeSidebarCondition 'the synthetic marker title in the task flyout' {
+        Find-SmokeSidebarElement $ProcessId $label -ByName
+    })
+    Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied'
+    [void](Wait-SmokeSidebarCondition 'updated synthetic marker stage in the flyout' {
+        # Local clock display varies; match only the fixed text preceding it.
+        $ae = [System.Windows.Automation.AutomationElement]
+        $processCondition = [System.Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty, $ProcessId)
+        $scope = [System.Windows.Automation.TreeScope]
+        foreach ($window in $ae::RootElement.FindAll($scope::Children, $processCondition)) {
+            foreach ($node in $window.FindAll($scope::Descendants, $processCondition)) {
+                if (-not $node.Current.IsOffscreen -and $node.Current.Name -like '网关 · 测试 · 验证中 · *') { return $true }
+            }
+        }
+        return $false
+    })
+    Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Finish'; Id=$id; Sequence=3 } } 0 'Applied'
+    [void](Wait-SmokeSidebarCondition 'finished marker absent from flyout and badge' {
+        $button = Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton'
+        $button -and $button.Current.Name -ceq '任务' -and
+        -not (Find-SmokeSidebarElement $ProcessId $label -ByName)
+    })
+    (Get-SmokeSidebarToggle $ProcessId $reportingId).Toggle()
+    Assert-SmokeSidebarSetting $DatabasePath 'AgentProgress.LocalReportingEnabled' 'false'
+    Invoke-SmokeSidebarHelper $HelperPath $Variables (@{ Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); Sequence=1; Category='Gateway'; Role='Test'; Stage='Working' } }) 3 'Unavailable'
+    Write-Host 'Published sidebar: tested three setting selections, active-tab fallback, and default-off synthetic marker start/update/finish.'
+}

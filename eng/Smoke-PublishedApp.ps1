@@ -9,11 +9,12 @@ param(
     [string]$SqliteCli,
     [switch]$KeepSmokeFiles,
     [switch]$CheckRequestServiceTiers,
-    [switch]$CheckProviderScrollbarEdge
+    [switch]$CheckProviderScrollbarEdge,
+    [switch]$CheckSidebarComponents
 )
 
 $ErrorActionPreference = 'Stop'
-if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
     throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
@@ -119,7 +120,7 @@ function Write-HostedStartupFailureSummary {
     # Never inspect an installed Gateway, another process, or a profile outside the
     # disposable UI runner's existing copy. Only project safe values, not raw logs.
     if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
-        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge)) { return }
+        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents)) { return }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted diagnostic root'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted diagnostic profile'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted diagnostic EXE'
@@ -261,7 +262,7 @@ function Stop-SmokeProcess {
     $Process.Dispose()
 }
 
-function Stop-ProviderSmokeBootstrapCleanly {
+function Stop-HostedSmokeProcessCleanly {
     param(
         [System.Diagnostics.Process]$Process,
         [string]$ExpectedExecutable,
@@ -270,29 +271,29 @@ function Stop-ProviderSmokeBootstrapCleanly {
     )
     # Only this workflow's fresh copied app can be signaled. The production
     # installer exit command uses the same unique, child-only data-root mutex.
-    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckProviderScrollbarEdge) {
-        throw 'Graceful provider bootstrap shutdown is only for the hosted synthetic profile.'
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckProviderScrollbarEdge -or $CheckSidebarComponents)) {
+        throw 'Graceful smoke shutdown is only for the hosted synthetic profile.'
     }
-    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Provider bootstrap smoke root'
-    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Provider bootstrap EXE'
-    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $Variables['LLMGATEWAY_DATA_DIRECTORY'] -Description 'Provider bootstrap data root'
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted smoke root'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted smoke EXE'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $Variables['LLMGATEWAY_DATA_DIRECTORY'] -Description 'Hosted smoke data root'
     $Process.Refresh()
     if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable, [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'The owned provider bootstrap is not running the expected isolated executable.'
+        throw 'The owned smoke process is not running the expected isolated executable.'
     }
 
     $start = New-SmokeProcessStartInfo -Executable $ExpectedExecutable -WorkingDirectory (Split-Path -Parent $ExpectedExecutable) -Variables $Variables
     $start.ArgumentList.Add('/installer-shutdown')
     $shutdown = [System.Diagnostics.Process]::Start($start)
-    if ($null -eq $shutdown) { throw 'The provider bootstrap shutdown command did not start.' }
+    if ($null -eq $shutdown) { throw 'The smoke shutdown command did not start.' }
     try {
         if (-not $shutdown.WaitForExit(25000) -or -not $Process.WaitForExit(15000) -or $Process.ExitCode -ne 0) {
-            throw 'The isolated provider bootstrap did not exit normally. The second launch was not attempted.'
+            throw 'The isolated smoke process did not exit normally. A following launch was not attempted.'
         }
         # The installer command can lose the race opening a mutex already closed
         # by the first app. The owned first process's normal exit and subsequent
         # migration-lock check are the acceptance evidence.
-        Write-Host "Isolated provider bootstrap PID $($Process.Id) exited normally (shutdown command exit $($shutdown.ExitCode))."
+        Write-Host "Isolated smoke PID $($Process.Id) exited normally (shutdown command exit $($shutdown.ExitCode))."
     } finally {
         if (-not $shutdown.HasExited) {
             $shutdown.Kill()
@@ -393,7 +394,7 @@ if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
     if ($sqliteCommand) {
         $script:sqliteCliPath = $sqliteCommand.Source
-    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) {
+    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents) {
         $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $script:sqlitePythonPath -I -c 'import sqlite3'
         if ($LASTEXITCODE -ne 0) { throw 'Hosted acceptance smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
@@ -504,14 +505,14 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    if ($CheckProviderScrollbarEdge) {
+    if ($CheckProviderScrollbarEdge -or $CheckSidebarComponents) {
         # Seeing all migration history rows does not prove EF has released its
         # SQLite lock row. Killing the bootstrap in that gap can leave the next
         # launch waiting indefinitely. Never clear that lock to make CI pass.
-        Stop-ProviderSmokeBootstrapCleanly -Process $process -ExpectedExecutable $smokeExecutable -SmokeRoot $smokeDirectory -Variables $childVariables
+        Stop-HostedSmokeProcessCleanly -Process $process -ExpectedExecutable $smokeExecutable -SmokeRoot $smokeDirectory -Variables $childVariables
         $lockRows = Invoke-SmokeSqlite -DatabasePath $databasePath -Query 'SELECT COUNT(*) FROM "__EFMigrationsLock";'
-        if ($lockRows -cne '0') { throw 'The exited provider bootstrap left a SQLite migration lock; refusing to start acceptance.' }
-        Write-Host 'The isolated provider bootstrap released its SQLite migration lock before seeding.'
+        if ($lockRows -cne '0') { throw 'The exited smoke bootstrap left a SQLite migration lock; refusing to start acceptance.' }
+        Write-Host 'The isolated smoke bootstrap released its SQLite migration lock before seeding.'
         $process.Dispose()
     } else {
         Stop-SmokeProcess -Process $process
@@ -535,6 +536,11 @@ try {
     if ($CheckProviderScrollbarEdge) {
         . (Join-Path $PSScriptRoot 'Smoke-ProviderScrollbarEdge.ps1')
         Add-SmokeProviderScrollbarRows -DatabasePath $databasePath
+    }
+
+    if ($CheckSidebarComponents) {
+        . (Join-Path $PSScriptRoot 'Smoke-SidebarComponents.ps1')
+        Assert-SmokeSidebarFixtureReady -DatabasePath $databasePath
     }
 
     Assert-ProfileMutexAvailable -Name $profileMutexName
@@ -589,6 +595,21 @@ try {
             }
             throw
         }
+    }
+
+    if ($CheckSidebarComponents) {
+        $helperPath = Join-Path $smokePublishDirectory 'lg-progress.exe'
+        Assert-PathIsChildOf -Root $smokeDirectory -Candidate $helperPath -Description 'Sidebar helper'
+        Assert-SmokeSidebarComponents -ProcessId $process.Id -DatabasePath $databasePath -HelperPath $helperPath -Variables $childVariables
+        Stop-HostedSmokeProcessCleanly -Process $process -ExpectedExecutable $smokeExecutable -SmokeRoot $smokeDirectory -Variables $childVariables
+        $process.Dispose()
+        $process = $null
+        Assert-ProfileMutexAvailable -Name $profileMutexName
+        if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) { throw 'The isolated sidebar listener did not stop.' }
+        $process = [System.Diagnostics.Process]::Start((New-SmokeProcessStartInfo -Executable $smokeExecutable -WorkingDirectory $smokePublishDirectory -Variables $childVariables))
+        if ($null -eq $process) { throw 'Could not restart the isolated sidebar candidate.' }
+        [void](Wait-ForMainWindowAndDatabase -Process $process -DatabasePath $databasePath -Timeout $TimeoutSeconds)
+        Assert-SmokeSidebarComponents -ProcessId $process.Id -DatabasePath $databasePath -HelperPath $helperPath -Variables $childVariables -AfterRestart
     }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath
