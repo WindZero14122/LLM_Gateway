@@ -39,7 +39,18 @@ function Find-SmokeSidebarElement {
 
 function Select-SmokeSidebarItem {
     param([int]$OwnerPid, [string]$Id)
-    $target = Wait-SmokeSidebarCondition $Id { Find-SmokeSidebarElement $OwnerPid $Id }
+    $target = Wait-SmokeSidebarCondition "$Id ready for selection" {
+        $item = Find-SmokeSidebarElement $OwnerPid $Id
+        if ($item -and $item.Current.IsEnabled) {
+            if ($Id -like 'AppearanceTheme*') {
+                # A persisted value can be visible before the async save returns
+                # to the dispatcher and reenables the radio group.
+                $selector = Find-SmokeSidebarElement $OwnerPid 'AppearanceThemeSelector'
+                if (-not ($selector -and $selector.Current.IsEnabled)) { return }
+            }
+            $item
+        }
+    }
     $pattern = $target.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
     $pattern.Select()
     [void](Wait-SmokeSidebarCondition "selection of $Id" {
@@ -143,6 +154,7 @@ function Assert-SmokeSidebarComponents {
         foreach ($choice in @(@{ Id='AppearanceThemeLight'; Value='light' }, @{ Id='AppearanceThemeSystem'; Value='system' }, @{ Id='AppearanceThemeDark'; Value='dark' })) {
             Select-SmokeSidebarItem $ProcessId $choice.Id
             Assert-SmokeSidebarSetting $DatabasePath 'Appearance.Theme' $choice.Value
+            Write-Host "Verified theme selection and isolated persistence: $($choice.Value)."
         }
     }
     Select-SmokeSidebarItem $ProcessId 'SettingsSidebarTab'
@@ -164,6 +176,7 @@ function Assert-SmokeSidebarComponents {
     if ($AfterRestart -and $inspiration.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
         throw 'The disabled Inspiration tab did not survive restart.'
     }
+    Write-Host 'Verified hidden Inspiration tab and the Files fallback in the owned sidebar.'
     $reportingId = 'SettingsAgentProgressSwitch'
     $reporting = Get-SmokeSidebarToggle $ProcessId $reportingId
     if ($reporting.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
