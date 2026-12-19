@@ -2174,15 +2174,9 @@ private void UpdateGatewayStatus()
                     string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
                 Providers.Add(new ProviderCard(
                     provider,
-                    isPersisted: true,
                     hasConfiguredApiKey: HasConfiguredApiKey(provider),
                     providerCredentialCount: providerCredentials.Length,
                     enabledProviderCredentialCount: providerCredentials.Count(static credential => credential.Enabled)));
-            }
-
-            foreach (var provider in CreateBuiltInProviderPlaceholders(snapshot.Providers, snapshot.Providers.Count * 10))
-            {
-                Providers.Add(new ProviderCard(provider, isPersisted: false, hasConfiguredApiKey: false));
             }
 
             ApplyProviderCardOrder(await _repository.GetAppSettingAsync(SqliteGatewayConfigurationRepository.ProviderCardOrderSettingKey));
@@ -3658,7 +3652,7 @@ private void UpdateGatewayStatus()
         await ShowAddProviderDialogAsync();
     }, nameof(AddProviderButton_Click), ShowAsyncEventFailure);
 
-    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, AntigravityAcp, GoogleGemini }
+    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, GoogleGemini, Template }
 
     private async Task ShowAddProviderDialogAsync()
     {
@@ -3675,7 +3669,8 @@ private void UpdateGatewayStatus()
         kindBox.Items.Add(new ComboBoxItem { Content = "Google Gemini（原生 API）", Tag = ProviderAddType.GoogleGemini });
         kindBox.Items.Add(new ComboBoxItem { Content = "阿里云百炼", Tag = ProviderAddType.Bailian });
         kindBox.Items.Add(new ComboBoxItem { Content = "Basalt（网关托管）", Tag = ProviderAddType.Basalt });
-        kindBox.Items.Add(new ComboBoxItem { Content = "Antigravity ACP", Tag = ProviderAddType.AntigravityAcp });
+        foreach (var template in BuiltInProviderCatalog.AddTemplates)
+            kindBox.Items.Add(new ComboBoxItem { Content = template.DisplayName, Tag = template });
         kindBox.SelectedIndex = 0;
         var modeBox = new ComboBox { Header = "百炼计费模式", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
         modeBox.Items.Add("Token Plan（套餐 Credits）");
@@ -3685,7 +3680,8 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetAutomationId(kindBox, "ProviderAddType");
         AutomationProperties.SetAutomationId(modeBox, "ProviderAddBailianMode");
         ProviderAddType SelectedType() => (kindBox.SelectedItem as ComboBoxItem)?.Tag is ProviderAddType type
-            ? type : ProviderAddType.OpenAiCompatible;
+            ? type : SelectedTemplate() is null ? ProviderAddType.OpenAiCompatible : ProviderAddType.Template;
+        ProviderAddTemplate? SelectedTemplate() => (kindBox.SelectedItem as ComboBoxItem)?.Tag as ProviderAddTemplate;
         ProviderKind BailianKind() => modeBox.SelectedIndex == 1
             ? ProviderKind.BailianPayAsYouGo : ProviderKind.BailianTokenPlan;
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -3720,19 +3716,22 @@ private void UpdateGatewayStatus()
             var type = SelectedType();
             var bailian = type == ProviderAddType.Bailian;
             var basalt = type == ProviderAddType.Basalt;
-            var acp = type == ProviderAddType.AntigravityAcp;
+            var template = SelectedTemplate();
+            var acp = template?.IsAntigravityAcp == true;
             modeBox.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
             nameBox.Visibility = acp ? Visibility.Collapsed : Visibility.Visible;
-            urlBox.Visibility = bailian || acp || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed : Visibility.Visible;
-            keyBox.Visibility = basalt || acp ? Visibility.Collapsed : Visibility.Visible;
+            urlBox.Visibility = bailian || template is not null || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed : Visibility.Visible;
+            keyBox.Visibility = basalt || template is { RequiresApiKey: false } ? Visibility.Collapsed : Visibility.Visible;
             hint.Visibility = type == ProviderAddType.OpenAiCompatible ? Visibility.Collapsed : Visibility.Visible;
             dialog.PrimaryButtonText = acp ? "继续" : "保存";
             urlBox.Header = basalt ? "托管端口（仅本机）" : "API Base URL";
             urlBox.PlaceholderText = basalt ? BasaltProvider.DefaultPort.ToString(CultureInfo.InvariantCulture) : "https://api.example.com/v1";
-            nameBox.PlaceholderText = bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official";
+            nameBox.PlaceholderText = template?.DisplayName ?? (bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official");
             hint.Text = type switch
             {
-                ProviderAddType.AntigravityAcp => "下一步配置本机 ACP 可执行文件与登录方式，无需输入 API URL 或密钥。",
+                ProviderAddType.Template when acp => "下一步配置本地 ACP 可执行文件和登录方式，无需填写 API URL 和密钥。",
+                ProviderAddType.Template when template is { RequiresApiKey: true } => $"使用固定端点：{template.BaseUrl}。请填写此供应商的 API Key。",
+                ProviderAddType.Template => "添加后可在供应商详情中主动登录；添加本身不会连接账号。",
                 ProviderAddType.Basalt => "添加后在供应商详情选择 basalt.exe 和模型文件；不连接其他 Basalt 实例。",
                 ProviderAddType.GoogleGemini => "使用 Google AI Studio 的 Gemini API Key。接入原生文本生成，不使用 Vertex AI。",
                 ProviderAddType.Bailian => (BailianKind() == ProviderKind.BailianTokenPlan
@@ -3748,6 +3747,7 @@ private void UpdateGatewayStatus()
         StoredProvider? saved = null;
         var saving = false;
         var openAcpSetup = false;
+        var openTemplateDetails = false;
         dialog.PrimaryButtonClick += (sender, args) =>
         {
             Action? completeDeferral = null;
@@ -3760,13 +3760,15 @@ private void UpdateGatewayStatus()
             }
 
             var type = SelectedType();
-            if (type == ProviderAddType.AntigravityAcp)
+            var template = SelectedTemplate();
+            if (template?.IsAntigravityAcp == true)
             {
                 openAcpSetup = true;
                 return;
             }
 
             var name = nameBox.Text.Trim();
+            if (name.Length == 0 && template is not null) name = template.DisplayName;
             var bailian = type == ProviderAddType.Bailian;
             var basalt = type == ProviderAddType.Basalt;
             var port = BasaltProvider.DefaultPort;
@@ -3787,7 +3789,14 @@ private void UpdateGatewayStatus()
                 ReportProviderAddStatus(status, "密钥与计费模式不匹配：Token Plan 需用 sk-sp- 专属密钥，普通百炼不能使用套餐密钥。");
                 return;
             }
-            if (name.Length == 0 || (!bailian && !basalt && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+            if (template is { RequiresApiKey: true } && key.Length == 0)
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "请填写此供应商的 API Key。");
+                return;
+            }
+            if (template is null &&
+                (name.Length == 0 || (!bailian && !basalt && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)))
             {
                 args.Cancel = true;
                 ReportProviderAddStatus(status, basalt ? "请填写 Basalt 供应商名称。" : "名称、有效的 URL 和 API Key 都是必填项。");
@@ -3816,6 +3825,16 @@ private void UpdateGatewayStatus()
                 }
                 var effectiveKind = basalt ? ProviderKind.Basalt : bailian ? BailianKind() : CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
                     ? ProviderKind.CommandCodeApiKey : ProviderKind.OpenAiCompatibleApiKey;
+                if (template is not null)
+                {
+                    var templateKey = template.RequiresApiKey ? _secretProtector.Protect(key) : string.Empty;
+                    var fromTemplate = template.CreateUnlinked("provider-" + Guid.NewGuid().ToString("N"),
+                        snapshot.Providers.Count * 10, templateKey) with { Name = name };
+                    await _repository.UpsertProviderAsync(fromTemplate);
+                    saved = fromTemplate;
+                    openTemplateDetails = true;
+                    return;
+                }
                 if (basalt) key = "basalt-managed-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                 var protectedKey = _secretProtector.Protect(key.Length == 0 ? UnconfiguredProviderApiKeyMarker : key);
                 var provider = new StoredProvider(
@@ -3854,11 +3873,19 @@ private void UpdateGatewayStatus()
             {
                 if (result == ContentDialogResult.Primary && openAcpSetup)
                 {
-                    await ShowAcpConfigurationAsync(null);
+                    var snapshot = await _repository.LoadAsync();
+                    var reservedId = BuiltInProviderCatalog.AntigravityAcpProviderId;
+                    if (snapshot.Providers.Any(provider => string.Equals(provider.Id, reservedId, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        await ShowMessageAsync("Antigravity ACP 已添加", "请在现有供应商的详情中配置，不需要再添加。", null);
+                        return;
+                    }
+                    await ShowAcpConfigurationAsync(null, reservedId);
                 }
                 return;
             }
             await AfterSaveAsync();
+            if (openTemplateDetails) await ShowProviderDetailAsync(saved);
         }
         catch (Exception exception)
         {
@@ -3875,12 +3902,6 @@ private void UpdateGatewayStatus()
     }
 
     private const string UnconfiguredProviderApiKeyMarker = ProviderApiKeyConstants.UnconfiguredMarker;
-
-    private IReadOnlyList<StoredProvider> CreateBuiltInProviderPlaceholders(IReadOnlyCollection<StoredProvider> persistedProviders, int sortOrder)
-    {
-        var protectedPlaceholderKey = _secretProtector.Protect(UnconfiguredProviderApiKeyMarker);
-        return BuiltInProviderCatalog.CreateMissingPlaceholders(persistedProviders, sortOrder, protectedPlaceholderKey);
-    }
 
     private static bool IsOAuthProviderKind(ProviderKind providerKind)
         => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
@@ -3955,9 +3976,6 @@ private void UpdateGatewayStatus()
             return false;
         }
     }
-
-    private static bool IsBuiltInProvider(StoredProvider provider)
-        => BuiltInProviderCatalog.IsBuiltIn(provider);
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
     {
@@ -4118,27 +4136,6 @@ private void UpdateGatewayStatus()
     {
         if (item is not ProviderCard card) return;
         var provider = card.Source;
-        if (!card.IsPersisted)
-        {
-            if (string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase))
-            {
-                await ShowAcpConfigurationAsync(null, provider.Id);
-                return;
-            }
-
-            try
-            {
-                await _repository.UpsertProviderAsync(provider);
-                await AfterSaveAsync();
-                provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
-            }
-            catch (Exception exception)
-            {
-                await ShowMessageAsync("无法打开内置供应商", "默认配置未能保存，请重试。", exception);
-                return;
-            }
-        }
-
         try
         {
             await ShowProviderDetailAsync(provider);
@@ -5120,7 +5117,6 @@ private void UpdateGatewayStatus()
         var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
         var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
-        var isBuiltIn = IsBuiltInProvider(provider);
         _loadingProviderDetails = true;
         SetDetailKeyRevealed(false);
         DetailNameBox.Text = provider.Name;
@@ -5170,8 +5166,6 @@ private void UpdateGatewayStatus()
         await LoadProviderNetworkSettingsAsync(provider);
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
-        ProviderDetailDeleteButton.Visibility = isBuiltIn && provider.Protocol != UpstreamProtocol.SystemOne
-            ? Visibility.Collapsed : Visibility.Visible;
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
@@ -7320,72 +7314,82 @@ private void UpdateGatewayStatus()
 
     private void ProviderDetailDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_currentProvider is null || _basaltEditorBusy)
-        {
-            return;
-        }
+        if (_currentProvider is not { } selected || _basaltEditorBusy) return;
+        await ConfirmAndDeleteProviderAsync(selected.Id, fromDetail: true);
+    }, nameof(ProviderDetailDelete_Click), ShowAsyncEventFailure);
 
-        if (IsBuiltInProvider(_currentProvider) && _currentProvider.Protocol != UpstreamProtocol.SystemOne)
-        {
-            await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
-            return;
-        }
+    private bool _providerDeletionInProgress;
 
-        if (!await ResolveProviderCredentialDraftAsync("删除供应商")) return;
-
-        // 删除前冲刷尚未落库的自动保存（供应商还在，写到的是其最终状态）。
-        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed) return;
-        var provider = _currentProvider;
+    private async Task ConfirmAndDeleteProviderAsync(string providerId, bool fromDetail)
+    {
+        if (_providerDeletionInProgress) return;
+        _providerDeletionInProgress = true;
         try
         {
             var snapshot = await _repository.LoadAsync();
-            var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
-            var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
-            var detail = isOAuth
-                ? "将移除本机保存的 OpenAI OAuth 账号及登录信息，不会影响你的 OpenAI 账号本身。此操作不可撤销。"
-                : affectedModels.Length > 0
-                    ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
-                    : "此操作不可撤销。";
-            var title = isOAuth ? $"移除本机 OpenAI OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
-            if (!await ConfirmDeleteAsync(title, detail))
+            var provider = snapshot.Providers.FirstOrDefault(candidate => candidate.Id == providerId);
+            if (provider is null || (fromDetail && _currentProvider?.Id != providerId)) return;
+
+            var modelCount = snapshot.ProviderModels.Count(model => model.ProviderId == providerId);
+            var warning = new List<string>();
+            if (IsOAuthProviderKind(provider.Kind))
+                warning.Add("会移除此供应商在本机绑定的 OAuth 账号、凭据和相关授权记录。再次使用时需要重新登录；不会撤销上游账号的授权。");
+            if (provider.Kind == ProviderKind.AcpAgent)
+                warning.Add("会清除此供应商的本地 ACP 配置和托管登录资料；不会修改外部客户端的配置。");
+            if (modelCount > 0)
+                warning.Add($"会删除 {modelCount} 个模型，使用这些模型的路由或竞争池可能受影响。");
+            warning.Add("此操作无法撤销。");
+            if (!await ConfirmDeleteAsync($"删除供应商「{provider.Name}」？", string.Join(Environment.NewLine, warning))) return;
+
+            if (fromDetail)
             {
-                return;
+                if (_currentProvider?.Id != providerId || _basaltEditorBusy) return;
+                if (!await ResolveProviderCredentialDraftAsync("删除供应商") || _currentProvider?.Id != providerId) return;
+                if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed || _currentProvider?.Id != providerId) return;
             }
 
             if (provider.Kind == ProviderKind.AcpAgent)
             {
                 await AcpConfigurationTransaction.DeleteAsync(
                     new AcpAgentConfigurationStore(_dataDirectories),
-                    provider.Id,
-                    () => _repository.DeleteProviderAsync(provider.Id));
+                    providerId,
+                    () => _repository.DeleteProviderAsync(providerId));
             }
             else
             {
                 if (provider.Kind == ProviderKind.Basalt && GetBasaltManager() is { } manager)
-                    await manager.StopAsync(provider.Id);
-                await _repository.DeleteProviderAsync(provider.Id);
+                    await manager.StopAsync(providerId);
+                await _repository.DeleteProviderAsync(providerId);
             }
-            StopQuotaPolling();
-            NotifyOAuthQuotaDetailLeft(provider);
-            _oauthQuotaFreshnessByProvider.Remove(provider.Id);
-            _quotaLoadVersion++;
-            _oauthQuotaLoadVersion++;
-            InvalidateProviderNetworkSettingsLoad();
-            ResetBasaltEditor();
-            _currentProvider = null;
-            _currentProviderId = string.Empty;
-            AddProviderButton.Visibility = Visibility.Visible;
-            ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
-            ProviderListPanel.Visibility = Visibility.Visible;
-            ProviderDetailPanel.Visibility = Visibility.Collapsed;
-            SetDetailKeyRevealed(false);
+
+            _oauthQuotaFreshnessByProvider.Remove(providerId);
+            if (_currentProvider?.Id == providerId)
+            {
+                StopQuotaPolling();
+                NotifyOAuthQuotaDetailLeft(provider);
+                _quotaLoadVersion++;
+                _oauthQuotaLoadVersion++;
+                InvalidateProviderNetworkSettingsLoad();
+                ResetBasaltEditor();
+                _currentProvider = null;
+                _currentProviderId = string.Empty;
+                AddProviderButton.Visibility = Visibility.Visible;
+                ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
+                ProviderListPanel.Visibility = Visibility.Visible;
+                ProviderDetailPanel.Visibility = Visibility.Collapsed;
+                SetDetailKeyRevealed(false);
+            }
             await AfterSaveAsync();
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
+            await ShowMessageAsync("未能完成删除操作", "请刷新供应商列表确认当前状态。", exception);
         }
-    }, nameof(ProviderDetailDelete_Click), ShowAsyncEventFailure);
+        finally
+        {
+            _providerDeletionInProgress = false;
+        }
+    }
 
     // ---------- 供应商限额参考与官方余额 ----------
     // 本地限额估算只读取网关请求账本，不影响路由；官方余额由独立的只读接口按需获取。
@@ -9637,52 +9641,8 @@ private void UpdateGatewayStatus()
 
     private void ProviderDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (((Button)sender).Tag is not StoredProvider provider)
-        {
-            return;
-        }
-
-        if (IsBuiltInProvider(provider) && provider.Protocol != UpstreamProtocol.SystemOne)
-        {
-            await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
-            return;
-        }
-
-        try
-        {
-            var snapshot = await _repository.LoadAsync();
-            var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
-            var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
-            var detail = isOAuth
-                ? "将移除本机保存的 OpenAI OAuth 账号及登录信息，不会影响你的 OpenAI 账号本身。此操作不可撤销。"
-                : affectedModels.Length > 0
-                    ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
-                    : "此操作不可撤销。";
-            var title = isOAuth ? $"移除本机 OpenAI OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
-            if (!await ConfirmDeleteAsync(title, detail))
-            {
-                return;
-            }
-
-            if (provider.Kind == ProviderKind.AcpAgent)
-            {
-                await AcpConfigurationTransaction.DeleteAsync(
-                    new AcpAgentConfigurationStore(_dataDirectories),
-                    provider.Id,
-                    () => _repository.DeleteProviderAsync(provider.Id));
-            }
-            else
-            {
-                if (provider.Kind == ProviderKind.Basalt && GetBasaltManager() is { } manager)
-                    await manager.StopAsync(provider.Id);
-                await _repository.DeleteProviderAsync(provider.Id);
-            }
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
-        }
+        if (sender is Button { Tag: StoredProvider selected })
+            await ConfirmAndDeleteProviderAsync(selected.Id, fromDetail: false);
     }, nameof(ProviderDelete_Click), ShowAsyncEventFailure);
 
     // ---------- 供应商测试 ----------
@@ -14439,34 +14399,29 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 
     public ProviderCard(
         StoredProvider source,
-        bool isPersisted,
         bool hasConfiguredApiKey,
         int providerCredentialCount = 0,
         int enabledProviderCredentialCount = 0)
     {
         _source = source;
-        IsPersisted = isPersisted;
         HasConfiguredApiKey = hasConfiguredApiKey;
         ProviderCredentialCount = providerCredentialCount;
         EnabledProviderCredentialCount = enabledProviderCredentialCount;
     }
 
     public StoredProvider Source => _source;
-    public bool IsPersisted { get; }
+    public bool IsPersisted => true;
     public bool HasConfiguredApiKey { get; }
     public int ProviderCredentialCount { get; }
     public int EnabledProviderCredentialCount { get; }
     public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
-    public bool IsBuiltIn => BuiltInProviderCatalog.IsBuiltIn(_source);
     public bool IsAcp => _source.Kind == ProviderKind.AcpAgent;
-    public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
+    public Visibility ApiProviderVisibility => !IsOAuth && !HasConfiguredApiKey ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility DeleteProviderVisibility => Visibility.Visible;
+    public Visibility ToggleProviderVisibility => !IsOAuth && !HasConfiguredApiKey
         ? Visibility.Collapsed
         : Visibility.Visible;
-    public string SetupStatus => !IsPersisted
-        ? (IsAcp ? "点击卡片配置 CLI" : IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
-        : IsAcp
+    public string SetupStatus => IsAcp
             ? "点击卡片配置 CLI，配置后添加模型"
             : _source.Protocol == UpstreamProtocol.SystemOne
                 ? HasConfiguredApiKey ? "缺少有效的 System One 地址 · 点击卡片设置" : "缺少 API Key · 点击卡片设置"
@@ -14476,8 +14431,8 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
                     ? $"已导入 {ProviderCredentialCount} 把 Key（均未启用）· 点击卡片管理"
                     : string.Empty;
     public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
-    public string Name => BuiltInProviderCatalog.ResolveDisplayName(_source, IsPersisted);
-    public string StateText => !IsPersisted ? "未配置" : _source.Enabled ? "已启用" : "已停用";
+    public string Name => _source.Name;
+    public string StateText => _source.Enabled ? "已启用" : "已停用";
     public string StateControlName => $"{Name} 启用状态";
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
