@@ -129,6 +129,21 @@ public sealed class MainPageProgressiveSplitContractTests
             Assert.DoesNotContain(name, method, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Service_tier_expansion_is_bound_to_each_virtualized_request_log_entry()
+    {
+        var appDir = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var document = XDocument.Load(Path.Combine(appDir, "MainPage.xaml"));
+        var mainCode = File.ReadAllText(Path.Combine(appDir, "MainPage.xaml.cs"));
+        var expander = Assert.Single(document.Descendants(), element =>
+            element.Name.LocalName == "Expander" &&
+            (string?)element.Attribute("Visibility") == "{x:Bind ServiceTierDetailsVisibility}");
+        Assert.Equal("{x:Bind IsServiceTierDetailsExpanded, Mode=TwoWay}", (string?)expander.Attribute("IsExpanded"));
+        Assert.Contains(expander.Ancestors(), element => element.Name.LocalName == "ListView" &&
+            (string?)element.Attribute(XamlNamespace + "Name") == "LogList");
+        Assert.Contains("public bool IsServiceTierDetailsExpanded { get; set; }", mainCode, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

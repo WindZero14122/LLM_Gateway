@@ -14675,6 +14675,7 @@ public string TimeText => record.StartedAt.ToLocalTime().ToString("HH:mm:ss");
     public string ModelText => RequestLogModelText.Resolve(record, snapshot);
 
     private readonly Lazy<string> _serviceTierDetails = new(() => RequestLogModelText.ResolveServiceTierDetails(record, snapshot));
+    public bool IsServiceTierDetailsExpanded { get; set; }
     public string ServiceTierDetails => _serviceTierDetails.Value;
     public Visibility ServiceTierDetailsVisibility => ServiceTierDetails.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
