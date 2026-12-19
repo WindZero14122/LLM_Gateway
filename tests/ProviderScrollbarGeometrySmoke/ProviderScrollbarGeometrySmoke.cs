@@ -158,7 +158,9 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             Find<FrameworkElement>(list, "VerticalThumb") is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 },
             "Native vertical scrollbar/thumb did not acquire a measurable viewport.", token);
 
-        var pane = Named<FrameworkElement>(nav, "PaneRoot");
+        var split = Named<SplitView>(nav, "RootSplitView");
+        var nativeLayout = (Grid)VisualTreeHelper.GetChild(split, 0);
+        var pane = Named<FrameworkElement>(split, "PaneRoot");
         var host = Named<FrameworkElement>(nav, "RootContentHost");
         var scroll = Named<ScrollViewer>(list, "ScrollViewer");
         var scrollbar = Named<ScrollBar>(scroll, "VerticalScrollBar");
@@ -176,7 +178,8 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         await Task.Delay(300, token);
 
         var pageBounds = Bounds(page, page);
-        var paneBounds = Bounds(pane, page);
+        var paneBounds = ClippedBounds(pane, page);
+        var occupiedWidth = nativeLayout.ColumnDefinitions[0].ActualWidth;
         var viewport = Bounds(scroll, page);
         var listBounds = Bounds(list, page);
         var content = Bounds(host, page);
@@ -189,11 +192,12 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var firstCard = Bounds(GetCard(list, first)!, page);
         var fixtureButton = Bounds(headerButton, page);
         _measurements.Add(FormattableString.Invariant(
-            $"{mode} {theme}: page={Shape(pageBounds)} pane={Shape(paneBounds)} content={Shape(content)} list={Shape(listBounds)} viewport={Shape(viewport)} bar={Shape(bar)} thumb={Shape(thumbAtTop)} glyph={Shape(glyphAtTop)} header={Shape(heading)} add={Shape(fixtureButton)} row={Shape(firstRowBounds)} first={Shape(firstCard)}"));
+            $"{mode} {theme}: page={Shape(pageBounds)} pane={Shape(paneBounds)} occupied={occupiedWidth:F1} content={Shape(content)} list={Shape(listBounds)} viewport={Shape(viewport)} bar={Shape(bar)} thumb={Shape(thumbAtTop)} glyph={Shape(glyphAtTop)} header={Shape(heading)} add={Shape(fixtureButton)} row={Shape(firstRowBounds)} first={Shape(firstCard)}"));
 
         Require(scrollbar.Orientation == Orientation.Vertical && scrollbar.Maximum > scrollbar.Minimum,
             "The measured object is not an active native vertical scrollbar.");
-        Require(paneBounds.Width >= (expanded ? 155 : 35) && paneBounds.Width <= (expanded ? 185 : 55),
+        Require(Near(occupiedWidth, expanded ? split.OpenPaneLength : split.CompactPaneLength) &&
+            Near(paneBounds.Width, occupiedWidth),
             "The actual sidebar pane did not settle at its real expanded or compact width.");
         Require(Near(paneBounds.Right, content.Left, 3) &&
             Near(pageBounds.Right, content.Right) && Near(content.Right, listBounds.Right) &&
@@ -278,6 +282,19 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         $"{bounds.Left:F1},{bounds.Top:F1},{bounds.Width:F1},{bounds.Height:F1}");
     private static Rect Bounds(FrameworkElement element, FrameworkElement relative) =>
         element.TransformToVisual(relative).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+    private static Rect ClippedBounds(FrameworkElement element, FrameworkElement relative)
+    {
+        if (element.Clip is not RectangleGeometry geometry)
+            throw new FixtureFailure("The native SplitView pane did not expose its clipping geometry.");
+        var clip = geometry.Transform?.TransformBounds(geometry.Rect) ?? geometry.Rect;
+        // Compact WinUI retains the full pane layout slot and clips the overflow.
+        var left = Math.Max(0, clip.Left);
+        var top = Math.Max(0, clip.Top);
+        var right = Math.Min(element.ActualWidth, clip.Right);
+        var bottom = Math.Min(element.ActualHeight, clip.Bottom);
+        return element.TransformToVisual(relative).TransformBounds(
+            new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top)));
+    }
     private static bool Near(double a, double b, double tolerance = 1.5) => Math.Abs(a - b) <= tolerance;
 
     private static T Named<T>(DependencyObject parent, string name) where T : FrameworkElement =>
