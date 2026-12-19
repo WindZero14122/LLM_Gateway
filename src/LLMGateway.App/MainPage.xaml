@@ -1895,6 +1895,13 @@
                                             <TextBlock Grid.Column="2" Text="{x:Bind CostText}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
                                         </Grid>
                                         <TextBlock Text="{x:Bind UsageText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                        <Expander Header="服务档位"
+                                                  IsExpanded="False"
+                                                  HorizontalAlignment="Stretch"
+                                                  HorizontalContentAlignment="Stretch"
+                                                  Visibility="{x:Bind ServiceTierDetailsVisibility}">
+                                            <TextBlock Text="{x:Bind ServiceTierDetails}" TextWrapping="Wrap" />
+                                        </Expander>
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>

@@ -7,6 +7,51 @@ namespace LLMGateway.Tests;
 
 public sealed class RequestLogModelTextTests
 {
+    [Theory]
+    [InlineData("default", "priority", "Standard", "Fast")]
+    [InlineData("fast", null, "Fast", "未知")]
+    [InlineData("auto", "flex", "auto", "flex")]
+    [InlineData("scale", "default", "scale", "Standard")]
+    [InlineData("not-a-tier", "priority", "未知", "Fast")]
+    public void Service_tiers_preserve_independent_observations_without_provider_metadata(
+        string requested, string? reported, string expectedRequest, string expectedReport)
+    {
+        var details = RequestLogModelText.ResolveServiceTierDetails(
+            ServiceTierRecord(ServiceTierAttempt("deleted", requested, reported)), null);
+
+        Assert.Contains($"请求档位：{expectedRequest}", details);
+        Assert.Contains($"上游报告：{expectedReport}", details);
+        Assert.DoesNotContain("not-a-tier", details);
+    }
+
+    [Fact]
+    public void Service_tiers_preserve_attempt_identity_and_keep_unknown_legacy_OAuth_only()
+    {
+        var snapshot = Snapshot(providers:
+        [
+            new StoredProvider("oauth", "OAuth", "", "", true, 0, Kind: ProviderKind.CodexOAuth),
+            new StoredProvider("other", "Other", "", "", true, 1)
+        ]);
+        var details = RequestLogModelText.ResolveServiceTierDetails(ServiceTierRecord(
+            ServiceTierAttempt("other"),
+            ServiceTierAttempt("OAUTH"),
+            ServiceTierAttempt("oauth", "default", "fast")), snapshot);
+
+        Assert.Equal(string.Join(Environment.NewLine,
+            "尝试 2 · OAuth/upstream", "请求档位：未知", "上游报告：未知",
+            "尝试 3 · OAuth/upstream", "请求档位：Standard", "上游报告：Fast"), details);
+        Assert.Empty(RequestLogModelText.ResolveServiceTierDetails(ServiceTierRecord(
+            ServiceTierAttempt("other"), ServiceTierAttempt("deleted")), snapshot));
+        Assert.Empty(RequestLogModelText.ResolveServiceTierDetails(ServiceTierRecord(), snapshot));
+    }
+
+    private static UsageAttempt ServiceTierAttempt(string provider, string? requested = null, string? reported = null)
+        => new(provider, "model", "upstream", 200, true, false, UsageTokens.Unknown, null, 10,
+            RequestedServiceTier: requested, ReportedServiceTier: reported);
+
+    private static UsageRecord ServiceTierRecord(params UsageAttempt[] attempts)
+        => new("request", DateTimeOffset.UnixEpoch, "model", false, 200, 10, attempts);
+
     [Fact]
     public void Encoded_Codex_alias_displays_canonical_exposed_id()
     {
