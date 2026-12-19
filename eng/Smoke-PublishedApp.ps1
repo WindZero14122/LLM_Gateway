@@ -8,12 +8,13 @@ param(
     [int]$GatewayPort = 0,
     [string]$SqliteCli,
     [switch]$KeepSmokeFiles,
-    [switch]$CheckRequestServiceTiers
+    [switch]$CheckRequestServiceTiers,
+    [switch]$CheckProviderScrollbarEdge
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CheckRequestServiceTiers -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
-    throw 'Request-log UI acceptance is only for the disposable GitHub Actions Windows runner.'
+if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+    throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
@@ -257,10 +258,10 @@ if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
     if ($sqliteCommand) {
         $script:sqliteCliPath = $sqliteCommand.Source
-    } elseif ($CheckRequestServiceTiers) {
+    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) {
         $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $script:sqlitePythonPath -I -c 'import sqlite3'
-        if ($LASTEXITCODE -ne 0) { throw 'Hosted request-log smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Hosted acceptance smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
     } else {
         throw 'sqlite3.exe is required to seed a temporary Gateway.Port after the isolated bootstrap migration. Pass -SqliteCli with its exact path.'
     }
@@ -385,6 +386,11 @@ try {
         Add-SmokeRequestServiceTierRows -DatabasePath $databasePath
     }
 
+    if ($CheckProviderScrollbarEdge) {
+        . (Join-Path $PSScriptRoot 'Smoke-ProviderScrollbarEdge.ps1')
+        Add-SmokeProviderScrollbarRows -DatabasePath $databasePath
+    }
+
     Assert-ProfileMutexAvailable -Name $profileMutexName
     if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
         throw "Loopback gateway port $GatewayPort became occupied before startup acceptance."
@@ -411,6 +417,10 @@ try {
 
     if ($CheckRequestServiceTiers) {
         Assert-SmokeRequestServiceTiers -WindowHandle $windowHandle -ProcessId $process.Id
+    }
+
+    if ($CheckProviderScrollbarEdge) {
+        Assert-SmokeProviderScrollbarEdge -WindowHandle $windowHandle -ProcessId $process.Id
     }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath
