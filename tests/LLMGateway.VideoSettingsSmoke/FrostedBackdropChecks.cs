@@ -582,8 +582,8 @@ public partial class App
                     captureSource = "rtb";
                     _captureNotes.Add(
                         !usedPrintWindow || bgra is null
-                            ? $"Comparison ({themeName}): PrintWindow returned false/empty; fell back to RenderTargetBitmap, which captured real in-app AcrylicBrush blur over the synthetic backdrop."
-                            : $"Comparison ({themeName}): PrintWindow returned a uniform/black surface; fell back to RenderTargetBitmap, which captured real in-app AcrylicBrush blur over the synthetic backdrop.");
+                            ? $"Comparison ({themeName}): PrintWindow returned false/empty; fell back to RenderTargetBitmap, which renders only the owned synthetic tree. See CardBlur evidence for live in-app blur; this does not test OS Desktop Acrylic."
+                            : $"Comparison ({themeName}): PrintWindow returned a uniform/black surface; fell back to RenderTargetBitmap, which renders only the owned synthetic tree. See CardBlur evidence for live in-app blur; this does not test OS Desktop Acrylic.");
                     var rtb = new RenderTargetBitmap();
                     await rtb.RenderAsync(compareRoot);
                     capW = rtb.PixelWidth;
