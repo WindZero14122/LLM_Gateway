@@ -1,0 +1,39 @@
+name: Windows Provider Editing UI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-provider-editing.yml'
+      - 'eng/Smoke-PublishedApp.ps1'
+      - 'eng/Smoke-ProviderEditing.ps1'
+      - 'src/LLMGateway.App/BuiltInProviderCatalog.cs'
+      - 'src/LLMGateway.App/MainPage.xaml'
+      - 'src/LLMGateway.App/MainPage.xaml.cs'
+      - 'src/LLMGateway.App/ModelImportCatalog.cs'
+      - 'src/LLMGateway.Infrastructure/Persistence/SqliteGatewayConfigurationRepository.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  provider-editing:
+    if: github.repository == 'WindZero14122/LLM_Gateway' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish x64 provider acceptance application
+        shell: pwsh
+        run: |
+          dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o artifacts/provider-editing-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=false -p:PublishTrimmed=false -p:EnableMsixTooling=false
+          if ($LASTEXITCODE -ne 0) { throw "x64 application publish failed ($LASTEXITCODE)." }
+      - name: Verify provider add, autosave and model filtering in the published app
+        shell: pwsh
+        run: |
+          & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/provider-editing-publish -CheckProviderEditing

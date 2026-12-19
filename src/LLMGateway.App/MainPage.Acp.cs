@@ -290,6 +290,8 @@ public sealed partial class MainPage
                 var snapshot = await _repository.LoadAsync();
                 var providerId = provider?.Id ?? newProviderId ?? "provider-acp-" + Guid.NewGuid().ToString("N");
                 var existing = snapshot.Providers.FirstOrDefault(candidate => string.Equals(candidate.Id, providerId, StringComparison.OrdinalIgnoreCase));
+                if (provider is null && newProviderId is not null && existing is not null)
+                    throw new ArgumentException("Antigravity ACP 已添加，请在现有供应商详情中配置。");
                 var saved = (provider ?? existing) is { } currentProvider
                     ? currentProvider with { Name = name.Text.Trim() }
                     : new StoredProvider(providerId, name.Text.Trim(), "", "", true, snapshot.Providers.Count * 10, 20, 30, ProviderKind.AcpAgent);
