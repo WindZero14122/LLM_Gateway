@@ -66,6 +66,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     private bool _initialActivationHandled;
     private bool _closed;
     private bool _addressBoxFocused;
+    private bool _toolbarKeyboardRevealPending;
     private bool _isPaneActive;
     private int _pendingBrowserDialogs;
     private readonly SidebarBrowserHoverTracker _hoverTracker = new();
@@ -740,7 +741,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (!_closed && !_statusIsError) ShowStatus(null);
     }, nameof(StatusDismissTimer_Tick));
 
-    private void UpdateToolbarState(bool collapseImmediately = false, bool keepOpenForFocus = false)
+    private void UpdateToolbarState(bool collapseImmediately = false)
     {
         if (_closed) return;
         var hasActivePage = HasActivePage();
@@ -750,7 +751,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             StatusBanner.Visibility == Visibility.Visible,
             _hoverTracker.IsPointerOnTrigger,
             _hoverTracker.IsPointerInToolbar,
-            _addressBoxFocused || keepOpenForFocus || HasKeyboardFocusWithin(TopBarContainer),
+            _addressBoxFocused || _toolbarKeyboardRevealPending || HasKeyboardFocusWithin(TopBarContainer),
             _openActionFlyout is not null || _tabsFlyout.IsOpen || AddressBox.IsSuggestionListOpen,
             FindBar.Visibility == Visibility.Visible);
         var now = _clock.Elapsed;
@@ -945,6 +946,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             generation,
             isClosing: false);
         TopBarOverlay.Opacity = 1;
+        CompleteToolbarKeyboardReveal();
     }
 
     private void StartToolbarExitAnimation()
@@ -1054,10 +1056,12 @@ public sealed partial class SidebarBrowserPage : UserControl
         StopToolbarAnimation();
         _toolbarVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
         if (!ToolbarPopup.IsOpen) ToolbarPopup.IsOpen = true;
+        CompleteToolbarKeyboardReveal();
     }
 
     private void HideToolbarImmediate()
     {
+        _toolbarKeyboardRevealPending = false;
         ToolbarPopup.IsOpen = false;
         ResetToolbarVisuals();
         StopToolbarAnimation();
@@ -1149,6 +1153,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void DismissToolbarInput()
     {
+        _toolbarKeyboardRevealPending = false;
         if (FindBar.Visibility == Visibility.Visible) CloseFindBar();
         MoveFocusOutOfToolbar();
         AddressBox.IsSuggestionListOpen = false;
@@ -1160,6 +1165,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void ClearClosingToolbarInputState()
     {
+        _toolbarKeyboardRevealPending = false;
         _hoverTracker.ExitToolbar();
         _addressBoxFocused = false;
         AddressBox.IsSuggestionListOpen = false;
@@ -1194,10 +1200,21 @@ public sealed partial class SidebarBrowserPage : UserControl
             return;
         }
 
-        UpdateToolbarState(keepOpenForFocus: true);
+        _toolbarKeyboardRevealPending = true;
+        UpdateToolbarState();
+        CompleteToolbarKeyboardReveal();
+    }
+
+    private void CompleteToolbarKeyboardReveal()
+    {
+        if (!_toolbarKeyboardRevealPending || _toolbarEntrancePreparing || !IsToolbarLogicallyOpen)
+            return;
+
+        // Focus after the popup becomes interactive, not while waiting for its backdrop.
+        _toolbarKeyboardRevealPending = false;
         _toolbarState.OnKeyboardFocus();
         TabsButton.Focus(FocusState.Keyboard);
-        UpdateToolbarState();
+        DispatcherQueue.TryEnqueue(() => UpdateToolbarState());
     }
 
     private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1264,6 +1281,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         // ButtonBase can handle the routed event before it bubbles here; a click on an
         // already keyboard-focused button may not generate a new focus event at all.
         var isMouse = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse;
+        _toolbarKeyboardRevealPending = false;
         _toolbarState.OnPointerInteraction(releaseManualReveal: isMouse);
         if (isMouse && ReferenceEquals(sender, TopBarContainer))
             _hoverTracker.EnterToolbar();

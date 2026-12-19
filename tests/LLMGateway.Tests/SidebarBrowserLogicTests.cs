@@ -1338,6 +1338,11 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("HasKeyboardFocusWithin(TopBarContainer)", code, StringComparison.Ordinal);
         Assert.Contains("HasKeyboardFocusWithin(_tabsFlyoutRoot)", code, StringComparison.Ordinal);
         Assert.Contains("FocusState: FocusState.Keyboard", code, StringComparison.Ordinal);
+        var reveal = ExtractSection(code, "private void CompleteToolbarKeyboardReveal()", "private void TopBarOverlay_PointerEntered(");
+        Assert.Contains("|| _toolbarEntrancePreparing || !IsToolbarLogicallyOpen", reveal, StringComparison.Ordinal);
+        Assert.Contains("TabsButton.Focus(FocusState.Keyboard);", reveal, StringComparison.Ordinal);
+        var entrance = ExtractSection(code, "private void BeginToolbarEntrance(", "private void StartToolbarExitAnimation()");
+        Assert.Contains("CompleteToolbarKeyboardReveal();", entrance, StringComparison.Ordinal);
         Assert.Contains("SyncToolbarPointerExit(reconcileOpenToolbar: true)", code, StringComparison.Ordinal);
         Assert.Contains("AddressBox.RegisterPropertyChangedCallback(AutoSuggestBox.IsSuggestionListOpenProperty", code, StringComparison.Ordinal);
     }
