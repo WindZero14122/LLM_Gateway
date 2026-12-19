@@ -1233,16 +1233,16 @@ public sealed class SidebarBrowserLogicTests
         var state = new SidebarBrowserToolbarState();
         var hovered = CreateToolbarSignals() with { IsPointerInToolbar = true };
         if (revealedByHeader) state.SetManualVisibility(true);
-        state.OnKeyboardFocus();
-        Assert.True(state.Update(hovered with { IsAddressBoxFocused = state.ShouldRetainKeyboardFocus }, TimeSpan.Zero));
+        state.OnKeyboardInteraction();
+        Assert.True(state.Update(hovered with { IsAddressBoxFocused = state.ShouldRetainKeyboardFocus(true) }, TimeSpan.Zero));
 
         // ButtonBase routes the press even if a subsequent GotFocus is not raised.
         // Simulate focus remaining on Back (or any other command) after the click.
         state.OnPointerInteraction(releaseManualReveal: true);
-        Assert.False(state.ShouldRetainKeyboardFocus);
+        Assert.False(state.ShouldRetainKeyboardFocus(true));
         Assert.True(state.Update(hovered, TimeSpan.FromMilliseconds(100)));
 
-        var outside = hovered with { IsPointerInToolbar = false, IsAddressBoxFocused = state.ShouldRetainKeyboardFocus };
+        var outside = hovered with { IsPointerInToolbar = false, IsAddressBoxFocused = state.ShouldRetainKeyboardFocus(true) };
         var exit = TimeSpan.FromMilliseconds(150);
         Assert.True(state.Update(outside, exit));
         Assert.True(state.Update(outside, exit + SidebarBrowserToolbarState.DefaultCollapseDelay - TimeSpan.FromMilliseconds(1)));
@@ -1273,11 +1273,64 @@ public sealed class SidebarBrowserLogicTests
             Assert.Null(state.GetRemainingCollapseDelay(now));
         }
 
-        state.OnKeyboardFocus();
-        Assert.True(state.ShouldRetainKeyboardFocus);
-        Assert.True(state.Update(outside with { IsAddressBoxFocused = state.ShouldRetainKeyboardFocus }, now));
+        state.OnKeyboardInteraction();
+        Assert.True(state.ShouldRetainKeyboardFocus(true));
+        Assert.True(state.Update(outside with { IsAddressBoxFocused = state.ShouldRetainKeyboardFocus(true) }, now));
         Assert.True(state.Update(outside, now));
         Assert.False(state.Update(outside, now + SidebarBrowserToolbarState.DefaultCollapseDelay));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Real_key_restores_retention_on_same_focus_target_without_getting_focus(bool platformKeptKeyboardFocus)
+    {
+        var state = new SidebarBrowserToolbarState();
+        state.OnPointerInteraction(releaseManualReveal: true);
+        Assert.False(state.ShouldRetainKeyboardFocus(platformKeptKeyboardFocus));
+
+        var outside = CreateToolbarSignals();
+        Assert.True(state.Update(outside, TimeSpan.Zero));
+        Assert.NotNull(state.GetRemainingCollapseDelay(TimeSpan.Zero));
+
+        // The pressed button still has focus; Space/Enter did not raise GettingFocus.
+        state.OnKeyboardInteraction();
+        Assert.True(state.Update(outside with
+        {
+            IsAddressBoxFocused = state.ShouldRetainKeyboardFocus(platformKeptKeyboardFocus, receivedKeyboardInput: true)
+        }, TimeSpan.FromSeconds(1)));
+        Assert.Null(state.GetRemainingCollapseDelay(TimeSpan.FromSeconds(1)));
+        Assert.False(state.ShouldRetainKeyboardFocus(isPlatformKeyboardFocus: false, receivedKeyboardInput: false));
+
+        state.OnPointerInteraction(releaseManualReveal: true);
+        Assert.False(state.ShouldRetainKeyboardFocus(platformKeptKeyboardFocus, receivedKeyboardInput: true));
+    }
+
+    [Theory]
+    [InlineData("Tabs")]
+    [InlineData("Address")]
+    public void Keyboard_reveal_waits_for_interactive_popup_and_consumes_failed_focus_once(string focusTarget)
+    {
+        var target = Enum.Parse<SidebarBrowserToolbarFocusTarget>(focusTarget);
+        var reveal = new SidebarBrowserToolbarKeyboardReveal();
+        var state = new SidebarBrowserToolbarState();
+        var outside = CreateToolbarSignals();
+        reveal.Request(target);
+        Assert.Equal(SidebarBrowserToolbarFocusTarget.None, reveal.TakeWhenInteractive(false));
+        Assert.True(reveal.IsPending);
+        Assert.True(state.Update(outside with { IsAddressBoxFocused = reveal.IsPending }, TimeSpan.Zero));
+
+        Assert.Equal(target, reveal.TakeWhenInteractive(true));
+        Assert.False(reveal.IsPending);
+        Assert.Equal(SidebarBrowserToolbarFocusTarget.None, reveal.TakeWhenInteractive(true));
+        var focusFailed = TimeSpan.FromSeconds(1);
+        Assert.True(state.Update(outside, focusFailed));
+        Assert.False(state.Update(outside, focusFailed + SidebarBrowserToolbarState.DefaultCollapseDelay));
+
+        reveal.Request(target);
+        reveal.Cancel();
+        Assert.Equal(SidebarBrowserToolbarFocusTarget.None, reveal.TakeWhenInteractive(true));
+        Assert.False(reveal.IsPending);
     }
 
     [Fact]
@@ -1286,7 +1339,7 @@ public sealed class SidebarBrowserLogicTests
         var state = new SidebarBrowserToolbarState();
         state.OnPointerInteraction(releaseManualReveal: true);
         var inside = CreateToolbarSignals() with { IsPointerInToolbar = true };
-        var outside = inside with { IsPointerInToolbar = false, IsAddressBoxFocused = state.ShouldRetainKeyboardFocus };
+        var outside = inside with { IsPointerInToolbar = false, IsAddressBoxFocused = state.ShouldRetainKeyboardFocus(true) };
         var time = TimeSpan.FromSeconds(1);
         Assert.True(state.Update(outside with { IsFlyoutOpen = true }, TimeSpan.Zero));
         Assert.True(state.Update(outside with { IsFlyoutOpen = true }, time));
@@ -1337,10 +1390,16 @@ public sealed class SidebarBrowserLogicTests
         Assert.Contains("_tabsFlyoutRoot.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true)", code, StringComparison.Ordinal);
         Assert.Contains("HasKeyboardFocusWithin(TopBarContainer)", code, StringComparison.Ordinal);
         Assert.Contains("HasKeyboardFocusWithin(_tabsFlyoutRoot)", code, StringComparison.Ordinal);
-        Assert.Contains("FocusState: FocusState.Keyboard", code, StringComparison.Ordinal);
-        var reveal = ExtractSection(code, "private void CompleteToolbarKeyboardReveal()", "private void TopBarOverlay_PointerEntered(");
-        Assert.Contains("|| _toolbarEntrancePreparing || !IsToolbarLogicallyOpen", reveal, StringComparison.Ordinal);
+        Assert.Contains("TopBarContainer.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(ToolbarInput_PreviewKeyDown), handledEventsToo: true)", code, StringComparison.Ordinal);
+        Assert.Contains("_tabsFlyoutRoot.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(ToolbarInput_PreviewKeyDown), handledEventsToo: true)", code, StringComparison.Ordinal);
+        var key = ExtractSection(code, "private void ToolbarInput_PreviewKeyDown(", "private bool HasKeyboardFocusWithin(");
+        Assert.Contains("_toolbarState.OnKeyboardInteraction();", key, StringComparison.Ordinal);
+        Assert.Contains("GetFocusWithin(scope)", key, StringComparison.Ordinal);
+        var reveal = ExtractSection(code, "internal void RevealToolbarForInput(", "private void CancelToolbarKeyboardInput()");
+        Assert.Contains("TakeWhenInteractive(!_toolbarEntrancePreparing && IsToolbarLogicallyOpen)", reveal, StringComparison.Ordinal);
         Assert.Contains("TabsButton.Focus(FocusState.Keyboard);", reveal, StringComparison.Ordinal);
+        Assert.Contains("if (AddressBox.Focus(FocusState.Keyboard))", reveal, StringComparison.Ordinal);
+        Assert.DoesNotContain("_addressBoxFocused = true;", reveal, StringComparison.Ordinal);
         var entrance = ExtractSection(code, "private void BeginToolbarEntrance(", "private void StartToolbarExitAnimation()");
         Assert.Contains("CompleteToolbarKeyboardReveal();", entrance, StringComparison.Ordinal);
         Assert.Contains("SyncToolbarPointerExit(reconcileOpenToolbar: true)", code, StringComparison.Ordinal);

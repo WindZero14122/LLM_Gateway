@@ -66,7 +66,8 @@ public sealed partial class SidebarBrowserPage : UserControl
     private bool _initialActivationHandled;
     private bool _closed;
     private bool _addressBoxFocused;
-    private bool _toolbarKeyboardRevealPending;
+    private readonly SidebarBrowserToolbarKeyboardReveal _toolbarKeyboardReveal = new();
+    private WeakReference<UIElement>? _toolbarKeyboardInputTarget;
     private bool _isPaneActive;
     private int _pendingBrowserDialogs;
     private readonly SidebarBrowserHoverTracker _hoverTracker = new();
@@ -123,6 +124,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         };
         TopBarContainer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true);
         TopBarContainer.GettingFocus += ToolbarInput_GettingFocus;
+        TopBarContainer.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(ToolbarInput_PreviewKeyDown), handledEventsToo: true);
         AddressBox.RegisterPropertyChangedCallback(AutoSuggestBox.IsSuggestionListOpenProperty,
             (_, _) => OnFlyoutStateChanged(AddressBox.IsSuggestionListOpen));
         InitializeFlyouts();
@@ -331,6 +333,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         _tabsFlyoutRoot.PointerCanceled += TabsFlyoutRoot_PointerExited;
         _tabsFlyoutRoot.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true);
         _tabsFlyoutRoot.GettingFocus += ToolbarInput_GettingFocus;
+        _tabsFlyoutRoot.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(ToolbarInput_PreviewKeyDown), handledEventsToo: true);
         _tabsFlyoutRoot.GotFocus += TabsFlyoutRoot_GotFocus;
         _tabsFlyoutRoot.LostFocus += TabsFlyoutRoot_LostFocus;
         _tabsFlyoutRoot.KeyDown += TabsFlyoutRoot_KeyDown;
@@ -751,7 +754,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             StatusBanner.Visibility == Visibility.Visible,
             _hoverTracker.IsPointerOnTrigger,
             _hoverTracker.IsPointerInToolbar,
-            _addressBoxFocused || _toolbarKeyboardRevealPending || HasKeyboardFocusWithin(TopBarContainer),
+            _addressBoxFocused || _toolbarKeyboardReveal.IsPending || HasKeyboardFocusWithin(TopBarContainer),
             _openActionFlyout is not null || _tabsFlyout.IsOpen || AddressBox.IsSuggestionListOpen,
             FindBar.Visibility == Visibility.Visible);
         var now = _clock.Elapsed;
@@ -1061,7 +1064,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void HideToolbarImmediate()
     {
-        _toolbarKeyboardRevealPending = false;
+        CancelToolbarKeyboardInput();
         ToolbarPopup.IsOpen = false;
         ResetToolbarVisuals();
         StopToolbarAnimation();
@@ -1127,6 +1130,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     internal void ClearHoverState()
     {
         if (_closed) return;
+        CancelToolbarKeyboardInput();
         _hoverTracker.Reset();
         _tabPickerController.Reset();
         _tabsPickerCloseTimer.Stop();
@@ -1153,7 +1157,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void DismissToolbarInput()
     {
-        _toolbarKeyboardRevealPending = false;
+        CancelToolbarKeyboardInput();
         if (FindBar.Visibility == Visibility.Visible) CloseFindBar();
         MoveFocusOutOfToolbar();
         AddressBox.IsSuggestionListOpen = false;
@@ -1165,7 +1169,7 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void ClearClosingToolbarInputState()
     {
-        _toolbarKeyboardRevealPending = false;
+        CancelToolbarKeyboardInput();
         _hoverTracker.ExitToolbar();
         _addressBoxFocused = false;
         AddressBox.IsSuggestionListOpen = false;
@@ -1190,31 +1194,40 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_closed) return;
         _toolbarState.ClearManualDismissal();
         _toolbarTransitionTimer.Stop();
-        if (focusAddressBox)
-        {
-            _addressBoxFocused = true;
-            UpdateToolbarState();
-            AddressBox.Focus(FocusState.Programmatic);
-            AddressBox.UpdateLayout();
-            FindVisualChild<TextBox>(AddressBox)?.SelectAll();
-            return;
-        }
-
-        _toolbarKeyboardRevealPending = true;
+        _toolbarKeyboardReveal.Request(focusAddressBox
+            ? SidebarBrowserToolbarFocusTarget.Address
+            : SidebarBrowserToolbarFocusTarget.Tabs);
         UpdateToolbarState();
         CompleteToolbarKeyboardReveal();
     }
 
     private void CompleteToolbarKeyboardReveal()
     {
-        if (!_toolbarKeyboardRevealPending || _toolbarEntrancePreparing || !IsToolbarLogicallyOpen)
-            return;
+        // Consume once after the popup becomes interactive. A failed Focus() is not
+        // an editing lock: only AddressBox_GotFocus can hold the toolbar for editing.
+        var target = _toolbarKeyboardReveal.TakeWhenInteractive(!_toolbarEntrancePreparing && IsToolbarLogicallyOpen);
+        if (target == SidebarBrowserToolbarFocusTarget.None) return;
 
-        // Focus after the popup becomes interactive, not while waiting for its backdrop.
-        _toolbarKeyboardRevealPending = false;
-        _toolbarState.OnKeyboardFocus();
-        TabsButton.Focus(FocusState.Keyboard);
+        _toolbarState.OnKeyboardInteraction();
+        if (target == SidebarBrowserToolbarFocusTarget.Address)
+        {
+            if (AddressBox.Focus(FocusState.Keyboard))
+            {
+                AddressBox.UpdateLayout();
+                FindVisualChild<TextBox>(AddressBox)?.SelectAll();
+            }
+        }
+        else
+        {
+            TabsButton.Focus(FocusState.Keyboard);
+        }
         DispatcherQueue.TryEnqueue(() => UpdateToolbarState());
+    }
+
+    private void CancelToolbarKeyboardInput()
+    {
+        _toolbarKeyboardReveal.Cancel();
+        _toolbarKeyboardInputTarget = null;
     }
 
     private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1281,7 +1294,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         // ButtonBase can handle the routed event before it bubbles here; a click on an
         // already keyboard-focused button may not generate a new focus event at all.
         var isMouse = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse;
-        _toolbarKeyboardRevealPending = false;
+        CancelToolbarKeyboardInput();
         _toolbarState.OnPointerInteraction(releaseManualReveal: isMouse);
         if (isMouse && ReferenceEquals(sender, TopBarContainer))
             _hoverTracker.EnterToolbar();
@@ -1294,14 +1307,36 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (e.FocusState == FocusState.Keyboard &&
             e.InputDevice is FocusInputDeviceKind.Keyboard or FocusInputDeviceKind.GameController)
-            _toolbarState.OnKeyboardFocus();
+            _toolbarState.OnKeyboardInteraction();
+    }
+
+    private void ToolbarInput_PreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!IsToolbarLogicallyOpen ||
+            e.Key is VirtualKey.None or VirtualKey.Control or VirtualKey.Shift or VirtualKey.Menu or
+                VirtualKey.LeftWindows or VirtualKey.RightWindows ||
+            sender is not FrameworkElement scope || GetFocusWithin(scope) is not { } focused)
+            return;
+
+        // Space/Enter can invoke the same button without any focus transition,
+        // including when WinUI left its FocusState as Pointer after a click.
+        _toolbarKeyboardInputTarget = new(focused);
+        _toolbarState.OnKeyboardInteraction();
+        if (ReferenceEquals(scope, _tabsFlyoutRoot))
+            SyncTabsPickerKeyboardFocus();
+        UpdateToolbarState();
     }
 
     private bool HasKeyboardFocusWithin(FrameworkElement scope)
+        => GetFocusWithin(scope) is { } focused &&
+           _toolbarState.ShouldRetainKeyboardFocus(focused.FocusState == FocusState.Keyboard,
+               _toolbarKeyboardInputTarget?.TryGetTarget(out var keyboardTarget) == true &&
+               ReferenceEquals(focused, keyboardTarget));
+
+    private static UIElement? GetFocusWithin(FrameworkElement scope)
         => scope.XamlRoot is { } root &&
-           FocusManager.GetFocusedElement(root) is UIElement { FocusState: FocusState.Keyboard } focused &&
-           IsDescendantOf(focused, scope) &&
-           _toolbarState.ShouldRetainKeyboardFocus;
+           FocusManager.GetFocusedElement(root) is UIElement focused &&
+           IsDescendantOf(focused, scope) ? focused : null;
 
     private void TopBarContainer_GotFocus(object sender, RoutedEventArgs e)
     {
@@ -1416,7 +1451,7 @@ public sealed partial class SidebarBrowserPage : UserControl
             e.Handled = true;
             _tabsPickerCloseTimer.Stop();
             _tabsFlyout.Hide();
-            _toolbarState.OnKeyboardFocus();
+            _toolbarState.OnKeyboardInteraction();
             TabsButton.Focus(FocusState.Keyboard);
         }
     }
