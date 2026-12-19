@@ -254,7 +254,7 @@ public sealed class McpManagementCatalog
         McpToolGroup? group = null,
         string? projectId = null)
     {
-        ValidateConnectionArguments(port, credentialKind, bearerKey);
+        ValidateConnectionArguments(port, credentialKind, bearerKey, group);
         var entry = GetDshEntry(port, credentialKind, group, projectId);
 
         var headers = new Dictionary<string, string>(StringComparer.Ordinal)

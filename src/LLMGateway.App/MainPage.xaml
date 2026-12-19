@@ -784,12 +784,6 @@
                                             <TextBlock Text="凭据可访问已登记项目，Agent 在会话中选择项目和工作区。升级后旧的项目绑定凭据停止工作，请在客户端更换为新凭据。"
                                                        TextWrapping="Wrap" Opacity="0.72" />
                                         </StackPanel>
-                                        <Button x:Name="McpProjectMemoryManageButton"
-                                                Grid.Column="1"
-                                                Content="管理项目与记忆"
-                                                Click="McpProjectMemoryManageButton_Click"
-                                                AutomationProperties.AutomationId="McpProjectMemoryManageButton"
-                                                AutomationProperties.Name="打开项目记忆管理" />
                                     </Grid>
 
                                     <Grid x:Name="McpCredentialInputGrid" Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="10">

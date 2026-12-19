@@ -246,7 +246,8 @@ public sealed partial class MainPage
         else if (result == ContentDialogResult.Secondary)
             CopyMcpSecretToClipboard(issue.RawKey);
 
-        SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥仅显示这一次；若需再次导出配置，请重新签发凭据。");
+        if (newlyIssued)
+            SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "可在凭据列表再次查看或复制。");
     }
 
     private void McpCredentialViewButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -313,11 +314,11 @@ public sealed partial class MainPage
         SetProjectCredentialOperationBusy(true);
         try
         {
-            var (revoked, error) = await services.GetRequiredService<ProjectMemoryManagementService>()
+            var revoked = await services.GetRequiredService<ProjectMemoryManagementService>()
                 .RevokeUnboundCredentialAsync(row.Id);
-            if (error is not null || !revoked)
+            if (!revoked)
             {
-                SetMcpManagementStatus(InfoBarSeverity.Error, "无法撤销凭据", error?.Message ?? "请重试。");
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法撤销凭据", "请刷新后重试。");
                 return;
             }
 
@@ -458,11 +459,6 @@ public sealed partial class MainPage
         }));
     }
 
-    private void McpProjectMemoryManageButton_Click(object sender, RoutedEventArgs e)
-    {
-        RootNavView.SelectedItem = NavItemProjectMemory;
-    }
-
     private McpManagementCatalog ResolveMcpCatalog()
     {
         var services = ((App)Application.Current).GetEmbeddedGatewayServices();
@@ -574,13 +570,6 @@ public sealed partial class MainPage
             Grid.SetColumn(McpIssueCredentialButton, narrow ? 0 : 1);
             McpIssueCredentialButton.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
 
-            McpProjectContextHeaderGrid.ColumnSpacing = narrow ? 0 : 12;
-            McpProjectContextHeaderGrid.RowSpacing = narrow ? 10 : 0;
-            Grid.SetRow(McpProjectMemoryManageButton, narrow ? 1 : 0);
-            Grid.SetColumn(McpProjectMemoryManageButton, narrow ? 0 : 1);
-            McpProjectMemoryManageButton.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            McpProjectMemoryManageButton.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 0, 0);
-            McpProjectMemoryManageButton.VerticalAlignment = VerticalAlignment.Center;
         }
         catch (Exception exception)
         {

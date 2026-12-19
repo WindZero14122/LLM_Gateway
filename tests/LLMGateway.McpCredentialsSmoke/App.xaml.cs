@@ -13,7 +13,7 @@ namespace LLMGateway.McpCredentialsSmoke;
 public partial class App : Application
 {
     private const string FakeLocalKey = "sk-local-smoke-fake-key-1234567890";
-    private const string FakeProjectKey = "sk-project-smoke-fake-key-1234567890";
+    private const string FakeProjectKey = "sk-pmem-smoke-fake-key-1234567890";
     private readonly List<string> _checks = [];
     private string _report = Path.Combine(AppContext.BaseDirectory, "last-result.json");
     private Window? _window;
@@ -83,14 +83,25 @@ public partial class App : Application
                 expectedUrl: "http://127.0.0.1:8317/mcp/inspiration");
 
             var projectExpectedName = McpManagementCatalog.GetDshEntry(
-                8317, McpCredentialKind.ProjectCredential, McpToolGroup.ProjectMemory, "proj-smoke-test").ServerName;
+                8317, McpCredentialKind.ProjectCredential, McpToolGroup.ProjectMemory).ServerName;
             await RunScenarioAsync(
                 host,
                 "project-memory",
                 McpCredentialKind.ProjectCredential,
                 FakeProjectKey,
                 McpToolGroup.ProjectMemory,
-                projectId: "proj-smoke-test",
+                projectId: null,
+                includeIssuedKeySection: true,
+                expectedServerName: projectExpectedName,
+                expectedUrl: "http://127.0.0.1:8317/mcp/project-memory");
+
+            await RunScenarioAsync(
+                host,
+                "reopened-project-memory",
+                McpCredentialKind.ProjectCredential,
+                FakeProjectKey,
+                McpToolGroup.ProjectMemory,
+                projectId: null,
                 includeIssuedKeySection: true,
                 expectedServerName: projectExpectedName,
                 expectedUrl: "http://127.0.0.1:8317/mcp/project-memory");
