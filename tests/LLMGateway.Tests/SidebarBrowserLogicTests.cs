@@ -1225,6 +1225,123 @@ public sealed class SidebarBrowserLogicTests
         Assert.DoesNotContain("IsToolbarLogicallyOpen", progressBridge, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Pointer_commands_release_toolbar_after_leave_even_when_winui_preserves_keyboard_focus(bool revealedByHeader)
+    {
+        var state = new SidebarBrowserToolbarState();
+        var hovered = CreateToolbarSignals() with { IsPointerInToolbar = true };
+        if (revealedByHeader) state.SetManualVisibility(true);
+        state.OnKeyboardFocus();
+        Assert.True(state.Update(hovered with { IsAddressBoxFocused = state.ShouldRetainKeyboardFocus }, TimeSpan.Zero));
+
+        // ButtonBase routes the press even if a subsequent GotFocus is not raised.
+        // Simulate focus remaining on Back (or any other command) after the click.
+        state.OnPointerInteraction(releaseManualReveal: true);
+        Assert.False(state.ShouldRetainKeyboardFocus);
+        Assert.True(state.Update(hovered, TimeSpan.FromMilliseconds(100)));
+
+        var outside = hovered with { IsPointerInToolbar = false, IsAddressBoxFocused = state.ShouldRetainKeyboardFocus };
+        var exit = TimeSpan.FromMilliseconds(150);
+        Assert.True(state.Update(outside, exit));
+        Assert.True(state.Update(outside, exit + SidebarBrowserToolbarState.DefaultCollapseDelay - TimeSpan.FromMilliseconds(1)));
+        Assert.False(state.Update(outside, exit + SidebarBrowserToolbarState.DefaultCollapseDelay));
+    }
+
+    [Fact]
+    public void Pointer_commands_preserve_intentional_toolbar_locks_and_new_keyboard_focus()
+    {
+        var state = new SidebarBrowserToolbarState();
+        state.OnPointerInteraction(releaseManualReveal: true);
+        var outside = CreateToolbarSignals();
+        var now = TimeSpan.Zero;
+
+        foreach (var required in new[]
+        {
+            outside with { IsPinned = true },
+            outside with { HasActivePage = false },
+            outside with { HasStatusBanner = true },
+            outside with { IsAddressBoxFocused = true },
+            outside with { IsFlyoutOpen = true },
+            outside with { IsFindBarOpen = true }
+        })
+        {
+            Assert.True(state.Update(required, now));
+            now += TimeSpan.FromSeconds(1);
+            Assert.True(state.Update(required, now));
+            Assert.Null(state.GetRemainingCollapseDelay(now));
+        }
+
+        state.OnKeyboardFocus();
+        Assert.True(state.ShouldRetainKeyboardFocus);
+        Assert.True(state.Update(outside with { IsAddressBoxFocused = state.ShouldRetainKeyboardFocus }, now));
+        Assert.True(state.Update(outside, now));
+        Assert.False(state.Update(outside, now + SidebarBrowserToolbarState.DefaultCollapseDelay));
+    }
+
+    [Fact]
+    public void Toolbar_reconciles_pointer_after_child_popup_closes_without_refocusing_the_button()
+    {
+        var state = new SidebarBrowserToolbarState();
+        state.OnPointerInteraction(releaseManualReveal: true);
+        var inside = CreateToolbarSignals() with { IsPointerInToolbar = true };
+        var outside = inside with { IsPointerInToolbar = false, IsAddressBoxFocused = state.ShouldRetainKeyboardFocus };
+        var time = TimeSpan.FromSeconds(1);
+        Assert.True(state.Update(outside with { IsFlyoutOpen = true }, TimeSpan.Zero));
+        Assert.True(state.Update(outside with { IsFlyoutOpen = true }, time));
+        Assert.Null(state.GetRemainingCollapseDelay(time));
+
+        Assert.True(state.Update(inside, time));
+        Assert.True(state.Update(inside, time + TimeSpan.FromSeconds(1)));
+        Assert.Null(state.GetRemainingCollapseDelay(time + TimeSpan.FromSeconds(1)));
+
+        time += TimeSpan.FromSeconds(2);
+        Assert.True(state.Update(outside, time));
+        Assert.False(state.Update(outside, time + SidebarBrowserToolbarState.DefaultCollapseDelay));
+    }
+
+    [Fact]
+    public void Transient_tab_picker_polling_repairs_a_missed_pointer_exit_but_leaves_standard_menu_open()
+    {
+        var picker = new SidebarBrowserTabPickerController();
+        Assert.Equal(SidebarBrowserTabPickerAction.OpenTransient, picker.OnButtonPointerEntered(isMousePointer: true));
+        Assert.True(picker.NeedsPointerReconciliation);
+        picker.OnListPointerEntered();
+
+        // Both old flags can be true when WebView2 receives the next native mouse move.
+        var outside = TimeSpan.FromSeconds(1);
+        picker.ReconcilePointer(isOnButton: false, isInList: false, outside);
+        Assert.False(picker.IsPointerOnButton);
+        Assert.False(picker.IsPointerInList);
+        Assert.True(picker.HasPendingClose);
+
+        picker.ReconcilePointer(isOnButton: false, isInList: true, outside + TimeSpan.FromMilliseconds(100));
+        Assert.False(picker.HasPendingClose);
+        picker.ReconcilePointer(isOnButton: false, isInList: false, outside + TimeSpan.FromSeconds(1));
+        Assert.False(picker.ShouldCloseOnTick(outside + TimeSpan.FromSeconds(1) + SidebarBrowserTabPickerController.CloseGraceDelay - TimeSpan.FromMilliseconds(1)));
+        Assert.True(picker.ShouldCloseOnTick(outside + TimeSpan.FromSeconds(1) + SidebarBrowserTabPickerController.CloseGraceDelay));
+
+        Assert.Equal(SidebarBrowserTabPickerAction.OpenStandard, picker.OnButtonInvoked());
+        Assert.False(picker.NeedsPointerReconciliation);
+        picker.ReconcilePointer(isOnButton: false, isInList: false, outside);
+        Assert.False(picker.ShouldCloseOnTick(outside + TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void Toolbar_button_and_child_popup_focus_wiring_is_shared()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var code = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "SidebarBrowserPage.xaml.cs"));
+        Assert.Contains("TopBarContainer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true)", code, StringComparison.Ordinal);
+        Assert.Contains("_tabsFlyoutRoot.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true)", code, StringComparison.Ordinal);
+        Assert.Contains("HasKeyboardFocusWithin(TopBarContainer)", code, StringComparison.Ordinal);
+        Assert.Contains("HasKeyboardFocusWithin(_tabsFlyoutRoot)", code, StringComparison.Ordinal);
+        Assert.Contains("FocusState: FocusState.Keyboard", code, StringComparison.Ordinal);
+        Assert.Contains("SyncToolbarPointerExit(reconcileOpenToolbar: true)", code, StringComparison.Ordinal);
+        Assert.Contains("AddressBox.RegisterPropertyChangedCallback(AutoSuggestBox.IsSuggestionListOpenProperty", code, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void Browser_tab_picker_formats_current_tab_title_and_keeps_list_open_across_pointer_transfer()
     {

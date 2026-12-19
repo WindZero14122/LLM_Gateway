@@ -66,7 +66,6 @@ public sealed partial class SidebarBrowserPage : UserControl
     private bool _initialActivationHandled;
     private bool _closed;
     private bool _addressBoxFocused;
-    private bool _toolbarFocused;
     private bool _isPaneActive;
     private int _pendingBrowserDialogs;
     private readonly SidebarBrowserHoverTracker _hoverTracker = new();
@@ -121,6 +120,10 @@ public sealed partial class SidebarBrowserPage : UserControl
             _toolbarAppearanceWatcher = null;
             StopToolbarBlur();
         };
+        TopBarContainer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true);
+        TopBarContainer.GettingFocus += ToolbarInput_GettingFocus;
+        AddressBox.RegisterPropertyChangedCallback(AutoSuggestBox.IsSuggestionListOpenProperty,
+            (_, _) => OnFlyoutStateChanged(AddressBox.IsSuggestionListOpen));
         InitializeFlyouts();
         UpdateTabsButtonPresentation();
         UpdateToolbarState();
@@ -325,6 +328,8 @@ public sealed partial class SidebarBrowserPage : UserControl
         _tabsFlyoutRoot.PointerMoved += TabsFlyoutRoot_PointerMoved;
         _tabsFlyoutRoot.PointerExited += TabsFlyoutRoot_PointerExited;
         _tabsFlyoutRoot.PointerCanceled += TabsFlyoutRoot_PointerExited;
+        _tabsFlyoutRoot.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(ToolbarInput_PointerPressed), handledEventsToo: true);
+        _tabsFlyoutRoot.GettingFocus += ToolbarInput_GettingFocus;
         _tabsFlyoutRoot.GotFocus += TabsFlyoutRoot_GotFocus;
         _tabsFlyoutRoot.LostFocus += TabsFlyoutRoot_LostFocus;
         _tabsFlyoutRoot.KeyDown += TabsFlyoutRoot_KeyDown;
@@ -336,7 +341,11 @@ public sealed partial class SidebarBrowserPage : UserControl
             FlyoutPresenterStyle = presenterStyle,
             Content = _tabsFlyoutRoot
         };
-        _tabsFlyout.Opened += (_, _) => OnFlyoutStateChanged(true);
+        _tabsFlyout.Opened += (_, _) =>
+        {
+            UpdateTabsPickerCloseTimer();
+            OnFlyoutStateChanged(true);
+        };
         _tabsFlyout.Closed += (_, _) =>
         {
             _tabsPickerCloseTimer.Stop();
@@ -731,7 +740,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (!_closed && !_statusIsError) ShowStatus(null);
     }, nameof(StatusDismissTimer_Tick));
 
-    private void UpdateToolbarState(bool collapseImmediately = false)
+    private void UpdateToolbarState(bool collapseImmediately = false, bool keepOpenForFocus = false)
     {
         if (_closed) return;
         var hasActivePage = HasActivePage();
@@ -741,8 +750,8 @@ public sealed partial class SidebarBrowserPage : UserControl
             StatusBanner.Visibility == Visibility.Visible,
             _hoverTracker.IsPointerOnTrigger,
             _hoverTracker.IsPointerInToolbar,
-            _addressBoxFocused || _toolbarFocused,
-            _openActionFlyout is not null || _tabsFlyout.IsOpen,
+            _addressBoxFocused || keepOpenForFocus || HasKeyboardFocusWithin(TopBarContainer),
+            _openActionFlyout is not null || _tabsFlyout.IsOpen || AddressBox.IsSuggestionListOpen,
             FindBar.Visibility == Visibility.Visible);
         var now = _clock.Elapsed;
         var expanded = _toolbarState.Update(signals, now, collapseImmediately);
@@ -759,37 +768,53 @@ public sealed partial class SidebarBrowserPage : UserControl
             _toolbarTransitionTimer.Stop();
     }
 
-    private void SyncToolbarPointerExit()
+    private void SyncToolbarPointerExit(bool reconcileOpenToolbar = false)
     {
         var canKeepToolbarOpen = _toolbarState.IsExpanded &&
-            (_hoverTracker.IsPointerOver || _toolbarState.GetRemainingCollapseDelay(_clock.Elapsed).HasValue);
-        if ((!_hoverTracker.IsPointerOver && !canKeepToolbarOpen) || _sidebarWindowHandle == IntPtr.Zero ||
-            XamlRoot is not { RasterizationScale: > 0 } root ||
-            !GetCursorPos(out var screen))
+            (reconcileOpenToolbar || _hoverTracker.IsPointerOver || _toolbarState.GetRemainingCollapseDelay(_clock.Elapsed).HasValue);
+        if ((!_hoverTracker.IsPointerOver && !canKeepToolbarOpen) || !TryGetSidebarPointer(out var pointer))
             return;
 
-        var origin = new ToolbarNativePoint();
-        if (!ClientToScreen(_sidebarWindowHandle, ref origin)) return;
-        var pointer = new Windows.Foundation.Point(
-            (screen.X - (double)origin.X) / root.RasterizationScale,
-            (screen.Y - (double)origin.Y) / root.RasterizationScale);
-
-        // WebView2 can receive the next pointer move without a WinUI exit event.
-        // Only reconcile transit into an already open toolbar; opening remains event-driven.
+        // WebView2 or a child popup can receive the next move without a WinUI exit.
+        // Reconcile an already open toolbar. Opening remains event-driven.
         if (_hoverTracker.IsPointerOnTrigger && !ContainsPointer(_toolbarTrigger, pointer))
             _hoverTracker.ExitTrigger();
         if (canKeepToolbarOpen && IsToolbarLogicallyOpen && ContainsPointer(TopBarContainer, pointer))
             _hoverTracker.EnterToolbar();
         else
             _hoverTracker.ExitToolbar();
+    }
 
-        static bool ContainsPointer(FrameworkElement? element, Windows.Foundation.Point point)
+    private bool TryGetSidebarPointer(out Windows.Foundation.Point pointer)
+    {
+        pointer = default;
+        if (_sidebarWindowHandle == IntPtr.Zero ||
+            XamlRoot is not { RasterizationScale: > 0 } root ||
+            !GetCursorPos(out var screen))
+            return false;
+
+        var origin = new ToolbarNativePoint();
+        if (!ClientToScreen(_sidebarWindowHandle, ref origin)) return false;
+        pointer = new Windows.Foundation.Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
+            (screen.Y - (double)origin.Y) / root.RasterizationScale);
+        return true;
+    }
+
+    private static bool ContainsPointer(FrameworkElement? element, Windows.Foundation.Point point)
+    {
+        if (element is not { IsLoaded: true, Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
+            return false;
+        try
         {
-            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
-                return false;
             var bounds = element.TransformToVisual(null).TransformBounds(
                 new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
             return bounds.Contains(point);
+        }
+        catch (COMException)
+        {
+            // The native popup may be torn down between pointer polling and layout.
+            return false;
         }
     }
 
@@ -1110,10 +1135,7 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (_closed) return;
         _tabPickerController.OnElementSelectionChanged(active, _clock.Elapsed);
-        if (active)
-            _tabsPickerCloseTimer.Stop();
-        else if (_tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
-            _tabsPickerCloseTimer.Start();
+        UpdateTabsPickerCloseTimer();
     }
 
     internal void ToggleToolbarFromHeader()
@@ -1131,7 +1153,6 @@ public sealed partial class SidebarBrowserPage : UserControl
         MoveFocusOutOfToolbar();
         AddressBox.IsSuggestionListOpen = false;
         _addressBoxFocused = false;
-        _toolbarFocused = false;
         _hoverTracker.ExitToolbar();
         _openActionFlyout?.Hide();
         _tabsFlyout.Hide();
@@ -1141,7 +1162,6 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         _hoverTracker.ExitToolbar();
         _addressBoxFocused = false;
-        _toolbarFocused = false;
         AddressBox.IsSuggestionListOpen = false;
         _openActionFlyout?.Hide();
         _tabsFlyout.Hide();
@@ -1174,9 +1194,10 @@ public sealed partial class SidebarBrowserPage : UserControl
             return;
         }
 
-        _toolbarFocused = true;
+        UpdateToolbarState(keepOpenForFocus: true);
+        _toolbarState.OnKeyboardFocus();
+        TabsButton.Focus(FocusState.Keyboard);
         UpdateToolbarState();
-        TabsButton.Focus(FocusState.Programmatic);
     }
 
     private void TopBarOverlay_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1204,8 +1225,19 @@ public sealed partial class SidebarBrowserPage : UserControl
 
     private void OnFlyoutStateChanged(bool isOpen)
     {
-        if (isOpen) _toolbarTransitionTimer.Stop();
-        UpdateToolbarState();
+        if (isOpen)
+        {
+            UpdateToolbarState();
+            return;
+        }
+
+        // Closing may restore focus to the button and swallow the popup's final PointerExited.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            SyncToolbarPointerExit(reconcileOpenToolbar: true);
+            UpdateToolbarState();
+        });
     }
 
     private void AddressBox_GotFocus(object sender, RoutedEventArgs e)
@@ -1225,6 +1257,34 @@ public sealed partial class SidebarBrowserPage : UserControl
         DispatcherQueue.TryEnqueue(() => UpdateToolbarState());
     }
 
+    private void ToolbarInput_PointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsToolbarLogicallyOpen) return;
+
+        // ButtonBase can handle the routed event before it bubbles here; a click on an
+        // already keyboard-focused button may not generate a new focus event at all.
+        var isMouse = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse;
+        _toolbarState.OnPointerInteraction(releaseManualReveal: isMouse);
+        if (isMouse && ReferenceEquals(sender, TopBarContainer))
+            _hoverTracker.EnterToolbar();
+        if (ReferenceEquals(sender, _tabsFlyoutRoot))
+            SyncTabsPickerKeyboardFocus();
+        UpdateToolbarState();
+    }
+
+    private void ToolbarInput_GettingFocus(UIElement sender, GettingFocusEventArgs e)
+    {
+        if (e.FocusState == FocusState.Keyboard &&
+            e.InputDevice is FocusInputDeviceKind.Keyboard or FocusInputDeviceKind.GameController)
+            _toolbarState.OnKeyboardFocus();
+    }
+
+    private bool HasKeyboardFocusWithin(FrameworkElement scope)
+        => scope.XamlRoot is { } root &&
+           FocusManager.GetFocusedElement(root) is UIElement { FocusState: FocusState.Keyboard } focused &&
+           IsDescendantOf(focused, scope) &&
+           _toolbarState.ShouldRetainKeyboardFocus;
+
     private void TopBarContainer_GotFocus(object sender, RoutedEventArgs e)
     {
         if (!IsToolbarLogicallyOpen)
@@ -1232,26 +1292,11 @@ public sealed partial class SidebarBrowserPage : UserControl
             MoveFocusOutOfToolbar();
             return;
         }
-        _toolbarFocused = true;
         UpdateToolbarState();
     }
 
     private void TopBarContainer_LostFocus(object sender, RoutedEventArgs e)
-    {
-        _toolbarFocused = false;
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_closed) return;
-            if (IsToolbarLogicallyOpen &&
-                XamlRoot is not null &&
-                FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
-                IsDescendantOf(focused, TopBarContainer))
-            {
-                _toolbarFocused = true;
-            }
-            UpdateToolbarState();
-        });
-    }
+        => DispatcherQueue.TryEnqueue(() => UpdateToolbarState());
 
     private static bool IsDescendantOf(DependencyObject element, DependencyObject ancestor)
     {
@@ -1289,28 +1334,21 @@ public sealed partial class SidebarBrowserPage : UserControl
 
         var isMouse = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Mouse;
         if (_tabPickerController.OnButtonPointerEntered(isMouse) == SidebarBrowserTabPickerAction.OpenTransient)
-        {
-            _tabsPickerCloseTimer.Stop();
             ShowTabsFlyout(transientHover: true);
-        }
-        else
-        {
-            _tabsPickerCloseTimer.Stop();
-        }
+        UpdateTabsPickerCloseTimer();
     }
 
     private void TabsButton_PointerExited(object sender, PointerRoutedEventArgs e)
     {
         if (_closed) return;
         _tabPickerController.OnButtonPointerExited(_clock.Elapsed);
-        if (_tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
-            _tabsPickerCloseTimer.Start();
+        UpdateTabsPickerCloseTimer();
     }
 
     private void TabsFlyoutRoot_PointerEntered(object sender, PointerRoutedEventArgs e)
     {
         _tabPickerController.OnListPointerEntered();
-        _tabsPickerCloseTimer.Stop();
+        UpdateTabsPickerCloseTimer();
     }
 
     private void TabsFlyoutRoot_PointerMoved(object sender, PointerRoutedEventArgs e)
@@ -1318,7 +1356,7 @@ public sealed partial class SidebarBrowserPage : UserControl
         if (_tabPickerController.IsOpen && !_tabPickerController.IsPointerInList)
         {
             _tabPickerController.OnListPointerEntered();
-            _tabsPickerCloseTimer.Stop();
+            UpdateTabsPickerCloseTimer();
         }
     }
 
@@ -1326,28 +1364,31 @@ public sealed partial class SidebarBrowserPage : UserControl
     {
         if (_closed) return;
         _tabPickerController.OnListPointerExited(_clock.Elapsed);
-        if (_tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
-            _tabsPickerCloseTimer.Start();
+        UpdateTabsPickerCloseTimer();
     }
 
     private void TabsFlyoutRoot_GotFocus(object sender, RoutedEventArgs e)
-    {
-        _tabPickerController.OnListFocusChanged(true, _clock.Elapsed);
-        _tabsPickerCloseTimer.Stop();
-    }
+        => SyncTabsPickerKeyboardFocus();
 
     private void TabsFlyoutRoot_LostFocus(object sender, RoutedEventArgs e)
+        => DispatcherQueue.TryEnqueue(SyncTabsPickerKeyboardFocus);
+
+    private void SyncTabsPickerKeyboardFocus()
     {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (_closed) return;
-            var stillFocused = XamlRoot is not null &&
-                               FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
-                               IsDescendantOf(focused, _tabsFlyoutRoot);
-            _tabPickerController.OnListFocusChanged(stillFocused, _clock.Elapsed);
-            if (!stillFocused && _tabPickerController.HasPendingClose && !_tabsPickerCloseTimer.IsRunning)
-                _tabsPickerCloseTimer.Start();
-        });
+        if (_closed || !_tabsFlyout.IsOpen) return;
+        _tabPickerController.OnListFocusChanged(HasKeyboardFocusWithin(_tabsFlyoutRoot), _clock.Elapsed);
+        UpdateTabsPickerCloseTimer();
+    }
+
+    private void UpdateTabsPickerCloseTimer()
+    {
+        // Keep sampling while a hover-open list is visible. Like the toolbar itself,
+        // a transition from the list to WebView2 can miss a routed exit event.
+        var shouldPoll = !_closed && _tabsFlyout.IsOpen && _tabPickerController.NeedsPointerReconciliation;
+        if (shouldPoll && !_tabsPickerCloseTimer.IsRunning)
+            _tabsPickerCloseTimer.Start();
+        else if (!shouldPoll && _tabsPickerCloseTimer.IsRunning)
+            _tabsPickerCloseTimer.Stop();
     }
 
     private void TabsFlyoutRoot_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -1357,7 +1398,8 @@ public sealed partial class SidebarBrowserPage : UserControl
             e.Handled = true;
             _tabsPickerCloseTimer.Stop();
             _tabsFlyout.Hide();
-            TabsButton.Focus(FocusState.Programmatic);
+            _toolbarState.OnKeyboardFocus();
+            TabsButton.Focus(FocusState.Keyboard);
         }
     }
 
@@ -1375,53 +1417,15 @@ public sealed partial class SidebarBrowserPage : UserControl
             sender.Stop();
             _tabsFlyout.Hide();
         }
-        else if (!_tabPickerController.HasPendingClose)
-        {
-            sender.Stop();
-        }
     }, nameof(TabsPickerCloseTimer_Tick));
 
     private void SyncTabsPickerPointerPosition()
     {
-        if (_sidebarWindowHandle == IntPtr.Zero ||
-            XamlRoot is not { RasterizationScale: > 0 } root ||
-            !GetCursorPos(out var screen))
-        {
-            return;
-        }
-
-        var origin = new ToolbarNativePoint();
-        if (!ClientToScreen(_sidebarWindowHandle, ref origin))
-            return;
-
-        var pointer = new Windows.Foundation.Point(
-            (screen.X - (double)origin.X) / root.RasterizationScale,
-            (screen.Y - (double)origin.Y) / root.RasterizationScale);
-
-        if (ContainsElementBounds(TabsButton, pointer))
-        {
-            _tabPickerController.OnButtonPointerEntered(isMousePointer: true);
-        }
-        else if (ContainsElementBounds(_tabsFlyoutRoot, pointer))
-        {
-            _tabPickerController.OnListPointerEntered();
-        }
-
-        static bool ContainsElementBounds(FrameworkElement? element, Windows.Foundation.Point point)
-        {
-            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
-                return false;
-            try
-            {
-                var bounds = element.TransformToVisual(null).TransformBounds(
-                    new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
-                return bounds.Contains(point);
-            }
-            catch
-            {
-                return false;
-            }
-        }
+        if (!TryGetSidebarPointer(out var pointer)) return;
+        _tabPickerController.ReconcilePointer(
+            ContainsPointer(TabsButton, pointer),
+            ContainsPointer(_tabsFlyoutRoot, pointer),
+            _clock.Elapsed);
     }
 
     private void ShowTabsFlyout(bool transientHover)

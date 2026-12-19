@@ -22,6 +22,8 @@ internal sealed class SidebarBrowserTabPickerController
     public bool IsKeyboardFocusedInList { get; private set; }
     public bool IsElementSelectionActive { get; private set; }
     public bool HasPendingClose => _closeDeadline.HasValue;
+    public bool NeedsPointerReconciliation =>
+        IsOpen && OpenedByHover && !IsKeyboardFocusedInList && !IsElementSelectionActive;
 
     public static string FormatCollapsedTabTitle(SidebarBrowserTab? activeTab)
     {
@@ -81,6 +83,17 @@ internal sealed class SidebarBrowserTabPickerController
     {
         IsPointerInList = false;
         ArmCloseIfTransient(now);
+    }
+
+    public void ReconcilePointer(bool isOnButton, bool isInList, TimeSpan now)
+    {
+        if (!NeedsPointerReconciliation) return;
+        IsPointerOnButton = isOnButton;
+        IsPointerInList = isInList;
+        if (IsPointerOnButton || IsPointerInList)
+            _closeDeadline = null;
+        else
+            ArmCloseIfTransient(now);
     }
 
     public void OnListFocusChanged(bool focused, TimeSpan now)

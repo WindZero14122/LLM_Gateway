@@ -142,9 +142,20 @@ internal sealed class SidebarBrowserToolbarState
     private TimeSpan? _dwellDeadline;
     private TimeSpan? _collapseDeadline;
     private bool? _manualVisibility;
+    private bool _keyboardFocusSuppressedByPointer;
 
+    public bool ShouldRetainKeyboardFocus => !_keyboardFocusSuppressedByPointer;
     public bool IsExpanded { get; private set; } = true;
     public bool IsDwellPending => _dwellDeadline.HasValue;
+
+    public void OnPointerInteraction(bool releaseManualReveal)
+    {
+        _keyboardFocusSuppressedByPointer = true;
+        if (releaseManualReveal && _manualVisibility == true)
+            _manualVisibility = null;
+    }
+
+    public void OnKeyboardFocus() => _keyboardFocusSuppressedByPointer = false;
 
     public void SetManualVisibility(bool visible) => _manualVisibility = visible;
 
