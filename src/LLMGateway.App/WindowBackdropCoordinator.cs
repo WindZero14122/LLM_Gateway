@@ -54,6 +54,34 @@ internal static class WindowBackdropCoordinator
         }
     }
 
+    internal static AcrylicBrush CreateWindowFrostedBackgroundBrush(bool isLightTheme)
+    {
+        var spec = MainWindowBackgroundPolicy.ResolveFrostedGlassCustomOverlay(isLightTheme);
+        return new AcrylicBrush
+        {
+            TintColor = Color.FromArgb(255, spec.TintR, spec.TintG, spec.TintB),
+            TintOpacity = spec.TintOpacity,
+            TintLuminosityOpacity = spec.LuminosityOpacity,
+            FallbackColor = Color.FromArgb(spec.FallbackA, spec.FallbackR, spec.FallbackG, spec.FallbackB)
+        };
+    }
+
+    internal static AcrylicBrush CreateFrostedFloatingCardBrush(bool isLightTheme)
+    {
+        var spec = MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(isLightTheme);
+        return new AcrylicBrush
+        {
+            TintColor = isLightTheme
+                ? Color.FromArgb(255, 244, 247, 252)
+                : Color.FromArgb(255, 24, 28, 36),
+            TintOpacity = spec.FloatingTintOpacity,
+            TintLuminosityOpacity = spec.FloatingLuminosityOpacity,
+            FallbackColor = isLightTheme
+                ? Color.FromArgb(spec.FloatingFallbackAlpha, 244, 247, 252)
+                : Color.FromArgb(spec.FloatingFallbackAlpha, 22, 26, 34)
+        };
+    }
+
     internal static AcrylicBrush CreateInAppFrostedBrush(bool isLightTheme, bool isLiquidGlass)
     {
         if (isLiquidGlass)

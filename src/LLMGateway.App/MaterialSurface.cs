@@ -75,10 +75,12 @@ internal static class MaterialSurface
         var original = Originals.GetValue(border, b => new Original(b.Background, b.BorderBrush, b.BorderThickness, !preserveBoundBorder));
         var light = border.ActualTheme == ElementTheme.Light;
         border.Background = floating
-            ? WindowBackdropCoordinator.CreateInAppFrostedBrush(light, liquid)
+            ? liquid
+                ? WindowBackdropCoordinator.CreateInAppFrostedBrush(light, isLiquidGlass: true)
+                : WindowBackdropCoordinator.CreateFrostedFloatingCardBrush(light)
             : new SolidColorBrush(light
-                ? Color.FromArgb(liquid ? (byte)64 : (byte)122, 255, 255, 255)
-                : Color.FromArgb(liquid ? (byte)60 : (byte)116, 22, 25, 33));
+                ? Color.FromArgb(liquid ? (byte)64 : MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(light).InPageAlpha, 255, 255, 255)
+                : Color.FromArgb(liquid ? (byte)60 : MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(light).InPageAlpha, 22, 25, 33));
 
         // Fill-only cards retain selection/status borders, including framework bindings.
         if (original.ManagesBorder)

@@ -374,9 +374,10 @@ public sealed class AppearanceSettingsControl : UserControl
         var state = _previewSurface.CurrentRenderState;
         if (state.EffectiveBackdrop == WindowEffectiveBackdropKind.DesktopAcrylic)
         {
-            _previewCardBorder.Background = WindowBackdropCoordinator.CreateInAppFrostedBrush(
-                ActualTheme == ElementTheme.Light,
-                state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass);
+            var isLight = ActualTheme == ElementTheme.Light;
+            _previewCardBorder.Background = state.EffectiveMaterialStyle == WindowMaterialStyle.FrostedGlass
+                ? WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight)
+                : WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);
         }
         else if (TryGetResource<Brush>("SolidBackgroundFillColorBaseBrush", out var baseBrush))
         {

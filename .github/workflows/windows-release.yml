@@ -39,6 +39,21 @@ jobs:
       - name: Check WinUI dialog layout and resize
         run: pwsh -NoProfile -File eng/Validate-VideoSettingsUi.ps1
 
+      - name: Check Frosted Glass with a synthetic WinUI backdrop
+        timeout-minutes: 5
+        run: pwsh -NoProfile -File eng/Validate-FrostedBackdropUi.ps1 -SkipBuild
+
+      - name: Retain Frosted Glass UI evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frosted-backdrop-ui
+          path: |
+            artifacts/frosted-backdrop-ui/frosted-backdrop-report.json
+            artifacts/frosted-backdrop-ui/frosted-backdrop-report-*.png
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Validate project version and packaging metadata
         run: pwsh -NoProfile -File eng/Validate-Project.ps1
 

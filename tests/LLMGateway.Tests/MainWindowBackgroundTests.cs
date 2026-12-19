@@ -24,6 +24,24 @@ public sealed class MainWindowBackgroundTests : IDisposable
     }
 
     [Theory]
+    [InlineData((int)WindowMaterialStyle.FrostedGlass, (int)WindowEffectiveBackdropKind.DesktopAcrylic, true, 0.90)]
+    [InlineData((int)WindowMaterialStyle.FrostedGlass, (int)WindowEffectiveBackdropKind.DesktopAcrylic, false, 0.68)]
+    [InlineData((int)WindowMaterialStyle.FrostedGlass, (int)WindowEffectiveBackdropKind.HighContrastNone, true, 0.68)]
+    [InlineData((int)WindowMaterialStyle.LiquidGlass, (int)WindowEffectiveBackdropKind.DesktopAcrylic, true, 0.68)]
+    [InlineData((int)WindowMaterialStyle.Mica, (int)WindowEffectiveBackdropKind.SystemMica, true, 0.68)]
+    public void MutedHintOpacityChangesOnlyForLightFrosted(
+        int style, int backdrop, bool isLight, double expected)
+    {
+        var state = default(MainWindowBackgroundRenderState) with
+        {
+            EffectiveMaterialStyle = (WindowMaterialStyle)style,
+            EffectiveBackdrop = (WindowEffectiveBackdropKind)backdrop
+        };
+        Assert.Equal(expected, MainWindowBackgroundPolicy.ResolveFrostedHintOpacity(state, isLight, 0.68));
+        Assert.Equal(0.95, MainWindowBackgroundPolicy.ResolveFrostedHintOpacity(state, isLight, 0.95));
+    }
+
+    [Theory]
     [InlineData(null, "Default")]
     [InlineData("", "Default")]
     [InlineData("default", "Default")]
@@ -758,6 +776,161 @@ public sealed class MainWindowBackgroundTests : IDisposable
 
         Assert.Contains("MainWindowBackgroundPreferences", appCs, StringComparison.Ordinal);
         Assert.Contains("MainWindowBackgroundImageStore", appCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Window_backdrop_coordinator_retains_stock_desktop_acrylic_without_custom_overrides()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
+        var coordinatorCs = File.ReadAllText(Path.Combine(appDir, "WindowBackdropCoordinator.cs"));
+        var policyCs = File.ReadAllText(Path.Combine(appDir, "MainWindowBackgroundPolicy.cs"));
+
+        Assert.Contains("new DesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("FrostedDesktopAcrylicBackdrop", coordinatorCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("DesktopAcrylicKind.Thin", coordinatorCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("ResolveFrostedGlassSystemBackdrop", policyCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("ResolveFrostedGlassSystemBackdrop", coordinatorCs, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, "LiquidRainbow", 0.12, 0.20, 0.56, 0.62)]
+    [InlineData(true, "LiquidRainbow", 0.14, 0.22, 0.58, 0.72)]
+    [InlineData(false, "LocalImage", 0.34, 0.42, 0.56, 0.62)]
+    [InlineData(true, "LocalImage", 0.38, 0.48, 0.58, 0.72)]
+    public void Frosted_glass_custom_backdrop_stack_is_more_translucent_and_preserves_fallback(
+        bool isLightTheme,
+        string modeName,
+        double expectedScrim,
+        double oldScrim,
+        double oldOverlayTint,
+        double oldOverlayLuminosity)
+    {
+        var mode = Enum.Parse<MainWindowBackgroundMode>(modeName);
+        var state = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            mode,
+            HasUsableLocalImage: true,
+            ImageLoadFailed: false,
+            IsHighContrast: false,
+            IsLightTheme: isLightTheme,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: WindowMaterialStyle.FrostedGlass));
+
+        Assert.Equal(WindowMaterialStyle.FrostedGlass, state.EffectiveMaterialStyle);
+        Assert.Equal(WindowEffectiveBackdropKind.DesktopAcrylic, state.EffectiveBackdrop);
+        Assert.True(state.ShowFrostedGlassOverlay);
+        Assert.False(state.ShowLiquidGlassOverlay);
+        Assert.True(state.ShowContrastScrim);
+        Assert.True(state.UseTransparentContentBackdrop);
+        Assert.Equal(expectedScrim, state.ContrastScrimOpacity);
+
+        var overlay = MainWindowBackgroundPolicy.ResolveFrostedGlassCustomOverlay(isLightTheme);
+        Assert.True(overlay.FallbackA >= 96);
+        if (!isLightTheme)
+        {
+            Assert.True(overlay.TintR > 24 && overlay.TintG > 28 && overlay.TintB > 36);
+        }
+
+        var stackedTint = 1.0 - (1.0 - state.ContrastScrimOpacity) * (1.0 - overlay.TintOpacity);
+        var oldStackedTint = 1.0 - (1.0 - oldScrim) * (1.0 - oldOverlayTint);
+        Assert.True(stackedTint < oldStackedTint - 0.15, $"Expected stacked tint {stackedTint:F3} < {oldStackedTint:F3} - 0.15.");
+
+        var stackedLuminosity = 1.0 - (1.0 - state.ContrastScrimOpacity) * (1.0 - overlay.LuminosityOpacity);
+        var oldStackedLuminosity = 1.0 - (1.0 - oldScrim) * (1.0 - oldOverlayLuminosity);
+        Assert.True(stackedLuminosity < oldStackedLuminosity - 0.15, $"Expected stacked luminosity {stackedLuminosity:F3} < {oldStackedLuminosity:F3} - 0.15.");
+    }
+
+    [Fact]
+    public void Mica_liquid_glass_and_frosted_fallbacks_remain_unchanged()
+    {
+        MainWindowBackgroundRenderState Resolve(MainWindowBackgroundMode mode, WindowMaterialStyle style, bool isLight, bool isHighContrast = false, bool hasImage = true, bool imageFailed = false) =>
+            MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+                mode,
+                HasUsableLocalImage: hasImage,
+                ImageLoadFailed: imageFailed,
+                IsHighContrast: isHighContrast,
+                IsLightTheme: isLight,
+                SystemAnimationsEnabled: true,
+                IsHostVisible: true,
+                IsWindowMinimized: false,
+                IsWindowOffscreen: false,
+                IsSurfaceLoaded: true,
+                HasNonZeroBounds: true,
+                RequestedMaterialStyle: style));
+
+        // Mica scrims unchanged.
+        Assert.Equal(0.30, Resolve(MainWindowBackgroundMode.LiquidRainbow, WindowMaterialStyle.Mica, isLight: true).ContrastScrimOpacity);
+        Assert.Equal(0.28, Resolve(MainWindowBackgroundMode.LiquidRainbow, WindowMaterialStyle.Mica, isLight: false).ContrastScrimOpacity);
+        Assert.Equal(0.56, Resolve(MainWindowBackgroundMode.LocalImage, WindowMaterialStyle.Mica, isLight: true).ContrastScrimOpacity);
+        Assert.Equal(0.50, Resolve(MainWindowBackgroundMode.LocalImage, WindowMaterialStyle.Mica, isLight: false).ContrastScrimOpacity);
+
+        // Liquid Glass scrims unchanged.
+        Assert.Equal(0.18, Resolve(MainWindowBackgroundMode.LiquidRainbow, WindowMaterialStyle.LiquidGlass, isLight: true).ContrastScrimOpacity);
+        Assert.Equal(0.16, Resolve(MainWindowBackgroundMode.LiquidRainbow, WindowMaterialStyle.LiquidGlass, isLight: false).ContrastScrimOpacity);
+        Assert.Equal(0.48, Resolve(MainWindowBackgroundMode.LocalImage, WindowMaterialStyle.LiquidGlass, isLight: true).ContrastScrimOpacity);
+        Assert.Equal(0.42, Resolve(MainWindowBackgroundMode.LocalImage, WindowMaterialStyle.LiquidGlass, isLight: false).ContrastScrimOpacity);
+
+        // HighContrast fallback disables Frosted Glass completely.
+        var frostedHighContrast = Resolve(MainWindowBackgroundMode.LiquidRainbow, WindowMaterialStyle.FrostedGlass, isLight: false, isHighContrast: true);
+        Assert.Equal(WindowEffectiveBackdropKind.HighContrastNone, frostedHighContrast.EffectiveBackdrop);
+        Assert.Equal(MainWindowBackgroundFallbackReason.HighContrast, frostedHighContrast.FallbackReason);
+        Assert.False(frostedHighContrast.ShowFrostedGlassOverlay);
+        Assert.False(frostedHighContrast.ShowLiquidGlassOverlay);
+        Assert.False(frostedHighContrast.ShowContrastScrim);
+
+        // Missing or failed local image falls back to Default while preserving Frosted Glass backdrop.
+        var missingImage = Resolve(MainWindowBackgroundMode.LocalImage, WindowMaterialStyle.FrostedGlass, isLight: false, hasImage: false);
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, missingImage.EffectiveMode);
+        Assert.Equal(MainWindowBackgroundFallbackReason.MissingImage, missingImage.FallbackReason);
+        Assert.Equal(WindowEffectiveBackdropKind.DesktopAcrylic, missingImage.EffectiveBackdrop);
+        Assert.False(missingImage.ShowLocalImage);
+        Assert.False(missingImage.ShowContrastScrim);
+
+        var failedImage = Resolve(MainWindowBackgroundMode.LocalImage, WindowMaterialStyle.FrostedGlass, isLight: true, hasImage: true, imageFailed: true);
+        Assert.Equal(MainWindowBackgroundEffectiveMode.Default, failedImage.EffectiveMode);
+        Assert.Equal(MainWindowBackgroundFallbackReason.ImageLoadFailed, failedImage.FallbackReason);
+        Assert.Equal(WindowEffectiveBackdropKind.DesktopAcrylic, failedImage.EffectiveBackdrop);
+        Assert.False(failedImage.ShowLocalImage);
+        Assert.False(failedImage.ShowContrastScrim);
+    }
+
+    [Fact]
+    public void Frosted_glass_keeps_native_backdrop_with_separate_window_and_card_recipes()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
+        var coordinatorCs = File.ReadAllText(Path.Combine(appDir, "WindowBackdropCoordinator.cs"));
+        var mainWindowCs = File.ReadAllText(Path.Combine(appDir, "MainWindow.xaml.cs"));
+        var inspirationWindowCs = File.ReadAllText(Path.Combine(appDir, "InspirationWindow.xaml.cs"));
+        var surfaceCs = File.ReadAllText(Path.Combine(appDir, "Controls", "MainWindowBackgroundSurface.cs"));
+        var appearanceControlCs = File.ReadAllText(Path.Combine(appDir, "Controls", "AppearanceSettingsControl.cs"));
+        var materialSurfaceCs = File.ReadAllText(Path.Combine(appDir, "MaterialSurface.cs"));
+
+        Assert.DoesNotContain("FrostedDesktopAcrylicBackdrop", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("new DesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("CreateWindowFrostedBackgroundBrush", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("CreateInAppFrostedBrush", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("TintOpacity = isLightTheme ? 0.58 : 0.56", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("TintLuminosityOpacity = isLightTheme ? 0.72 : 0.62", coordinatorCs, StringComparison.Ordinal);
+
+        Assert.Contains("WindowBackdropCoordinator.Apply(this, BackgroundSurface.CurrentRenderState.EffectiveBackdrop);", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);", mainWindowCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);", inspirationWindowCs, StringComparison.Ordinal);
+
+        Assert.Contains("_frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight);", surfaceCs, StringComparison.Ordinal);
+        Assert.Contains("_liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);", surfaceCs, StringComparison.Ordinal);
+
+        Assert.Contains("WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight)", appearanceControlCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true)", appearanceControlCs, StringComparison.Ordinal);
+
+        Assert.Contains("WindowBackdropCoordinator.CreateFrostedFloatingCardBrush(light)", materialSurfaceCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.CreateInAppFrostedBrush(light, isLiquidGlass: true)", materialSurfaceCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("CreateWindowFrostedBackgroundBrush", materialSurfaceCs, StringComparison.Ordinal);
     }
 
     private static byte[] BuildMinimalPngHeader(int width, int height)

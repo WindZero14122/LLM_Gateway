@@ -12536,6 +12536,7 @@ private void UpdateGatewayStatus()
 
     private void ApplyPageMaterials(MainWindowBackgroundRenderState state)
     {
+        ApplyFrostedHintContrast(state);
         MaterialSurface.Apply(McpStatusToastSurface, state);
         LiquidGlassSurface.SetLensSource(McpStatusToastSurface, _lensSource);
         MaterialSurface.Apply(GatewayStatusToastSurface, state);
@@ -12545,6 +12546,22 @@ private void UpdateGatewayStatus()
         AntigravityQuotaReferenceView?.ApplyAppearanceState(state);
         foreach (var card in _materialCards)
             ApplyCardMaterial(card, state);
+    }
+
+    private void ApplyFrostedHintContrast(MainWindowBackgroundRenderState state)
+    {
+        // These muted labels have a 0.68 baseline; don't affect disabled/status colors,
+        // other material styles, or brush resources shared with controls and dialogs.
+        var opacity = MainWindowBackgroundPolicy.ResolveFrostedHintOpacity(
+            state, ActualTheme == ElementTheme.Light, normalOpacity: 0.68);
+        VisionModelHint.Opacity = opacity;
+        InspirationReviewModelHint.Opacity = opacity;
+        InspirationPrioritySettingsHint.Opacity = opacity;
+        LocalApiUsageHint.Opacity = opacity;
+        ProjectMemoryEmbeddingModelHint.Opacity = opacity;
+        ProviderPerformanceSamplesText.Opacity = opacity;
+        QuotaReferenceDescriptionText.Opacity = opacity;
+        ProviderBalanceHintText.Opacity = opacity;
     }
 
     private MainWindowBackgroundRenderState? _latestWindowAppearanceState;

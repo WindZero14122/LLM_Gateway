@@ -100,6 +100,11 @@ public sealed class MainWindowBackgroundSurface : UserControl
     internal Func<bool>? AnimationsEnabledOverride { get; set; }
     internal Func<bool>? HighContrastOverride { get; set; }
     internal MainWindowBackgroundRenderState CurrentRenderState { get; private set; }
+    internal Rectangle FrostedGlassLayerForTest => _frostedGlassLayer;
+    internal Rectangle ScrimBaseRectForTest => _scrimBaseRect;
+    internal Grid ScrimLayerForTest => _scrimLayer;
+    internal Rectangle LiquidGlassBlurRectForTest => _liquidGlassBlurRect;
+    internal Grid LiquidGlassLayerForTest => _liquidGlassLayer;
     internal FrameworkElement? LensSource => CurrentRenderState.ShowLiquidGlassOverlay
         ? CurrentRenderState.ShowLiquidRainbow ? _liquidRainbowLayer
         : CurrentRenderState.ShowLocalImage ? _localImageLayer : null
@@ -855,7 +860,7 @@ public sealed class MainWindowBackgroundSurface : UserControl
             ? Color.FromArgb(255, 255, 255, 255)
             : Color.FromArgb(255, 11, 15, 23));
 
-        _frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: false);
+        _frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight);
         _liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);
 
         _liquidGlassSheenRect.Fill = LiquidGlassLighting.CreateXamlBrush(isLight, LiquidGlassLightLayer.Sheen);
