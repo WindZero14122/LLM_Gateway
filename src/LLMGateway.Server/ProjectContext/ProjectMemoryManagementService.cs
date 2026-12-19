@@ -1,4 +1,7 @@
 using System.Text;
+using System.Security.Cryptography;
+using System.ComponentModel;
+using LLMGateway.Infrastructure;
 using LLMGateway.Core.ProjectContext;
 using LLMGateway.Infrastructure.ProjectContext;
 
@@ -27,7 +30,8 @@ public sealed record ProjectMemoryCredentialIssue(
 public sealed class ProjectMemoryManagementService(
     IProjectContextRepository repository,
     IProjectContextEmbedder embedder,
-    ProjectCatalogSynchronizer? catalogSynchronizer = null)
+    ProjectCatalogSynchronizer? catalogSynchronizer = null,
+    IReversibleSecretProtector? secretProtector = null)
 {
     private const int MaxCredentialNameLength = 255;
 
@@ -116,16 +120,52 @@ public sealed class ProjectMemoryManagementService(
             return (null, Invalid("Cannot issue a credential for an archived project."));
 
         var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
-        var created = await _repository.CreateCredentialAsync(
+        string? envelope = null;
+        if (secretProtector is not null)
+        {
+            try { envelope = secretProtector.Protect(rawKey); }
+            catch (Exception error) when (IsProtectionFailure(error))
+            { return (null, Invalid("Could not save this credential securely for this Windows user.")); }
+            if (string.IsNullOrWhiteSpace(envelope))
+                return (null, Invalid("Could not save this credential securely for this Windows user."));
+        }
+        var created = await _repository.CreateProtectedCredentialAsync(
             projectId,
             trimmedName,
             keyHash,
             ProjectContextScopes.DefaultScopes,
+            envelope,
             expiresAtUtc,
             cancellationToken).ConfigureAwait(false);
         var info = ToCredentialInfo(created, DateTime.UtcNow);
         return (new ProjectMemoryCredentialIssue(info, rawKey), null);
     }
+
+    // Host-local only: do not map this method to an HTTP or MCP endpoint.
+    public async Task<(string? RawKey, ProjectContextError? Error)> RevealCredentialAsync(
+        string projectId, string credentialId, CancellationToken cancellationToken = default)
+    {
+        var unavailable = Invalid("This credential cannot be viewed on this Windows account. It may have been generated before viewing was supported.");
+        if (secretProtector is null || string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(credentialId))
+            return (null, unavailable);
+        var (envelope, keyHash) = await _repository.GetRevealableCredentialAsync(
+            projectId, credentialId, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(envelope) || string.IsNullOrWhiteSpace(keyHash))
+            return (null, unavailable);
+        try
+        {
+            var rawKey = secretProtector.Unprotect(envelope);
+            cancellationToken.ThrowIfCancellationRequested();
+            return ProjectContextCredentialService.VerifyCredential(rawKey, keyHash) ? (rawKey, null) : (null, unavailable);
+        }
+        catch (Exception error) when (IsProtectionFailure(error))
+        {
+            return (null, unavailable);
+        }
+    }
+
+    private static bool IsProtectionFailure(Exception error) =>
+        error is CryptographicException or Win32Exception or PlatformNotSupportedException or FormatException or ArgumentException;
 
     public async Task<(bool Revoked, ProjectContextError? Error)> RevokeCredentialAsync(
         string projectId,

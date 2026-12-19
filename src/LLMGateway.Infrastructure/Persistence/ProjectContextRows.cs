@@ -122,6 +122,7 @@ public sealed class ProjectContextCredentialRow
     public string ProjectId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string KeyHash { get; set; } = string.Empty;
+    public string? ProtectedRawKey { get; set; }
     public string ScopesJson { get; set; } = "[]";
     public bool IsActive { get; set; } = true;
     public DateTime CreatedAtUtc { get; set; }

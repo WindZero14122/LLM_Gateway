@@ -109,6 +109,9 @@ public interface IProjectContextRepository
         IReadOnlyList<string> scopes,
         DateTime? expiresAtUtc = null,
         CancellationToken cancellationToken = default);
+    Task<ContextCredential> CreateProtectedCredentialAsync(string projectId, string name, string keyHash,
+        IReadOnlyList<string> scopes, string? protectedRawKey, DateTime? expiresAtUtc, CancellationToken cancellationToken);
+    Task<(string? Envelope, string? KeyHash)> GetRevealableCredentialAsync(string projectId, string credentialId, CancellationToken cancellationToken);
     Task<bool> RevokeCredentialAsync(string projectId, string credentialId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ContextEvent>> GetEventsAsync(string projectId, long afterCursor, int limit = 50, CancellationToken cancellationToken = default);

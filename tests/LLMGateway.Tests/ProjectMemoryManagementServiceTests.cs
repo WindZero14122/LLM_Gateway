@@ -410,6 +410,44 @@ public sealed class ProjectMemoryManagementServiceTests
         }
     }
 
+    [Fact]
+    public async Task NewlyIssuedCredentialCanBeRevealedAndRevocationRemovesIt()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var fixture = await Fixture.CreateAsync();
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(),
+            secretProtector: new LLMGateway.Infrastructure.WindowsDpapiSecretProtector());
+        var (issue, issueError) = await service.IssueCredentialAsync(fixture.ProjectId, "local fixture");
+        Assert.Null(issueError);
+        Assert.NotNull(issue);
+        var id = issue.Credential.Id;
+        var restarted = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(),
+            secretProtector: new LLMGateway.Infrastructure.WindowsDpapiSecretProtector());
+        var (raw, error) = await restarted.RevealCredentialAsync(fixture.ProjectId, id);
+        Assert.Null(error);
+        Assert.Equal(issue.RawKey, raw);
+        Assert.Null((await restarted.RevealCredentialAsync("wrong-project", id)).RawKey);
+        Assert.True((await restarted.RevokeCredentialAsync(fixture.ProjectId, id)).Revoked);
+        Assert.Null((await restarted.RevealCredentialAsync(fixture.ProjectId, id)).RawKey);
+        Assert.Null((await fixture.Repository.GetRevealableCredentialAsync(fixture.ProjectId, id, default)).Envelope);
+    }
+
+    [Fact]
+    public async Task HashOnlyAndExpiredCredentialsCannotBeRevealed()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        await using var fixture = await Fixture.CreateAsync();
+        var legacy = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var modern = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(),
+            secretProtector: new LLMGateway.Infrastructure.WindowsDpapiSecretProtector());
+        var old = (await legacy.IssueCredentialAsync(fixture.ProjectId, "legacy fixture")).Credential!;
+        var expired = (await modern.IssueCredentialAsync(fixture.ProjectId, "expired fixture", DateTime.UtcNow.AddDays(-1))).Credential!;
+        Assert.NotNull(await fixture.Repository.GetCredentialByHashAsync(
+            LLMGateway.Infrastructure.ProjectContext.ProjectContextCredentialService.ComputeKeyHash(old.RawKey)));
+        Assert.Null((await modern.RevealCredentialAsync(fixture.ProjectId, old.Credential.Id)).RawKey);
+        Assert.Null((await modern.RevealCredentialAsync(fixture.ProjectId, expired.Credential.Id)).RawKey);
+    }
+
     private sealed class FakeEmbedder : IProjectContextEmbedder
     {
         public Task<(float[]? Embedding, string? ModelKey, string? Warning)> GenerateAsync(
