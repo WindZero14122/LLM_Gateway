@@ -8,12 +8,13 @@ param(
     [int]$GatewayPort = 0,
     [string]$SqliteCli,
     [switch]$KeepSmokeFiles,
-    [switch]$CheckRequestServiceTiers
+    [switch]$CheckRequestServiceTiers,
+    [switch]$CheckProviderScrollbarEdge
 )
 
 $ErrorActionPreference = 'Stop'
-if ($CheckRequestServiceTiers -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
-    throw 'Request-log UI acceptance is only for the disposable GitHub Actions Windows runner.'
+if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+    throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
@@ -76,6 +77,100 @@ function Test-LoopbackPortReady {
     } finally {
         $client.Dispose()
     }
+}
+
+function Select-HostedStartupLogEvents {
+    param([string[]]$Lines, [datetimeoffset]$AcceptanceStartedUtc)
+    $events = @('backend_startup_failure', 'backend_shutdown_failure', 'unhandled_exception', 'application_failure')
+    $types = @('AddressInUseException', 'SocketException', 'IOException', 'UnauthorizedAccessException',
+        'InvalidOperationException', 'ArgumentException', 'SqliteException', 'DbUpdateException',
+        'InvalidDataException', 'CryptographicException', 'Win32Exception', 'COMException',
+        'OperationCanceledException', 'TaskCanceledException', 'TimeoutException', 'NullReferenceException',
+        'TypeInitializationException', 'FileNotFoundException', 'NotSupportedException')
+    $components = @('MainWindowBackgroundSettings', 'ElementMarkerSettings', 'SilentStartupSettings', 'ProgressCheckController')
+    $accepted = 0; foreach ($line in $Lines) {
+        try {
+            $entry = $line | ConvertFrom-Json -ErrorAction Stop
+            $utc = [datetimeoffset]::MinValue
+            if ($entry.timestampUtc -is [datetimeoffset] -or $entry.timestampUtc -is [datetime]) {
+                $utc = [datetimeoffset]$entry.timestampUtc
+            } elseif (-not [datetimeoffset]::TryParse([string]$entry.timestampUtc, [ref]$utc)) { continue }
+            if ([string]$entry.event -cnotin $events -or $utc -lt $AcceptanceStartedUtc) { continue }
+            [ordered]@{
+                event = [string]$entry.event
+                exceptionType = if ([string]$entry.exceptionType -cin $types) { [string]$entry.exceptionType } else { 'Unclassified' }
+                component = if ([string]$entry.component -cin $components) { [string]$entry.component } else { $null }
+            }
+            if (++$accepted -ge 12) { break }
+        } catch {}
+    }
+}
+
+function Write-HostedStartupFailureSummary {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$ExpectedExecutable,
+        [string]$SmokeRoot,
+        [string]$DataDirectory,
+        [int]$ExpectedPort,
+        [datetimeoffset]$AcceptanceStartedUtc
+    )
+
+    # Never inspect an installed Gateway, another process, or a profile outside the
+    # disposable UI runner's existing copy. Only project safe values, not raw logs.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
+        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge)) { return }
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted diagnostic root'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted diagnostic profile'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted diagnostic EXE'
+    if ([IO.Path]::GetFileName($SmokeRoot) -notmatch '^startup-\d+-[0-9a-f]{32}$') { return }
+    Assert-DirectoryWithoutReparsePoint -Path $SmokeRoot
+    Assert-DirectoryWithoutReparsePoint -Path $DataDirectory
+    Assert-DirectoryWithoutReparsePoint -Path (Split-Path -Parent $ExpectedExecutable)
+    $Process.Refresh()
+    if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable, [StringComparison]::OrdinalIgnoreCase)) { return }
+
+    $summary = [ordered]@{
+        acceptancePid = $Process.Id
+        expectedPort = $ExpectedPort
+        storedPort = $null
+        pendingDefaultKey = $false
+        migrationLockRows = $null
+        listenerInspection = 'unavailable'
+        ownedListenPorts = @()
+        knownEvents = @()
+    }
+    $summary.pendingDefaultKey = Test-Path -LiteralPath (Join-Path $DataDirectory 'default-local-key.pending') -PathType Leaf
+    $db = Get-Item -LiteralPath (Join-Path $DataDirectory 'gateway.db') -ErrorAction SilentlyContinue
+    if ($db -and -not $db.PSIsContainer -and -not ($db.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        try {
+            # This fixed query is the existing synthetic seed value only; never emit arbitrary data.
+            $value = Invoke-SmokeSqlite -DatabasePath $db.FullName -Query 'SELECT "Value" FROM app_settings WHERE "Key" = ''Gateway.Port'';' 2>$null
+            $parsed = 0
+            if ([int]::TryParse([string]$value, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
+                $summary.storedPort = $parsed
+            }
+        } catch {}
+        try {
+            $lockRows = Invoke-SmokeSqlite -DatabasePath $db.FullName -Query 'SELECT COUNT(*) FROM "__EFMigrationsLock";' 2>$null
+            $parsed = 0
+            if ([int]::TryParse([string]$lockRows, [ref]$parsed)) { $summary.migrationLockRows = $parsed }
+        } catch {}
+    }
+    # Query only the copied-app PID. The cmdlet can throw if that PID has no
+    # listeners; do not widen the query or claim more than that result proves.
+    try {
+        $summary.ownedListenPorts = @(Get-NetTCPConnection -State Listen -OwningProcess $Process.Id -ErrorAction Stop |
+            Select-Object -ExpandProperty LocalPort -Unique | Sort-Object)
+        $summary.listenerInspection = 'owned-pid-filtered'
+    } catch { $summary.listenerInspection = 'no-results-or-unavailable' }
+
+    $log = Get-Item -LiteralPath (Join-Path $DataDirectory 'LLMGateway-app.log') -ErrorAction SilentlyContinue
+    if ($log -and -not $log.PSIsContainer -and -not ($log.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        $summary.knownEvents = @(Select-HostedStartupLogEvents `
+            -Lines @(Get-Content -LiteralPath $log.FullName -Tail 80) -AcceptanceStartedUtc $AcceptanceStartedUtc)
+    }
+    Write-Host ('Hosted startup diagnostics (synthetic profile only): ' + ($summary | ConvertTo-Json -Compress -Depth 4))
 }
 
 function Get-ProfileMutexName {
@@ -164,6 +259,47 @@ function Stop-SmokeProcess {
         Write-Host "Stopped only the startup smoke process PID $smokePid."
     }
     $Process.Dispose()
+}
+
+function Stop-ProviderSmokeBootstrapCleanly {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$ExpectedExecutable,
+        [string]$SmokeRoot,
+        [hashtable]$Variables
+    )
+    # Only this workflow's fresh copied app can be signaled. The production
+    # installer exit command uses the same unique, child-only data-root mutex.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckProviderScrollbarEdge) {
+        throw 'Graceful provider bootstrap shutdown is only for the hosted synthetic profile.'
+    }
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Provider bootstrap smoke root'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Provider bootstrap EXE'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $Variables['LLMGATEWAY_DATA_DIRECTORY'] -Description 'Provider bootstrap data root'
+    $Process.Refresh()
+    if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The owned provider bootstrap is not running the expected isolated executable.'
+    }
+
+    $start = New-SmokeProcessStartInfo -Executable $ExpectedExecutable -WorkingDirectory (Split-Path -Parent $ExpectedExecutable) -Variables $Variables
+    $start.ArgumentList.Add('/installer-shutdown')
+    $shutdown = [System.Diagnostics.Process]::Start($start)
+    if ($null -eq $shutdown) { throw 'The provider bootstrap shutdown command did not start.' }
+    try {
+        if (-not $shutdown.WaitForExit(25000) -or -not $Process.WaitForExit(15000) -or $Process.ExitCode -ne 0) {
+            throw 'The isolated provider bootstrap did not exit normally. The second launch was not attempted.'
+        }
+        # The installer command can lose the race opening a mutex already closed
+        # by the first app. The owned first process's normal exit and subsequent
+        # migration-lock check are the acceptance evidence.
+        Write-Host "Isolated provider bootstrap PID $($Process.Id) exited normally (shutdown command exit $($shutdown.ExitCode))."
+    } finally {
+        if (-not $shutdown.HasExited) {
+            $shutdown.Kill()
+            [void]$shutdown.WaitForExit(10000)
+        }
+        $shutdown.Dispose()
+    }
 }
 
 function Invoke-SmokeSqlitePython {
@@ -257,10 +393,10 @@ if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
     if ($sqliteCommand) {
         $script:sqliteCliPath = $sqliteCommand.Source
-    } elseif ($CheckRequestServiceTiers) {
+    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) {
         $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $script:sqlitePythonPath -I -c 'import sqlite3'
-        if ($LASTEXITCODE -ne 0) { throw 'Hosted request-log smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
+        if ($LASTEXITCODE -ne 0) { throw 'Hosted acceptance smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
     } else {
         throw 'sqlite3.exe is required to seed a temporary Gateway.Port after the isolated bootstrap migration. Pass -SqliteCli with its exact path.'
     }
@@ -368,7 +504,18 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    Stop-SmokeProcess -Process $process
+    if ($CheckProviderScrollbarEdge) {
+        # Seeing all migration history rows does not prove EF has released its
+        # SQLite lock row. Killing the bootstrap in that gap can leave the next
+        # launch waiting indefinitely. Never clear that lock to make CI pass.
+        Stop-ProviderSmokeBootstrapCleanly -Process $process -ExpectedExecutable $smokeExecutable -SmokeRoot $smokeDirectory -Variables $childVariables
+        $lockRows = Invoke-SmokeSqlite -DatabasePath $databasePath -Query 'SELECT COUNT(*) FROM "__EFMigrationsLock";'
+        if ($lockRows -cne '0') { throw 'The exited provider bootstrap left a SQLite migration lock; refusing to start acceptance.' }
+        Write-Host 'The isolated provider bootstrap released its SQLite migration lock before seeding.'
+        $process.Dispose()
+    } else {
+        Stop-SmokeProcess -Process $process
+    }
     $process = $null
     Write-Host "Initialization-only phase completed $appliedMigrationCount migrations in the unique temporary database."
 
@@ -385,11 +532,17 @@ try {
         Add-SmokeRequestServiceTierRows -DatabasePath $databasePath
     }
 
+    if ($CheckProviderScrollbarEdge) {
+        . (Join-Path $PSScriptRoot 'Smoke-ProviderScrollbarEdge.ps1')
+        Add-SmokeProviderScrollbarRows -DatabasePath $databasePath
+    }
+
     Assert-ProfileMutexAvailable -Name $profileMutexName
     if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
         throw "Loopback gateway port $GatewayPort became occupied before startup acceptance."
     }
     $acceptanceStartInfo = New-SmokeProcessStartInfo -Executable $smokeExecutable -WorkingDirectory $smokePublishDirectory -Variables $childVariables
+    $acceptanceStartedUtc = [datetimeoffset]::UtcNow
     $process = [System.Diagnostics.Process]::Start($acceptanceStartInfo)
     if ($null -eq $process) { throw 'Process.Start did not return the startup acceptance process.' }
     Write-Host "Started isolated startup acceptance PID $($process.Id) on temporary port $GatewayPort."
@@ -407,10 +560,35 @@ try {
         Start-Sleep -Milliseconds 350
     }
     if ($windowHandle -eq [IntPtr]::Zero) { throw "No main window appeared within $TimeoutSeconds seconds. Smoke root: $smokeDirectory" }
-    if (-not $gatewayReady) { throw "Gateway port $GatewayPort did not accept a local connection within $TimeoutSeconds seconds." }
+    if (-not $gatewayReady) {
+        try {
+            Write-HostedStartupFailureSummary -Process $process -ExpectedExecutable $smokeExecutable `
+                -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedPort $GatewayPort `
+                -AcceptanceStartedUtc $acceptanceStartedUtc
+        } catch {
+            Write-Host 'Hosted startup diagnostics unavailable; no raw diagnostics exported.'
+        }
+        throw "Gateway port $GatewayPort did not accept a local connection within $TimeoutSeconds seconds."
+    }
 
     if ($CheckRequestServiceTiers) {
         Assert-SmokeRequestServiceTiers -WindowHandle $windowHandle -ProcessId $process.Id
+    }
+
+    if ($CheckProviderScrollbarEdge) {
+        Assert-SmokeProviderScrollbarFixtureRows -DatabasePath $databasePath -Phase 'app ready'
+        try {
+            Assert-SmokeProviderViewportScroll -WindowHandle $windowHandle -ProcessId $process.Id
+        } catch {
+            try {
+                Write-HostedStartupFailureSummary -Process $process -ExpectedExecutable $smokeExecutable `
+                    -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedPort $GatewayPort `
+                    -AcceptanceStartedUtc $acceptanceStartedUtc
+            } catch {
+                Write-Host 'Hosted provider diagnostics unavailable; no raw diagnostics exported.'
+            }
+            throw
+        }
     }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath

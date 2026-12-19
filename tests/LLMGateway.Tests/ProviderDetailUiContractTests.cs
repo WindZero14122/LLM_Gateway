@@ -47,16 +47,42 @@ public sealed class ProviderDetailUiContractTests
         var panel = Named("ProviderListPanel");
         var list = Named("ProviderList");
         var ui = xaml.Root!.Name.Namespace;
-        Assert.Equal("36,28,36,0", (string?)panel.Attribute("Margin"));
+        // The native scroll viewport reaches the edge and bottom. The original
+        // card/title insets now belong to the scrolling content, not the viewport.
+        Assert.Same(Named("ProvidersSection"), panel.Parent);
+        Assert.Equal("0,28,0,0", (string?)panel.Attribute("Margin"));
+        Assert.Null(panel.Attribute("MaxWidth"));
         Assert.Null(panel.Element(ui + "Grid.RowDefinitions"));
         Assert.Null(list.Attribute("Grid.Row"));
         Assert.Same(panel, list.Parent);
-        var header = Assert.Single(list.Elements(ui + "ListView.Header"));
-        Assert.Contains(header, Named("AddProviderButton").Ancestors());
+        Assert.Equal("Stretch", (string?)list.Attribute("HorizontalAlignment"));
+        Assert.Equal("36,0,36,0", (string?)list.Attribute("Padding"));
+        Assert.Null(list.Element(ui + "ListView.Template"));
         Assert.Empty(list.Ancestors(ui + "ScrollViewer"));
 
+        var header = Assert.Single(list.Elements(ui + "ListView.Header"));
+        Assert.Contains(header, Named("AddProviderButton").Ancestors());
+        var items = Assert.Single(list.Elements(ui + "ListView.ItemTemplate"));
+        var card = Assert.Single(Assert.Single(items.Elements(ui + "DataTemplate")).Elements(ui + "Border"));
+        Assert.Equal("Stretch", (string?)card.Attribute("HorizontalAlignment"));
+
         var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
-        Assert.Contains("ProviderListPanel.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 0);", code);
+        Assert.Equal("ProviderList_SizeChanged", (string?)list.Attribute("SizeChanged"));
+        Assert.Equal("ProviderViewportOwner_SizeChanged", (string?)xaml.Root.Attribute("SizeChanged"));
+        Assert.Contains("ProviderViewportOwner_SizeChanged(object sender, SizeChangedEventArgs e)", code);
+
+        var start = code.IndexOf("private void ScheduleProviderListViewportUpdate(", StringComparison.Ordinal);
+        var end = code.IndexOf("private void ApplyResponsiveLayout(", StringComparison.Ordinal);
+        Assert.True(start >= 0 && end > start);
+        var viewport = code[start..end];
+        Assert.Contains("DispatcherQueue.TryEnqueue(", viewport);
+        Assert.Contains("var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);", viewport);
+        Assert.DoesNotContain("_responsiveWideMargin", viewport);
+        Assert.Contains("var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);", viewport);
+        Assert.Contains("panel.Margin = viewportMargin;", viewport);
+        Assert.Contains("ResolveContentInset(list.ActualWidth, contentMargin.Left);", viewport);
+        Assert.Contains("var padding = new Thickness(inset, 0, inset, 0);", viewport);
+        Assert.Contains("list.Padding = padding;", viewport);
     }
 
     [Fact]

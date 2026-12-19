@@ -9,7 +9,8 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
     Loaded="Page_Loaded"
-    Unloaded="Page_Unloaded">
+    Unloaded="Page_Unloaded"
+    SizeChanged="ProviderViewportOwner_SizeChanged">
 
     <Page.Resources>
         <ItemsPanelTemplate x:Key="ProviderCredentialActionsPanel">
@@ -1227,10 +1228,12 @@
                           HorizontalAlignment="Stretch"
                           x:Load="{x:Bind ProvidersSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProvidersSectionState.SectionVisibility, Mode=OneWay}">
                         <!-- 列表页保留独立视口和固定标题。 -->
-                        <Grid x:Name="ProviderListPanel" MaxWidth="1120" Margin="36,28,36,0">
+                        <Grid x:Name="ProviderListPanel" Margin="0,28,0,0">
                             <ListView x:Name="ProviderList"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
+                                      Padding="36,0,36,0"
+                                      SizeChanged="ProviderList_SizeChanged"
                                       ItemsSource="{x:Bind Providers}"
                                       ContainerContentChanging="ProviderSort_ContainerContentChanging"
                                       IsItemClickEnabled="True"

@@ -1,0 +1,377 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using LLMGateway.Infrastructure;
+using LLMGateway.Infrastructure.Persistence;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.Graphics;
+
+namespace LLMGateway.App;
+
+// Included only by the ProviderScrollbarGeometrySmoke MSBuild flavor. This App
+// keeps the production resource dictionaries but never calls App.OnLaunched.
+internal sealed class ProviderScrollbarGeometrySmoke : App
+{
+    private const string FixturePrefix = "scrollbar-fixture-";
+    private readonly List<string> _measurements = [];
+    private Window? _fixtureWindow;
+    private string _stage = "startup";
+
+    [STAThread]
+    private static void Main()
+    {
+        var root = Environment.GetEnvironmentVariable("LLMGATEWAY_GEOMETRY_SMOKE_ROOT");
+        if (string.IsNullOrWhiteSpace(root) || !Path.IsPathFullyQualified(root) ||
+            !Directory.Exists(root) || !Path.GetFileName(root).StartsWith("provider-scrollbar-geometry-run-", StringComparison.Ordinal) ||
+            Directory.EnumerateFileSystemEntries(root).Any())
+        {
+            Environment.ExitCode = 2;
+            return;
+        }
+
+        // Require a newly created scratch root supplied by the test launcher even
+        // if this executable is started directly. Do not run the production entry.
+        var dataRoot = Path.Combine(root, "data");
+        Directory.CreateDirectory(dataRoot);
+        Environment.SetEnvironmentVariable(LocalAppDataDirectoryProvider.DataDirectoryEnvironmentVariable, dataRoot);
+        foreach (var scope in new[] { "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "CODEX_HOME", "TEMP", "TMP" })
+        {
+            var path = Path.Combine(root, scope);
+            Directory.CreateDirectory(path);
+            Environment.SetEnvironmentVariable(scope, path);
+        }
+
+        var result = Path.Combine(root, "result.json");
+        try
+        {
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            Application.Start(initialization =>
+            {
+                SynchronizationContext.SetSynchronizationContext(
+                    new DispatcherQueueSynchronizationContext(DispatcherQueue.GetForCurrentThread()));
+                _ = new ProviderScrollbarGeometrySmoke(result, dataRoot);
+            });
+        }
+        catch (Exception error)
+        {
+            File.WriteAllText(result, JsonSerializer.Serialize(new
+            {
+                passed = false,
+                stage = "before fixture window",
+                error = error.GetType().Name,
+                detail = $"HRESULT 0x{error.HResult:X8}"
+            }));
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private readonly string _result;
+    private readonly string _dataRoot;
+
+    private ProviderScrollbarGeometrySmoke(string result, string dataRoot)
+    {
+        _result = result;
+        _dataRoot = dataRoot;
+        UnhandledException += (_, args) =>
+        {
+            args.Handled = true;
+            Finish(args.Exception);
+        };
+    }
+
+    protected override async void OnLaunched(LaunchActivatedEventArgs args)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+            var token = timeout.Token;
+            _stage = "seeding isolated provider fixture";
+            var directories = new LocalAppDataDirectoryProvider("ProviderScrollbarGeometry", _dataRoot);
+            var repository = new SqliteGatewayConfigurationRepository(directories);
+            await repository.InitializeAsync(token);
+            // Do not use desktop registry, credentials, update, WebDAV or gateway startup paths.
+            await repository.SetAppSettingAsync("AutoStart", "false", token);
+            await repository.SetAppSettingAsync("Sync.WebDav.AutoSyncEnabled", "false", token);
+            var syntheticKey = new WindowsDpapiSecretProtector().Protect("provider-geometry-fixture-key");
+            for (var row = 1; row <= 40; row++)
+            {
+                await repository.UpsertProviderAsync(new StoredProvider(
+                    FixtureId(row), $"Scrollbar fixture {row:00}", "http://127.0.0.1:1/v1", syntheticKey, false, row), token);
+            }
+
+            // Same compiled MainPage.xaml, NavigationView, ListView, template and
+            // resize handler as release, unaltered. The plain test window does not
+            // own any main-window tray/background behavior; the published smoke
+            // independently checks the true app window and its UIA scrolling.
+            _stage = "opening production MainPage in an isolated native window";
+            var page = new MainPage(directories, startGatewayOnLoad: false);
+            var window = new Window { Content = page, Title = "Provider scrollbar geometry (isolated)" };
+            _fixtureWindow = window;
+            window.Activate();
+            await WaitFor(() => page.IsLoaded, "MainPage did not load.", token);
+            var nav = Named<NavigationView>(page, "RootNavView");
+            nav.IsPaneOpen = true;
+            nav.SelectedItem = nav.MenuItems
+                .OfType<NavigationViewItem>().Single(item => AutomationProperties.GetAutomationId(item) == "NavItemProviders");
+
+            await WaitFor(() => Find<ListView>(page, "ProviderList") is { Items.Count: >= 40 },
+                "The real provider page did not load the fixture batch.", token);
+            var list = Named<ListView>(page, "ProviderList");
+            Require(list.Items.OfType<ProviderCard>().Count(card =>
+                card.Source.Id.StartsWith(FixturePrefix, StringComparison.Ordinal) && !card.Source.Enabled) == 40,
+                "The production page is not showing all 40 disabled fixture rows.");
+
+            // Ask for client sizes that fit the runner's actual work area.
+            // Still exercise both sides of the product's 900-DIP breakpoint:
+            // a desktop too small to prove the wide case fails explicitly.
+            var scale = page.XamlRoot.RasterizationScale;
+            var workArea = DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+            var wide = Math.Min(1060, (int)Math.Floor(workArea.Width / scale) - 24);
+            var height = Math.Min(640, (int)Math.Floor(workArea.Height / scale) - 48);
+            _measurements.Add(FormattableString.Invariant(
+                $"Display rasterization={scale:F2}; work area={workArea.Width}x{workArea.Height} px; wide client={wide}x{height} DIP"));
+            Require(wide >= 920 && height >= 500, "The actual work area cannot host the required wide provider layout.");
+            var narrowHeight = Math.Min(580, height);
+
+            await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Dark, token);
+            await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, narrowHeight, true, 16, 20, ElementTheme.Light, token);
+            await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
+            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Light, token);
+            Finish(null);
+        }
+        catch (Exception error)
+        {
+            Finish(error);
+        }
+    }
+
+    private async Task CheckGeometryAsync(
+        string mode, Window window, MainPage page, NavigationView nav, ListView list,
+        int width, int height, bool expanded, double expectedInset, double expectedTop, ElementTheme theme, CancellationToken token)
+    {
+        _stage = mode + ": client size and active provider viewport";
+        var scale = page.XamlRoot.RasterizationScale;
+        var client = new SizeInt32((int)Math.Round(width * scale), (int)Math.Round(height * scale));
+        window.AppWindow.ResizeClient(client);
+        nav.IsPaneOpen = expanded;
+        page.RequestedTheme = theme;
+        try
+        {
+            await WaitFor(() =>
+                Math.Abs(page.ActualWidth - width) <= 2 && Math.Abs(page.ActualHeight - height) <= 2 &&
+                page.ActualTheme == theme && nav.IsPaneOpen == expanded &&
+                Find<ScrollViewer>(list, "ScrollViewer") is { IsLoaded: true, ScrollableHeight: > 200 },
+                "The requested client size, theme and active scrollable provider viewport did not settle.", token);
+        }
+        catch (FixtureFailure)
+        {
+            _measurements.Add(FormattableString.Invariant(
+                $"Client wait: requested {width}x{height} DIP; actual {page.ActualWidth:F1}x{page.ActualHeight:F1} DIP; theme {page.ActualTheme}; pane open={nav.IsPaneOpen}; scroll extent={Find<ScrollViewer>(list, "ScrollViewer")?.ScrollableHeight:F1}"));
+            throw;
+        }
+
+        _stage = mode + ": native mouse indicator template";
+        var scroll = Named<ScrollViewer>(list, "ScrollViewer");
+        // A hosted desktop may leave the native indicator hidden indefinitely,
+        // giving its real template Thumb no arranged size. Request WinUI's
+        // built-in mouse indicator state in this test flavor only. This does not
+        // change the ScrollViewer policy, scrollbar template, or any alignment.
+        // No desktop cursor movement or global accessibility setting is needed.
+        await WaitFor(() =>
+        {
+            var templateBar = Find<ScrollBar>(scroll, "VerticalScrollBar");
+            if (templateBar is not { IsLoaded: true }) return false;
+            if (!VisualStateManager.GoToState(scroll, "MouseIndicator", useTransitions: false))
+                throw new FixtureFailure("The stock ScrollViewer does not expose its MouseIndicator visual state.");
+            return templateBar is { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 100 } &&
+                Find<Thumb>(templateBar, "VerticalThumb") is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } indicator &&
+                Find<FrameworkElement>(indicator, "ThumbVisual") is { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 };
+        }, "The actual WinUI mouse indicator track and thumb could not be measured.", token);
+
+        var split = Named<SplitView>(nav, "RootSplitView");
+        var nativeLayout = (Grid)VisualTreeHelper.GetChild(split, 0);
+        var pane = Named<FrameworkElement>(split, "PaneRoot");
+        var host = Named<FrameworkElement>(nav, "RootContentHost");
+        var scrollbar = Named<ScrollBar>(scroll, "VerticalScrollBar");
+        var thumb = Named<Thumb>(scrollbar, "VerticalThumb");
+        var thumbVisual = Named<FrameworkElement>(thumb, "ThumbVisual");
+        var headerButton = Named<Button>(list, "AddProviderButton");
+        var header = (FrameworkElement)list.Header;
+        var first = list.Items.OfType<ProviderCard>().Single(card => card.Source.Id == FixtureId(1));
+        var last = (ProviderCard)list.Items.Last();
+        scroll.ChangeView(null, 0, null, disableAnimation: true);
+        await WaitFor(() => scroll.VerticalOffset <= 1 && GetCard(list, first) is { ActualWidth: > 0 },
+            "The first synthetic provider card did not realize at the top.", token);
+        // Allow the same production native pane transition to settle before
+        // measuring. The width toggle checks below still fail if it never did.
+        await Task.Delay(300, token);
+
+        Require(VisualStateManager.GoToState(scroll, "MouseIndicator", useTransitions: false),
+            "The native mouse indicator was lost before geometry sampling.");
+        scroll.UpdateLayout();
+        var pageBounds = Bounds(page, page);
+        var paneBounds = ClippedBounds(pane, page);
+        var occupiedWidth = nativeLayout.ColumnDefinitions[0].ActualWidth;
+        var viewport = Bounds(scroll, page);
+        var listBounds = Bounds(list, page);
+        var content = Bounds(host, page);
+        var bar = Bounds(scrollbar, page);
+        var thumbAtTop = Bounds(thumb, page);
+        var glyphAtTop = Bounds(thumbVisual, page);
+        var heading = Bounds(header, page);
+        var firstRow = (ListViewItem)list.ContainerFromItem(first);
+        var firstRowBounds = Bounds(firstRow, page);
+        var firstCard = Bounds(GetCard(list, first)!, page);
+        var fixtureButton = Bounds(headerButton, page);
+        _measurements.Add(FormattableString.Invariant(
+            $"{mode} {theme}: page={Shape(pageBounds)} pane={Shape(paneBounds)} occupied={occupiedWidth:F1} content={Shape(content)} list={Shape(listBounds)} viewport={Shape(viewport)} bar={Shape(bar)} thumb={Shape(thumbAtTop)} glyph={Shape(glyphAtTop)} header={Shape(heading)} add={Shape(fixtureButton)} row={Shape(firstRowBounds)} first={Shape(firstCard)}"));
+
+        Require(scrollbar.Orientation == Orientation.Vertical && scrollbar.Maximum > scrollbar.Minimum,
+            "The measured object is not an active native vertical scrollbar.");
+        Require(Near(occupiedWidth, expanded ? split.OpenPaneLength : split.CompactPaneLength) &&
+            Near(paneBounds.Width, occupiedWidth),
+            "The actual sidebar pane did not settle at its real expanded or compact width.");
+        Require(Near(paneBounds.Right, content.Left, 3) &&
+            Near(pageBounds.Right, content.Right) && Near(content.Right, listBounds.Right) &&
+            Near(listBounds.Right, viewport.Right) && Near(viewport.Right, bar.Right, 3) &&
+            Near(content.Left, viewport.Left) && viewport.Left > pageBounds.Left + 35,
+            "The viewport must start at the native pane boundary, and the scrollbar track must end at the XAML window edge.");
+        Require(bar.Width > 0 && bar.Height > bar.Width * 5 && thumbAtTop.Width > 0 &&
+            thumbAtTop.Left >= bar.Left - 1 && Near(thumbAtTop.Right, viewport.Right, 6) &&
+            thumbAtTop.Top >= bar.Top - 1 && thumbAtTop.Bottom <= bar.Bottom + 1 &&
+            thumbVisual.IsLoaded && glyphAtTop.Width > 0 && glyphAtTop.Left >= bar.Left - 1 &&
+            Near(glyphAtTop.Right, viewport.Right, 6),
+            "The actual draggable thumb must be inside its native track at the right edge.");
+        Require(Near(viewport.Top - content.Top, expectedTop) && Near(viewport.Bottom, content.Bottom) &&
+            Near(viewport.Bottom, pageBounds.Bottom),
+            "The intended top inset must not introduce a bottom strip.");
+        Require(Near(heading.Left - viewport.Left, expectedInset) && Near(viewport.Right - heading.Right, expectedInset) &&
+            Near(firstRowBounds.Left, heading.Left) && Near(firstRowBounds.Right, heading.Right) &&
+            // The stock item presenter additionally applies its own item padding.
+            Near(firstCard.Left - firstRowBounds.Left, firstRow.Padding.Left) &&
+            Near(firstRowBounds.Right - firstCard.Right, firstRow.Padding.Right) &&
+            Near(fixtureButton.Right, heading.Right),
+            "The responsive inset must remain on the header/add button and actual card, not on the scrollbar.");
+
+        _stage = mode + ": native scrolling";
+        Require(scroll.ChangeView(null, Math.Min(300, scroll.ScrollableHeight / 2), null, disableAnimation: true),
+            "The real ScrollViewer refused to move from the top.");
+        await WaitFor(() => scroll.VerticalOffset > 100,
+            "The native ScrollViewer did not move from its initial view.", token);
+
+        _stage = mode + ": native scroll to bottom";
+        // The virtualizing panel adjusts its total extent when new containers
+        // are measured. First realize the tail using the real ListView, then
+        // request the current end and confirm it has settled at the final offset.
+        list.ScrollIntoView(last);
+        await WaitFor(() => GetCard(list, last) is { IsLoaded: true, ActualHeight: > 0 },
+            "The real ListView did not realize its final row.", token);
+        // WinUI can stop relaying vertical indicator position while its mouse
+        // thumb is hidden. Check its real horizontal geometry above; physical
+        // travel to the end is proven by the active viewport and final card.
+        await WaitFor(() =>
+        {
+            if (!Near(scroll.VerticalOffset, scroll.ScrollableHeight))
+            {
+                scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+                return false;
+            }
+            return scroll.VerticalOffset > 200 && GetCard(list, last) is { IsLoaded: true, ActualHeight: > 0 };
+        }, "The actual viewport and last card did not reach the true end of scrolling.", token);
+        var lastCard = Bounds(GetCard(list, last)!, page);
+        _measurements.Add(FormattableString.Invariant(
+            $"{mode} bottom: offset={scroll.VerticalOffset:F1}/{scroll.ScrollableHeight:F1} last={Shape(lastCard)}"));
+        Require(lastCard.Top >= viewport.Top - 1 && lastCard.Bottom <= viewport.Bottom + 1 &&
+            viewport.Bottom - lastCard.Bottom <= 14 &&
+            Near(lastCard.Left, firstCard.Left) && Near(lastCard.Right, firstCard.Right),
+            "The final real card must be visible at the bottom with only its normal row spacing.");
+    }
+
+    private static Border? GetCard(ListView list, ProviderCard item)
+    {
+        if (list.ContainerFromItem(item) is not ListViewItem container) return null;
+        var name = Descendants(container).OfType<TextBlock>()
+            .FirstOrDefault(text => AutomationProperties.GetAutomationId(text) == item.Source.Id);
+        for (DependencyObject? element = name; element is not null && element != container; element = VisualTreeHelper.GetParent(element))
+        {
+            if (element is Border border) return border;
+        }
+        return null;
+    }
+
+    private static string FixtureId(int row) => FixturePrefix + row.ToString("00", CultureInfo.InvariantCulture);
+    private static string Shape(Rect bounds) => FormattableString.Invariant(
+        $"{bounds.Left:F1},{bounds.Top:F1},{bounds.Width:F1},{bounds.Height:F1}");
+    private static Rect Bounds(FrameworkElement element, FrameworkElement relative) =>
+        element.TransformToVisual(relative).TransformBounds(new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+    private static Rect ClippedBounds(FrameworkElement element, FrameworkElement relative)
+    {
+        if (element.Clip is not RectangleGeometry geometry)
+            throw new FixtureFailure("The native SplitView pane did not expose its clipping geometry.");
+        var clip = geometry.Transform?.TransformBounds(geometry.Rect) ?? geometry.Rect;
+        // Compact WinUI retains the full pane layout slot and clips the overflow.
+        var left = Math.Max(0, clip.Left);
+        var top = Math.Max(0, clip.Top);
+        var right = Math.Min(element.ActualWidth, clip.Right);
+        var bottom = Math.Min(element.ActualHeight, clip.Bottom);
+        return element.TransformToVisual(relative).TransformBounds(
+            new Rect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top)));
+    }
+    private static bool Near(double a, double b, double tolerance = 1.5) => Math.Abs(a - b) <= tolerance;
+
+    private static T Named<T>(DependencyObject parent, string name) where T : FrameworkElement =>
+        Find<T>(parent, name) ?? throw new FixtureFailure($"Native visual '{name}' is missing.");
+    private static T? Find<T>(DependencyObject parent, string name) where T : FrameworkElement =>
+        Descendants(parent).OfType<T>().FirstOrDefault(element => element.Name == name);
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject node)
+    {
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(node); index++)
+        {
+            var child = VisualTreeHelper.GetChild(node, index);
+            yield return child;
+            foreach (var descendant in Descendants(child)) yield return descendant;
+        }
+    }
+
+    private static async Task WaitFor(Func<bool> ready, string failure, CancellationToken token)
+    {
+        var wait = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (wait.Elapsed > TimeSpan.FromSeconds(9)) throw new FixtureFailure(failure);
+            await Task.Delay(50, token);
+        }
+    }
+
+    private static void Require(bool condition, string failure)
+    {
+        if (!condition) throw new FixtureFailure(failure);
+    }
+
+    private void Finish(Exception? error)
+    {
+        // Export only known assertion text or a CLR exception type/code. The
+        // measurement array contains synthetic layout, never profile data/paths.
+        File.WriteAllText(_result, JsonSerializer.Serialize(new
+        {
+            passed = error is null,
+            stage = error is null ? "complete" : _stage,
+            error = error?.GetType().Name,
+            detail = error is FixtureFailure ? error.Message :
+                error is null ? null : $"HRESULT 0x{error.HResult:X8}",
+            measurements = _measurements
+        }));
+        _fixtureWindow?.Close();
+        Environment.Exit(error is null ? 0 : 1);
+    }
+
+    private sealed class FixtureFailure(string message) : Exception(message);
+}
