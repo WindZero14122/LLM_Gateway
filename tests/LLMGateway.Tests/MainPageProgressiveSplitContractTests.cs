@@ -144,6 +144,40 @@ public sealed class MainPageProgressiveSplitContractTests
         Assert.Contains("public bool IsServiceTierDetailsExpanded { get; set; }", mainCode, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(590, 16, 16)]
+    [InlineData(960, 36, 36)]
+    [InlineData(1192, 36, 36)]
+    [InlineData(1200, 36, 40)]
+    [InlineData(1376, 36, 128)]
+    [InlineData(1192.5, 36, 36.25)]
+    public void Provider_list_inset_preserves_the_original_centered_content_width(
+        double paneWidth, double responsiveInset, double expectedInset)
+    {
+        var inset = LLMGateway.App.ProviderListViewportLayout.ResolveContentInset(paneWidth, responsiveInset);
+        Assert.Equal(expectedInset, inset);
+        Assert.Equal(Math.Min(1120, paneWidth - 2 * responsiveInset), paneWidth - 2 * inset);
+    }
+
+    [Fact]
+    public void Provider_list_viewport_stretches_without_replacing_its_native_template()
+    {
+        var appDir = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var document = XDocument.Load(Path.Combine(appDir, "MainPage.xaml"));
+        var list = Assert.Single(document.Descendants(), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == "ProviderList");
+        var panel = Assert.IsType<XElement>(list.Parent);
+        Assert.Equal("ProviderListPanel", (string?)panel.Attribute(XamlNamespace + "Name"));
+        Assert.Null(panel.Attribute("MaxWidth"));
+        Assert.Equal("0,28,0,0", (string?)panel.Attribute("Margin"));
+        Assert.Equal("ProviderList_SizeChanged", (string?)list.Attribute("SizeChanged"));
+        Assert.Equal("ProviderSort_ContainerContentChanging", (string?)list.Attribute("ContainerContentChanging"));
+        Assert.DoesNotContain(list.Elements(), element => element.Name.LocalName == "ListView.Template");
+        var detail = Assert.Single(document.Descendants(), element =>
+            (string?)element.Attribute(XamlNamespace + "Name") == "ProviderDetailContent");
+        Assert.Equal("1120", (string?)detail.Attribute("MaxWidth"));
+    }
+
     private static string FindRepositoryRoot()
     {
         for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

@@ -422,6 +422,24 @@ public sealed partial class MainPage : Page
         ? new Thickness(36, 28, 36, 48)
         : new Thickness(16, 20, 16, 32);
 
+    private void ProviderList_SizeChanged(object sender, SizeChangedEventArgs e)
+        => UpdateProviderListViewport(e.NewSize.Width, MainContentMargin(_responsiveWideMargin));
+
+    private void UpdateProviderListViewport(double viewportWidth, Thickness contentMargin)
+    {
+        if (ProviderListPanel is not { } panel || ProviderList is not { } list) return;
+
+        var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);
+        if (!panel.Margin.Equals(viewportMargin)) panel.Margin = viewportMargin;
+
+        // The native ListView template applies Padding to ItemsPresenter, not its
+        // ScrollViewer. Preserve the original centered content width and move the
+        // scrollbar, track and thumb together with the full-width native viewport.
+        var inset = ProviderListViewportLayout.ResolveContentInset(viewportWidth, contentMargin.Left);
+        var padding = new Thickness(inset, 0, inset, 0);
+        if (!list.Padding.Equals(padding)) list.Padding = padding;
+    }
+
     private void ApplyResponsiveLayout(double width)
     {
         var detailWidth = width > 0
@@ -472,7 +490,7 @@ public sealed partial class MainPage : Page
             if (ProvidersSectionState.IsLoaded)
             {
                 var margin = MainContentStackPanel.Margin;
-                ProviderListPanel.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 0);
+                UpdateProviderListViewport(ProviderList.ActualWidth, margin);
                 ProviderDetailContent.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 12);
                 ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
                 ProviderDetailGrid.RowSpacing = narrow ? 12 : 0;
