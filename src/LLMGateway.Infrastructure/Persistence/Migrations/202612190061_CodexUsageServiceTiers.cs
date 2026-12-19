@@ -17,7 +17,9 @@ public sealed class CodexUsageServiceTiers : Migration
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.DropColumn("RequestedServiceTier", "upstream_attempts");
-        migrationBuilder.DropColumn("ReportedServiceTier", "upstream_attempts");
+        // Hand-authored migrations have no target model for EF's SQLite table rebuild.
+        // The bundled SQLite supports native DROP COLUMN (also used by migration 059).
+        migrationBuilder.Sql("ALTER TABLE upstream_attempts DROP COLUMN RequestedServiceTier;");
+        migrationBuilder.Sql("ALTER TABLE upstream_attempts DROP COLUMN ReportedServiceTier;");
     }
 }

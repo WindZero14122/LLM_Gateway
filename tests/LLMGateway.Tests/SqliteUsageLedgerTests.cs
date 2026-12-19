@@ -4,6 +4,8 @@ using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace LLMGateway.Tests;
 
@@ -31,33 +33,53 @@ public sealed class SqliteUsageLedgerTests : IDisposable
         => new(input, null, null, output, null, input + output);
 
     [Fact]
-    public async Task Migrating_pre_tier_database_preserves_old_usage_as_unknown()
+    public async Task Tier_rollback_and_upgrade_preserve_existing_usage_as_unknown()
     {
         var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
         var ledger = await CreateLedgerAsync(_temporaryRoot);
         await ledger.RecordAsync(CreateRecord("historical", DateTimeOffset.UtcNow, attempts:
         [
-            new UsageAttempt("codex", "old", "codex", 200, true, false, Tokens(10, 5), 100, 800)
+            new UsageAttempt("codex", "old", "codex", 200, true, false, Tokens(10, 5), 100, 800,
+                RequestedServiceTier: "priority", ReportedServiceTier: "default")
         ]));
+        var before = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+        Assert.Equal("priority", before.RequestedServiceTier);
+        Assert.Equal("default", before.ReportedServiceTier);
         var options = new DbContextOptionsBuilder<GatewayDbContext>()
             .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
             .Options;
+        const string previousMigration = "202612190060_UnboundMcpCredential";
+        const string latestMigration = "202612190061_CodexUsageServiceTiers";
         await using (var db = new GatewayDbContext(options))
         {
-            // Recreate only the prior schema difference. EF's named target lookup
-            // does not support this repository's historical 12-digit migration IDs.
-            await db.Database.ExecuteSqlRawAsync("ALTER TABLE upstream_attempts DROP COLUMN RequestedServiceTier");
-            await db.Database.ExecuteSqlRawAsync("ALTER TABLE upstream_attempts DROP COLUMN ReportedServiceTier");
-            await db.Database.ExecuteSqlRawAsync(
-                "DELETE FROM __EFMigrationsHistory WHERE MigrationId = '202612190061_CodexUsageServiceTiers'");
-            Assert.DoesNotContain("202612190061_CodexUsageServiceTiers", await db.Database.GetAppliedMigrationsAsync());
+            var ids = db.Database.GetService<IMigrationsIdGenerator>();
+            var migrator = db.Database.GetService<IMigrator>();
+            var previous = ids.GetName(previousMigration);
+            var latest = ids.GetName(latestMigration);
+            Assert.Equal(latestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+
+            var downSql = migrator.GenerateScript(latest, previous);
+            Assert.Contains("ALTER TABLE upstream_attempts DROP COLUMN RequestedServiceTier;", downSql);
+            Assert.Contains("ALTER TABLE upstream_attempts DROP COLUMN ReportedServiceTier;", downSql);
+            await migrator.MigrateAsync(previous);
+            Assert.Equal(previousMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+
+            await db.Database.OpenConnectionAsync();
+            await using var check = db.Database.GetDbConnection().CreateCommand();
+            check.CommandText = "SELECT sqlite_version()";
+            Assert.True(Version.Parse((string)(await check.ExecuteScalarAsync())!) >= new Version(3, 35, 0));
+            check.CommandText = "SELECT count(*) FROM pragma_table_info('upstream_attempts') WHERE name IN ('RequestedServiceTier','ReportedServiceTier')";
+            Assert.Equal(0L, await check.ExecuteScalarAsync());
+            check.CommandText = "SELECT count(*) FROM upstream_attempts";
+            Assert.Equal(1L, await check.ExecuteScalarAsync());
+            await db.Database.CloseConnectionAsync();
+
+            await migrator.MigrateAsync(latest);
+            Assert.Equal(latestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
         }
-        await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
 
         var row = Assert.Single(Assert.Single(await new SqliteUsageLedger(directories).GetRecentAsync()).Attempts);
-        Assert.Equal(10, row.Tokens.InputTokens);
-        Assert.Null(row.RequestedServiceTier);
-        Assert.Null(row.ReportedServiceTier);
+        Assert.Equal(before with { RequestedServiceTier = null, ReportedServiceTier = null }, row);
     }
 
     [Fact]
