@@ -37,10 +37,11 @@ public sealed class SystemOneDecisionServiceTests
         var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
         await repository.InitializeAsync();
         await repository.UpsertProviderAsync(provider with { ProtectedApiKey = protector.Protect(ProviderApiKeyConstants.UnconfiguredMarker) });
-        await repository.SaveProviderConfigurationAsync(new(provider, provider.Id, 0, ProviderCredentialStrategy.PrimaryBackup,
+        var persistedProvider = Assert.Single((await repository.LoadAsync()).Providers, entry => entry.Id == provider.Id);
+        await repository.SaveProviderCredentialsAsync(persistedProvider.Id, persistedProvider.CredentialRevision, ProviderCredentialStrategy.PrimaryBackup,
             [new("primary", provider.Id, "Primary", protector.Protect("fake-primary"), Endpoint, UpstreamProtocol.SystemOne, true, 0),
              new("backup", provider.Id, "Backup", protector.Protect("fake-backup"), Endpoint, UpstreamProtocol.SystemOne, true, 1)],
-            "primary", true));
+            migratedLegacyCredentialId: "primary", legacyKeyIsUnconfigured: true);
         await repository.UpsertProviderModelAsync(new("model", provider.Id, "decision-model", "Judge", "{}", true, 0,
             PricingJson: JsonSerializer.Serialize(new ProviderModelPricing(1, null, null, null, "CNY")), PrimaryModelType: ModelType.Decision));
         await repository.UpsertExposedModelAsync(new("exposed", "bailian-judge", "Judge", "Direct", "model", null, true, 0));
