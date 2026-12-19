@@ -83,3 +83,20 @@ pwsh -File eng/Validate-Project.ps1
 - 本地 HEAD、upstream 和远端 SHA 一致。
 - 定向/全量测试、Release build、版本门禁、安装器门禁和适用的启动冒烟结果均已记录。
 - 发布未完成或验证失败时保留本地产物，报告实际状态，不以半成品结束。
+
+## PR installed-app startup gate
+
+For a PR to main that changes application sources, installer or packaging inputs,
+or the installer-candidate workflow, wait for **Windows EXE Installer Candidate /
+x64 (clean)** to pass on that PR before merging. This job installs the real EXE
+on a disposable GitHub Windows runner, checks the running app's own loopback
+health endpoint and synthetic install-local database, then tests graceful exit
+through the installer. Its summary retains only phase, commit, architecture,
+readiness and observed exit code; it does not export application or user data.
+
+A missing check is acceptable only when the PR has no matching changes. If GitHub
+does not start it for a relevant PR (for example, a path-filter limit), manually
+dispatch the installer-candidate workflow on the exact candidate and require
+successful native checks before merging. PR tests never publish anything or
+replace the three-job main/release installer verification or, where applicable,
+the exact-tree strict Frosted blur acceptance.
