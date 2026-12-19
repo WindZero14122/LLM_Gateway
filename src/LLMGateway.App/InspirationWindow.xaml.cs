@@ -230,6 +230,7 @@ public sealed partial class InspirationWindow : Window
         Closed += (_, _) =>
         {
             _windowClosed = true;
+            CloseAgentProgress();
             ClearPopupJoin();
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
@@ -274,6 +275,8 @@ public sealed partial class InspirationWindow : Window
                 currentPresenter.IsAlwaysOnTop = value;
             _ = _settingsRepository.SetAppSettingAsync(PinSettingKey, value ? "true" : "false");
         };
+        InitializeAgentProgress();
+        UpdateBackgroundHostState();
         _initializationTask = InitializeWindowAsync();
     }
 
@@ -444,6 +447,7 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.ApplyAppearanceState(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
+        if (_agentProgressPanelOpen) MaterialSurface.Apply(AgentProgressPanel, state);
         UpdateHeaderCorners();
         foreach (var card in _projectCardSurfaces)
             MaterialSurface.Apply(card, state, floating: false);
@@ -475,6 +479,7 @@ public sealed partial class InspirationWindow : Window
         var isVisible = _isSidebarHostVisible && Visible && AppWindow.IsVisible;
 
         BackgroundSurface.SetHostState(isVisible, isMinimized, isOffscreen);
+        UpdateAgentProgressHost(isVisible && !isMinimized && !isOffscreen);
     }
 
     private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Inspiration);
