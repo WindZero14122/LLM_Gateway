@@ -10,17 +10,24 @@ param(
     [switch]$KeepSmokeFiles,
     [switch]$CheckRequestServiceTiers,
     [switch]$CheckProviderScrollbarEdge,
-    [switch]$CheckBailianKeyGuide
+    [switch]$CheckBailianKeyGuide,
+    [switch]$CheckProviderEditing
 )
 
 $ErrorActionPreference = 'Stop'
 if ($CheckBailianKeyGuide -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge)) {
+    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckProviderEditing)) {
     throw 'The Bailian guide requires an exclusive GitHub-hosted Windows UI session.'
 }
-if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckProviderEditing) -and
+    ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
     throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
+if ($CheckProviderEditing -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide)) {
+    throw 'Provider editing needs its own empty isolated profile; do not combine hosted fixture checks.'
+}
+
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
 $startupSmokeRoot = [System.IO.Path]::GetFullPath((Join-Path $artifactsRoot 'startup-smoke')).TrimEnd('\')
@@ -124,7 +131,7 @@ function Write-HostedStartupFailureSummary {
     # Never inspect an installed Gateway, another process, or a profile outside the
     # disposable UI runner's existing copy. Only project safe values, not raw logs.
     if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
-        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide)) { return }
+        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckProviderEditing)) { return }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted diagnostic root'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted diagnostic profile'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted diagnostic EXE'
@@ -275,7 +282,8 @@ function Stop-ProviderSmokeBootstrapCleanly {
     )
     # Only this workflow's fresh copied app can be signaled. The production
     # installer exit command uses the same unique, child-only data-root mutex.
-    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckProviderScrollbarEdge -or $CheckBailianKeyGuide)) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
+        -not ($CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckProviderEditing)) {
         throw 'Graceful provider bootstrap shutdown is only for the hosted synthetic profile.'
     }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Provider bootstrap smoke root'
@@ -398,7 +406,7 @@ if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
     if ($sqliteCommand) {
         $script:sqliteCliPath = $sqliteCommand.Source
-    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide) {
+    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckProviderEditing) {
         $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $script:sqlitePythonPath -I -c 'import sqlite3'
         if ($LASTEXITCODE -ne 0) { throw 'Hosted acceptance smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
@@ -474,6 +482,13 @@ try {
         'TMP' = $tempDirectory
         'NUGET_SCRATCH' = $tempDirectory
     }
+    if ($CheckProviderEditing) {
+        # The catalog fixture is the loopback upstream; never inherit a proxy for it.
+        $childVariables['HTTP_PROXY'] = ''
+        $childVariables['HTTPS_PROXY'] = ''
+        $childVariables['ALL_PROXY'] = ''
+        $childVariables['NO_PROXY'] = '127.0.0.1,localhost'
+    }
     $databasePath = Join-Path $dataDirectory 'gateway.db'
 
     # The first launch only runs EF migrations in this unique data root. It may
@@ -509,7 +524,7 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    if ($CheckProviderScrollbarEdge -or $CheckBailianKeyGuide) {
+    if ($CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckProviderEditing) {
         # Seeing all migration history rows does not prove EF has released its
         # SQLite lock row. Killing the bootstrap in that gap can leave the next
         # launch waiting indefinitely. Never clear that lock to make CI pass.
@@ -603,6 +618,11 @@ try {
 
     if ($CheckBailianKeyGuide) {
         Assert-SmokeBailianKeyGuide -WindowHandle $windowHandle -ProcessId $process.Id -DatabasePath $databasePath -Port $GatewayPort
+    }
+
+    if ($CheckProviderEditing) {
+        . (Join-Path $PSScriptRoot 'Smoke-ProviderEditing.ps1')
+        Assert-SmokeProviderEditing -WindowHandle $windowHandle -ProcessId $process.Id -DatabasePath $databasePath -SmokeRoot $smokeDirectory
     }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath
