@@ -24,6 +24,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 {
     private MainWindow? _window;
     private InspirationWindow? _inspirationWindow;
+
+    internal void ApplySidebarTabVisibility(string value)
+        => _inspirationWindow?.ApplySidebarTabVisibility(value, fromSettings: true);
     private WebApplication? _gateway;
     private TrayIcon? _trayIcon;
     private IntPtr _ownedTrayIconHandle;

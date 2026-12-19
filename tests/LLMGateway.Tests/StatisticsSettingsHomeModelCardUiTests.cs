@@ -21,7 +21,7 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
     public void Settings_category_rules_normalize_and_gate_appearance_preview()
     {
         Assert.Equal(
-            ["appearance", "window", "memory-sync", "diagnostics"],
+            ["appearance", "window", "memory-sync", "sidebar", "diagnostics"],
             SettingsCategoryRules.Categories.Select(static c => c.Key).ToArray());
         Assert.Equal("appearance", SettingsCategoryRules.NormalizeCategory(null));
         Assert.Equal("appearance", SettingsCategoryRules.NormalizeCategory("unknown"));
@@ -146,8 +146,8 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         var selectorBar = Assert.Single(settings.Descendants(ui + "SelectorBar"));
         Assert.Equal("SettingsCategorySelectorBar", (string?)selectorBar.Attribute("AutomationProperties.AutomationId"));
         var items = selectorBar.Elements(ui + "SelectorBarItem").ToArray();
-        Assert.Equal(["appearance", "window", "memory-sync", "diagnostics"], items.Select(x => (string?)x.Attribute("Tag")));
-        Assert.Equal(["外观", "窗口与启动", "记忆与同步", "诊断"], items.Select(x => (string?)x.Attribute("Text")));
+        Assert.Equal(["appearance", "window", "memory-sync", "sidebar", "diagnostics"], items.Select(x => (string?)x.Attribute("Tag")));
+        Assert.Equal(["外观", "窗口与启动", "记忆与同步", "侧边栏", "诊断"], items.Select(x => (string?)x.Attribute("Text")));
 
         var appearanceGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsAppearancePanel");
         var windowGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsWindowPanel");

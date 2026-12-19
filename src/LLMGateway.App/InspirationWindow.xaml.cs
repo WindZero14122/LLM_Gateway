@@ -493,6 +493,7 @@ public sealed partial class InspirationWindow : Window
 
     private void SelectTab(SidebarTab tab)
     {
+        if (_hiddenSidebarTabs.Contains(tab)) return;
         HideProjectPickerImmediate();
         if (tab != SidebarTab.Browser)
             BrowserPageContent.ClearHoverState();
@@ -642,6 +643,7 @@ public sealed partial class InspirationWindow : Window
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
             var savedTabOrder = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey);
+            var savedTabVisibility = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
             var resolvedTabOrder = SidebarTabStripLogic.ParseOrder(savedTabOrder);
             if (!_userReorderedTabs && !_windowClosed)
             {
@@ -653,6 +655,7 @@ public sealed partial class InspirationWindow : Window
                     _ = PersistTabOrderAsync(resolvedTabOrder);
                 }
             }
+            if (!_userChangedSidebarTabs) ApplySidebarTabVisibility(savedTabVisibility, fromSettings: false);
             var pinEnabled = bool.TryParse(pin, out var configuredPin) && configuredPin;
             if (AppWindow.Presenter is OverlappedPresenter presenter)
                 presenter.IsAlwaysOnTop = pinEnabled;
