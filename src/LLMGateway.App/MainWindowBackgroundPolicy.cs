@@ -50,6 +50,23 @@ internal readonly record struct MainWindowBackgroundRenderInput(
     bool HasNonZeroBounds,
     WindowMaterialStyle RequestedMaterialStyle = WindowMaterialStyle.Mica);
 
+internal readonly record struct FrostedGlassBackdropSpec(
+    byte TintR,
+    byte TintG,
+    byte TintB,
+    double TintOpacity,
+    double LuminosityOpacity,
+    byte FallbackA,
+    byte FallbackR,
+    byte FallbackG,
+    byte FallbackB);
+
+internal readonly record struct FrostedCardMaterialSpec(
+    byte InPageAlpha,
+    double FloatingTintOpacity,
+    double FloatingLuminosityOpacity,
+    byte FloatingFallbackAlpha);
+
 internal readonly record struct MainWindowBackgroundRenderState(
     MainWindowBackgroundEffectiveMode EffectiveMode,
     MainWindowBackgroundFallbackReason FallbackReason,
@@ -202,10 +219,10 @@ internal static class MainWindowBackgroundPolicy
                 var scrimOpacity = (input.IsLightTheme, style) switch
                 {
                     (true, WindowMaterialStyle.Mica) => 0.30,
-                    (true, WindowMaterialStyle.FrostedGlass) => 0.22,
+                    (true, WindowMaterialStyle.FrostedGlass) => 0.14,
                     (true, WindowMaterialStyle.LiquidGlass) => 0.18,
                     (false, WindowMaterialStyle.Mica) => 0.28,
-                    (false, WindowMaterialStyle.FrostedGlass) => 0.20,
+                    (false, WindowMaterialStyle.FrostedGlass) => 0.12,
                     _ => 0.16
                 };
 
@@ -250,8 +267,10 @@ internal static class MainWindowBackgroundPolicy
                 var imageScrimOpacity = (input.IsLightTheme, style) switch
                 {
                     (true, WindowMaterialStyle.Mica) => 0.56,
+                    (true, WindowMaterialStyle.FrostedGlass) => 0.38,
                     (true, _) => 0.48,
                     (false, WindowMaterialStyle.Mica) => 0.50,
+                    (false, WindowMaterialStyle.FrostedGlass) => 0.34,
                     _ => 0.42
                 };
 
@@ -288,6 +307,29 @@ internal static class MainWindowBackgroundPolicy
                     UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica);
         }
     }
+
+    internal static FrostedCardMaterialSpec ResolveFrostedCardMaterial(bool isLightTheme) => isLightTheme
+        ? new(94, 0.34, 0.50, 115)
+        : new(84, 0.30, 0.40, 108);
+
+    internal static double ResolveFrostedHintOpacity(MainWindowBackgroundRenderState state, bool isLightTheme, double normalOpacity) =>
+        isLightTheme && state.EffectiveMaterialStyle == WindowMaterialStyle.FrostedGlass &&
+        state.EffectiveBackdrop != WindowEffectiveBackdropKind.HighContrastNone
+            ? Math.Max(normalOpacity, 0.90)
+            : normalOpacity;
+
+    internal static FrostedGlassBackdropSpec ResolveFrostedGlassCustomOverlay(bool isLightTheme) =>
+        isLightTheme
+            ? new FrostedGlassBackdropSpec(
+                TintR: 246, TintG: 249, TintB: 253,
+                TintOpacity: 0.28,
+                LuminosityOpacity: 0.44,
+                FallbackA: 112, FallbackR: 245, FallbackG: 248, FallbackB: 253)
+            : new FrostedGlassBackdropSpec(
+                TintR: 40, TintG: 46, TintB: 58,
+                TintOpacity: 0.24,
+                LuminosityOpacity: 0.38,
+                FallbackA: 108, FallbackR: 34, FallbackG: 40, FallbackB: 50);
 
     internal static string GetModeDescription(MainWindowBackgroundMode mode) => mode switch
     {

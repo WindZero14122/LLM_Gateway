@@ -8,6 +8,7 @@
     <EnableMsixTooling>false</EnableMsixTooling>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <PlatformTarget>x64</PlatformTarget>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <PublishTrimmed>false</PublishTrimmed>
   </PropertyGroup>
@@ -33,6 +34,10 @@
     <Compile Include="../../src/LLMGateway.App/MaterialSurface.cs" Link="Appearance/MaterialSurface.cs" />
     <Compile Include="../../src/LLMGateway.App/LiquidGlassSurface.cs" Link="Appearance/LiquidGlassSurface.cs" />
     <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundPolicy.cs" Link="Appearance/MainWindowBackgroundPolicy.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundSettings.cs" Link="Appearance/MainWindowBackgroundSettings.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundImageStore.cs" Link="Appearance/MainWindowBackgroundImageStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/LiquidRainbowFieldModel.cs" Link="Appearance/LiquidRainbowFieldModel.cs" />
+    <Compile Include="../../src/LLMGateway.App/Controls/MainWindowBackgroundSurface.cs" Link="Appearance/MainWindowBackgroundSurface.cs" />
     <Compile Include="../../src/LLMGateway.App/WindowBackdropCoordinator.cs" Link="Appearance/WindowBackdropCoordinator.cs" />
     <Compile Include="../../src/LLMGateway.App/DialogAppearancePolicy.cs" Link="Appearance/DialogAppearancePolicy.cs" />
     <Compile Include="../../src/LLMGateway.App/AppearanceSettingsSubscriptions.cs" Link="Appearance/AppearanceSettingsSubscriptions.cs" />

@@ -18,6 +18,9 @@ namespace LLMGateway.VideoSettingsSmoke;
 public partial class App : Application
 {
     private readonly List<string> _checks = [];
+    private readonly List<string> _screenshots = [];
+    private readonly List<string> _captureNotes = [];
+    private readonly Dictionary<string, object?> _diagnostics = new(StringComparer.Ordinal);
     private readonly string _root = Path.Combine(AppContext.BaseDirectory, "fixtures", Guid.NewGuid().ToString("N"));
     private Window? _window;
     private string _report = string.Empty;
@@ -36,6 +39,17 @@ public partial class App : Application
             ? Path.GetFullPath(arguments[reportIndex + 1]) : Path.Combine(AppContext.BaseDirectory, "last-result.json");
         try
         {
+            if (arguments.Contains("--frosted-backdrop", StringComparer.Ordinal))
+            {
+                var frostedRoot = new Grid();
+                _window = new Window { Title = "LLM Gateway frosted backdrop acceptance (isolated)", Content = frostedRoot };
+                _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
+                _window.Activate();
+                await UntilAsync(() => frostedRoot.XamlRoot is not null, "窗口载入");
+                await CheckFrostedBackdropAsync(frostedRoot);
+                Finish(null);
+                return;
+            }
             var directories = new LocalAppDataDirectoryProvider("data", _root);
             var repository = new SqliteGatewayConfigurationRepository(directories);
             await repository.InitializeAsync();
@@ -290,7 +304,16 @@ public partial class App : Application
     private void Finish(Exception? error)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(_report)!);
-        File.WriteAllText(_report, JsonSerializer.Serialize(new { Passed = error is null, Checks = _checks, Error = error?.ToString(), FixtureRoot = _root }, new JsonSerializerOptions { WriteIndented = true }));
+        File.WriteAllText(_report, JsonSerializer.Serialize(new
+        {
+            Passed = error is null,
+            Checks = _checks,
+            Screenshots = _screenshots,
+            CaptureNotes = _captureNotes,
+            Diagnostics = _diagnostics,
+            Error = error?.ToString(),
+            FixtureRoot = _root
+        }, new JsonSerializerOptions { WriteIndented = true }));
         Environment.Exit(error is null ? 0 : 1);
     }
 }
