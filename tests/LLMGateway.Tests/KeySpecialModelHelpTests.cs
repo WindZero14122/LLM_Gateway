@@ -1,0 +1,93 @@
+using System.Text.Json;
+using System.Xml.Linq;
+using LLMGateway.App;
+
+namespace LLMGateway.Tests;
+
+public sealed class KeySpecialModelHelpTests
+{
+    [Fact]
+    public void Copy_uses_current_base_and_placeholder_only_with_valid_native_json()
+    {
+        const string url = "http://127.0.0.1:18014/v1";
+        var text = KeySpecialModelHelp.NativeMediaRequests(url + "/");
+        Assert.StartsWith("Base URL: " + url, text);
+        Assert.Contains("Authorization: Bearer <LOCAL_API_KEY>", text);
+        Assert.Contains("POST /media/transcriptions", text);
+        Assert.Contains("POST /media/speech", text);
+        Assert.Contains("POST /media/images", text);
+        Assert.Contains("POST /media/videos\n", text.Replace("\r\n", "\n"));
+        Assert.Contains("POST /media/videos/status", text);
+        var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
+        Assert.Equal(5, rows.Length);
+        foreach (var row in rows.Take(4))
+        {
+            using var json = JsonDocument.Parse(row);
+            Assert.Equal("<PROVIDER_ID>", json.RootElement.GetProperty("provider_id").GetString());
+            Assert.True(json.RootElement.GetProperty("allow_cloud_processing").GetBoolean());
+        }
+        using var poll = JsonDocument.Parse(rows[4]);
+        Assert.Equal("<JOB_ID_FROM_SUBMIT>", poll.RootElement.GetProperty("job_id").GetString());
+    }
+
+    [Fact]
+    public void Text_examples_keep_protocol_shapes_separate_and_use_gateway_model_id()
+    {
+        var text = KeySpecialModelHelp.TextRequests("http://127.0.0.1:18014/v1");
+        foreach (var route in new[] { "/chat/completions", "/responses", "/messages", "/messages/count_tokens", "/systemone" })
+            Assert.Contains("POST " + route + "\n", text.Replace("\r\n", "\n"));
+        var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
+        Assert.Equal(5, rows.Length);
+        foreach (var row in rows)
+        {
+            using var json = JsonDocument.Parse(row);
+            Assert.Equal("<MODEL_ID>", json.RootElement.GetProperty("model").GetString());
+        }
+        Assert.Contains("x-api-key: <LOCAL_API_KEY>", text);
+    }
+
+    [Fact]
+    public void Native_dashscope_examples_preserve_origin_paths_request_shapes_and_consent()
+    {
+        var text = KeySpecialModelHelp.BailianWireRequests("http://127.0.0.1:31887/v1");
+        Assert.StartsWith("网关服务地址（不含 /v1）：http://127.0.0.1:31887\n", text);
+        Assert.Contains("Authorization: Bearer <LOCAL_API_KEY>", text);
+        Assert.Contains("X-LLMGateway-Allow-Cloud-Processing: true", text);
+        Assert.Contains("X-DashScope-Async: enable", text);
+        foreach (var route in new[] { "/v1/embeddings", "/compatible-mode/v1/embeddings", "/compatible-api/v1/reranks",
+            "/api/v1/services/aigc/multimodal-generation/generation", "/api/v1/services/audio/tts/SpeechSynthesizer",
+            "/api/v1/services/aigc/video-generation/video-synthesis" })
+            Assert.Contains("POST " + route + "\n", text.Replace("\r\n", "\n"));
+        Assert.Contains("GET /api/v1/tasks/<TASK_ID_FROM_SUBMIT>", text);
+        Assert.DoesNotContain("POST /v1/audio", text);
+        Assert.DoesNotContain("POST /v1/images", text);
+        var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
+        Assert.Equal(7, rows.Length);
+        foreach (var row in rows)
+        {
+            using var json = JsonDocument.Parse(row);
+            Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("model").GetString()));
+        }
+        using var asr = JsonDocument.Parse(rows[3]);
+        Assert.Equal("data:audio/wav;base64,<WAV_BASE64>", asr.RootElement.GetProperty("input")
+            .GetProperty("messages")[0].GetProperty("content")[0].GetProperty("input_audio").GetProperty("data").GetString());
+    }
+
+    [Fact]
+    public void Key_help_defaults_collapsed_and_exposes_copy_action()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.xaml")))
+            dir = dir.Parent;
+        Assert.NotNull(dir);
+        var xml = XDocument.Load(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.xaml"));
+        XNamespace w = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var keys = Assert.Single(xml.Descendants(w + "StackPanel"), e => (string?)e.Attribute(x + "Name") == "KeysSection");
+        var help = Assert.Single(keys.Elements(w + "Expander"), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "KeySpecialModelHelp");
+        Assert.Equal("False", (string?)help.Attribute("IsExpanded"));
+        Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeySpecialMediaExamples_Click");
+        Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyTextExamples_Click");
+        Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyBailianExamples_Click");
+    }
+}

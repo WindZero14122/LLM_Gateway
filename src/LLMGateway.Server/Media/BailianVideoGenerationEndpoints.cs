@@ -39,7 +39,7 @@ internal static class BailianVideoGenerationEndpoints
             var properties = new HashSet<string>(StringComparer.Ordinal);
             foreach (var p in body.EnumerateObject())
                 if (!properties.Add(p.Name) || (query ? p.Name != "job_id"
-                    : p.Name is not ("provider_id" or "prompt" or "aspect_ratio" or "allow_cloud_processing")))
+                    : p.Name is not ("provider_id" or "provider_model_id" or "prompt" or "aspect_ratio" or "allow_cloud_processing")))
                     return Invalid();
 
             VideoGenerationResult result;
@@ -53,6 +53,8 @@ internal static class BailianVideoGenerationEndpoints
             {
                 if (!body.TryGetProperty("allow_cloud_processing", out var consent) || consent.ValueKind != JsonValueKind.True)
                     return Error(422, "video_generation_cloud_consent_required", "Explicit permission to send this prompt to Bailian is required.");
+                if (!BailianNativeModelResolver.TryReadOptionalProviderModelId(body, out var providerModelId))
+                    return Invalid();
                 var providerId = ReadString(body, "provider_id");
                 var prompt = ReadString(body, "prompt");
                 var ratio = properties.Contains("aspect_ratio") ? ReadString(body, "aspect_ratio") : "16:9";
@@ -62,7 +64,7 @@ internal static class BailianVideoGenerationEndpoints
                     prompt.Any(static c => char.IsControl(c) && c is not ('\t' or '\r' or '\n')) ||
                     ratio is not ("16:9" or "9:16" or "1:1"))
                     return Invalid();
-                result = await service.SubmitAsync(owner.Key, providerId, prompt, ratio, context.RequestAborted).ConfigureAwait(false);
+                result = await service.SubmitAsync(owner.Key, providerId, prompt, ratio, context.RequestAborted, providerModelId).ConfigureAwait(false);
             }
 
             if (result.Status == 499 && context.RequestAborted.IsCancellationRequested) return Results.Empty;

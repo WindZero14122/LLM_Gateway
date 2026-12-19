@@ -24,8 +24,10 @@ public sealed class BailianTranscriptionTests
         "usage":{"input_tokens":15,"output_tokens":2}}
         """;
 
-    [Fact]
-    public async Task Token_plan_uses_fixed_request_and_reports_source_words_without_fabricating_cost()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Token_plan_uses_fixed_request_and_reports_source_words_without_fabricating_cost(bool explicitModel)
     {
         await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", Directories());
         var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
@@ -54,7 +56,7 @@ public sealed class BailianTranscriptionTests
             app.Services.GetRequiredService<IProviderCredentialDispatchValidator>(), NullLogger<BailianTranscriptionService>.Instance);
         var wave = Wave();
         Assert.Equal(1000, BailianWaveInput.ReadDurationMilliseconds(wave));
-        var result = await service.TranscribeAsync(provider.Id, wave, 1000, CancellationToken.None);
+        var result = await service.TranscribeAsync(provider.Id, wave, 1000, CancellationToken.None, explicitModel ? model.Id : null);
         Assert.Equal(200, result.Status);
         Assert.Equal("hello", result.Text);
         Assert.Equal(new TranscriptWord(12, 410, "hello", "."), Assert.Single(result.Words!));
@@ -67,6 +69,7 @@ public sealed class BailianTranscriptionTests
         Assert.Equal("data:audio/wav;base64," + Convert.ToBase64String(wave), content.GetProperty("input_audio").GetProperty("data").GetString());
         var attempt = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
         Assert.Equal(15L, attempt.Tokens.InputTokens);
+        Assert.Equal(model.Id, attempt.ProviderModelId);
         Assert.Null(attempt.EstimatedCost);
         Assert.DoesNotContain("hello", JsonSerializer.Serialize(attempt), StringComparison.Ordinal);
     }

@@ -505,6 +505,28 @@
                                 </StackPanel>
                             </StackPanel>
                         </Border>
+                        <Expander Header="下游接入：协议与请求示例" IsExpanded="False"
+                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                  AutomationProperties.AutomationId="KeySpecialModelHelp">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例为请求格式，不包含你的 Key；请在下游填入此页生成的 Local API Key，不要填上游供应商密钥。"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Text="请选择与已添加模型匹配的协议。模型 ID 请用供应商模型卡片的「复制ID」取得，不要用显示名称。"
+                                           TextWrapping="Wrap" />
+                                <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
+                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
+                                <TextBlock Text="这些是独立于聊天接口的网关媒体接口。阿里云百炼媒体接口使用已配置的 Token Plan 供应商 ID；上传前请确认允许将素材发送给供应商。"
+                                           TextWrapping="Wrap" />
+                                <Button Content="复制网关媒体请求示例" Click="CopyKeySpecialMediaExamples_Click"
+                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
+                                <TextBlock Text="百炼原协议：发送原格式请求，改用网关地址与 Local API Key。只可调用已添加、开启并授权给该 Key 的模型。"
+                                           TextWrapping="Wrap" />
+                                <Button Content="复制百炼原协议请求示例" Click="CopyKeyBailianExamples_Click"
+                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
+                                <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
+                        </Expander>
                         <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" />
                         <ListView x:Name="ApiKeyList" ItemsSource="{x:Bind LocalApiKeys}" SelectionMode="None" MinHeight="60">
                             <ListView.ItemTemplate>
@@ -543,6 +565,10 @@
                                                     <Button x:Name="ApiKeyRenameButton" Grid.Row="0" Grid.Column="3" Content="改名" Tag="{x:Bind Source}" Click="ApiKeyRename_Click" Padding="8,4" FontSize="12" />
                                                     <Button x:Name="ApiKeyDeleteButton" Grid.Row="0" Grid.Column="4" Content="删除" Tag="{x:Bind Source}" Click="ApiKeyDelete_Click" Padding="8,4" FontSize="12" />
                                                 </Grid>
+                                                <Button HorizontalAlignment="Left"
+                                                    Content="特殊模型权限" Tag="{x:Bind Source}"
+                                                    Click="EditSpecialApiGrants_Click"
+                                                    AutomationProperties.AutomationId="KeySpecialModelAccess" />
                                             </StackPanel>
                                             <ToggleSwitch x:Name="ApiKeyToggleSwitch" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="ApiKeyToggle_Toggled" MinWidth="0" />
                                         </Grid>
@@ -1793,7 +1819,7 @@
                                                                     <Grid x:Name="ProviderModelActionRow" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="8" RowSpacing="6" SizeChanged="ProviderModelActionRow_SizeChanged">
                                                                         <StackPanel x:Name="ProviderModelActionButtons" Grid.Row="0" Grid.Column="0" Orientation="Horizontal" Spacing="6" HorizontalAlignment="Left" VerticalAlignment="Center">
                                                                             <Button Content="测试" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelTest_Click" IsEnabled="{x:Bind CanTest, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind TestToolTip, Mode=OneWay}" MinWidth="0" Padding="10,4" FontSize="12" />
-                                                                            <Button Content="{x:Bind DeleteButtonText, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteToolTip, Mode=OneWay}" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelDelete_Click" MinWidth="0" Padding="10,4" FontSize="12" />
+                                                                            <Button Content="{x:Bind DeleteButtonText, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind DeleteToolTip, Mode=OneWay}" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelDelete_Click" Visibility="{x:Bind DeleteModelVisibility}" MinWidth="0" Padding="10,4" FontSize="12" />
                                                                             <Button Content="复制ID" Tag="{x:Bind Source, Mode=OneWay}" Click="ProviderModelCopyId_Click" AutomationProperties.Name="复制模型 ID" MinWidth="0" Padding="10,4" FontSize="12" />
                                                                         </StackPanel>
                                                                         <StackPanel x:Name="ProviderModelActionToggles" Grid.Row="0" Grid.Column="1" Orientation="Horizontal" Spacing="10" HorizontalAlignment="Right" VerticalAlignment="Center">

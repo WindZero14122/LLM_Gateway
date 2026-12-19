@@ -53,6 +53,55 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task Explicit_bailian_native_add_is_canonical_insert_only_and_rename_preserves_disabled_configuration()
+    {
+        var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
+        await repository.InitializeAsync();
+        var owner = new StoredProvider("token-plan", "Token Plan", BailianMediaProvider.TokenPlanBaseUrl, new WindowsDpapiSecretProtector().Protect("sk-sp-synthetic-fixture"), true, 0,
+            Kind: ProviderKind.BailianTokenPlan);
+        await repository.UpsertProviderAsync(owner);
+        var paid = owner with
+        {
+            Id = "paid", Kind = ProviderKind.BailianPayAsYouGo, BaseUrl = BailianMediaProvider.PayAsYouGoBaseUrl, ProtectedApiKey = new WindowsDpapiSecretProtector().Protect("sk-synthetic-fixture")
+        };
+        await repository.UpsertProviderAsync(paid);
+
+        Assert.False(await repository.TryAddBailianNativeModelAsync(paid, ModelType.VideoGeneration, "Paid"));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
+            repository.TryAddBailianNativeModelAsync(owner, ModelType.Embedding, "Unsupported"));
+        Assert.False(await repository.TryAddBailianNativeModelAsync(owner, ModelType.SpeechRecognition, "Existing ASR"));
+
+        var video = BailianNativeModelCatalog.VideoGeneration;
+        Assert.False(await repository.TryAddBailianNativeModelAsync(owner with { ProtectedApiKey = "invalid envelope" }, video.ModelType, "Invalid"));
+        var emptyKey = new WindowsDpapiSecretProtector().Protect(ProviderApiKeyConstants.UnconfiguredMarker);
+        await repository.UpsertProviderAsync(owner with { Enabled = false, ProtectedApiKey = emptyKey });
+        Assert.False(await repository.TryAddBailianNativeModelAsync(owner, video.ModelType, "Stale enabled row"));
+        Assert.False(await repository.TryAddBailianNativeModelAsync(owner with { Enabled = false, ProtectedApiKey = emptyKey },
+            video.ModelType, "Unconfigured row"));
+        await repository.UpsertProviderAsync(owner with { CredentialRevision = owner.CredentialRevision + 1 });
+        Assert.False(await repository.TryAddBailianNativeModelAsync(owner, video.ModelType, "Stale credential generation"));
+        owner = Assert.Single((await repository.LoadAsync()).Providers, provider => provider.Id == owner.Id);
+        var callers = await Task.WhenAll(
+            repository.TryAddBailianNativeModelAsync(owner, video.ModelType, "Video A"),
+            repository.TryAddBailianNativeModelAsync(owner, video.ModelType, "Video B"));
+        Assert.Single(callers, static result => result);
+        var saved = Assert.Single((await repository.LoadAsync()).ProviderModels, item => item.PrimaryModelType == video.ModelType);
+        Assert.Equal(video.GetProviderModelId(owner.Id), saved.Id);
+        Assert.Equal(video.UpstreamModelId, saved.UpstreamModelId);
+        Assert.True(saved.Enabled);
+        Assert.Null(saved.Protocol);
+        var disabled = saved with { Enabled = false, CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
+            new CapabilityProfile(new Dictionary<Capability, CapabilityState> { [Capability.Video] = CapabilityState.Supported })) };
+        await repository.UpsertProviderModelAsync(disabled);
+        Assert.False(await repository.TryAddBailianNativeModelAsync(owner, video.ModelType, "Do not overwrite"));
+        await repository.UpsertProviderAsync(owner with { Enabled = false });
+        Assert.True(await repository.TryRenameBailianNativeModelAsync(owner.Id, video.ModelType, "Renamed Video"));
+        var renamed = Assert.Single((await repository.LoadAsync()).ProviderModels, item => item.Id == saved.Id);
+        Assert.Equal(disabled with { DisplayName = "Renamed Video" }, renamed);
+        Assert.False(await repository.TryRenameBailianNativeModelAsync("paid", video.ModelType, "Wrong owner"));
+    }
+
+    [Fact]
     public async Task Unconfigured_system_one_supplier_can_be_saved_before_its_key()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));

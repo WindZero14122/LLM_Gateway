@@ -16,6 +16,8 @@ using LLMGateway.Server.OAuth;
 using LLMGateway.Server.ProgressChecks;
 using LLMGateway.Server.Search;
 
+using LLMGateway.Server.BailianSpecial;
+
 namespace LLMGateway.Server;
 
 /// <summary>
@@ -240,6 +242,9 @@ public static class GatewayHost
         builder.Services.AddHostedService<LocalApiKeyUsageTelemetryService>(services =>
             services.GetRequiredService<LocalApiKeyUsageTelemetryService>());
         builder.Services.AddSingleton<ProviderCredentialSelector>();
+        builder.Services.AddSingleton<SpecialApiAccess>();
+        builder.Services.AddSingleton<BailianSpecialTextService>();
+        builder.Services.AddBailianNativeMediaProtocol();
         builder.Services.AddSingleton<SystemOneDecisionService>();
         builder.Services.AddSingleton<ResponsesReplayStores>();
         builder.Services.AddSingleton<AcpAgentConfigurationStore>();
@@ -356,6 +361,8 @@ public static class GatewayHost
         app.MapGatewayMetadataEndpoints();
         app.MapOpenAiGatewayEndpoints();
         app.MapSystemOneEndpoints();
+        app.MapBailianSpecialTextEndpoints();
+        app.MapBailianNativeMediaProtocol();
         app.MapBailianTranscriptionEndpoints();
         app.MapBailianSynthesisEndpoints();
         app.MapBailianImageGenerationEndpoints();

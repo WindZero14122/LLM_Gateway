@@ -134,7 +134,7 @@ public sealed class ProviderDetailUiContractTests
         var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var basaltSource = File.ReadAllText(Path.Combine(app, "MainPage.Basalt.cs"));
         Assert.Contains("BasaltAddModelButton.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;", main, StringComparison.Ordinal);
-        Assert.Contains("AddProviderModelButton.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;", main, StringComparison.Ordinal);
+        Assert.Contains("AddProviderModelButton.Visibility = isBasalt || (isBailianMedia && !canConfigureNative) ? Visibility.Collapsed : Visibility.Visible;", main, StringComparison.Ordinal);
         Assert.Contains("BasaltManagedEditorHost.Content = body;", basaltSource, StringComparison.Ordinal);
         Assert.DoesNotContain("BasaltConfiguredModels", basaltSource, StringComparison.Ordinal);
         Assert.DoesNotContain("ConfigureBasalt_Click", main + basaltSource, StringComparison.Ordinal);
@@ -595,13 +595,21 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
-    public void Audio_input_declaration_is_editable_outside_text_settings_and_preserved_on_import()
+    public void Media_input_toggles_are_in_other_capabilities_outside_text_settings_and_import_stays_unchanged()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelToggleContainer_Tapped(");
-        Assert.Contains("GetState(Capability.Audio)", editor, StringComparison.Ordinal);
-        Assert.Matches(@"modelTypeEditor\.Root,\s+BuildToggleRow\(""音频输入"", audioInputSwitch\),\s+capabilitySection,", editor);
-        Assert.Contains(".With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)", editor, StringComparison.Ordinal);
+        Assert.Matches(@"modelTypeEditor\.Root,\s+capabilitySection,\s+otherCapabilities,", editor);
+        Assert.Contains("Header = \"其他能力\"", editor);
+        Assert.Contains("IsExpanded = false", editor);
+        Assert.Contains("Children = { BuildToggleRow(\"音频输入\", audioInputSwitch), BuildToggleRow(\"视频输入\", videoInputSwitch) }", editor);
+        Assert.Contains("storedCapabilities.Supports(Capability.Audio)", editor);
+        Assert.Contains("storedCapabilities.Supports(Capability.Video)", editor);
+        var helper = ExtractMethod(source, "private static ModelCapabilityEditor BuildCapabilityEditor(", "private static StackPanel BuildPricingEditor(");
+        Assert.DoesNotContain("BuildCapabilityComboGrid", helper);
+        Assert.DoesNotContain("Capability.Streaming", editor + helper);
+        Assert.DoesNotContain("Capability.StructuredOutput", editor + helper);
+        Assert.DoesNotContain("Capability.ToolCalling", editor + helper);
 
         var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
         var existing = import.IndexOf("if (existingIds.Contains(model.Id))", StringComparison.Ordinal);
@@ -665,6 +673,29 @@ public sealed class ProviderDetailUiContractTests
         var end = source.IndexOf(endMarker, start + startMarker.Length, StringComparison.Ordinal);
         Assert.True(end > start, $"Method boundary not found after: {startMarker}");
         return source[start..end];
+    }
+
+    [Fact]
+    public void Bailian_native_choices_share_routable_catalog_and_existing_identity_is_fixed()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var editor = File.ReadAllText(Path.Combine(app, "MainPage.BailianNativeModels.cs"));
+        var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("CanConfigureBailianNativeModels(provider)", main);
+        Assert.Contains("await ShowBailianNativeModelEditorAsync(provider, model)", main);
+        Assert.Contains("provider.Kind == ProviderKind.BailianTokenPlan", editor);
+        Assert.Contains("IsBailianNativeModelOwner(provider) && provider.Enabled", editor);
+        Assert.Contains("WindowsDpapiSecretProtector.IsProtectedEnvelope(provider.ProtectedApiKey)", editor);
+        Assert.Contains("card.HasConfiguredApiKey", editor);
+        Assert.Contains("if (!CanConfigureBailianNativeModels(owner))", editor);
+        Assert.DoesNotContain(".Unprotect(", editor);
+        Assert.Contains("choices = BailianNativeModelCatalog.Models", editor);
+        Assert.Contains("choices = [native]", editor);
+        Assert.Contains("IsEnabled = existing is null", editor);
+        Assert.Contains("TryAddBailianNativeModelAsync", editor);
+        Assert.Contains("TryRenameBailianNativeModelAsync", editor);
+        Assert.DoesNotContain("UpsertProviderModelAsync", editor);
+        Assert.Contains("DeleteModelVisibility", main);
     }
 
     private static string FindRepositoryRoot()

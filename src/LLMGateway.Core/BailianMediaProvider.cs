@@ -15,7 +15,7 @@ public static class BailianMediaProvider
     public const string VideoTaskPath = "/api/v1/tasks/";
     public const string VideoGenerationModel = "wan3.0-video";
 
-    public static string TranscriptionModelId(string providerId) => providerId + "-asr";
+    public static string TranscriptionModelId(string providerId) => BailianNativeModelCatalog.Transcription.GetProviderModelId(providerId);
 
     public static bool IsNativeMedia(ProviderKind kind)
         => kind is ProviderKind.BailianTokenPlan or ProviderKind.BailianPayAsYouGo;

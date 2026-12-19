@@ -31,11 +31,13 @@ internal static class BailianImageGenerationEndpoints
             var properties = new HashSet<string>(StringComparer.Ordinal);
             foreach (var property in body.EnumerateObject())
                 if (!properties.Add(property.Name) ||
-                    property.Name is not ("provider_id" or "prompt" or "aspect_ratio" or "allow_cloud_processing"))
+                    property.Name is not ("provider_id" or "provider_model_id" or "prompt" or "aspect_ratio" or "allow_cloud_processing"))
                     return Invalid();
             if (!body.TryGetProperty("allow_cloud_processing", out var consent) || consent.ValueKind != JsonValueKind.True)
                 return Error(422, "image_generation_cloud_consent_required", "Explicit permission to send this prompt to Bailian is required.");
 
+            if (!BailianNativeModelResolver.TryReadOptionalProviderModelId(body, out var providerModelId))
+                return Invalid();
             var providerId = ReadString(body, "provider_id");
             var prompt = ReadString(body, "prompt");
             var ratio = properties.Contains("aspect_ratio") ? ReadString(body, "aspect_ratio") : "1:1";
@@ -52,7 +54,7 @@ internal static class BailianImageGenerationEndpoints
                 prompt.Any(static c => char.IsControl(c) && c is not ('\t' or '\r' or '\n')) || size is null)
                 return Invalid();
 
-            var result = await service.GenerateAsync(providerId, prompt, size, context.RequestAborted).ConfigureAwait(false);
+            var result = await service.GenerateAsync(providerId, prompt, size, context.RequestAborted, providerModelId).ConfigureAwait(false);
             if (result.Status == 499 && context.RequestAborted.IsCancellationRequested) return Results.Empty;
             return result.Status == 200
                 ? Results.Json(new

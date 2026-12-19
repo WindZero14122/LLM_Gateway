@@ -152,4 +152,42 @@ public sealed class ModelCapabilityEditorDefaultsTests
         Assert.Equal(CapabilityState.Supported, resolved.GetState(Capability.TextGeneration));
         Assert.Equal(CapabilityState.Supported, resolved.GetState(Capability.Vision));
     }
+    [Theory]
+    [InlineData(CapabilityState.Unknown, false, null)]
+    [InlineData(CapabilityState.Unknown, true, CapabilityState.Supported)]
+    [InlineData(CapabilityState.Unsupported, false, null)]
+    [InlineData(CapabilityState.Unsupported, true, CapabilityState.Supported)]
+    [InlineData(CapabilityState.Supported, true, null)]
+    [InlineData(CapabilityState.Supported, false, CapabilityState.Unsupported)]
+    public void Media_toggle_records_change_only_if_not_equal_to_initial_ui_value(
+        CapabilityState stored, bool on, CapabilityState? change)
+        => Assert.Equal(change, ModelCapabilityEditorDefaults.ResolveMediaToggleEdit(stored, on));
+
+    [Fact]
+    public void Hidden_flags_are_preserved_with_absent_and_explicit_unknown_distinct()
+    {
+        var stored = CapabilityProfile.FromStates(new Dictionary<Capability, CapabilityState>
+        {
+            [Capability.Streaming] = CapabilityState.Supported,
+            [Capability.StructuredOutput] = CapabilityState.Unsupported,
+            [Capability.ToolCalling] = CapabilityState.Unknown,
+            [Capability.Audio] = CapabilityState.Unknown,
+            [Capability.Reasoning] = CapabilityState.Unsupported,
+            [Capability.Vision] = CapabilityState.Unknown
+        });
+
+        var unchanged = ModelCapabilityEditorDefaults.ResolveEditedCapabilities(
+            stored, ModelType.Embedding, new Dictionary<Capability, CapabilityState>(), visionEnabled: null);
+        Assert.Equal(stored, unchanged);
+        Assert.False(unchanged.States.ContainsKey(Capability.Video));
+
+        var edited = ModelCapabilityEditorDefaults.ResolveEditedCapabilities(
+            stored, ModelType.TextGeneration, new Dictionary<Capability, CapabilityState>
+            {
+                [Capability.Video] = CapabilityState.Supported
+            }, visionEnabled: false);
+        Assert.True(edited.Supports(Capability.Video));
+        foreach (var flag in new[] { Capability.Streaming, Capability.StructuredOutput, Capability.ToolCalling, Capability.Audio, Capability.Reasoning })
+            Assert.Equal(stored.States[flag], edited.States[flag]);
+    }
 }

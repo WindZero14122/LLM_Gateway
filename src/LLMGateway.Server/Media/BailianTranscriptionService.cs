@@ -26,19 +26,15 @@ internal sealed class BailianTranscriptionService(
     internal readonly SemaphoreSlim Admission = new(2, 2);
 
     internal async Task<TranscriptionResult> TranscribeAsync(string providerId, byte[] wave,
-        int durationMs, CancellationToken cancellationToken)
+        int durationMs, CancellationToken cancellationToken, string? providerModelId = null)
     {
         var snapshot = runtime.CurrentSnapshot;
-        if (!snapshot.Providers.TryGetValue(providerId, out var provider) || !provider.Enabled ||
-            provider.Kind != ProviderKind.BailianTokenPlan ||
-            !BailianMediaProvider.HasFixedEndpoint(provider.Kind, provider.BaseUrl) ||
-            provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+        if (!snapshot.Providers.TryGetValue(providerId, out var provider) ||
+            !BailianNativeModelResolver.IsProviderAvailable(provider))
             return new(422, "bailian_token_plan_provider_required");
 
-        if (!snapshot.NativeMediaModels.TryGetValue(BailianMediaProvider.TranscriptionModelId(provider.Id), out var model) ||
-            !model.Enabled || model.ProviderId != provider.Id || model.PrimaryModelType != ModelType.SpeechRecognition ||
-            model.UpstreamModelId != BailianMediaProvider.TranscriptionModel ||
-            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).GetState(Capability.Audio) == CapabilityState.Unsupported)
+        var native = BailianNativeModelCatalog.Transcription;
+        if (!BailianNativeModelResolver.TryResolve(snapshot, provider, native, providerModelId, out var model))
             return new(422, "bailian_transcription_model_unavailable");
 
         ProviderCredentialSelection credential;
@@ -58,11 +54,11 @@ internal sealed class BailianTranscriptionService(
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(provider.TimeoutSeconds ?? 120, 1, 600)));
         using var client = clients.CreateClient(HttpClientName);
         using var request = new HttpRequestMessage(HttpMethod.Post,
-            BailianMediaProvider.TokenPlanBaseUrl + BailianMediaProvider.TranscriptionPath)
+            native.TokenPlanEndpoint)
         {
             Content = JsonContent.Create(new
             {
-                model = BailianMediaProvider.TranscriptionModel,
+                model = native.UpstreamModelId,
                 input = new
                 {
                     messages = new[] { new { role = "user", content = new[]
@@ -113,11 +109,11 @@ internal sealed class BailianTranscriptionService(
             var elapsed = timer.ElapsedMilliseconds;
             try
             {
-                var attempt = new UsageAttempt(provider.Id, model.Id, model.UpstreamModelId, status,
+                var attempt = new UsageAttempt(provider.Id, (model?.Id)!, native.UpstreamModelId, status,
                     status == 200, status == 499, usage, null, elapsed,
                     FailureReason: result.Error, ProviderCredentialId: credential.CredentialId);
                 await ledger.RecordAsync(new UsageRecord(Guid.NewGuid().ToString("N"), started,
-                    model.UpstreamModelId, false, status, elapsed, [attempt],
+                    native.UpstreamModelId, false, status, elapsed, [attempt],
                     status == 200 ? LogicalRequestStatus.Succeeded : status == 499
                         ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed,
                     DateTimeOffset.UtcNow), CancellationToken.None).ConfigureAwait(false);

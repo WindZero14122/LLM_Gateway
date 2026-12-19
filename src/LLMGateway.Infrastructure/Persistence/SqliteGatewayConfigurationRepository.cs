@@ -782,6 +782,82 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<bool> TryAddBailianNativeModelAsync(
+        StoredProvider expectedProvider, ModelType modelType, string displayName, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expectedProvider);
+        var providerId = expectedProvider.Id;
+        var descriptor = GetBailianNativeDescriptor(modelType);
+        if (!expectedProvider.Enabled || !WindowsDpapiSecretProtector.IsProtectedEnvelope(expectedProvider.ProtectedApiKey))
+            return false;
+        var id = descriptor.GetProviderModelId(providerId);
+        var name = Required(displayName);
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        // With no plaintext access, check the live enabled row and match the exact protected
+        // credential generation that the provider UI already verified as configured.
+        if (!await EligibleBailianNativeProviders(db, providerId).AnyAsync(row => row.Enabled &&
+            row.CredentialRevision == expectedProvider.CredentialRevision &&
+            row.ProtectedApiKey == expectedProvider.ProtectedApiKey, cancellationToken).ConfigureAwait(false))
+            return false;
+        var caseInsensitiveId = id.ToUpperInvariant();
+        if (await db.ProviderModels.AnyAsync(row => row.Id == id || row.Id.ToUpper() == caseInsensitiveId, cancellationToken).ConfigureAwait(false))
+            return false;
+
+        var count = await db.ProviderModels.CountAsync(row => row.ProviderId == providerId, cancellationToken).ConfigureAwait(false);
+        var states = new Dictionary<Capability, CapabilityState> { [Capability.TextGeneration] = CapabilityState.Unsupported };
+        if (descriptor.ModelType == ModelType.SpeechRecognition)
+            states[Capability.Audio] = CapabilityState.Supported;
+        var now = DateTime.UtcNow;
+        // Insert only: neither a disabled row nor a conflicting canonical identity may be replaced.
+        db.ProviderModels.Add(new ProviderModelRow
+        {
+            Id = id,
+            ProviderId = providerId,
+            UpstreamModelId = descriptor.UpstreamModelId,
+            DisplayName = name,
+            CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromStates(states)),
+            ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes([descriptor.ModelType]),
+            PrimaryModelType = descriptor.ModelType,
+            Enabled = true,
+            SortOrder = count * 10,
+            CreatedAtUtc = now,
+            UpdatedAtUtc = now
+        });
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    public async Task<bool> TryRenameBailianNativeModelAsync(
+        string providerId, ModelType modelType, string displayName, CancellationToken cancellationToken = default)
+    {
+        var descriptor = GetBailianNativeDescriptor(modelType);
+        var id = descriptor.GetProviderModelId(providerId);
+        var caseInsensitiveId = id.ToUpperInvariant();
+        var name = Required(displayName);
+        var now = DateTime.UtcNow;
+        await using var db = new GatewayDbContext(_options);
+        var eligibleProviders = EligibleBailianNativeProviders(db, providerId);
+        var updated = await db.ProviderModels
+            .Where(row => (row.Id == id || row.Id.ToUpper() == caseInsensitiveId) && row.ProviderId == providerId &&
+                row.PrimaryModelType == descriptor.ModelType && row.UpstreamModelId == descriptor.UpstreamModelId &&
+                eligibleProviders.Any())
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.DisplayName, name)
+                .SetProperty(row => row.UpdatedAtUtc, now), cancellationToken).ConfigureAwait(false);
+        return updated == 1;
+    }
+
+    private static BailianNativeModel GetBailianNativeDescriptor(ModelType modelType)
+        => BailianNativeModelCatalog.Models.FirstOrDefault(model => model.ModelType == modelType)
+            ?? throw new ArgumentOutOfRangeException(nameof(modelType), "This model type has no native Bailian Token Plan adapter.");
+
+    private static IQueryable<ProviderRow> EligibleBailianNativeProviders(GatewayDbContext db, string providerId)
+        => db.Providers.Where(row => row.Id == providerId && row.Kind == ProviderKind.BailianTokenPlan &&
+            row.BaseUrl == BailianMediaProvider.TokenPlanBaseUrl &&
+            row.CredentialStrategy == ProviderCredentialStrategy.LegacySingle);
+
     public Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default)
         => UpsertAsync(providerModel, cancellationToken);
 

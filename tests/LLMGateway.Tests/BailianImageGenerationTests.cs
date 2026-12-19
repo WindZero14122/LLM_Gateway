@@ -20,8 +20,10 @@ public sealed class BailianImageGenerationTests
     private const string Clip = "https://audio.example.test/out.png?Signature=synthetic-secret";
     private const string Prompt = "A confidential storyboard for a documentary.";
 
-    [Fact]
-    public async Task Image_generation_uses_fixed_model_and_does_not_download_or_log_signed_url()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Image_generation_uses_fixed_model_and_does_not_download_or_log_signed_url(bool explicitModel)
     {
         await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", Directories());
         var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
@@ -30,6 +32,11 @@ public sealed class BailianImageGenerationTests
         await repository.UpsertProviderAsync(new("plan", "Bailian", BailianMediaProvider.TokenPlanBaseUrl,
             protector.Protect(MockKey), true, 0, Kind: ProviderKind.BailianTokenPlan));
 
+        var native = BailianNativeModelCatalog.ImageGeneration;
+        var modelId = native.GetProviderModelId("plan");
+        if (explicitModel)
+            await repository.UpsertProviderModelAsync(new(modelId, "plan", native.UpstreamModelId,
+                native.DisplayName, "{}", true, 0, PrimaryModelType: native.ModelType));
         var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
         await runtime.InitializeAsync();
         Assert.Empty(runtime.CurrentSnapshot.Catalog.ExposedModels);
@@ -44,7 +51,7 @@ public sealed class BailianImageGenerationTests
         var service = new BailianImageGenerationService(runtime, new StubFactory(fake), ledger,
             app.Services.GetRequiredService<IProviderCredentialDispatchValidator>(), NullLogger<BailianImageGenerationService>.Instance);
 
-        var result = await service.GenerateAsync("plan", Prompt, "1280*720", CancellationToken.None);
+        var result = await service.GenerateAsync("plan", Prompt, "1280*720", CancellationToken.None, explicitModel ? modelId : null);
         Assert.Equal(200, result.Status);
         Assert.Equal(Clip, result.ImageUrl);
         Assert.Equal(1L, result.ImageCount);
@@ -63,6 +70,7 @@ public sealed class BailianImageGenerationTests
         Assert.Equal(1, parameters.GetProperty("n").GetInt32());
         var attempt = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
         Assert.Equal(22L, attempt.Tokens.OutputTokens);
+        Assert.Equal(explicitModel ? modelId : null, attempt.ProviderModelId);
         Assert.Null(attempt.EstimatedCost);
         var serialized = JsonSerializer.Serialize(attempt);
         Assert.DoesNotContain(Prompt, serialized, StringComparison.Ordinal);
@@ -108,6 +116,52 @@ public sealed class BailianImageGenerationTests
             new { provider_id = "misconfigured", input.prompt, allow_cloud_processing = true });
         Assert.Equal(HttpStatusCode.ServiceUnavailable, key.StatusCode);
         Assert.Contains("bailian_token_plan_key_required", await key.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Http_route_accepts_explicit_canonical_model_and_rejects_malformed_or_wrong_id_without_send()
+    {
+        var reply = JsonSerializer.Serialize(new
+        {
+            output = new { choices = new[] { new { message = new { content = new[] { new { image = Clip } } } } } }
+        });
+        var fake = new StubHandler(HttpStatusCode.OK, reply);
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", Directories(), null,
+            services => services.AddSingleton<IHttpClientFactory>(new StubFactory(fake)));
+        var store = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await store.InitializeAsync();
+        await store.UpsertLocalApiKeyAsync(new("local", "Local", LocalApiKey.ComputeSecretHash("test-local-key"), true, DateTime.UtcNow, null));
+        await store.UpsertProviderAsync(new("plan", "Fixture", BailianMediaProvider.TokenPlanBaseUrl,
+            protector.Protect(MockKey), true, 0, Kind: ProviderKind.BailianTokenPlan));
+        var native = BailianNativeModelCatalog.ImageGeneration;
+        var modelId = native.GetProviderModelId("plan");
+        await store.UpsertProviderModelAsync(new(modelId, "plan", native.UpstreamModelId, native.DisplayName, "{}", true, 0,
+            PrimaryModelType: native.ModelType));
+        await app.StartAsync();
+
+        using var client = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "test-local-key");
+        var route = BailianImageGenerationEndpoints.Route;
+        using var bad = await client.PostAsJsonAsync(route, new
+        {
+            provider_id = "plan", provider_model_id = 42, prompt = "example", allow_cloud_processing = true
+        });
+        Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
+        using var wrong = await client.PostAsJsonAsync(route, new
+        {
+            provider_id = "plan", provider_model_id = "plan-tts", prompt = "example", allow_cloud_processing = true
+        });
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrong.StatusCode);
+        Assert.Equal(0, fake.Count);
+        using var good = await client.PostAsJsonAsync(route, new
+        {
+            provider_id = "plan", provider_model_id = modelId, prompt = "example", allow_cloud_processing = true
+        });
+        Assert.Equal(HttpStatusCode.OK, good.StatusCode);
+        Assert.Equal(1, fake.Count);
+        Assert.Equal(native.TokenPlanEndpoint, fake.Uri!.AbsoluteUri);
+        Assert.DoesNotContain(modelId, fake.Body!, StringComparison.Ordinal);
     }
 
     [Theory]

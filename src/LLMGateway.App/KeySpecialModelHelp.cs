@@ -1,0 +1,93 @@
+namespace LLMGateway.App;
+
+internal static class KeySpecialModelHelp
+{
+    internal static string TextRequests(string apiBaseUrl) => $$$$$"""
+        Base URL: {{{{{apiBaseUrl.TrimEnd('/')}}}}}
+        Authorization: Bearer <LOCAL_API_KEY>
+        Content-Type: application/json
+        路径相对于 Base URL。将 <MODEL_ID> 替换为供应商模型卡片中“复制ID”提供的客户端调用 ID。模型必须已添加、开启，并允许此 Key 使用；请选择该模型支持的协议。
+
+        OpenAI Chat Completions：POST /chat/completions
+        {"model":"<MODEL_ID>","messages":[{"role":"user","content":"你好"}]}
+
+        OpenAI Responses：POST /responses
+        {"model":"<MODEL_ID>","input":"你好"}
+
+        Anthropic Messages：POST /messages
+        {"model":"<MODEL_ID>","max_tokens":256,"messages":[{"role":"user","content":"你好"}]}
+        Anthropic 客户端也可用 x-api-key: <LOCAL_API_KEY>；如客户端会自行添加 /v1，请将上方 Base URL 的末尾 /v1 去掉。
+
+        Anthropic 预估输入 token 数：POST /messages/count_tokens
+        {"model":"<MODEL_ID>","messages":[{"role":"user","content":"你好"}]}
+
+        百炼 System One 决策：POST /systemone
+        {"model":"<MODEL_ID>","state":{"data":"示例文本"},"questions":{"relevant":{"type":"choice","criteria":{"yes":"相关","no":"不相关"}}}}
+        """;
+
+    internal static string BailianWireRequests(string apiBaseUrl)
+    {
+        var root = apiBaseUrl.TrimEnd('/');
+        if (root.EndsWith("/v1", StringComparison.Ordinal)) root = root[..^3];
+        return $"网关服务地址（不含 /v1）：{root}\n" + """
+            将原百炼请求的地址换成上面的网关地址，使用网关生成的 Local API Key，保留以下明确支持的百炼接口和报文格式。这些不是 /v1/media 包装接口，不做协议转换。
+            Authorization: Bearer <LOCAL_API_KEY>
+            Content-Type: application/json
+            <EXACT_MODEL_ID> 必须换成已开启并授权给此 Key 的协议对应模型 ID；示例中的模型名称不代表已开通。
+
+            OpenAI 兼容文本向量（已配置对应兼容模型）：POST /v1/embeddings
+            {"model":"<EXACT_MODEL_ID>","input":["文本示例"]}
+
+            百炼兼容文本向量（百炼原路径）：POST /compatible-mode/v1/embeddings
+            {"model":"<EXACT_MODEL_ID>","input":"文本示例","encoding_format":"float"}
+
+            百炼兼容文本重排（百炼原路径）：POST /compatible-api/v1/reranks
+            {"model":"<EXACT_MODEL_ID>","query":"查询","documents":["文档甲","文档乙"],"top_n":1}
+
+            以下百炼媒体 POST 还需包含 X-LLMGateway-Allow-Cloud-Processing: true。
+            该请求头表示允许将素材发给供应商，不要给不受信任的客户端提供 Key。
+
+            ASR：POST /api/v1/services/aigc/multimodal-generation/generation
+            {"model":"qwen-audio-3.0-asr-flash","input":{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"data:audio/wav;base64,<WAV_BASE64>"}}]}]},"parameters":{"format":"wav","sample_rate":16000}}
+            只支持内联 WAV，16 kHz、单声道、16 位 PCM，最长 5 分钟且不超过 10 MiB。
+
+            TTS：POST /api/v1/services/audio/tts/SpeechSynthesizer
+            {"model":"qwen-audio-3.0-tts-plus","input":{"text":"你好","voice":"<VOICE>","format":"wav"}}
+            保留百炼原始 JSON 和音频链接，不返回音频文件本体。
+
+            生成图片：POST /api/v1/services/aigc/multimodal-generation/generation
+            {"model":"wan2.7-image","input":{"messages":[{"role":"user","content":[{"text":"一片星空"}]}]},"parameters":{"size":"1024*1024","n":1}}
+
+            提交视频：POST /api/v1/services/aigc/video-generation/video-synthesis
+            另加请求头 X-DashScope-Async: enable
+            {"model":"wan3.0-video","input":{"prompt":"星空缓慢移动"},"parameters":{"resolution":"720P","ratio":"16:9","duration":5}}
+
+            查询视频：GET /api/v1/tasks/<TASK_ID_FROM_SUBMIT>
+            用同一个 Local API Key 查询任务。提交超时或没收到任务 ID 时，不要自动重试，避免重复提交。网关重启后可能无法再查询旧任务。
+            """;
+    }
+
+    internal static string NativeMediaRequests(string apiBaseUrl) => $$"""
+        Base URL: {{apiBaseUrl.TrimEnd('/')}}
+        每次请求都包含：
+        Authorization: Bearer <LOCAL_API_KEY>
+        Content-Type: application/json
+        以下路径相对于 Base URL；请勿再拼接 /v1。
+        将 <PROVIDER_ID> 替换为已配置的百炼 Token Plan 供应商 ID；不要用其显示名称。
+
+        ASR 转写：POST /media/transcriptions
+        {"provider_id":"<PROVIDER_ID>","audio_wav_base64":"<WAV_BASE64>","allow_cloud_processing":true}
+
+        TTS 合成：POST /media/speech
+        {"provider_id":"<PROVIDER_ID>","text":"你好","voice":"<VOICE>","format":"wav","allow_cloud_processing":true}
+
+        图片：POST /media/images
+        {"provider_id":"<PROVIDER_ID>","prompt":"一片星空","aspect_ratio":"1:1","allow_cloud_processing":true}
+
+        视频提交：POST /media/videos
+        {"provider_id":"<PROVIDER_ID>","prompt":"星空缓慢移动","aspect_ratio":"16:9","allow_cloud_processing":true}
+        取得返回的 job_id 后，用同一个 Local API Key 查询，不要重复提交。
+        视频查询：POST /media/videos/status
+        {"job_id":"<JOB_ID_FROM_SUBMIT>"}
+        """;
+}

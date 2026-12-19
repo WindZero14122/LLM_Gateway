@@ -20,8 +20,10 @@ public sealed class BailianSynthesisTests
     private const string Clip = "https://audio.example.test/out.wav?Signature=synthetic-secret";
     private const string Narration = "This private text should never reach logs.";
 
-    [Fact]
-    public async Task Synthesis_uses_fixed_model_and_does_not_download_or_log_signed_url()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Synthesis_uses_fixed_model_and_does_not_download_or_log_signed_url(bool explicitModel)
     {
         await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", Directories());
         var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
@@ -30,6 +32,11 @@ public sealed class BailianSynthesisTests
         await repository.UpsertProviderAsync(new("plan", "Bailian", BailianMediaProvider.TokenPlanBaseUrl,
             protector.Protect(MockKey), true, 0, Kind: ProviderKind.BailianTokenPlan));
 
+        var native = BailianNativeModelCatalog.Synthesis;
+        var modelId = native.GetProviderModelId("plan");
+        if (explicitModel)
+            await repository.UpsertProviderModelAsync(new(modelId, "plan", native.UpstreamModelId,
+                native.DisplayName, "{}", true, 0, PrimaryModelType: native.ModelType));
         var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
         await runtime.InitializeAsync();
         Assert.Empty(runtime.CurrentSnapshot.Catalog.ExposedModels);
@@ -41,7 +48,7 @@ public sealed class BailianSynthesisTests
         var service = new BailianSynthesisService(runtime, new StubFactory(fake), ledger,
             app.Services.GetRequiredService<IProviderCredentialDispatchValidator>(), NullLogger<BailianSynthesisService>.Instance);
 
-        var result = await service.SynthesizeAsync("plan", Narration, "mock-voice", "wav", CancellationToken.None);
+        var result = await service.SynthesizeAsync("plan", Narration, "mock-voice", "wav", CancellationToken.None, explicitModel ? modelId : null);
         Assert.Equal(200, result.Status);
         Assert.Equal(Clip, result.AudioUrl);
         Assert.Equal(1900000000L, result.ExpiresAt);
@@ -58,6 +65,7 @@ public sealed class BailianSynthesisTests
         Assert.Equal(22050, input.GetProperty("sample_rate").GetInt32());
         var attempt = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
         Assert.Equal(22L, attempt.Tokens.OutputTokens);
+        Assert.Equal(explicitModel ? modelId : null, attempt.ProviderModelId);
         Assert.Null(attempt.EstimatedCost);
         var serialized = JsonSerializer.Serialize(attempt);
         Assert.DoesNotContain(Narration, serialized, StringComparison.Ordinal);
