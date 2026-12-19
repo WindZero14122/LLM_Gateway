@@ -2,7 +2,8 @@
 param(
     [string]$PublishDirectory,
     [ValidateSet('x64', 'arm64')]
-    [string]$Architecture
+    [string]$Architecture,
+    [switch]$RequireAgentProgress
 )
 
 $ErrorActionPreference = 'Stop'
@@ -69,6 +70,22 @@ if ($PublishDirectory) {
     }
 
     $files = Get-ChildItem $PublishDirectory -File -Recurse
+    if ($RequireAgentProgress) {
+        foreach ($name in @('lg-progress.exe', 'lg-progress.dll', 'lg-progress.deps.json', 'lg-progress.runtimeconfig.json')) {
+            $path = Join-Path $PublishDirectory $name
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 0) {
+                throw "Desktop installer payload lacks companion file $name."
+            }
+        }
+        $companion = Get-Content -LiteralPath (Join-Path $PublishDirectory 'lg-progress.runtimeconfig.json') -Raw | ConvertFrom-Json
+        $desktop = Get-Content -LiteralPath (Join-Path $PublishDirectory 'LLMGateway.runtimeconfig.json') -Raw | ConvertFrom-Json
+        $companionRuntime = @($companion.runtimeOptions.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App')
+        $desktopRuntime = @($desktop.runtimeOptions.includedFrameworks | Where-Object name -eq 'Microsoft.NETCore.App')
+        if ($companionRuntime.Count -ne 1 -or $desktopRuntime.Count -ne 1 -or
+            $companionRuntime[0].version -ne $desktopRuntime[0].version) {
+            throw 'Agent progress requires the same self-contained .NET runtime as the desktop app.'
+        }
+    }
     $xbf = @($files | Where-Object Extension -eq '.xbf')
     $pri = @($files | Where-Object Extension -eq '.pri')
     if ($xbf.Count -lt 3) { throw "Publish output contains only $($xbf.Count) XBF files; expected at least 3." }
@@ -121,7 +138,9 @@ if ($PublishDirectory) {
             throw ("Publish entry point architecture is 0x{0:X4}, expected 0x{1:X4} for {2}." -f $entryMachine, $expectedMachine, $Architecture)
         }
 
-        foreach ($requiredNativeFile in @('coreclr.dll', 'e_sqlite3.dll', 'Microsoft.UI.Xaml.dll')) {
+        $nativeFiles = @('coreclr.dll', 'e_sqlite3.dll', 'Microsoft.UI.Xaml.dll')
+        if ($RequireAgentProgress) { $nativeFiles += 'lg-progress.exe' }
+        foreach ($requiredNativeFile in $nativeFiles) {
             $nativeFile = $files | Where-Object Name -eq $requiredNativeFile | Select-Object -First 1
             if ($null -eq $nativeFile) { throw "Publish output is missing native file $requiredNativeFile." }
             $machine = Get-PeMachineType -Path $nativeFile.FullName

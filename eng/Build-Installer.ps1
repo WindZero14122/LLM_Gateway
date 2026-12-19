@@ -223,7 +223,15 @@ try {
         $packageProperties += "-p:MicrosoftToDoClientId=$MicrosoftToDoClientId"
     }
 
+    $companionProject = Join-Path $repo 'tools\LLMGateway.AgentProgress\LLMGateway.AgentProgress.csproj'
+    $companionProperties = @(
+        '-p:Configuration=Release', "-p:PlatformTarget=$msBuildPlatform",
+        '-p:SelfContained=true', '-p:PublishReadyToRun=true', '-p:PublishTrimmed=false'
+    )
     if (-not $SkipRestore) {
+        $companionRestore = @('restore', $companionProject, '--configfile', (Join-Path $repo 'NuGet.Config'),
+            '-r', $runtimeIdentifier) + $companionProperties
+        Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $companionRestore
         $restoreArgs = @(
             'restore', $appProject,
             '--configfile', (Join-Path $repo 'NuGet.Config'),
@@ -239,6 +247,55 @@ try {
         "-o:$stageDirectory"
     ) + $packageProperties
     Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $publishArgs
+
+    # Place the companion beside the existing self-contained App runtime, never over it.
+    $companionStage = Join-Path $stageDirectory 'agent-progress-staging'
+    Assert-PathIsChildOf -Root $stageDirectory -Candidate $companionStage -Description 'Agent progress staging'
+    if (Test-Path -LiteralPath $companionStage) { throw 'Agent progress staging already exists.' }
+    New-Item -ItemType Directory -Path $companionStage | Out-Null
+    Assert-DirectoryWithoutReparsePoint -Path $companionStage
+    $companionPublish = @('publish', $companionProject, '-r', $runtimeIdentifier,
+        '--no-restore', "-o:$companionStage") + $companionProperties
+    Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $companionPublish
+
+    $companionFiles = @('lg-progress.exe', 'lg-progress.dll', 'lg-progress.deps.json', 'lg-progress.runtimeconfig.json')
+    $companionPayload = @(Get-ChildItem -LiteralPath $companionStage -File -Recurse -Force)
+    foreach ($item in $companionPayload) {
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'Agent progress publish unexpectedly contains a reparse point.'
+        }
+        $relative = $item.FullName.Substring($companionStage.Length + 1)
+        if ($companionFiles -contains $relative -or $item.Extension -ieq '.pdb') { continue }
+        $shared = Join-Path $stageDirectory $relative
+        if (-not (Test-Path -LiteralPath $shared -PathType Leaf)) {
+            throw "Desktop payload lacks companion runtime dependency $relative."
+        }
+        if ($relative -in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll')) {
+            if ((Get-FileHash -LiteralPath $shared).Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
+                throw "Agent progress and desktop self-contained runtimes disagree on $relative."
+            }
+        }
+    }
+    foreach ($file in $companionFiles) {
+        $source = Join-Path $companionStage $file
+        $dest = Join-Path $stageDirectory $file
+        if (-not (Test-Path -LiteralPath $source -PathType Leaf) -or (Test-Path -LiteralPath $dest)) {
+            throw "Cannot add companion file $file without overwriting existing payload."
+        }
+        Copy-Item -LiteralPath $source -Destination $dest
+        if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $dest).Hash) {
+            throw "Staged agent progress file failed SHA-256 verification: $file."
+        }
+    }
+    $resolvedCompanion = (Resolve-Path -LiteralPath $companionStage).Path
+    if (-not [string]::Equals($resolvedCompanion, (Join-Path $stageDirectory 'agent-progress-staging'),
+            [System.StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected resolved companion staging path.' }
+    Assert-DirectoryWithoutReparsePoint -Path $resolvedCompanion
+    $companionReparse = Get-ChildItem -LiteralPath $resolvedCompanion -Force -Recurse |
+        Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 } |
+        Select-Object -First 1
+    if ($null -ne $companionReparse) { throw 'Refusing to clean companion staging containing reparse points.' }
+    Remove-Item -LiteralPath $resolvedCompanion -Recurse -Force
 
     foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri', 'Assets/AppIcon.ico')) {
         $resourcePath = Join-Path $stageDirectory $requiredResource
@@ -259,7 +316,7 @@ try {
     if ($publishedMainPage.LastWriteTimeUtc -lt $mainPageSource.LastWriteTimeUtc) {
         throw 'Published MainPage.xbf is older than its XAML source; refusing to build an installer with stale UI resources.'
     }
-    & $validateScript -PublishDirectory $stageDirectory -Architecture $Architecture
+    & $validateScript -PublishDirectory $stageDirectory -Architecture $Architecture -RequireAgentProgress
 
     $pdbFiles = @(Get-ChildItem -LiteralPath $stageDirectory -Filter '*.pdb' -File -Recurse -Force)
     $pdbBytes = [long](($pdbFiles | Measure-Object -Property Length -Sum).Sum)

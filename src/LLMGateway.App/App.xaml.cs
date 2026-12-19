@@ -220,6 +220,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             _dataDirectories = GatewayDataDirectories.Default;
             _configurationRepository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+            PrepareAgentProgress();
             ElementMarkerPreferences = new ElementMarkerSettings(
                 key => Task.Run(async () =>
                 {
@@ -314,6 +315,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         UpdateTrayTip();
         if (_session?.Sidebar == true) ShowInspirationWindow();
         _ = InitializeWebDavAutoSyncAsync();
+        _ = InitializeAgentProgressAsync();
         if (isSilent)
             _ = CompleteSilentStartupAsync();
 
@@ -928,6 +930,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
         _isExiting = true;
         DisposeTrayIcon();
+        await StopAgentProgressAsync();
         await StopProgressChecksAsync();
         try
         {
@@ -1182,6 +1185,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     {
         try
         {
+            await StopAgentProgressAsync();
             if (WebDavAutoSync is { } sync)
                 await sync.StopAsync();
             await StopProgressChecksAsync();

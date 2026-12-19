@@ -200,6 +200,79 @@ public sealed class AgentProgressTests
         Assert.False(board.Snapshot().Enabled);
     }
 
+    [Fact]
+    public async Task Desktop_default_off_explicit_enable_disable_and_exit_clear_markers_without_proxy()
+    {
+        string? preference = null;
+        var started = new List<FakeBroker>();
+        AgentProgressDesktopLifetime NewLifetime() => new(
+            () => Task.FromResult(preference),
+            value => { preference = value; return Task.CompletedTask; },
+            board => { var broker = new FakeBroker(board); started.Add(broker); return broker; });
+        var lifetime = NewLifetime();
+        await lifetime.InitializeAsync();
+        Assert.False(lifetime.Board.Snapshot().Enabled);
+        Assert.Empty(started);
+        Assert.True(await lifetime.SetEnabledAsync(true));
+        Assert.Equal("true", preference);
+        Assert.Equal(AgentProgressResult.Applied, lifetime.Board.Apply(Guid.NewGuid(), Start(Guid.NewGuid())));
+        Assert.False(await lifetime.SetEnabledAsync(false));
+        Assert.Equal("false", preference);
+        Assert.Empty(lifetime.Board.Snapshot().Items);
+        Assert.True(Assert.Single(started).Disposed);
+        Assert.True(await lifetime.SetEnabledAsync(true));
+        await lifetime.ShutdownAsync();
+        Assert.Equal("true", preference); // App exit does not revoke an explicit opt-in.
+        Assert.False(lifetime.Board.Snapshot().Enabled);
+        Assert.False(await lifetime.SetEnabledAsync(true));
+        var nextApp = NewLifetime();
+        await nextApp.InitializeAsync();
+        Assert.True(nextApp.Board.Snapshot().Enabled);
+        Assert.Empty(nextApp.Board.Snapshot().Items);
+        await nextApp.ShutdownAsync();
+    }
+
+    [Fact]
+    public async Task Exit_during_preference_load_never_starts_broker_and_failed_save_leaves_runtime_off()
+    {
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int starts = 0;
+        var lifetime = new AgentProgressDesktopLifetime(() => pending.Task,
+            _ => throw new IOException("synthetic save failure"),
+            board => { starts++; return new FakeBroker(board); });
+        var launching = lifetime.InitializeAsync();
+        var shutdown = lifetime.ShutdownAsync();
+        pending.SetResult("true");
+        await Task.WhenAll(launching, shutdown);
+        Assert.Equal(0, starts);
+        Assert.False(lifetime.Board.Snapshot().Enabled);
+        var failed = new AgentProgressDesktopLifetime(() => Task.FromResult<string?>("true"),
+            _ => throw new IOException("synthetic save failure"), board => new FakeBroker(board));
+        await failed.InitializeAsync();
+        Assert.True(failed.Board.Snapshot().Enabled);
+        Assert.Equal(AgentProgressResult.Applied, failed.Board.Apply(Guid.NewGuid(), Start(Guid.NewGuid())));
+        await Assert.ThrowsAsync<IOException>(() => failed.SetEnabledAsync(false));
+        Assert.False(failed.Board.Snapshot().Enabled);
+        Assert.Empty(failed.Board.Snapshot().Items);
+    }
+
+    private sealed class FakeBroker : IAsyncDisposable
+    {
+        private readonly AgentProgressBoard _board;
+        public bool Disposed { get; private set; }
+        public FakeBroker(AgentProgressBoard board)
+        {
+            _board = board;
+            _board.SetEnabled(true);
+        }
+        public ValueTask DisposeAsync()
+        {
+            Disposed = true;
+            _board.SetEnabled(false);
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class TestTime : TimeProvider
     {
         private DateTimeOffset _time = DateTimeOffset.UnixEpoch;
