@@ -463,28 +463,39 @@ public sealed class ProjectCatalogSynchronizerTests
             .BuildServiceProvider();
         var tools = new ProjectContextTools(new ProjectContextService(fixture.ContextRepository), repository: fixture.ContextRepository);
 
-        async Task<string> Open(string key)
+        async Task<ModelContextProtocol.Protocol.CallToolResult> Open(string key)
         {
             var context = new DefaultHttpContext { RequestServices = provider };
             context.Request.Path = "/mcp/project-memory";
             context.Request.Headers.Authorization = "Bearer " + key;
-            string? payload = null;
+            ModelContextProtocol.Protocol.CallToolResult? payload = null;
             await ProjectContextMcpAccessFilter.HandleMcpRequestAsync(context, async () =>
             {
                 payload = await tools.OpenContextAsync(workspacePath: second);
             });
             Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
-            return Assert.IsType<string>(payload);
+            return Assert.IsType<ModelContextProtocol.Protocol.CallToolResult>(payload);
         }
 
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Open(raw));
+        CheckError(await Open(raw), "workspace_not_registered");
         Assert.False((await fixture.ContextRepository.GetWorkspaceAsync(secondary.Id))!.IsActive);
         await fixture.ContextRepository.SetWorkspaceActiveAsync(secondary.Id, true);
-        var payload = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Open(raw));
+        var payload = JsonSerializer.Deserialize<ProjectContextOpenResponse>(ToolText(await Open(raw)));
         Assert.NotNull(payload);
         Assert.Equal(secondary.Id, payload.WorkspaceId);
         Assert.Equal(created.InspirationProjectId, payload.ProjectId);
         Assert.NotEmpty(payload.SessionId);
+    }
+
+    private static string ToolText(ModelContextProtocol.Protocol.CallToolResult result) =>
+        Assert.IsType<ModelContextProtocol.Protocol.TextContentBlock>(Assert.Single(result.Content)).Text;
+
+    private static void CheckError(ModelContextProtocol.Protocol.CallToolResult result, string code)
+    {
+        Assert.True(result.IsError == true);
+        using var json = JsonDocument.Parse(ToolText(result));
+        Assert.Equal(code, json.RootElement.GetProperty("code").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("guidance").GetString()));
     }
 
     [Fact]
@@ -508,34 +519,34 @@ public sealed class ProjectCatalogSynchronizerTests
         await using var provider = new ServiceCollection().AddSingleton(configuration)
             .AddSingleton<IProjectContextRepository>(repo).BuildServiceProvider();
         var tools = new ProjectContextTools(new ProjectContextService(repo), repository: repo);
-        async Task<string> Call(string key, Func<Task<string>> action)
+        async Task<ModelContextProtocol.Protocol.CallToolResult> Call(string key, Func<Task<ModelContextProtocol.Protocol.CallToolResult>> action)
         {
             var context = new DefaultHttpContext { RequestServices = provider };
             context.Response.Body = new MemoryStream();
             context.Request.Path = "/mcp/project-memory";
             context.Request.Headers.Authorization = "Bearer " + key;
-            string? result = null;
+            ModelContextProtocol.Protocol.CallToolResult? result = null;
             await ProjectContextMcpAccessFilter.HandleMcpRequestAsync(context, async () => result = await action());
             Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
-            return Assert.IsType<string>(result);
+            return Assert.IsType<ModelContextProtocol.Protocol.CallToolResult>(result);
         }
 
         Assert.Equal(2, (await repo.ResolveRegisteredWorkspacesAsync(null, shared, null, default)).Count);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.OpenContextAsync(workspacePath: shared)));
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.OpenContextAsync(workspaceId: wa.Id, projectId: b.Id)));
-        var one = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Call(raw,
-            () => tools.OpenContextAsync(workspacePath: shared, projectId: a.Id, clientSessionKey: "one")))!;
+        CheckError(await Call(raw, () => tools.OpenContextAsync(workspacePath: shared)), "workspace_ambiguous");
+        CheckError(await Call(raw, () => tools.OpenContextAsync(workspaceId: wa.Id, projectId: b.Id)), "workspace_not_registered");
+        var one = JsonSerializer.Deserialize<ProjectContextOpenResponse>(ToolText(await Call(raw,
+            () => tools.OpenContextAsync(workspacePath: shared, projectId: a.Id, clientSessionKey: "one"))))!;
         Assert.Equal(a.Id, one.ProjectId);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Call(raw, () => tools.OpenContextAsync(workspaceId: wb.Id, clientSessionKey: "one")));
-        var two = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Call(raw,
-            () => tools.OpenContextAsync(workspaceId: wb.Id, clientSessionKey: "two")))!;
+        CheckError(await Call(raw, () => tools.OpenContextAsync(workspaceId: wb.Id, clientSessionKey: "one")), "scope_mismatch");
+        var two = JsonSerializer.Deserialize<ProjectContextOpenResponse>(ToolText(await Call(raw,
+            () => tools.OpenContextAsync(workspaceId: wb.Id, clientSessionKey: "two"))))!;
         Assert.Equal(b.Id, two.ProjectId);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(other, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic")));
+        CheckError(await Call(other, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic")), "session_not_found");
         await Call(raw, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic"));
         await repo.SetWorkspaceActiveAsync(wa.Id, false);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic")));
+        CheckError(await Call(raw, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic")), "session_not_found");
         await repo.UpdateProjectAsync(b.Id, b.Revision, null, null, isArchived: true);
-        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.SearchMemoriesAsync(two.SessionId, "synthetic")));
+        CheckError(await Call(raw, () => tools.SearchMemoriesAsync(two.SessionId, "synthetic")), "session_not_found");
 
         foreach (var path in new[] { "/mcp", "/mcp/project-memory" })
         {
