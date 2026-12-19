@@ -79,6 +79,94 @@ function Test-LoopbackPortReady {
     }
 }
 
+function Select-HostedStartupLogEvents {
+    param([string[]]$Lines, [datetimeoffset]$AcceptanceStartedUtc)
+    $events = @('backend_startup_failure', 'backend_shutdown_failure', 'unhandled_exception', 'application_failure')
+    $types = @('AddressInUseException', 'SocketException', 'IOException', 'UnauthorizedAccessException',
+        'InvalidOperationException', 'ArgumentException', 'SqliteException', 'DbUpdateException',
+        'InvalidDataException', 'CryptographicException', 'Win32Exception', 'COMException',
+        'OperationCanceledException', 'TaskCanceledException', 'TimeoutException', 'NullReferenceException',
+        'TypeInitializationException', 'FileNotFoundException', 'NotSupportedException')
+    $components = @('MainWindowBackgroundSettings', 'ElementMarkerSettings', 'SilentStartupSettings', 'ProgressCheckController')
+    $accepted = 0; foreach ($line in $Lines) {
+        try {
+            $entry = $line | ConvertFrom-Json -ErrorAction Stop
+            $utc = [datetimeoffset]::MinValue
+            if ($entry.timestampUtc -is [datetimeoffset] -or $entry.timestampUtc -is [datetime]) {
+                $utc = [datetimeoffset]$entry.timestampUtc
+            } elseif (-not [datetimeoffset]::TryParse([string]$entry.timestampUtc, [ref]$utc)) { continue }
+            if ([string]$entry.event -cnotin $events -or $utc -lt $AcceptanceStartedUtc) { continue }
+            [ordered]@{
+                event = [string]$entry.event
+                exceptionType = if ([string]$entry.exceptionType -cin $types) { [string]$entry.exceptionType } else { 'Unclassified' }
+                component = if ([string]$entry.component -cin $components) { [string]$entry.component } else { $null }
+            }
+            if (++$accepted -ge 12) { break }
+        } catch {}
+    }
+}
+
+function Write-HostedStartupFailureSummary {
+    param(
+        [System.Diagnostics.Process]$Process,
+        [string]$ExpectedExecutable,
+        [string]$SmokeRoot,
+        [string]$DataDirectory,
+        [int]$ExpectedPort,
+        [datetimeoffset]$AcceptanceStartedUtc
+    )
+
+    # Never inspect an installed Gateway, another process, or a profile outside the
+    # disposable UI runner's existing copy. Only project safe values, not raw logs.
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
+        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge)) { return }
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted diagnostic root'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted diagnostic profile'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted diagnostic EXE'
+    if ([IO.Path]::GetFileName($SmokeRoot) -notmatch '^startup-\d+-[0-9a-f]{32}$') { return }
+    Assert-DirectoryWithoutReparsePoint -Path $SmokeRoot
+    Assert-DirectoryWithoutReparsePoint -Path $DataDirectory
+    Assert-DirectoryWithoutReparsePoint -Path (Split-Path -Parent $ExpectedExecutable)
+    $Process.Refresh()
+    if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable, [StringComparison]::OrdinalIgnoreCase)) { return }
+
+    $summary = [ordered]@{
+        acceptancePid = $Process.Id
+        expectedPort = $ExpectedPort
+        storedPort = $null
+        pendingDefaultKey = $false
+        listenerInspection = 'unavailable'
+        ownedListenPorts = @()
+        knownEvents = @()
+    }
+    $summary.pendingDefaultKey = Test-Path -LiteralPath (Join-Path $DataDirectory 'default-local-key.pending') -PathType Leaf
+    $db = Get-Item -LiteralPath (Join-Path $DataDirectory 'gateway.db') -ErrorAction SilentlyContinue
+    if ($db -and -not $db.PSIsContainer -and -not ($db.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        try {
+            # This fixed query is the existing synthetic seed value only; never emit arbitrary data.
+            $value = Invoke-SmokeSqlite -DatabasePath $db.FullName -Query 'SELECT "Value" FROM app_settings WHERE "Key" = ''Gateway.Port'';' 2>$null
+            $parsed = 0
+            if ([int]::TryParse([string]$value, [ref]$parsed) -and $parsed -ge 1 -and $parsed -le 65535) {
+                $summary.storedPort = $parsed
+            }
+        } catch {}
+    }
+    # Query only the copied-app PID. The cmdlet can throw if that PID has no
+    # listeners; do not widen the query or claim more than that result proves.
+    try {
+        $summary.ownedListenPorts = @(Get-NetTCPConnection -State Listen -OwningProcess $Process.Id -ErrorAction Stop |
+            Select-Object -ExpandProperty LocalPort -Unique | Sort-Object)
+        $summary.listenerInspection = 'owned-pid-filtered'
+    } catch { $summary.listenerInspection = 'no-results-or-unavailable' }
+
+    $log = Get-Item -LiteralPath (Join-Path $DataDirectory 'LLMGateway-app.log') -ErrorAction SilentlyContinue
+    if ($log -and -not $log.PSIsContainer -and -not ($log.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        $summary.knownEvents = @(Select-HostedStartupLogEvents `
+            -Lines @(Get-Content -LiteralPath $log.FullName -Tail 80) -AcceptanceStartedUtc $AcceptanceStartedUtc)
+    }
+    Write-Host ('Hosted startup diagnostics (synthetic profile only): ' + ($summary | ConvertTo-Json -Compress -Depth 4))
+}
+
 function Get-ProfileMutexName {
     param([string]$DataDirectory)
     if (-not [System.IO.Path]::IsPathFullyQualified($DataDirectory)) {
@@ -396,6 +484,7 @@ try {
         throw "Loopback gateway port $GatewayPort became occupied before startup acceptance."
     }
     $acceptanceStartInfo = New-SmokeProcessStartInfo -Executable $smokeExecutable -WorkingDirectory $smokePublishDirectory -Variables $childVariables
+    $acceptanceStartedUtc = [datetimeoffset]::UtcNow
     $process = [System.Diagnostics.Process]::Start($acceptanceStartInfo)
     if ($null -eq $process) { throw 'Process.Start did not return the startup acceptance process.' }
     Write-Host "Started isolated startup acceptance PID $($process.Id) on temporary port $GatewayPort."
@@ -413,7 +502,16 @@ try {
         Start-Sleep -Milliseconds 350
     }
     if ($windowHandle -eq [IntPtr]::Zero) { throw "No main window appeared within $TimeoutSeconds seconds. Smoke root: $smokeDirectory" }
-    if (-not $gatewayReady) { throw "Gateway port $GatewayPort did not accept a local connection within $TimeoutSeconds seconds." }
+    if (-not $gatewayReady) {
+        try {
+            Write-HostedStartupFailureSummary -Process $process -ExpectedExecutable $smokeExecutable `
+                -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedPort $GatewayPort `
+                -AcceptanceStartedUtc $acceptanceStartedUtc
+        } catch {
+            Write-Host 'Hosted startup diagnostics unavailable; no raw diagnostics exported.'
+        }
+        throw "Gateway port $GatewayPort did not accept a local connection within $TimeoutSeconds seconds."
+    }
 
     if ($CheckRequestServiceTiers) {
         Assert-SmokeRequestServiceTiers -WindowHandle $windowHandle -ProcessId $process.Id
