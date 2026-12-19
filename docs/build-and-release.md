@@ -91,12 +91,19 @@ or the installer-candidate workflow, wait for **Windows EXE Installer Candidate 
 x64 (clean)** to pass on that PR before merging. This job installs the real EXE
 on a disposable GitHub Windows runner, checks the running app's own loopback
 health endpoint and synthetic install-local database, then tests graceful exit
-through the installer. Its summary retains only phase, commit, architecture,
-readiness and observed exit code; it does not export application or user data.
+through the installer. The JSON summary starts at the native app launch/exit
+smoke and retains only phase, commit, architecture, readiness and observed exit
+code; it does not export application or user data. Earlier build/setup failures
+retain their normal failing Actions status and logs, without a startup summary.
 
-A missing check is acceptable only when the PR has no matching changes. If GitHub
-does not start it for a relevant PR (for example, a path-filter limit), manually
-dispatch the installer-candidate workflow on the exact candidate and require
-successful native checks before merging. PR tests never publish anything or
-replace the three-job main/release installer verification or, where applicable,
-the exact-tree strict Frosted blur acceptance.
+A missing check is acceptable only when the PR has no matching changes. For a
+relevant PR from a trusted branch in this same repository, a maintainer may
+explicitly dispatch the installer-candidate workflow after reviewing the
+workflow at the exact candidate head and rechecking that the branch points to
+it. Require the resulting native checks to pass at that same commit before
+merging. Never copy or rehost an untrusted contribution into a trusted branch
+for dispatch. If a fork's ordinary restricted PR check is missing, hold the
+merge until that restricted check runs and passes.
+
+PR tests never publish anything or replace the three-job main/release installer
+verification or, where applicable, the exact-tree strict Frosted blur acceptance.
