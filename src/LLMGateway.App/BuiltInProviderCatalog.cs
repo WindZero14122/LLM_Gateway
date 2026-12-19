@@ -7,6 +7,20 @@ public static class BuiltInProviderCatalog
 {
     public const string AntigravityAcpProviderId = "provider-builtin-antigravity-acp";
 
+    // Presets used only by the Add Provider picker, not rows from the saved catalog.
+    public static IReadOnlyList<ProviderAddTemplate> AddTemplates { get; } =
+        Array.AsReadOnly<ProviderAddTemplate>(
+        [
+            new("OpenCode Zen", ProviderKind.OpenCodeZenApiKey, "https://opencode.ai/zen/v1", UpstreamProtocol.ChatCompletions, RequiresApiKey: true),
+            new("OpenCode Go", ProviderKind.OpenCodeGoApiKey, OpenCodeProviderEndpoints.GoBaseUrl, UpstreamProtocol.ChatCompletions, RequiresApiKey: true),
+            new("商汤日日新", ProviderKind.SenseNovaResponsesApiKey, "https://token.sensenova.cn/v1", UpstreamProtocol.Responses, RequiresApiKey: true),
+            new("CommandCode", ProviderKind.CommandCodeApiKey, "https://api.commandcode.ai/provider/v1", UpstreamProtocol.ChatCompletions, RequiresApiKey: true),
+            new("OpenAI OAuth", ProviderKind.CodexOAuth, string.Empty, UpstreamProtocol.Responses, RequiresApiKey: false),
+            new("Google OAuth", ProviderKind.AntigravityOAuth, string.Empty, UpstreamProtocol.ChatCompletions, RequiresApiKey: false),
+            new("WorkBuddy", ProviderKind.WorkBuddyOAuth, "https://copilot.tencent.com", UpstreamProtocol.ChatCompletions, RequiresApiKey: false),
+            new("Antigravity ACP", ProviderKind.AcpAgent, string.Empty, UpstreamProtocol.ChatCompletions, RequiresApiKey: false, IsAntigravityAcp: true)
+        ]);
+
     public static bool IsBuiltIn(StoredProvider provider)
         => provider.Kind is ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey
             or ProviderKind.SenseNovaApiKey or ProviderKind.SenseNovaLegacyApiKey
@@ -62,5 +76,35 @@ public static class BuiltInProviderCatalog
             new("provider-builtin-workbuddy-oauth", "WorkBuddy", "https://copilot.tencent.com", string.Empty, true, sortOrder + 6, 20, 30, ProviderKind.WorkBuddyOAuth),
             new(AntigravityAcpProviderId, "Antigravity ACP", string.Empty, string.Empty, true, sortOrder + 7, 20, 30, ProviderKind.AcpAgent)
         ];
+    }
+}
+
+/// <summary>An add-on-demand provider type, independent of any existing configuration.</summary>
+public sealed record ProviderAddTemplate(
+    string DisplayName,
+    ProviderKind Kind,
+    string BaseUrl,
+    UpstreamProtocol Protocol,
+    bool RequiresApiKey,
+    bool IsAntigravityAcp = false)
+{
+    /// <summary>Builds a seed only; does not persist it or create an OAuth/ACP connection.</summary>
+    public StoredProvider CreateUnlinked(string generatedProviderId, int sortOrder, string protectedApiKey = "")
+    {
+        if (!IsAntigravityAcp)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(generatedProviderId);
+            if (generatedProviderId.StartsWith("provider-builtin-", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("A new provider must use a generated ID.", nameof(generatedProviderId));
+        }
+
+        if (RequiresApiKey)
+            ArgumentException.ThrowIfNullOrWhiteSpace(protectedApiKey);
+        else if (!string.IsNullOrEmpty(protectedApiKey))
+            throw new ArgumentException("This provider type does not accept an API key.", nameof(protectedApiKey));
+
+        return new StoredProvider(
+            IsAntigravityAcp ? BuiltInProviderCatalog.AntigravityAcpProviderId : generatedProviderId,
+            DisplayName, BaseUrl, RequiresApiKey ? protectedApiKey : string.Empty, true, sortOrder, Kind: Kind, Protocol: Protocol);
     }
 }
