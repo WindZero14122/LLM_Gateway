@@ -155,7 +155,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
             CredentialStrategy: ProviderCredentialStrategy.LegacySingle,
             Credentials: [],
             PrimaryCredentialId: selected.Id,
-            LegacyKeyIsUnconfigured: false));
+            LegacyKeyIsUnconfigured: false,
+            ExpectedProvider: managedProvider));
 
         var after = await repository.LoadAsync();
         var saved = Assert.Single(after.Providers);
@@ -198,7 +199,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
             PrimaryCredentialId: legacy.Id,
             LegacyKeyIsUnconfigured: false,
             AppSettingKey: "provider.network.multi",
-            AppSettingValue: "direct"));
+            AppSettingValue: "direct",
+            ExpectedProvider: provider));
 
         var after = await repository.LoadAsync();
         var savedProvider = Assert.Single(after.Providers);
@@ -239,7 +241,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
             PrimaryCredentialId: legacy.Id,
             LegacyKeyIsUnconfigured: false,
             AppSettingKey: null,
-            AppSettingValue: "orphan-value")));
+            AppSettingValue: "orphan-value",
+            ExpectedProvider: provider)));
 
         var after = await repository.LoadAsync();
         var unchangedProvider = Assert.Single(after.Providers);
@@ -273,7 +276,8 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
                 CredentialStrategy: ProviderCredentialStrategy.PrimaryBackup,
                 Credentials: [legacy, second with { Alias = legacy.Alias }],
                 PrimaryCredentialId: legacy.Id,
-                LegacyKeyIsUnconfigured: false)));
+                LegacyKeyIsUnconfigured: false,
+                ExpectedProvider: provider)));
         await Assert.ThrowsAsync<ArgumentException>(() => repository.SaveProviderCredentialsAsync(
             provider.Id, provider.CredentialRevision, ProviderCredentialStrategy.PrimaryBackup,
             [legacy, blank], legacy.Id, legacyKeyIsUnconfigured: false));

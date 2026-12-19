@@ -135,6 +135,8 @@ public sealed partial class MainPage : Page
     private int _mcpEnabledVersion;
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
+    private StoredProvider? _providerEditBaseline;
+    private StoredProvider? ProviderEditBaseline => _currentProvider is null ? null : _providerEditBaseline ?? _currentProvider;
     private bool _modelTestRunning;
     private const string RequestLogsSubview = "logs";
     private string _statisticsSubview = "overview";
@@ -229,9 +231,10 @@ public sealed partial class MainPage : Page
     private sealed record ModelImportSession(
         IReadOnlyCollection<string> SelectedUpstreamIds,
         string ManualText,
+        string SearchText,
         OAuthModelCatalogRecoveryAction RecoveryAction)
     {
-        public static readonly ModelImportSession Empty = new(Array.Empty<string>(), string.Empty, OAuthModelCatalogRecoveryAction.None);
+        public static readonly ModelImportSession Empty = new(Array.Empty<string>(), string.Empty, string.Empty, OAuthModelCatalogRecoveryAction.None);
     }
 
     private sealed record ModelImportOutcome(ModelImportCloseReason Reason, ModelImportSession? Session);
@@ -2174,15 +2177,9 @@ private void UpdateGatewayStatus()
                     string.Equals(credential.ProviderId, provider.Id, StringComparison.OrdinalIgnoreCase)).ToArray() ?? [];
                 Providers.Add(new ProviderCard(
                     provider,
-                    isPersisted: true,
                     hasConfiguredApiKey: HasConfiguredApiKey(provider),
                     providerCredentialCount: providerCredentials.Length,
                     enabledProviderCredentialCount: providerCredentials.Count(static credential => credential.Enabled)));
-            }
-
-            foreach (var provider in CreateBuiltInProviderPlaceholders(snapshot.Providers, snapshot.Providers.Count * 10))
-            {
-                Providers.Add(new ProviderCard(provider, isPersisted: false, hasConfiguredApiKey: false));
             }
 
             ApplyProviderCardOrder(await _repository.GetAppSettingAsync(SqliteGatewayConfigurationRepository.ProviderCardOrderSettingKey));
@@ -2191,6 +2188,7 @@ private void UpdateGatewayStatus()
             if (_currentProvider is not null)
             {
                 _currentProvider = snapshot.Providers.FirstOrDefault(candidate => candidate.Id == _currentProvider.Id);
+                if (_currentProvider is null) ClearProviderEditSelection();
             }
 
             ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
@@ -3658,7 +3656,7 @@ private void UpdateGatewayStatus()
         await ShowAddProviderDialogAsync();
     }, nameof(AddProviderButton_Click), ShowAsyncEventFailure);
 
-    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, AntigravityAcp, GoogleGemini }
+    private enum ProviderAddType { OpenAiCompatible, Bailian, Basalt, GoogleGemini, Template }
 
     private async Task ShowAddProviderDialogAsync()
     {
@@ -3675,7 +3673,8 @@ private void UpdateGatewayStatus()
         kindBox.Items.Add(new ComboBoxItem { Content = "Google Gemini（原生 API）", Tag = ProviderAddType.GoogleGemini });
         kindBox.Items.Add(new ComboBoxItem { Content = "阿里云百炼", Tag = ProviderAddType.Bailian });
         kindBox.Items.Add(new ComboBoxItem { Content = "Basalt（网关托管）", Tag = ProviderAddType.Basalt });
-        kindBox.Items.Add(new ComboBoxItem { Content = "Antigravity ACP", Tag = ProviderAddType.AntigravityAcp });
+        foreach (var template in BuiltInProviderCatalog.AddTemplates)
+            kindBox.Items.Add(new ComboBoxItem { Content = template.DisplayName, Tag = template });
         kindBox.SelectedIndex = 0;
         var modeBox = new ComboBox { Header = "百炼计费模式", HorizontalAlignment = HorizontalAlignment.Stretch, Visibility = Visibility.Collapsed };
         modeBox.Items.Add("Token Plan（套餐 Credits）");
@@ -3685,7 +3684,8 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetAutomationId(kindBox, "ProviderAddType");
         AutomationProperties.SetAutomationId(modeBox, "ProviderAddBailianMode");
         ProviderAddType SelectedType() => (kindBox.SelectedItem as ComboBoxItem)?.Tag is ProviderAddType type
-            ? type : ProviderAddType.OpenAiCompatible;
+            ? type : SelectedTemplate() is null ? ProviderAddType.OpenAiCompatible : ProviderAddType.Template;
+        ProviderAddTemplate? SelectedTemplate() => (kindBox.SelectedItem as ComboBoxItem)?.Tag as ProviderAddTemplate;
         ProviderKind BailianKind() => modeBox.SelectedIndex == 1
             ? ProviderKind.BailianPayAsYouGo : ProviderKind.BailianTokenPlan;
         var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -3720,19 +3720,22 @@ private void UpdateGatewayStatus()
             var type = SelectedType();
             var bailian = type == ProviderAddType.Bailian;
             var basalt = type == ProviderAddType.Basalt;
-            var acp = type == ProviderAddType.AntigravityAcp;
+            var template = SelectedTemplate();
+            var acp = template?.IsAntigravityAcp == true;
             modeBox.Visibility = bailian ? Visibility.Visible : Visibility.Collapsed;
             nameBox.Visibility = acp ? Visibility.Collapsed : Visibility.Visible;
-            urlBox.Visibility = bailian || acp || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed : Visibility.Visible;
-            keyBox.Visibility = basalt || acp ? Visibility.Collapsed : Visibility.Visible;
+            urlBox.Visibility = bailian || template is not null || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed : Visibility.Visible;
+            keyBox.Visibility = basalt || template is { RequiresApiKey: false } ? Visibility.Collapsed : Visibility.Visible;
             hint.Visibility = type == ProviderAddType.OpenAiCompatible ? Visibility.Collapsed : Visibility.Visible;
             dialog.PrimaryButtonText = acp ? "继续" : "保存";
             urlBox.Header = basalt ? "托管端口（仅本机）" : "API Base URL";
             urlBox.PlaceholderText = basalt ? BasaltProvider.DefaultPort.ToString(CultureInfo.InvariantCulture) : "https://api.example.com/v1";
-            nameBox.PlaceholderText = bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official";
+            nameBox.PlaceholderText = template?.DisplayName ?? (bailian ? "例如：阿里云百炼 · 我的账号" : "例如：OpenAI Official");
             hint.Text = type switch
             {
-                ProviderAddType.AntigravityAcp => "下一步配置本机 ACP 可执行文件与登录方式，无需输入 API URL 或密钥。",
+                ProviderAddType.Template when acp => "下一步配置本地 ACP 可执行文件和登录方式，无需填写 API URL 和密钥。",
+                ProviderAddType.Template when template is { RequiresApiKey: true } => $"使用固定端点：{template.BaseUrl}。请填写此供应商的 API Key。",
+                ProviderAddType.Template => "添加后可在供应商详情中主动登录；添加本身不会连接账号。",
                 ProviderAddType.Basalt => "添加后在供应商详情选择 basalt.exe 和模型文件；不连接其他 Basalt 实例。",
                 ProviderAddType.GoogleGemini => "使用 Google AI Studio 的 Gemini API Key。接入原生文本生成，不使用 Vertex AI。",
                 ProviderAddType.Bailian => (BailianKind() == ProviderKind.BailianTokenPlan
@@ -3748,6 +3751,7 @@ private void UpdateGatewayStatus()
         StoredProvider? saved = null;
         var saving = false;
         var openAcpSetup = false;
+        var openTemplateDetails = false;
         dialog.PrimaryButtonClick += (sender, args) =>
         {
             Action? completeDeferral = null;
@@ -3760,13 +3764,15 @@ private void UpdateGatewayStatus()
             }
 
             var type = SelectedType();
-            if (type == ProviderAddType.AntigravityAcp)
+            var template = SelectedTemplate();
+            if (template?.IsAntigravityAcp == true)
             {
                 openAcpSetup = true;
                 return;
             }
 
             var name = nameBox.Text.Trim();
+            if (name.Length == 0 && template is not null) name = template.DisplayName;
             var bailian = type == ProviderAddType.Bailian;
             var basalt = type == ProviderAddType.Basalt;
             var port = BasaltProvider.DefaultPort;
@@ -3787,7 +3793,20 @@ private void UpdateGatewayStatus()
                 ReportProviderAddStatus(status, "密钥与计费模式不匹配：Token Plan 需用 sk-sp- 专属密钥，普通百炼不能使用套餐密钥。");
                 return;
             }
-            if (name.Length == 0 || (!bailian && !basalt && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _))
+            if (template is { RequiresApiKey: true } && key.Length == 0)
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "请填写此供应商的 API Key。");
+                return;
+            }
+            if (template is not null && !template.AcceptsApiKey(key))
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "请填写单个 OpenCode API Key，不能包含空格或换行。");
+                return;
+            }
+            if (template is null &&
+                (name.Length == 0 || (!bailian && !basalt && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)))
             {
                 args.Cancel = true;
                 ReportProviderAddStatus(status, basalt ? "请填写 Basalt 供应商名称。" : "名称、有效的 URL 和 API Key 都是必填项。");
@@ -3816,6 +3835,16 @@ private void UpdateGatewayStatus()
                 }
                 var effectiveKind = basalt ? ProviderKind.Basalt : bailian ? BailianKind() : CommandCodeProviderIdentity.IsCanonicalEndpoint(baseUrl)
                     ? ProviderKind.CommandCodeApiKey : ProviderKind.OpenAiCompatibleApiKey;
+                if (template is not null)
+                {
+                    var templateKey = template.RequiresApiKey ? _secretProtector.Protect(key) : string.Empty;
+                    var fromTemplate = template.CreateUnlinked("provider-" + Guid.NewGuid().ToString("N"),
+                        snapshot.Providers.Count * 10, templateKey) with { Name = name };
+                    await _repository.UpsertProviderAsync(fromTemplate);
+                    saved = fromTemplate;
+                    openTemplateDetails = true;
+                    return;
+                }
                 if (basalt) key = "basalt-managed-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
                 var protectedKey = _secretProtector.Protect(key.Length == 0 ? UnconfiguredProviderApiKeyMarker : key);
                 var provider = new StoredProvider(
@@ -3854,11 +3883,24 @@ private void UpdateGatewayStatus()
             {
                 if (result == ContentDialogResult.Primary && openAcpSetup)
                 {
-                    await ShowAcpConfigurationAsync(null);
+                    var snapshot = await _repository.LoadAsync();
+                    var reservedId = BuiltInProviderCatalog.AntigravityAcpProviderId;
+                    if (snapshot.Providers.Any(provider => string.Equals(provider.Id, reservedId, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        await ShowMessageAsync("Antigravity ACP 已添加", "请在现有供应商的详情中配置，不需要再添加。", null);
+                        return;
+                    }
+                    await ShowAcpConfigurationAsync(null, reservedId);
                 }
                 return;
             }
             await AfterSaveAsync();
+            if (openTemplateDetails)
+            {
+                var persistedProvider = _snapshot?.Providers.SingleOrDefault(provider => provider.Id == saved.Id)
+                    ?? throw new InvalidOperationException("The newly saved provider could not be reloaded.");
+                await ShowProviderDetailAsync(persistedProvider);
+            }
         }
         catch (Exception exception)
         {
@@ -3875,12 +3917,6 @@ private void UpdateGatewayStatus()
     }
 
     private const string UnconfiguredProviderApiKeyMarker = ProviderApiKeyConstants.UnconfiguredMarker;
-
-    private IReadOnlyList<StoredProvider> CreateBuiltInProviderPlaceholders(IReadOnlyCollection<StoredProvider> persistedProviders, int sortOrder)
-    {
-        var protectedPlaceholderKey = _secretProtector.Protect(UnconfiguredProviderApiKeyMarker);
-        return BuiltInProviderCatalog.CreateMissingPlaceholders(persistedProviders, sortOrder, protectedPlaceholderKey);
-    }
 
     private static bool IsOAuthProviderKind(ProviderKind providerKind)
         => providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
@@ -3955,9 +3991,6 @@ private void UpdateGatewayStatus()
             return false;
         }
     }
-
-    private static bool IsBuiltInProvider(StoredProvider provider)
-        => BuiltInProviderCatalog.IsBuiltIn(provider);
 
     private async Task<UsagePerformanceSnapshot> GetRecentUsagePerformanceSnapshotAsync()
     {
@@ -4118,27 +4151,6 @@ private void UpdateGatewayStatus()
     {
         if (item is not ProviderCard card) return;
         var provider = card.Source;
-        if (!card.IsPersisted)
-        {
-            if (string.Equals(provider.Id, BuiltInProviderCatalog.AntigravityAcpProviderId, StringComparison.OrdinalIgnoreCase))
-            {
-                await ShowAcpConfigurationAsync(null, provider.Id);
-                return;
-            }
-
-            try
-            {
-                await _repository.UpsertProviderAsync(provider);
-                await AfterSaveAsync();
-                provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == provider.Id) ?? provider;
-            }
-            catch (Exception exception)
-            {
-                await ShowMessageAsync("无法打开内置供应商", "默认配置未能保存，请重试。", exception);
-                return;
-            }
-        }
-
         try
         {
             await ShowProviderDetailAsync(provider);
@@ -5087,8 +5099,7 @@ private void UpdateGatewayStatus()
         _oauthQuotaLoadVersion++;
         _providerBalanceLoadVersion++;
         InvalidateProviderNetworkSettingsLoad();
-        _currentProvider = null;
-        _currentProviderId = string.Empty;
+        ClearProviderEditSelection();
         AddProviderButton.Visibility = Visibility.Visible;
         ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Visible;
@@ -5101,6 +5112,16 @@ private void UpdateGatewayStatus()
                 _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
         }
     }, nameof(ProviderDetailBack_Click), ShowAsyncEventFailure);
+
+    private void ClearProviderEditSelection()
+    {
+        _providerAutoSaveTimer.Stop();
+        _providerAutoSaveBlocked = false;
+        _providerAutoSaveError = null;
+        _currentProvider = null;
+        _providerEditBaseline = null;
+        _currentProviderId = string.Empty;
+    }
 
     private async Task ShowProviderDetailAsync(StoredProvider provider)
     {
@@ -5116,11 +5137,11 @@ private void UpdateGatewayStatus()
         _antigravityOAuthQuotaScopeKey = null;
         await CancelProviderNetworkCheckAsync();
         _currentProvider = provider;
+        _providerEditBaseline = provider;
         _currentProviderId = provider.Id;
         var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
         var isWorkBuddy = provider.Kind == ProviderKind.WorkBuddyOAuth;
-        var isBuiltIn = IsBuiltInProvider(provider);
         _loadingProviderDetails = true;
         SetDetailKeyRevealed(false);
         DetailNameBox.Text = provider.Name;
@@ -5145,15 +5166,10 @@ private void UpdateGatewayStatus()
             : provider.Protocol == UpstreamProtocol.GoogleGemini ? "Gemini API 地址" : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth && !isBailianMedia && !isBasalt;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
-        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) switch
-        {
-            UpstreamProtocol.Responses => 1,
-            UpstreamProtocol.AnthropicMessages => 2,
-            UpstreamProtocol.SystemOne => 3,
-            UpstreamProtocol.GoogleGemini => 4,
-            _ => 0
-        };
-        DetailProtocolBox.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
+        SelectProviderDetailProtocol(provider);
+        DetailSystemOneProtocol.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
+        DetailProtocolBox.Visibility = isBailianMedia || isBasalt || provider.Protocol == UpstreamProtocol.SystemOne
+            ? Visibility.Collapsed : Visibility.Visible;
         DetailProtocolBox.IsEnabled = !isOAuth && !isBailianMedia && !isFixedResponses && provider.Protocol != UpstreamProtocol.SystemOne;
         SystemOneModelCatalogHint.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
         ProviderTestAllModelsButton.Visibility = isBailianMedia || provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
@@ -5170,8 +5186,6 @@ private void UpdateGatewayStatus()
         await LoadProviderNetworkSettingsAsync(provider);
         ProviderOAuthLoginButton.Visibility = Visibility.Collapsed;
         ProviderOAuthManageButton.Visibility = Visibility.Collapsed;
-        ProviderDetailDeleteButton.Visibility = isBuiltIn && provider.Protocol != UpstreamProtocol.SystemOne
-            ? Visibility.Collapsed : Visibility.Visible;
         try
         {
             // 解密当前 Key 填入 PasswordBox：默认密文（掩码）显示，点眼睛可看明文。
@@ -5832,20 +5846,61 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private UpstreamProtocol GetProviderCredentialEditorProtocol()
-        => DetailProtocolBox.SelectedIndex switch
+    private void SelectProviderDetailProtocol(StoredProvider provider)
+    {
+        var protocol = provider.Protocol ?? (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        DetailProtocolBox.SelectedIndex = protocol switch
         {
-            1 => UpstreamProtocol.Responses,
-            2 => UpstreamProtocol.AnthropicMessages,
-            3 => UpstreamProtocol.SystemOne,
-            4 => UpstreamProtocol.GoogleGemini,
-            _ => UpstreamProtocol.ChatCompletions
+            UpstreamProtocol.SystemOne => -1,
+            UpstreamProtocol.Responses => 1,
+            UpstreamProtocol.AnthropicMessages => 2,
+            UpstreamProtocol.GoogleGemini => 3,
+            _ => 0
         };
+    }
+
+    private UpstreamProtocol GetProviderCredentialEditorProtocol()
+        => ProviderEditBaseline?.Protocol == UpstreamProtocol.SystemOne ? UpstreamProtocol.SystemOne
+            : DetailProtocolBox.SelectedIndex switch
+            {
+                1 => UpstreamProtocol.Responses,
+                2 => UpstreamProtocol.AnthropicMessages,
+                3 => UpstreamProtocol.GoogleGemini,
+                _ => UpstreamProtocol.ChatCompletions
+            };
+
+    private (string BaseUrl, UpstreamProtocol Protocol, string? Error) ReadProviderEndpointDraft(StoredProvider provider)
+    {
+        var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
+        var isBailianMedia = BailianMediaProvider.IsNativeMedia(provider.Kind);
+        var baseUrl = isBailianMedia ? BailianMediaProvider.BaseUrl(provider.Kind)
+            : provider.Kind == ProviderKind.Basalt ? provider.BaseUrl : DetailUrlBox.Text.Trim();
+        var protocol = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : isOAuth || isBailianMedia || provider.Kind == ProviderKind.Basalt
+                ? provider.Protocol ?? UpstreamProtocol.ChatCompletions
+                : GetProviderCredentialEditorProtocol();
+        var error = !isOAuth && (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var endpoint)
+                       || endpoint.Scheme is not ("http" or "https") || string.IsNullOrEmpty(endpoint.Host))
+            ? "请填写完整的 HTTP 或 HTTPS 地址。"
+            : !isOAuth && protocol == UpstreamProtocol.GoogleGemini &&
+                (!GeminiTextProtocolAdapter.IsOfficialEndpoint(baseUrl) || provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
+                ? "Gemini 原生协议须使用 Google 官方 Developer API 地址。"
+                : BailianSystemOneProtocol.IsEndpoint(baseUrl) != (protocol == UpstreamProtocol.SystemOne) ||
+                    protocol == UpstreamProtocol.SystemOne && provider.Kind != ProviderKind.OpenAiCompatibleApiKey
+                    ? "System One 协议须使用专用端点地址。"
+                    : null;
+        return (baseUrl, protocol, error);
+    }
 
     private bool HasUnsavedProviderEndpointOrProtocolChange()
-        => _currentProvider is { } provider &&
-           (!ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl.Trim()) ||
-            GetProviderCredentialEditorProtocol() != (provider.Protocol ?? UpstreamProtocol.ChatCompletions));
+    {
+        if (ProviderEditBaseline is not { } provider) return false;
+        var draft = ReadProviderEndpointDraft(provider);
+        return !ProviderCredentialEndpoint.Matches(draft.BaseUrl, provider.BaseUrl) ||
+               draft.Protocol != (provider.Protocol ?? UpstreamProtocol.ChatCompletions);
+    }
 
     private void UpdateProviderCredentialDraftStatus(bool scheduleSave = true)
     {
@@ -5891,6 +5946,20 @@ private void UpdateGatewayStatus()
 
     private void UpdateProviderAutoSaveFeedback()
     {
+        var provider = ProviderEditBaseline;
+        var endpoint = provider is not null ? ReadProviderEndpointDraft(provider) : default;
+        var validation = endpoint.Error is null ? null : string.IsNullOrWhiteSpace(endpoint.BaseUrl)
+            ? string.IsNullOrWhiteSpace(provider?.BaseUrl)
+                ? "尚未填写供应商地址。填写有效地址后才能使用该端点。"
+                : "地址不能为空。仍保留上次保存的端点。"
+            : $"{endpoint.Error} 未应用此地址，仍保留上次保存的端点。";
+        var validationChanged = !string.Equals(DetailUrlValidationText.Text, validation ?? string.Empty, StringComparison.Ordinal);
+        DetailUrlValidationText.Text = validation ?? string.Empty;
+        DetailUrlValidationText.Visibility = validation is not null && DetailUrlBox.IsEnabled
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (validationChanged && DetailUrlValidationText.Visibility == Visibility.Visible)
+            RaiseLiveRegionChanged(DetailUrlValidationText);
+
         var message = _providerAutoSaveError ??
             (_providerDetailsSavePending
                 ? "正在保存…"
@@ -5905,7 +5974,7 @@ private void UpdateGatewayStatus()
     }
 
     private bool HasPendingProviderDetails()
-        => _currentProvider is { } provider && (HasUnsavedProviderBasicChanges() || IsProviderCredentialListDraftDirtyFor(provider) ||
+        => ProviderEditBaseline is { } provider && (HasUnsavedProviderBasicChanges() || IsProviderCredentialListDraftDirtyFor(provider) ||
             (ProviderKeyRow.Visibility == Visibility.Visible && HasEditedLegacyProviderKey(provider)) || HasUnsavedProviderNetworkChanges());
 
     private bool IsProviderCredentialListDraftDirtyFor(StoredProvider provider)
@@ -5920,7 +5989,7 @@ private void UpdateGatewayStatus()
 
     private void QueueProviderAutoSave()
     {
-        if (_currentProvider is null || _loadingProviderDetails || _loadingProviderCredentialEditor || _loadingProviderNetworkSettings ||
+        if (ProviderEditBaseline is null || _loadingProviderDetails || _loadingProviderCredentialEditor || _loadingProviderNetworkSettings ||
             _providerDetailsSavePending || !IsProviderDetailVisible()) return;
         _providerAutoSaveTimer.Stop();
         _providerAutoSaveError = null;
@@ -6024,20 +6093,28 @@ private void UpdateGatewayStatus()
            _providerCredentialBaselineStrategy == ProviderCredentialStrategy.LegacySingle &&
            _providerCredentialLegacyMigrationId is not null;
 
+    private ProviderEditableMetadata ReadProviderMetadata(StoredProvider provider)
+        => new(DetailNameBox.Text.Trim(), DetailEnabledBox.IsOn,
+            double.IsNaN(DetailConcurrencyBox.Value) ? provider.TestConcurrency
+                : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
+            double.IsNaN(DetailTimeoutBox.Value) ? null : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600));
+
+    private static ProviderEditableMetadata SavedProviderMetadata(StoredProvider provider)
+        => new(provider.Name, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds);
+
     private bool HasUnsavedProviderBasicChanges()
+        => ProviderEditBaseline is { } provider &&
+           (ReadProviderMetadata(provider) != SavedProviderMetadata(provider) ||
+            ReadProviderEndpointDraft(provider).Error is null && HasUnsavedProviderEndpointOrProtocolChange());
+
+    private async Task SaveProviderMetadataOnlyAsync(StoredProvider expected, ProviderEditableMetadata metadata)
     {
-        if (_currentProvider is not { } provider) return false;
-        var protocol = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
-            ? UpstreamProtocol.Responses
-            : IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent
-                ? provider.Protocol ?? UpstreamProtocol.ChatCompletions
-                : GetProviderCredentialEditorProtocol();
-        return !string.Equals(DetailNameBox.Text.Trim(), provider.Name, StringComparison.Ordinal) ||
-               !ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl) ||
-               protocol != (provider.Protocol ?? UpstreamProtocol.ChatCompletions) ||
-               DetailEnabledBox.IsOn != provider.Enabled ||
-               (!double.IsNaN(DetailConcurrencyBox.Value) && (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128) != provider.TestConcurrency) ||
-               (double.IsNaN(DetailTimeoutBox.Value) ? (int?)null : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600)) != provider.TimeoutSeconds;
+        // A blank name is not a usable edit, but it need not keep a changed timeout or concurrency from being saved.
+        if (string.IsNullOrWhiteSpace(metadata.Name)) metadata = metadata with { Name = expected.Name };
+        if (metadata == SavedProviderMetadata(expected)) return;
+        _providerEditBaseline = _currentProvider = await _repository.SaveProviderMetadataAsync(expected, metadata);
+        // Refresh cards/runtime without rebuilding the editor; unresolved endpoint/key text remains available.
+        await AfterSaveAsync();
     }
 
     private string GetProviderCredentialTestStatusText(StoredProviderCredential credential)
@@ -6867,9 +6944,9 @@ private void UpdateGatewayStatus()
         };
         AutomationProperties.SetAutomationId(dialog, "ProviderUnsavedChangesDialog");
         var result = await GatewayDialog.ShowWorkAsync(dialog, root);
-        if (result == ContentDialogResult.Primary && _currentProvider is { } provider)
+        if (result == ContentDialogResult.Primary)
         {
-            await ShowProviderDetailAsync(provider);
+            if (_currentProvider is { } provider) await ShowProviderDetailAsync(provider);
             return true;
         }
         return false;
@@ -6883,7 +6960,8 @@ private void UpdateGatewayStatus()
 
     internal async Task<bool> ResolveProviderChangesBeforeExitAsync()
     {
-        if (HasPendingProviderDetails() && !await ResolveProviderCredentialDraftAsync("退出应用"))
+        if ((_providerAutoSaveTask is { IsCompleted: false } || HasPendingProviderDetails()) &&
+            !await ResolveProviderCredentialDraftAsync("退出应用"))
         {
             return false;
         }
@@ -6974,42 +7052,38 @@ private void UpdateGatewayStatus()
 
     private async Task<bool> SaveProviderDetailsCoreAsync()
     {
-        if (_currentProvider is null) return false;
-        var existing = _currentProvider;
-        var name = DetailNameBox.Text.Trim();
-        var baseUrl = DetailUrlBox.Text.Trim();
+        if (ProviderEditBaseline is not { } baseline) return false;
+        var existing = baseline;
+        var metadata = ReadProviderMetadata(baseline);
+        var (baseUrl, protocol, endpointError) = ReadProviderEndpointDraft(baseline);
+        if (endpointError is not null)
+        {
+            await SaveProviderMetadataOnlyAsync(baseline, metadata);
+            if (!HasPendingProviderDetails()) return true;
+            _providerAutoSaveError = "地址尚未应用。请修正地址，再保存其他待处理的更改。";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(metadata.Name))
+        {
+            _providerAutoSaveError = "未保存：供应商名称不能为空。";
+            return false;
+        }
+
+        if (_snapshot?.Providers.Any(provider => provider.Id == baseline.Id) == true &&
+            !HasUnsavedProviderEndpointOrProtocolChange() && !IsProviderCredentialListDraftDirtyFor(baseline) &&
+            !(ProviderKeyRow.Visibility == Visibility.Visible && HasEditedLegacyProviderKey(baseline)) &&
+            !HasUnsavedProviderNetworkChanges())
+        {
+            await SaveProviderMetadataOnlyAsync(baseline, metadata);
+            return true;
+        }
+
         var isOAuth = IsOAuthProviderKind(existing.Kind) || existing.Kind == ProviderKind.AcpAgent;
         var isApiKey = !isOAuth && existing.Kind != ProviderKind.AcpAgent;
         var isBailianMedia = BailianMediaProvider.IsNativeMedia(existing.Kind);
-        if (isBailianMedia) baseUrl = BailianMediaProvider.BaseUrl(existing.Kind);
-        if (existing.Kind == ProviderKind.Basalt) baseUrl = existing.BaseUrl;
         var isMultikey = isApiKey && existing.Kind == ProviderKind.OpenAiCompatibleApiKey;
         var strategy = GetProviderCredentialDraftStrategy();
         if (isMultikey) SynchronizeProviderCredentialDraftFromRows();
-
-        if (string.IsNullOrWhiteSpace(name) || (!isOAuth &&
-            (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))))
-        {
-            _providerAutoSaveError = string.IsNullOrWhiteSpace(name)
-                ? "未保存：供应商名称不能为空。"
-                : "未保存：请填写完整的 HTTP 或 HTTPS Base URL。";
-            return false;
-        }
-
-        if (!isOAuth && GetProviderCredentialEditorProtocol() == UpstreamProtocol.GoogleGemini &&
-            (!GeminiTextProtocolAdapter.IsOfficialEndpoint(baseUrl) || existing.Kind != ProviderKind.OpenAiCompatibleApiKey))
-        {
-            _providerAutoSaveError = "未保存：Gemini 原生协议仅能使用 Google 官方 Developer API 地址与 AI Studio API Key。";
-            return false;
-        }
-
-        var systemOneEndpoint = BailianSystemOneProtocol.IsEndpoint(baseUrl);
-        var systemOneProtocol = GetProviderCredentialEditorProtocol() == UpstreamProtocol.SystemOne;
-        if (systemOneEndpoint != systemOneProtocol || systemOneProtocol && existing.Kind != ProviderKind.OpenAiCompatibleApiKey)
-        {
-            _providerAutoSaveError = "未保存：System One 协议必须匹配支持的端点 URL。";
-            return false;
-        }
 
         var enteredKey = DetailKeyBox.Password.Trim();
         var oldKey = string.Empty;
@@ -7039,20 +7113,12 @@ private void UpdateGatewayStatus()
 
         var updated = existing with
         {
-            Name = name,
+            Name = metadata.Name,
             BaseUrl = baseUrl,
-            Enabled = DetailEnabledBox.IsOn,
-            TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value)
-                ? existing.TestConcurrency
-                : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
-            TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value)
-                ? null
-                : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
-            Protocol = existing.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
-                ? UpstreamProtocol.Responses
-                : isOAuth || isBailianMedia || existing.Kind == ProviderKind.Basalt
-                    ? existing.Protocol ?? UpstreamProtocol.ChatCompletions
-                    : GetProviderCredentialEditorProtocol()
+            Enabled = metadata.Enabled,
+            TestConcurrency = metadata.TestConcurrency,
+            TimeoutSeconds = metadata.TimeoutSeconds,
+            Protocol = protocol
         };
 
         IReadOnlyList<StoredProviderCredential> credentials = isMultikey
@@ -7207,16 +7273,10 @@ private void UpdateGatewayStatus()
             };
             if (await GatewayDialog.ShowWorkAsync(rebind, XamlRoot) != ContentDialogResult.Primary)
             {
-                DetailUrlBox.Text = existing.BaseUrl;
-                DetailProtocolBox.SelectedIndex = existing.Protocol switch
-                {
-                    UpstreamProtocol.Responses => 1,
-                    UpstreamProtocol.AnthropicMessages => 2,
-                    UpstreamProtocol.SystemOne => 3,
-                    UpstreamProtocol.GoogleGemini => 4,
-                    _ => 0
-                };
-                return false;
+                DetailUrlBox.Text = baseline.BaseUrl;
+                SelectProviderDetailProtocol(baseline);
+                await SaveProviderMetadataOnlyAsync(baseline, metadata);
+                return !HasPendingProviderDetails();
             }
             updated = updated with { ConfirmCredentialEndpointRebind = true };
         }
@@ -7231,26 +7291,25 @@ private void UpdateGatewayStatus()
                 await _repository.SaveProviderConfigurationAsync(new ProviderConfigurationSaveRequest(
                     updated,
                     ProviderId: null,
-                    ExpectedCredentialRevision: existing.CredentialRevision,
+                    ExpectedCredentialRevision: baseline.CredentialRevision,
                     CredentialStrategy: strategy,
                     Credentials: credentials,
                     PrimaryCredentialId: primaryCredentialId,
                     LegacyKeyIsUnconfigured: legacyKeyIsUnconfigured,
                     AppSettingKey: settingKey,
-                    AppSettingValue: settingValue));
+                    AppSettingValue: settingValue,
+                    ExpectedProvider: baseline));
             }
             else
             {
-                if (settingKey is not null && settingValue is not null)
-                    await _repository.SaveProviderAndAppSettingAsync(updated, settingKey, settingValue);
-                else
-                    await _repository.UpsertProviderAsync(updated);
+                await _repository.SaveExistingProviderDetailsAsync(baseline, updated, settingKey, settingValue);
             }
             persisted = true;
             _providerSavedNetworkOptions = network;
             await AfterSaveAsync();
             if (_currentProvider is { } savedProvider)
             {
+                _providerEditBaseline = savedProvider;
                 LoadProviderCredentialDraft(savedProvider);
                 LoadProviderBalancePanel(savedProvider);
             }
@@ -7320,72 +7379,81 @@ private void UpdateGatewayStatus()
 
     private void ProviderDetailDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (_currentProvider is null || _basaltEditorBusy)
-        {
-            return;
-        }
+        if (_currentProvider is not { } selected || _basaltEditorBusy) return;
+        await ConfirmAndDeleteProviderAsync(selected.Id, fromDetail: true);
+    }, nameof(ProviderDetailDelete_Click), ShowAsyncEventFailure);
 
-        if (IsBuiltInProvider(_currentProvider) && _currentProvider.Protocol != UpstreamProtocol.SystemOne)
-        {
-            await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
-            return;
-        }
+    private bool _providerDeletionInProgress;
 
-        if (!await ResolveProviderCredentialDraftAsync("删除供应商")) return;
-
-        // 删除前冲刷尚未落库的自动保存（供应商还在，写到的是其最终状态）。
-        if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed) return;
-        var provider = _currentProvider;
+    private async Task ConfirmAndDeleteProviderAsync(string providerId, bool fromDetail)
+    {
+        if (_providerDeletionInProgress) return;
+        _providerDeletionInProgress = true;
         try
         {
             var snapshot = await _repository.LoadAsync();
-            var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
-            var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
-            var detail = isOAuth
-                ? "将移除本机保存的 OpenAI OAuth 账号及登录信息，不会影响你的 OpenAI 账号本身。此操作不可撤销。"
-                : affectedModels.Length > 0
-                    ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
-                    : "此操作不可撤销。";
-            var title = isOAuth ? $"移除本机 OpenAI OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
-            if (!await ConfirmDeleteAsync(title, detail))
+            var provider = snapshot.Providers.FirstOrDefault(candidate => candidate.Id == providerId);
+            if (provider is null || (fromDetail && _currentProvider?.Id != providerId)) return;
+
+            var modelCount = snapshot.ProviderModels.Count(model => model.ProviderId == providerId);
+            var warning = new List<string>();
+            if (IsOAuthProviderKind(provider.Kind))
+                warning.Add("会移除此供应商在本机绑定的 OAuth 账号、凭据和相关授权记录。再次使用时需要重新登录；不会撤销上游账号的授权。");
+            if (provider.Kind == ProviderKind.AcpAgent)
+                warning.Add("会清除此供应商的本地 ACP 配置和托管登录资料；不会修改外部客户端的配置。");
+            if (modelCount > 0)
+                warning.Add($"会删除 {modelCount} 个模型，使用这些模型的路由或竞争池可能受影响。");
+            warning.Add("此操作无法撤销。");
+            if (!await ConfirmDeleteAsync($"删除供应商「{provider.Name}」？", string.Join(Environment.NewLine, warning))) return;
+
+            if (fromDetail)
             {
-                return;
+                if (_currentProvider?.Id != providerId || _basaltEditorBusy) return;
+                if (!await ResolveProviderCredentialDraftAsync("删除供应商") || _currentProvider?.Id != providerId) return;
+                if (await SaveQuotaReferenceAsync() == QuotaReferenceSaveResult.Failed || _currentProvider?.Id != providerId) return;
             }
 
             if (provider.Kind == ProviderKind.AcpAgent)
             {
                 await AcpConfigurationTransaction.DeleteAsync(
                     new AcpAgentConfigurationStore(_dataDirectories),
-                    provider.Id,
-                    () => _repository.DeleteProviderAsync(provider.Id));
+                    providerId,
+                    () => _repository.DeleteProviderAsync(providerId));
             }
             else
             {
                 if (provider.Kind == ProviderKind.Basalt && GetBasaltManager() is { } manager)
-                    await manager.StopAsync(provider.Id);
-                await _repository.DeleteProviderAsync(provider.Id);
+                    await manager.StopAsync(providerId);
+                await _repository.DeleteProviderAsync(providerId);
             }
-            StopQuotaPolling();
-            NotifyOAuthQuotaDetailLeft(provider);
-            _oauthQuotaFreshnessByProvider.Remove(provider.Id);
-            _quotaLoadVersion++;
-            _oauthQuotaLoadVersion++;
-            InvalidateProviderNetworkSettingsLoad();
-            ResetBasaltEditor();
-            _currentProvider = null;
-            _currentProviderId = string.Empty;
-            AddProviderButton.Visibility = Visibility.Visible;
-            ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
-            ProviderListPanel.Visibility = Visibility.Visible;
-            ProviderDetailPanel.Visibility = Visibility.Collapsed;
-            SetDetailKeyRevealed(false);
+
+            _oauthQuotaFreshnessByProvider.Remove(providerId);
+            if (_currentProvider?.Id == providerId)
+            {
+                StopQuotaPolling();
+                NotifyOAuthQuotaDetailLeft(provider);
+                _quotaLoadVersion++;
+                _oauthQuotaLoadVersion++;
+                InvalidateProviderNetworkSettingsLoad();
+                ResetBasaltEditor();
+                ClearProviderEditSelection();
+                AddProviderButton.Visibility = Visibility.Visible;
+                ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
+                ProviderListPanel.Visibility = Visibility.Visible;
+                ProviderDetailPanel.Visibility = Visibility.Collapsed;
+                SetDetailKeyRevealed(false);
+            }
             await AfterSaveAsync();
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
+            await ShowMessageAsync("未能完成删除操作", "请刷新供应商列表确认当前状态。", exception);
         }
-    }, nameof(ProviderDetailDelete_Click), ShowAsyncEventFailure);
+        finally
+        {
+            _providerDeletionInProgress = false;
+        }
+    }
 
     // ---------- 供应商限额参考与官方余额 ----------
     // 本地限额估算只读取网关请求账本，不影响路由；官方余额由独立的只读接口按需获取。
@@ -9637,52 +9705,8 @@ private void UpdateGatewayStatus()
 
     private void ProviderDelete_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        if (((Button)sender).Tag is not StoredProvider provider)
-        {
-            return;
-        }
-
-        if (IsBuiltInProvider(provider) && provider.Protocol != UpstreamProtocol.SystemOne)
-        {
-            await ShowMessageAsync("内置供应商不可删除", "内置供应商可以停用，但不能从供应商列表中删除。", null);
-            return;
-        }
-
-        try
-        {
-            var snapshot = await _repository.LoadAsync();
-            var affectedModels = snapshot.ProviderModels.Where(model => model.ProviderId == provider.Id).ToArray();
-            var isOAuth = provider.Kind == ProviderKind.CodexOAuth;
-            var detail = isOAuth
-                ? "将移除本机保存的 OpenAI OAuth 账号及登录信息，不会影响你的 OpenAI 账号本身。此操作不可撤销。"
-                : affectedModels.Length > 0
-                    ? $"将同时删除 {affectedModels.Length} 个模型及其引用。此操作不可撤销。"
-                    : "此操作不可撤销。";
-            var title = isOAuth ? $"移除本机 OpenAI OAuth“{provider.Name}”？" : $"删除供应商“{provider.Name}”？";
-            if (!await ConfirmDeleteAsync(title, detail))
-            {
-                return;
-            }
-
-            if (provider.Kind == ProviderKind.AcpAgent)
-            {
-                await AcpConfigurationTransaction.DeleteAsync(
-                    new AcpAgentConfigurationStore(_dataDirectories),
-                    provider.Id,
-                    () => _repository.DeleteProviderAsync(provider.Id));
-            }
-            else
-            {
-                if (provider.Kind == ProviderKind.Basalt && GetBasaltManager() is { } manager)
-                    await manager.StopAsync(provider.Id);
-                await _repository.DeleteProviderAsync(provider.Id);
-            }
-            await AfterSaveAsync();
-        }
-        catch (Exception exception)
-        {
-            await ShowMessageAsync("未能删除供应商", "删除未完成，请重试。", exception);
-        }
+        if (sender is Button { Tag: StoredProvider selected })
+            await ConfirmAndDeleteProviderAsync(selected.Id, fromDetail: false);
     }, nameof(ProviderDelete_Click), ShowAsyncEventFailure);
 
     // ---------- 供应商测试 ----------
@@ -10301,6 +10325,18 @@ private void UpdateGatewayStatus()
     {
         var manualBox = new TextBox { Header = "手动添加（多个模型 ID 用逗号分隔）", PlaceholderText = "model-a, model-b", Text = session.ManualText };
         AutomationProperties.SetAutomationId(manualBox, "ProviderModelImportManualInput");
+        var searchBox = new TextBox { Header = "筛选模型", PlaceholderText = "输入模型名称或 ID", Text = session.SearchText };
+        AutomationProperties.SetAutomationId(searchBox, "ProviderModelImportSearchInput");
+        var filterStatus = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(filterStatus, "ProviderModelImportFilterStatus");
+        AutomationProperties.SetLiveSetting(filterStatus, AutomationLiveSetting.Polite);
+        var manualPanel = new Expander
+        {
+            Header = "手动填写模型 ID",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = manualBox
+        };
         var fetchButton = new Button { Content = "重新获取", HorizontalAlignment = HorizontalAlignment.Stretch };
         var statusText = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap };
         var modelList = new ListView
@@ -10358,22 +10394,52 @@ private void UpdateGatewayStatus()
         var fetchGate = new SemaphoreSlim(1, 1);
         var saveInProgress = false;
 
-        void RestoreCatalogSelection(IReadOnlyList<OAuthModelOption> models)
+        var catalog = new ModelImportCatalog<OAuthModelOption>(
+            static model => model.Id, static model => model.DisplayName, session.SelectedUpstreamIds);
+        var updatingVisibleRows = false;
+        var dialogClosed = false;
+
+        void RefreshSelectionStatus(int visibleCount)
         {
-            if (session.SelectedUpstreamIds.Count == 0)
-                return;
-            var byId = models.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
-            foreach (var id in session.SelectedUpstreamIds)
-            {
-                // IDs missing from a refreshed catalog stay unselected but remain in the session so
-                // they can come back with a later fetch instead of being silently dropped.
-                if (byId.TryGetValue(id, out var option))
-                    modelList.SelectedItems.Add(option);
-            }
+            filterStatus.Visibility = catalog.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (catalog.Count == 0) return;
+            filterStatus.Text = visibleCount == 0
+                ? $"没有匹配的模型 · 已勾选 {catalog.AvailableSelectionCount} 个"
+                : $"显示 {visibleCount}/{catalog.Count} 个 · 已勾选 {catalog.AvailableSelectionCount} 个";
+            RaiseLiveRegionChanged(filterStatus);
         }
+
+        void RenderCatalog()
+        {
+            var visible = catalog.Filter(searchBox.Text);
+            updatingVisibleRows = true;
+            try
+            {
+                modelList.ItemsSource = visible;
+                foreach (var model in visible)
+                    if (catalog.IsSelected(model.Id)) modelList.SelectedItems.Add(model);
+            }
+            finally
+            {
+                updatingVisibleRows = false;
+            }
+            RefreshSelectionStatus(visible.Count);
+        }
+
+        searchBox.TextChanged += (_, _) => RenderCatalog();
+        modelList.SelectionChanged += (_, args) =>
+        {
+            if (updatingVisibleRows) return;
+            foreach (var item in args.RemovedItems.OfType<OAuthModelOption>())
+                catalog.SetSelected(item.Id, false);
+            foreach (var item in args.AddedItems.OfType<OAuthModelOption>())
+                catalog.SetSelected(item.Id, true);
+            RefreshSelectionStatus(modelList.Items.Count);
+        };
 
         async Task FetchIntoListAsync()
         {
+            if (dialogClosed || saveInProgress) return;
             if (usesManagedCredentials && catalogCredentialCombo.SelectedItem is not ComboBoxItem { Tag: string })
             {
                 statusText.Text = "请先导入并保存 API Key 后再获取模型列表；也可以在下方手动填写模型 ID。";
@@ -10385,7 +10451,9 @@ private void UpdateGatewayStatus()
             var selectedCredentialId = (catalogCredentialCombo.SelectedItem as ComboBoxItem)?.Tag as string;
             var selectedCredentialAlias = catalogCredentials.FirstOrDefault(credential => credential.Id == selectedCredentialId)?.Alias;
             statusText.Text = $"正在获取“{provider.Name}”的模型列表" + (selectedCredentialAlias is null ? "…" : $"（{selectedCredentialAlias}）…");
-            modelList.Items.Clear();
+            catalog.ReplaceSnapshot(Array.Empty<OAuthModelOption>());
+            commandCodeEntries.Clear();
+            RenderCatalog();
             try
             {
                 OAuthModelOption[] models;
@@ -10424,12 +10492,10 @@ private void UpdateGatewayStatus()
                         .Select(static id => new OAuthModelOption(id, id))
                         .ToArray();
                 }
-                foreach (var model in models)
-                {
-                    modelList.Items.Add(model);
-                }
-
-                RestoreCatalogSelection(models);
+                if (dialogClosed) return;
+                catalog.ReplaceSnapshot(models);
+                pendingRecoveryAction = OAuthModelCatalogRecoveryAction.None;
+                RenderCatalog();
                 statusText.Text = models.Length == 0
                     ? provider.Kind == ProviderKind.AcpAgent
                         ? "未获取到可用模型。请确认官方 CLI 已登录，或在下方手动填写模型 ID。"
@@ -10440,9 +10506,10 @@ private void UpdateGatewayStatus()
             }
             catch (Exception exception)
             {
+                if (dialogClosed) return;
                 var code = exception is OAuthModelCatalogException catalogException ? catalogException.Code : null;
                 pendingRecoveryAction = OAuthModelCatalogRecovery.ResolveAction(provider.Kind, code);
-                RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
+
                 statusText.Text = pendingRecoveryAction == OAuthModelCatalogRecoveryAction.None
                     ? (provider.Kind == ProviderKind.AcpAgent
                         ? "ACP 模型目录获取失败：" + GetAcpCatalogFailureMessage(exception) + " 可在下方手动填写精确模型 ID。"
@@ -10453,8 +10520,11 @@ private void UpdateGatewayStatus()
             }
             finally
             {
-                UpdateRecoveryButton();
-                fetchButton.IsEnabled = !usesManagedCredentials || catalogCredentials.Length > 0;
+                if (!dialogClosed)
+                {
+                    UpdateRecoveryButton();
+                    fetchButton.IsEnabled = !usesManagedCredentials || catalogCredentials.Length > 0;
+                }
                 fetchGate.Release();
             }
         }
@@ -10475,8 +10545,9 @@ private void UpdateGatewayStatus()
         }
 
         ModelImportSession CaptureSession() => new(
-            modelList.SelectedItems.Cast<OAuthModelOption>().Select(static model => model.Id).ToArray(),
+            catalog.CaptureSelection(),
             manualBox.Text,
+            searchBox.Text,
             pendingRecoveryAction);
 
         ContentDialog? dialog = null;
@@ -10501,7 +10572,11 @@ private void UpdateGatewayStatus()
         heading.Children.Add(recoverButton);
         heading.Children.Add(recoverHint);
 
-        // Only the list scrolls. The text box stays immediately above the dialog commands.
+        // Keep search fixed beside the commands; only the result list scrolls.
+        searchBox.Visibility = supportsModelDiscovery ? Visibility.Visible : Visibility.Collapsed;
+        manualPanel.IsExpanded = !supportsModelDiscovery || (usesManagedCredentials && catalogCredentials.Length == 0)
+            || !string.IsNullOrWhiteSpace(manualBox.Text);
+        var footer = new StackPanel { Spacing = 6, Children = { searchBox, filterStatus, manualPanel } };
         var contentGrid = new Grid { RowSpacing = 8 };
         contentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         contentGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -10510,10 +10585,10 @@ private void UpdateGatewayStatus()
         ScrollViewer.SetHorizontalScrollMode(modelList, ScrollMode.Disabled);
         ScrollViewer.SetHorizontalScrollBarVisibility(modelList, ScrollBarVisibility.Disabled);
         Grid.SetRow(modelList, 1);
-        Grid.SetRow(manualBox, 2);
+        Grid.SetRow(footer, 2);
         contentGrid.Children.Add(heading);
         contentGrid.Children.Add(modelList);
-        contentGrid.Children.Add(manualBox);
+        contentGrid.Children.Add(footer);
 
         dialog = new ContentDialog
         {
@@ -10521,10 +10596,12 @@ private void UpdateGatewayStatus()
             Title = $"同步模型：{provider.Name}",
             PrimaryButtonText = "导入并完成",
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
+            // Only an explicit primary-button action imports; Enter while typing in search is not a save.
+            DefaultButton = ContentDialogButton.None,
             Content = contentGrid
         };
 
+        dialog.Closed += (_, _) => dialogClosed = true;
         dialog.PrimaryButtonClick += (sender, args) =>
         {
             Action? completeDeferral = null;
@@ -10540,7 +10617,8 @@ private void UpdateGatewayStatus()
             };
             try
             {
-                var selectedModels = modelList.SelectedItems.Cast<OAuthModelOption>().ToList();
+                var selectedModels = catalog.SelectedFromSnapshot().ToList();
+                var catalogEntriesAtSave = new Dictionary<string, CommandCodeModelCatalogEntry>(commandCodeEntries, StringComparer.OrdinalIgnoreCase);
                 var manual = manualBox.Text
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Select(static id => new OAuthModelOption(id, id));
@@ -10599,7 +10677,7 @@ private void UpdateGatewayStatus()
                             ?? model.ReasoningEfforts;
                         var displayName = model.DisplayName;
 
-                        if (commandCodeEntries.TryGetValue(model.Id, out var catalogEntry))
+                        if (catalogEntriesAtSave.TryGetValue(model.Id, out var catalogEntry))
                         {
                             displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;
                             contextTokens = catalogEntry.ContextLength;
@@ -10659,10 +10737,6 @@ private void UpdateGatewayStatus()
         if (supportsModelDiscovery && (!usesManagedCredentials || catalogCredentials.Length > 0))
         {
             await FetchIntoListAsync();
-        }
-        else
-        {
-            RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
         }
         await showTask;
         return completeOutcome ?? new ModelImportOutcome(ModelImportCloseReason.Canceled, CaptureSession() with { RecoveryAction = OAuthModelCatalogRecoveryAction.None });
@@ -14439,34 +14513,29 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
 
     public ProviderCard(
         StoredProvider source,
-        bool isPersisted,
         bool hasConfiguredApiKey,
         int providerCredentialCount = 0,
         int enabledProviderCredentialCount = 0)
     {
         _source = source;
-        IsPersisted = isPersisted;
         HasConfiguredApiKey = hasConfiguredApiKey;
         ProviderCredentialCount = providerCredentialCount;
         EnabledProviderCredentialCount = enabledProviderCredentialCount;
     }
 
     public StoredProvider Source => _source;
-    public bool IsPersisted { get; }
+    public bool IsPersisted => true;
     public bool HasConfiguredApiKey { get; }
     public int ProviderCredentialCount { get; }
     public int EnabledProviderCredentialCount { get; }
     public bool IsOAuth => _source.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth;
-    public bool IsBuiltIn => BuiltInProviderCatalog.IsBuiltIn(_source);
     public bool IsAcp => _source.Kind == ProviderKind.AcpAgent;
-    public Visibility ApiProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey) ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility DeleteProviderVisibility => IsBuiltIn ? Visibility.Collapsed : Visibility.Visible;
-    public Visibility ToggleProviderVisibility => !IsPersisted || (!IsOAuth && !HasConfiguredApiKey)
+    public Visibility ApiProviderVisibility => !IsOAuth && !HasConfiguredApiKey ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility DeleteProviderVisibility => Visibility.Visible;
+    public Visibility ToggleProviderVisibility => !IsOAuth && !HasConfiguredApiKey
         ? Visibility.Collapsed
         : Visibility.Visible;
-    public string SetupStatus => !IsPersisted
-        ? (IsAcp ? "点击卡片配置 CLI" : IsOAuth ? "点击卡片配置并登录" : "尚未配置 · 点击卡片设置")
-        : IsAcp
+    public string SetupStatus => IsAcp
             ? "点击卡片配置 CLI，配置后添加模型"
             : _source.Protocol == UpstreamProtocol.SystemOne
                 ? HasConfiguredApiKey ? "缺少有效的 System One 地址 · 点击卡片设置" : "缺少 API Key · 点击卡片设置"
@@ -14476,8 +14545,8 @@ public sealed class ProviderCard : System.ComponentModel.INotifyPropertyChanged
                     ? $"已导入 {ProviderCredentialCount} 把 Key（均未启用）· 点击卡片管理"
                     : string.Empty;
     public Visibility SetupStatusVisibility => string.IsNullOrEmpty(SetupStatus) ? Visibility.Collapsed : Visibility.Visible;
-    public string Name => BuiltInProviderCatalog.ResolveDisplayName(_source, IsPersisted);
-    public string StateText => !IsPersisted ? "未配置" : _source.Enabled ? "已启用" : "已停用";
+    public string Name => _source.Name;
+    public string StateText => _source.Enabled ? "已启用" : "已停用";
     public string StateControlName => $"{Name} 启用状态";
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
