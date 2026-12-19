@@ -65,6 +65,42 @@ public sealed class ModelEditorProtocolLabelsTests
         Assert.Equal("Responses", ModelEditorProtocolLabels.ProtocolLabel(type, context, UpstreamProtocol.Responses));
     }
 
+    [Theory]
+    [InlineData(ModelType.Embedding, "text-embedding-v4", "compatible-mode/v1", "OpenAI Embeddings")]
+    [InlineData(ModelType.Rerank, "qwen3-rerank", "compatible-api/v1/reranks", "百炼兼容 Rerank")]
+    public void Known_special_text_routes_use_actual_protocol_in_both_directions(
+        ModelType type, string upstreamModelId, string path, string expected)
+    {
+        var context = new ModelEditorProtocolContext(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.ChatCompletions,
+            $"https://work.cn-beijing.maas.aliyuncs.com/{path}", UpstreamModelId: upstreamModelId);
+        var model = ModelTypeEditorPolicy.LabelFor(type);
+        Assert.Equal($"{model}（{expected} 协议）", ModelEditorProtocolLabels.ModelTypeLabel(type, context));
+        Assert.Equal($"{expected}（{model}模型类型）",
+            ModelEditorProtocolLabels.ProtocolLabel(type, context, UpstreamProtocol.ChatCompletions));
+        Assert.Contains(expected, ModelEditorProtocolLabels.ProtocolLabel(type, context, null));
+        Assert.Equal("Responses", ModelEditorProtocolLabels.ProtocolLabel(type, context, UpstreamProtocol.Responses));
+        Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
+            ModelEditorProtocolLabels.ModelTypeLabel(type, context with { UpstreamModelId = "unknown" }));
+        Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
+            ModelEditorProtocolLabels.ModelTypeLabel(type, context with { ProviderKind = ProviderKind.BailianPayAsYouGo }));
+    }
+
+    [Fact]
+    public void Generic_embedding_label_requires_the_supported_provider_and_endpoint()
+    {
+        var context = new ModelEditorProtocolContext(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.Responses,
+            "https://example.test/v1", UpstreamModelId: "configured-embedding");
+        Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
+            ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Embedding, context));
+        Assert.Contains("OpenAI Embeddings",
+            ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Embedding, context, UpstreamProtocol.ChatCompletions));
+        Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
+            ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Rerank, context, UpstreamProtocol.ChatCompletions));
+        Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
+            ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Embedding,
+                context with { BaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1" }, UpstreamProtocol.ChatCompletions));
+    }
+
     [Fact]
     public void Decision_labels_reuse_the_policy_but_never_imply_an_incompatible_endpoint_can_run()
     {

@@ -9,7 +9,8 @@ public readonly record struct ModelEditorProtocolContext(
     UpstreamProtocol? ProviderProtocol,
     string? BaseUrl = null,
     ModelEditorNativeProtocol? NativeProtocol = null,
-    bool OfficialGeminiEndpoint = false);
+    bool OfficialGeminiEndpoint = false,
+    string? UpstreamModelId = null);
 
 /// <summary>Reciprocal labels for the model editor only; this neither validates stored config nor selects a runtime route.</summary>
 public static class ModelEditorProtocolLabels
@@ -31,7 +32,7 @@ public static class ModelEditorProtocolLabels
         if (chosenProtocol is { } choice)
         {
             var protocol = ProtocolBaseLabel(choice);
-            return callable is null || model is null ? protocol : $"{protocol}（{model}模型类型）";
+            return callable is null || model is null ? protocol : $"{callable}（{model}模型类型）";
         }
 
         if (callable is null || model is null)
@@ -67,8 +68,21 @@ public static class ModelEditorProtocolLabels
             return supported ? DecisionModelProtocolPolicy.LabelFor(protocol) : null;
         }
 
-        // Media labels without a native descriptor and generic Embedding/Rerank metadata are not
-        // evidence of an executable Chat/Responses/Messages route. Do not manufacture those mappings.
+        if (type is ModelType.Embedding or ModelType.Rerank &&
+            kind == ProviderKind.OpenAiCompatibleApiKey &&
+            context.ProviderProtocol is UpstreamProtocol.ChatCompletions or UpstreamProtocol.Responses &&
+            effective == UpstreamProtocol.ChatCompletions &&
+            context.UpstreamModelId is { Length: > 0 } modelId &&
+            Uri.TryCreate(context.BaseUrl, UriKind.Absolute, out var endpoint))
+        {
+            if (BailianSpecialTextCatalog.IsBailianHost(endpoint))
+                return BailianSpecialTextCatalog.TryResolve(context.BaseUrl!, modelId, type, out var special, out _)
+                    ? special!.ProtocolDisplayName : null;
+            if (type == ModelType.Embedding && BailianSpecialTextCatalog.IsGenericEmbeddingEndpoint(endpoint))
+                return "OpenAI Embeddings";
+        }
+
+        // Do not infer a callable text protocol from arbitrary non-text model metadata.
         if (type != ModelType.TextGeneration || context.ProviderProtocol == UpstreamProtocol.SystemOne ||
             (context.BaseUrl is { } baseUrl && BailianSystemOneProtocol.IsEndpoint(baseUrl)))
             return null;

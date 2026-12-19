@@ -511,7 +511,7 @@
                             <StackPanel Spacing="8">
                                 <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例为请求格式，不包含你的 Key；请在下游填入此页生成的 Local API Key，不要填上游供应商密钥。"
                                            TextWrapping="Wrap" />
-                                <TextBlock Text="请选择与已添加模型匹配的协议。模型 ID 请用供应商模型卡片的「复制ID」取得，不要用显示名称。"
+                                <TextBlock Text="请选择与已添加模型匹配的协议。普通聊天和决策模型可从供应商卡片「复制ID」；向量、重排和百炼原协议媒体请在对应 Key 的「特殊模型权限」复制已授权的调用 ID。"
                                            TextWrapping="Wrap" />
                                 <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
                                         HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />

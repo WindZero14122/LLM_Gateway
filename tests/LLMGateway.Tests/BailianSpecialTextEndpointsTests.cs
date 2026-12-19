@@ -56,6 +56,8 @@ public sealed class BailianSpecialTextEndpointsTests
                      "text fixture", "Prefer direct answers.", "native-fixture", "\"embedding\"" })
             Assert.DoesNotContain(secret, storedTelemetry, StringComparison.Ordinal);
 
+        Assert.Equal(new[] { ProviderHttpPurpose.SpecialTextInference, ProviderHttpPurpose.SpecialTextInference },
+            fixture.Upstream.Purposes.ToArray());
         Assert.Collection(fixture.Upstream.Requests,
             request => VerifyOutgoing(request, "https://work.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/embeddings",
                 "sk-workspace-fixture", EmbeddingBody, "text-embedding-v4"),
@@ -366,11 +368,15 @@ public sealed class BailianSpecialTextEndpointsTests
     private sealed class FakeUpstream : HttpMessageHandler, IProviderHttpClientResolver
     {
         internal ConcurrentQueue<SeenRequest> Requests { get; } = new();
+        internal ConcurrentQueue<ProviderHttpPurpose> Purposes { get; } = new();
         internal HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
         internal string? Reply { get; set; }
 
         public ProviderHttpClientLease AcquireClient(ProviderNetworkOptions options, ProviderHttpPurpose purpose)
-            => new(new HttpClient(this, disposeHandler: false));
+        {
+            Purposes.Enqueue(purpose);
+            return new(new HttpClient(this, disposeHandler: false));
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {

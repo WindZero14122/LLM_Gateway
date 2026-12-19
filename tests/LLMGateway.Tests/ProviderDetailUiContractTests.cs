@@ -494,6 +494,12 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("decisionProtocolCombo.Visibility = isDecision && !protocolControlsFixed", editor, StringComparison.Ordinal);
         Assert.Contains("protocolCombo.Visibility = !isDecision && !protocolControlsFixed", editor, StringComparison.Ordinal);
         Assert.Contains("Protocol = primaryModelType == ModelType.Decision", editor, StringComparison.Ordinal);
+        Assert.Contains("ModelEditorProtocolLabels.ModelTypeLabel(optionType", editor, StringComparison.Ordinal);
+        Assert.Contains("ModelEditorProtocolLabels.ProtocolLabel(type", editor, StringComparison.Ordinal);
+        Assert.Contains("ModelEditorProtocolLabels.ProtocolLabel(ModelType.Decision", editor, StringComparison.Ordinal);
+        Assert.Contains("UpstreamModelId: model.UpstreamModelId", editor, StringComparison.Ordinal);
+        Assert.Contains("protocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels()", editor, StringComparison.Ordinal);
+        Assert.Contains("decisionProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels()", editor, StringComparison.Ordinal);
         Assert.True(editor.IndexOf("decisionProtocolCombo.Visibility = isDecision", StringComparison.Ordinal) <
             editor.IndexOf("var dialog = new ContentDialog", StringComparison.Ordinal));
     }

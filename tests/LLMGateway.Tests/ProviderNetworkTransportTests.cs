@@ -50,6 +50,29 @@ public sealed class ProviderNetworkTransportTests
     }
 
     [Fact]
+    public void Special_text_pool_disables_cookies_and_redirects_without_changing_regular_inference()
+    {
+        var handlers = new List<SocketsHttpHandler>();
+        using var resolver = new ProviderHttpClientResolver(handler =>
+        {
+            handlers.Add(Assert.IsType<SocketsHttpHandler>(handler));
+            return handler;
+        });
+        var options = new ProviderNetworkOptions(ProviderProxyMode.System);
+        using var regular = resolver.AcquireClient(options, ProviderHttpPurpose.Inference);
+        using var special = resolver.AcquireClient(options, ProviderHttpPurpose.SpecialTextInference);
+        using var reused = resolver.AcquireClient(options, ProviderHttpPurpose.SpecialTextInference);
+        Assert.NotSame(regular.Client, special.Client);
+        Assert.Same(special.Client, reused.Client);
+        Assert.Equal(2, handlers.Count);
+        Assert.True(handlers[0].UseCookies);
+        Assert.False(handlers[1].UseCookies);
+        Assert.False(handlers[1].AllowAutoRedirect);
+        Assert.True(handlers[1].UseProxy);
+        Assert.Equal(Timeout.InfiniteTimeSpan, special.Client.Timeout);
+    }
+
+    [Fact]
     public void Direct_and_system_modes_configure_handler_without_explicit_proxy()
     {
         var handlers = new List<HttpMessageHandler>();

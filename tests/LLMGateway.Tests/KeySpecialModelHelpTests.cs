@@ -54,6 +54,11 @@ public sealed class KeySpecialModelHelpTests
         Assert.Contains("Authorization: Bearer <LOCAL_API_KEY>", text);
         Assert.Contains("X-LLMGateway-Allow-Cloud-Processing: true", text);
         Assert.Contains("X-DashScope-Async: enable", text);
+        Assert.Contains("「特殊模型权限」", text);
+        Assert.Contains("「已保存的调用 ID」", text);
+        Assert.Contains("网关显式暴露的模型 ID", text);
+        Assert.Contains("百炼原生模型 ID", text);
+        Assert.DoesNotContain("复制ID", text);
         foreach (var route in new[] { "/v1/embeddings", "/compatible-mode/v1/embeddings", "/compatible-api/v1/reranks",
             "/api/v1/services/aigc/multimodal-generation/generation", "/api/v1/services/audio/tts/SpeechSynthesizer",
             "/api/v1/services/aigc/video-generation/video-synthesis" })
@@ -89,5 +94,10 @@ public sealed class KeySpecialModelHelpTests
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeySpecialMediaExamples_Click");
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyTextExamples_Click");
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyBailianExamples_Click");
+        Assert.Contains(keys.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "EditSpecialApiGrants_Click");
+        var accessPanel = File.ReadAllText(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.SpecialApiGrants.cs"));
+        Assert.Contains("existing.OrderBy(grant => grant.PublicModelId", accessPanel);
+        Assert.Contains("IsTextSelectionEnabled = true", accessPanel);
+        Assert.Contains("KeySpecialGrantedModelIds", accessPanel);
     }
 }

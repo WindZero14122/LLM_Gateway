@@ -33,7 +33,8 @@ internal static class KeySpecialModelHelp
             将原百炼请求的地址换成上面的网关地址，使用网关生成的 Local API Key，保留以下明确支持的百炼接口和报文格式。这些不是 /v1/media 包装接口，不做协议转换。
             Authorization: Bearer <LOCAL_API_KEY>
             Content-Type: application/json
-            <EXACT_MODEL_ID> 必须换成已开启并授权给此 Key 的协议对应模型 ID；示例中的模型名称不代表已开通。
+            在该 Key 卡片打开「特殊模型权限」，先授权所需模型与接口，再从「已保存的调用 ID」复制对应 ID。
+            文本向量、重排填网关显式暴露的模型 ID；百炼媒体填列表里的百炼原生模型 ID。不要用供应商卡片的显示名或未授权别名，示例不代表已开通。
 
             OpenAI 兼容文本向量（已配置对应兼容模型）：POST /v1/embeddings
             {"model":"<EXACT_MODEL_ID>","input":["文本示例"]}
@@ -44,7 +45,7 @@ internal static class KeySpecialModelHelp
             百炼兼容文本重排（百炼原路径）：POST /compatible-api/v1/reranks
             {"model":"<EXACT_MODEL_ID>","query":"查询","documents":["文档甲","文档乙"],"top_n":1}
 
-            以下百炼媒体 POST 还需包含 X-LLMGateway-Allow-Cloud-Processing: true。
+            以下百炼媒体示例的 model 也要与该 Key 的已授权原生模型 ID 一致。以下 POST 还需包含 X-LLMGateway-Allow-Cloud-Processing: true。
             该请求头表示允许将素材发给供应商，不要给不受信任的客户端提供 Key。
 
             ASR：POST /api/v1/services/aigc/multimodal-generation/generation

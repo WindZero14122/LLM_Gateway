@@ -46,6 +46,24 @@ public sealed partial class MainPage
                 Text = "只授权你明确选择的模型和接口。不会添加新模型，也不会改变此 Key 的普通聊天权限。",
                 TextWrapping = TextWrapping.Wrap
             });
+            if (existing.Length > 0)
+            {
+                body.Children.Add(new TextBlock
+                {
+                    Text = "已保存的调用 ID（可选中复制）：使用对应接口的 ID，不能用显示名称。模型停用或变更后，旧权限不再生效。",
+                    TextWrapping = TextWrapping.Wrap
+                });
+                var savedIds = new TextBlock
+                {
+                    Text = string.Join("\n", existing.OrderBy(grant => grant.PublicModelId, StringComparer.Ordinal)
+                        .ThenBy(grant => grant.Operation, StringComparer.Ordinal)
+                        .Select(grant => $"{grant.PublicModelId}  ·  {grant.Operation}")),
+                    IsTextSelectionEnabled = true,
+                    TextWrapping = TextWrapping.Wrap
+                };
+                AutomationProperties.SetAutomationId(savedIds, "KeySpecialGrantedModelIds");
+                body.Children.Add(new ScrollViewer { MaxHeight = 112, Content = savedIds });
+            }
             var choices = new ComboBox { Header = "选择一项操作", HorizontalAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetAutomationId(choices, "KeySpecialGrantChoice");
             foreach (var candidate in offered)

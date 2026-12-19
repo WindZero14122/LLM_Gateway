@@ -12,6 +12,25 @@ public static class BailianSpecialTextCatalog
         new("qwen3.7-text-rerank", ModelType.Rerank, "/compatible-api/v1/reranks")
     ]);
 
+    public static bool IsBailianHost(Uri uri)
+    {
+        var host = uri.IdnHost;
+        return host.EndsWith(".aliyuncs.com", StringComparison.OrdinalIgnoreCase) &&
+            (host.StartsWith("dashscope", StringComparison.OrdinalIgnoreCase) ||
+             host.Contains(".maas.", StringComparison.OrdinalIgnoreCase));
+    }
+
+    public static bool IsGenericEmbeddingEndpoint(Uri uri)
+    {
+        if (uri.Host.Length == 0 || IsBailianHost(uri) ||
+            (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) ||
+            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+            return false;
+        var path = uri.AbsolutePath.TrimEnd('/');
+        return path.EndsWith("/v1", StringComparison.Ordinal) ||
+            path.EndsWith("/v1/embeddings", StringComparison.Ordinal);
+    }
+
     public static bool TryResolve(string baseUrl, string upstreamModelId, ModelType type,
         out BailianSpecialTextModel? model, out Uri? endpoint)
     {

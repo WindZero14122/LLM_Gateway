@@ -10848,6 +10848,29 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + DecisionModelProtocolPolicy.LabelFor(initialDecisionProtocol));
         decisionProtocolCombo.Visibility = Visibility.Collapsed;
         var modelTypeEditor = BuildModelTypeEditor(model);
+        var protocolLabelContext = new ModelEditorProtocolContext(provider?.Kind,
+            provider is null ? null : inheritedProtocol, provider?.BaseUrl,
+            OfficialGeminiEndpoint: GeminiTextProtocolAdapter.IsOfficialEndpoint(provider?.BaseUrl),
+            UpstreamModelId: model.UpstreamModelId);
+        void RefreshProtocolAndModelTypeLabels()
+        {
+            var type = ReadModelType(modelTypeEditor);
+            var textProtocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+            var decisionProtocol = (decisionProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+            foreach (var item in modelTypeEditor.Selector.Items.OfType<ComboBoxItem>())
+            {
+                if (item.Tag is ModelType optionType)
+                    item.Content = ModelEditorProtocolLabels.ModelTypeLabel(optionType, protocolLabelContext,
+                        optionType == ModelType.Decision ? decisionProtocol : textProtocol);
+            }
+            foreach (var item in protocolCombo.Items.OfType<ComboBoxItem>())
+                item.Content = ModelEditorProtocolLabels.ProtocolLabel(type, protocolLabelContext, item.Tag as UpstreamProtocol?);
+            foreach (var item in decisionProtocolCombo.Items.OfType<ComboBoxItem>())
+                item.Content = ModelEditorProtocolLabels.ProtocolLabel(ModelType.Decision, protocolLabelContext, item.Tag as UpstreamProtocol?);
+
+            AutomationProperties.SetName(modelTypeEditor.Selector, "模型类型：" + (modelTypeEditor.Selector.SelectedItem as ComboBoxItem)?.Content);
+            AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + (decisionProtocolCombo.SelectedItem as ComboBoxItem)?.Content);
+        }
         var storedCapabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
         var audioInputSwitch = CreateCapabilityToggle(
             "ModelCapabilityAudio", "音频输入", storedCapabilities.Supports(Capability.Audio));
@@ -10887,8 +10910,15 @@ private void UpdateGatewayStatus()
                 : Visibility.Collapsed;
             modelTypeEditor.Selector.IsEnabled = !protocolControlsFixed;
         }
-        modelTypeEditor.Selector.SelectionChanged += (_, _) => UpdateModelEditorVisibility();
+        modelTypeEditor.Selector.SelectionChanged += (_, _) =>
+        {
+            UpdateModelEditorVisibility();
+            RefreshProtocolAndModelTypeLabels();
+        };
+        protocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
+        decisionProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
         UpdateModelEditorVisibility();
+        RefreshProtocolAndModelTypeLabels();
         var pricingPanel = BuildPricingEditor(model, provider?.Kind);
         var pricingHint = provider?.Kind == ProviderKind.CodexOAuth
             ? "API 参考价（每百万 Token）。预填值按标准短上下文计算，不代表 ChatGPT 订阅扣费。"

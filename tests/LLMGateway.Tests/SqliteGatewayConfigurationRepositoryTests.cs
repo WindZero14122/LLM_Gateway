@@ -99,6 +99,14 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
         var renamed = Assert.Single((await repository.LoadAsync()).ProviderModels, item => item.Id == saved.Id);
         Assert.Equal(disabled with { DisplayName = "Renamed Video" }, renamed);
         Assert.False(await repository.TryRenameBailianNativeModelAsync("paid", video.ModelType, "Wrong owner"));
+
+        var legacyDuplicate = renamed with { Id = renamed.Id.ToUpperInvariant(), DisplayName = "Legacy duplicate" };
+        Assert.NotEqual(renamed.Id, legacyDuplicate.Id);
+        await repository.UpsertProviderModelAsync(legacyDuplicate);
+        Assert.False(await repository.TryRenameBailianNativeModelAsync(owner.Id, video.ModelType, "Do not touch either row"));
+        var afterAmbiguousRename = (await repository.LoadAsync()).ProviderModels;
+        Assert.Contains(renamed, afterAmbiguousRename);
+        Assert.Contains(legacyDuplicate, afterAmbiguousRename);
     }
 
     [Fact]

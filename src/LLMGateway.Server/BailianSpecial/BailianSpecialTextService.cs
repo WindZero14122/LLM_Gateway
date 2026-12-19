@@ -109,23 +109,15 @@ internal sealed class BailianSpecialTextService(
             return null;
 
         var uri = provider.EndpointUri;
-        var host = uri.IdnHost;
-        var isBailian = host.EndsWith(".aliyuncs.com", StringComparison.OrdinalIgnoreCase) &&
-            (host.StartsWith("dashscope", StringComparison.OrdinalIgnoreCase) ||
-             host.Contains(".maas.", StringComparison.OrdinalIgnoreCase));
+        var isBailian = BailianSpecialTextCatalog.IsBailianHost(uri);
         if (isBailian != bailianWire) return null;
         if (isBailian)
             return BailianSpecialTextCatalog.TryResolve(provider.BaseUrl, model.ModelId, request.Operation, out _, out var endpoint)
                 ? new(provider, model, exposed.PublicModelId, endpoint!, true) : null;
 
         // An explicit generic compatible embedding route is distinct from native Bailian billing.
-        if (request.Operation != ModelType.Embedding || uri.Host.Length == 0 ||
-            (uri.Scheme != Uri.UriSchemeHttps && !(uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback)) ||
-            uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
+        if (request.Operation != ModelType.Embedding || !BailianSpecialTextCatalog.IsGenericEmbeddingEndpoint(uri))
             return null;
-        var path = uri.AbsolutePath.TrimEnd('/');
-        if (!path.EndsWith("/v1", StringComparison.Ordinal) &&
-            !path.EndsWith("/v1/embeddings", StringComparison.Ordinal)) return null;
         return new(provider, model, exposed.PublicModelId, ProviderUpstreamRequestFactory.EmbeddingsEndpoint(provider), false);
     }
 
@@ -133,7 +125,7 @@ internal sealed class BailianSpecialTextService(
         ProviderCredentialSelection credential, CancellationToken token, CancellationToken caller)
     {
         token.ThrowIfCancellationRequested();
-        using var client = clients.AcquireClient(route.Provider.NetworkOptions, ProviderHttpPurpose.Inference);
+        using var client = clients.AcquireClient(route.Provider.NetworkOptions, ProviderHttpPurpose.SpecialTextInference);
         using var outgoing = new HttpRequestMessage(HttpMethod.Post, route.Endpoint)
         {
             Content = new ByteArrayContent(request.WithUpstreamModel(route.Model.ModelId))

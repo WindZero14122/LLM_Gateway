@@ -840,8 +840,12 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         var now = DateTime.UtcNow;
         await using var db = new GatewayDbContext(_options);
         var eligibleProviders = EligibleBailianNativeProviders(db, providerId);
-        var updated = await db.ProviderModels
-            .Where(row => (row.Id == id || row.Id.ToUpper() == caseInsensitiveId) && row.ProviderId == providerId &&
+        // Abort ambiguous legacy identities in the same SQL statement as the write.
+        // Unlike checking the affected count afterward, this cannot rename two rows.
+        var candidates = db.ProviderModels.Where(row => (row.Id == id || row.Id.ToUpper() == caseInsensitiveId) &&
+            row.ProviderId == providerId);
+        var updated = await candidates
+            .Where(row => candidates.Count() == 1 &&
                 row.PrimaryModelType == descriptor.ModelType && row.UpstreamModelId == descriptor.UpstreamModelId &&
                 eligibleProviders.Any())
             .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.DisplayName, name)
