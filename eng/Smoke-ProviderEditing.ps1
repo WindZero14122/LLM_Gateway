@@ -142,7 +142,7 @@ public static class ProviderEditingSmokeNative {
             throw 'Only the exact visible owned model row can receive a pointer click.'
         }
         [void][ProviderEditingSmokeNative]::SetForegroundWindow($WindowHandle)
-        $point = [System.Windows.Point]::new()
+        $point = [System.Windows.Point]::new(0.0, 0.0)
         if (-not $item.TryGetClickablePoint([ref]$point)) {
             $bounds = $item.Current.BoundingRectangle
             if ($bounds.IsEmpty) { throw 'The synthetic model row has no clickable bounds.' }
