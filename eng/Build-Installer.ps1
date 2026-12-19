@@ -225,7 +225,7 @@ try {
 
     $companionProject = Join-Path $repo 'tools\LLMGateway.AgentProgress\LLMGateway.AgentProgress.csproj'
     $companionProperties = @(
-        '-p:Configuration=Release', "-p:PlatformTarget=$msBuildPlatform",
+        '-p:Configuration=Release', "-p:Platform=$msBuildPlatform", "-p:PlatformTarget=$msBuildPlatform",
         '-p:SelfContained=true', '-p:PublishReadyToRun=true', '-p:PublishTrimmed=false'
     )
     if (-not $SkipRestore) {
@@ -255,7 +255,7 @@ try {
     New-Item -ItemType Directory -Path $companionStage | Out-Null
     Assert-DirectoryWithoutReparsePoint -Path $companionStage
     $companionPublish = @('publish', $companionProject, '-r', $runtimeIdentifier,
-        '--no-restore', "-o:$companionStage") + $companionProperties
+        '--no-restore', "-o:$companionStage", '-warnaserror:CS8012') + $companionProperties
     Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath 'dotnet' -ArgumentList $companionPublish
 
     $companionFiles = @('lg-progress.exe', 'lg-progress.dll', 'lg-progress.deps.json', 'lg-progress.runtimeconfig.json')
@@ -270,10 +270,8 @@ try {
         if (-not (Test-Path -LiteralPath $shared -PathType Leaf)) {
             throw "Desktop payload lacks companion runtime dependency $relative."
         }
-        if ($relative -in @('coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll')) {
-            if ((Get-FileHash -LiteralPath $shared).Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
-                throw "Agent progress and desktop self-contained runtimes disagree on $relative."
-            }
+        if ((Get-FileHash -LiteralPath $shared).Hash -ne (Get-FileHash -LiteralPath $item.FullName).Hash) {
+            throw "Agent progress and desktop shared payloads disagree on $relative."
         }
     }
     foreach ($file in $companionFiles) {
