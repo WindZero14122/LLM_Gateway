@@ -518,7 +518,19 @@ try {
     }
 
     if ($CheckProviderScrollbarEdge) {
-        Assert-SmokeProviderScrollbarEdge -WindowHandle $windowHandle -ProcessId $process.Id
+        Assert-SmokeProviderScrollbarFixtureRows -DatabasePath $databasePath -Phase 'app ready'
+        try {
+            Assert-SmokeProviderScrollbarEdge -WindowHandle $windowHandle -ProcessId $process.Id
+        } catch {
+            try {
+                Write-HostedStartupFailureSummary -Process $process -ExpectedExecutable $smokeExecutable `
+                    -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedPort $GatewayPort `
+                    -AcceptanceStartedUtc $acceptanceStartedUtc
+            } catch {
+                Write-Host 'Hosted provider diagnostics unavailable; no raw diagnostics exported.'
+            }
+            throw
+        }
     }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath

@@ -10,15 +10,28 @@ SELECT (SELECT COUNT(*) FROM providers)
     + (SELECT COUNT(*) FROM app_settings WHERE "Key" = 'Sync.WebDav.AutoSyncEnabled' AND lower("Value") = 'true');
 "@
     if ($state -ne '0') { throw 'Provider fixture requires an empty isolated provider table and WebDAV automatic sync off.' }
-    [void](Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
-WITH RECURSIVE sequence(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM sequence WHERE n<40)
-INSERT INTO providers
-   (Id, Name, BaseUrl, ProtectedApiKey, CredentialStrategy, CredentialRevision, Kind, Protocol,
-    Enabled, TestConcurrency, TimeoutSeconds, SortOrder, CreatedAtUtc, UpdatedAtUtc)
-SELECT printf('scrollbar-fixture-%02d',n), printf('Scrollbar fixture %02d',n), 'http://127.0.0.1:1/v1',
-   '', 'LegacySingle', 0, 'OpenAiCompatibleApiKey', 'ChatCompletions', 0, 1, 5, n-100,
-   datetime('now'), datetime('now') FROM sequence;
-"@)
+    $seed = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Smoke-ProviderScrollbarFixture.sql') -Raw
+    [void](Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query $seed)
+    Assert-SmokeProviderScrollbarFixtureRows -DatabasePath $DatabasePath -Phase 'before app launch'
+}
+
+function Assert-SmokeProviderScrollbarFixtureRows {
+    param([string]$DatabasePath, [ValidateSet('before app launch', 'app ready')][string]$Phase)
+    # Read back the exact disposable DB as used for second launch, including stored
+    # types. Text "LegacySingle" is not the canonical INTEGER enum representation.
+    $proof = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
+SELECT COUNT(*), COUNT(DISTINCT Id), MIN(Id), MAX(Id),
+       SUM(CASE WHEN typeof(CredentialStrategy)='integer' AND CredentialStrategy=0
+                  AND typeof(CredentialRevision)='integer' AND CredentialRevision=0
+                  AND Kind='OpenAiCompatibleApiKey' AND Protocol='ChatCompletions'
+                  AND Enabled=0 AND ProtectedApiKey='' AND BaseUrl='http://127.0.0.1:1/v1'
+                THEN 1 ELSE 0 END)
+FROM providers;
+"@
+    if ($proof -cne '40|40|scrollbar-fixture-01|scrollbar-fixture-40|40') {
+        throw 'The exact disposable provider fixture is missing rows or has noncanonical storage.'
+    }
+    Write-Host "Verified 40 distinct disabled provider fixtures through the same isolated database ($Phase)."
 }
 
 function Assert-SmokeProviderScrollbarEdge {
@@ -100,6 +113,8 @@ public static class ProviderScrollbarFixtureNative {
     $titleAction = $null
     $sampleItem = $null
     $rawBarSummaries = @()
+    $ownedListItemCount = 0
+    $scrollState = 'unavailable'
     $hoverPoint = $null
     $cursorWasSaved = $false
     $previousCursor = [ProviderScrollbarFixtureNative+Point]::new()
@@ -110,12 +125,21 @@ public static class ProviderScrollbarFixtureNative {
             if (-not $list) { $list = Get-OwnedRawNodes $root | Where-Object { $_.Current.AutomationId -ceq 'ProviderList' } | Select-Object -First 1 }
             if ($list -and $list.Current.ProcessId -eq $ProcessId) {
                 $children = @(Get-OwnedRawNodes $list 600)
+                $scrollPattern = $null
+                if ($list.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$scrollPattern)) {
+                    $scrollState = 'verticallyScrollable={0} verticalViewSize={1:F1} percent={2:F1}' -f
+                        $scrollPattern.Current.VerticallyScrollable, $scrollPattern.Current.VerticalViewSize,
+                        $scrollPattern.Current.VerticalScrollPercent
+                }
                 $titleAction = $children | Where-Object { $_.Current.AutomationId -ceq 'AddProviderButton' } | Select-Object -First 1
                 if (-not $titleAction) {
                     $titleAction = $root.FindFirst($tree, [System.Windows.Automation.PropertyCondition]::new($byId, 'AddProviderButton'))
                     if ($titleAction -and $titleAction.Current.ProcessId -ne $ProcessId) { $titleAction = $null }
                 }
-                $sampleItem = $children | Where-Object { $_.Current.AutomationId -match '^scrollbar-fixture-d{2}$' } | Select-Object -First 1
+                $sampleItem = $children | Where-Object {
+                    $_.Current.AutomationId -ceq 'scrollbar-fixture-01' -or $_.Current.Name -ceq 'Scrollbar fixture 01'
+                } | Select-Object -First 1
+                $ownedListItemCount = @($children | Where-Object { $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ListItem }).Count
                 $bars = @($children | Where-Object {
                     $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ScrollBar -or
                     $_.Current.AutomationId -ceq 'VerticalScrollBar'
@@ -131,7 +155,7 @@ public static class ProviderScrollbarFixtureNative {
                 }
                 if ($bar -and $titleAction -and $sampleItem) { break }
 
-                if (-not $hoverPoint) {
+                if ($sampleItem -and -not $hoverPoint) {
                     $viewport = $list.Current.BoundingRectangle
                     if (-not $viewport.IsEmpty -and $viewport.Width -ge 16 -and $viewport.Height -ge 30) {
                         # Hover reveals the transient WinUI scrollbar. The pointer is
@@ -150,9 +174,9 @@ public static class ProviderScrollbarFixtureNative {
             }
             Start-Sleep -Milliseconds 200
         } while ([DateTime]::UtcNow -lt $deadline)
-        Write-Host ("Owned provider raw UIA: list [{0}]; header [{1}]; fixture item [{2}]; vertical bar [{3}]; raw bars seen={4}; hover={5}; raw bounds: {6}" -f
+        Write-Host ("Owned provider raw UIA: list [{0}]; header [{1}]; fixture item [{2}]; vertical bar [{3}]; raw bars seen={4}; hover={5}; raw bounds: {6}; raw ListItem count={7}; native scroll [{8}]" -f
             (Format-OwnedNode $list),(Format-OwnedNode $titleAction),(Format-OwnedNode $sampleItem),(Format-OwnedNode $bar),
-            $rawBarSummaries.Count,($null -ne $hoverPoint),($rawBarSummaries -join ' | '))
+            $rawBarSummaries.Count,($null -ne $hoverPoint),($rawBarSummaries -join ' | '),$ownedListItemCount,$scrollState)
         if (-not $list -or -not $bar -or -not $titleAction -or -not $sampleItem) {
             throw 'The owned provider list, its native vertical scrollbar, header, and seeded item must expose UIA peers.'
         }
@@ -161,6 +185,10 @@ public static class ProviderScrollbarFixtureNative {
         $listBounds = $list.Current.BoundingRectangle
         $barBounds = $bar.Current.BoundingRectangle
         $headerBounds = $titleAction.Current.BoundingRectangle
+        $itemBounds = $sampleItem.Current.BoundingRectangle
+        if ($itemBounds.IsEmpty -or $sampleItem.Current.IsOffscreen -or -not $listBounds.IntersectsWith($itemBounds)) {
+            throw 'The exact first synthetic provider row is not visible inside its native list.'
+        }
         if ($listBounds.IsEmpty -or $windowBounds.IsEmpty -or $headerBounds.IsEmpty -or $titleAction.Current.IsOffscreen) {
             throw 'Provider list geometry includes hidden or empty bounds.'
         }

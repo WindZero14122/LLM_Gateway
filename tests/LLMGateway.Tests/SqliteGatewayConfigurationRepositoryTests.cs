@@ -11,6 +11,48 @@ public sealed class SqliteGatewayConfigurationRepositoryTests : IDisposable
     private readonly string _temporaryRoot = Path.Combine(Path.GetTempPath(), "LLMGateway.Tests", Guid.NewGuid().ToString("N"));
 
     [Fact]
+    public async Task Provider_scrollbar_seed_materializes_40_disabled_cards_from_real_migrations()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        await repository.InitializeAsync();
+
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "LLMGateway.slnx")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var seed = await File.ReadAllTextAsync(Path.Combine(root.FullName, "eng", "Smoke-ProviderScrollbarFixture.sql"));
+
+        await using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = directories.GetFilePath("gateway.db")
+        }.ToString()))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = seed;
+            Assert.Equal(40, await command.ExecuteNonQueryAsync());
+            command.CommandText = "SELECT COUNT(*) FROM providers WHERE typeof(CredentialStrategy) = 'integer' AND CredentialStrategy = 0";
+            Assert.Equal(40L, await command.ExecuteScalarAsync());
+        }
+
+        var providers = (await repository.LoadAsync()).Providers;
+        Assert.Equal(40, providers.Count);
+        Assert.Equal("scrollbar-fixture-01", providers[0].Id);
+        Assert.Equal("Scrollbar fixture 01", providers[0].Name);
+        Assert.Equal("scrollbar-fixture-40", providers[^1].Id);
+        Assert.All(providers, provider =>
+        {
+            Assert.False(provider.Enabled);
+            Assert.Equal(string.Empty, provider.ProtectedApiKey);
+            Assert.Equal(ProviderCredentialStrategy.LegacySingle, provider.CredentialStrategy);
+            Assert.Equal(ProviderKind.OpenAiCompatibleApiKey, provider.Kind);
+            Assert.Equal(UpstreamProtocol.ChatCompletions, provider.Protocol);
+            Assert.Equal("http://127.0.0.1:1/v1", provider.BaseUrl);
+        });
+    }
+
+    [Fact]
     public async Task Unconfigured_system_one_supplier_can_be_saved_before_its_key()
     {
         var repository = new SqliteGatewayConfigurationRepository(new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot));
