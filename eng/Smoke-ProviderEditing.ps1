@@ -163,6 +163,37 @@ public static class ProviderEditingSmokeNative {
         throw 'The candidate click did not hit the exact intended model row in the hosted process.'
     }
 
+    function Select-OwnedProviderModelRow($item) {
+        if ($item.Current.ProcessId -ne $ProcessId -or $item.Current.IsOffscreen -or -not $item.Current.IsEnabled) {
+            throw 'Only the exact visible owned model row can receive a selection gesture.'
+        }
+        [void][ProviderEditingSmokeNative]::SetForegroundWindow($WindowHandle)
+        $focusRequested = $false
+        try {
+            $item.SetFocus()
+            $focusRequested = $true
+        } catch [System.Management.Automation.MethodInvocationException] {
+            Write-Host 'The hosted model peer did not accept focus; checking the guarded pointer route.'
+        }
+        if ($focusRequested) {
+            $focusDeadline = [DateTime]::UtcNow.AddSeconds(3)
+            do {
+                if (Test-OwnedProviderForeground $item) {
+                    # A literal space is the standard WinUI ListView keyboard
+                    # toggle in Multiple selection mode. Never retry a sent key
+                    # or switch to clicking if the selection assertion fails.
+                    [System.Windows.Forms.SendKeys]::SendWait(' ')
+                    Write-Host 'Sent Space to the exact focused synthetic model row.'
+                    return
+                }
+                Start-Sleep -Milliseconds 100
+            } until ([DateTime]::UtcNow -ge $focusDeadline)
+        }
+        # No keyboard input was sent when focus could not be verified. The
+        # pointer route still requires exact UIA hit + same process and HWND.
+        Click-OwnedProviderModelRow $item
+    }
+
     function Confirm-ProviderModelSelectionCount([int]$count, [string]$description) {
         # The filter status announces total selections, including currently hidden rows.
         [void](Wait-ProviderEditingSmoke {
@@ -315,15 +346,16 @@ SELECT COUNT(*) FROM providers WHERE Id='$providerId' AND Name='$renamedProvider
         } 'initial model list from the loopback fixture'
         # Drive WinUI's ordinary selection interaction; the automation peer
         # returned an HRESULT for AddToSelection in Multiple selection mode.
-        Click-OwnedProviderModelRow $alpha
-        Confirm-ProviderModelSelectionCount 1 'the real click selected Alpha'
+        Confirm-ProviderModelSelectionCount 0 'no models were picked before the first gesture'
+        Select-OwnedProviderModelRow $alpha
+        Confirm-ProviderModelSelectionCount 1 'the real input selected Alpha'
         Set-OwnedProviderText 'ProviderModelImportSearchInput' 'BETA'
         $beta = Wait-ProviderEditingSmoke {
             $item = Find-OwnedListItem $list $byName 'SmokeBetaModel' -Visible
             if ($item -and -not (Find-OwnedListItem $list $byName 'SmokeAlphaModel' -Visible)) { $item }
         } 'case-insensitive live filter hid Alpha and retained Beta without Enter'
         Confirm-ProviderModelSelectionCount 1 'the Alpha selection survived being filtered out'
-        Click-OwnedProviderModelRow $beta
+        Select-OwnedProviderModelRow $beta
         Confirm-ProviderModelSelectionCount 2 'Beta selection was added without dropping the hidden Alpha'
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
         [void](Wait-ProviderEditingSmoke {
