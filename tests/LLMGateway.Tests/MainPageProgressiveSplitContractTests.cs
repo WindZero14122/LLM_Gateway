@@ -92,6 +92,43 @@ public sealed class MainPageProgressiveSplitContractTests
                     method.IndexOf("ProvidersSection.Visibility", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void MainPage_publishes_Frosted_hint_opacity_without_materializing_deferred_sections()
+    {
+        var appDir = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var document = XDocument.Load(Path.Combine(appDir, "MainPage.xaml"));
+        var mainCode = File.ReadAllText(Path.Combine(appDir, "MainPage.xaml.cs"));
+        var expected = new Dictionary<string, string>
+        {
+            ["VisionModelHint"] = "ModelSelectorSection",
+            ["InspirationReviewModelHint"] = "ModelSelectorSection",
+            ["InspirationPrioritySettingsHint"] = "ModelSelectorSection",
+            ["LocalApiUsageHint"] = "KeysSection",
+            ["ProjectMemoryEmbeddingModelHint"] = "SettingsSection",
+            ["ProviderPerformanceSamplesText"] = "ProvidersSection",
+            ["QuotaReferenceDescriptionText"] = "ProvidersSection",
+            ["ProviderBalanceHintText"] = "ProvidersSection"
+        };
+        var affected = document.Descendants()
+            .Where(element => (string?)element.Attribute("Opacity") == "{x:Bind FrostedHintOpacity, Mode=OneWay}")
+            .ToArray();
+        Assert.Equal(expected.Count, affected.Length);
+        foreach (var (name, section) in expected)
+        {
+            var hint = Assert.Single(affected, element => (string?)element.Attribute(XamlNamespace + "Name") == name);
+            Assert.Contains(hint.Ancestors(), ancestor =>
+                (string?)ancestor.Attribute(XamlNamespace + "Name") == section &&
+                ancestor.Attribute(XamlNamespace + "Load") is not null);
+        }
+
+        var method = mainCode[mainCode.IndexOf("private void ApplyFrostedHintContrast(", StringComparison.Ordinal)..];
+        method = method[..method.IndexOf("private MainWindowBackgroundRenderState?", StringComparison.Ordinal)];
+        Assert.Contains("SetValue(FrostedHintOpacityProperty, opacity)", method, StringComparison.Ordinal);
+        Assert.DoesNotContain("FindName", method, StringComparison.Ordinal);
+        foreach (var name in expected.Keys)
+            Assert.DoesNotContain(name, method, StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         for (DirectoryInfo? directory = new(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)

@@ -341,7 +341,7 @@
                                 <ComboBox x:Name="VisionModelCombo" SelectionChanged="VisionModelCombo_SelectionChanged" Tapped="InteractiveControl_Tapped" HorizontalAlignment="Stretch" MinWidth="0" />
                                 <ComboBox x:Name="VisionEffortCombo" Header="默认推理等级"
                                           SelectionChanged="DefaultEffortCombo_SelectionChanged" MinWidth="160" />
-                                <TextBlock x:Name="VisionModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock x:Name="VisionModelHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
 
@@ -357,7 +357,7 @@
                                           HorizontalAlignment="Stretch" MinWidth="0" />
                                 <ComboBox x:Name="InspirationReviewEffortCombo" Header="默认推理等级"
                                           SelectionChanged="DefaultEffortCombo_SelectionChanged" MinWidth="160" />
-                                <TextBlock x:Name="InspirationReviewModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock x:Name="InspirationReviewModelHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
                                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" Margin="0,4" />
                                 <TextBlock Text="优先级决策模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
                                 <TextBlock Text="灵感写完后单独评估优先级。可使用网关模型或原生决策 API（默认只保存建议，不自动应用）。"
@@ -473,7 +473,7 @@
                                         Content="保存优先级设置"
                                         HorizontalAlignment="Left"
                                         Click="SaveInspirationPrioritySettingsButton_Click" />
-                                <TextBlock x:Name="InspirationPrioritySettingsHint" Opacity="0.68" TextWrapping="Wrap" />
+                                <TextBlock x:Name="InspirationPrioritySettingsHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
                     </StackPanel>
@@ -504,7 +504,7 @@
                                 </StackPanel>
                             </StackPanel>
                         </Border>
-                        <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="0.68" />
+                        <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" />
                         <ListView x:Name="ApiKeyList" ItemsSource="{x:Bind LocalApiKeys}" SelectionMode="None" MinHeight="60">
                             <ListView.ItemTemplate>
                                 <DataTemplate x:DataType="local:LocalApiKeyCard">
@@ -1127,7 +1127,7 @@
                                               Tapped="InteractiveControl_Tapped"
                                               HorizontalAlignment="Stretch"
                                               MinWidth="0" />
-                                    <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="0.68" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
                                 </StackPanel>
                             </Border>
                             <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
@@ -1512,7 +1512,7 @@
                                                 <TextBlock x:Name="ProviderPerformanceSpeedText" Text="生成速度：读取中…" TextWrapping="Wrap" />
                                                 <Expander Header="统计依据">
                                                     <StackPanel Spacing="2">
-                                                        <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                        <TextBlock x:Name="ProviderPerformanceSamplesText" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" />
                                                         <TextBlock Text="统计未取消的供应商请求，不含模型测试。" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
                                                     </StackPanel>
                                                 </Expander>
@@ -1530,7 +1530,7 @@
                                                         <Run Text="限额参考" />
                                                         <Run x:Name="QuotaReferenceUpdatedRun" FontWeight="Normal" FontSize="12" />
                                                     </TextBlock>
-                                                    <TextBlock x:Name="QuotaReferenceDescriptionText" Text="自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。" Opacity="0.68" TextWrapping="Wrap" FontSize="12" />
+                                                    <TextBlock x:Name="QuotaReferenceDescriptionText" Text="自动保存。根据经过网关的请求估算额度用量，仅供参考，不会拦截请求。" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" FontSize="12" />
                                                     <TextBlock x:Name="QuotaReferenceSaveFeedback" AutomationProperties.AutomationId="QuotaReferenceSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Visibility="Collapsed" />
                                                 </StackPanel>
                                                 <ToggleSwitch x:Name="QuotaMasterToggle" Grid.Column="1" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent="" Toggled="QuotaMasterToggle_Toggled" Margin="0,-6,0,0" />
@@ -1551,7 +1551,7 @@
                                                     </Grid>
                                                     <StackPanel x:Name="ProviderBalanceBody" Spacing="8" Visibility="Collapsed">
                                                         <TextBox x:Name="ProviderBalanceEndpointBox" Header="自定义查询接口地址（可选）" PlaceholderText="https://api.example.com/account/balance" TextChanged="ProviderBalanceEndpoint_TextChanged" />
-                                                        <TextBlock x:Name="ProviderBalanceHintText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
+                                                        <TextBlock x:Name="ProviderBalanceHintText" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" FontSize="12" TextWrapping="Wrap" />
                                                         <TextBlock x:Name="ProviderBalanceText" Text="尚未获取" TextWrapping="Wrap" />
                                                         <Button x:Name="ProviderBalanceRefreshButton" Content="获取余额" Click="ProviderBalanceRefresh_Click" Padding="12,6" HorizontalAlignment="Right" Visibility="Collapsed" />
                                                     </StackPanel>
