@@ -1142,6 +1142,16 @@
                             <Button x:Name="SaveSidebarTabSettingsButton" Content="保存侧边栏设置" Click="SaveSidebarTabSettings_Click"
                                     HorizontalAlignment="Left" IsEnabled="False" AutomationProperties.AutomationId="SaveSidebarTabSettingsButton" />
                             <TextBlock x:Name="SidebarTabSettingsStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="8">
+                                    <ToggleSwitch x:Name="SettingsAgentProgressSwitch" Header="接收本机代理进度"
+                                                  AutomationProperties.AutomationId="SettingsAgentProgressSwitch"
+                                                  IsEnabled="False" Loaded="SettingsAgentProgressSwitch_Loaded"
+                                                  Toggled="SettingsAgentProgressSwitch_Toggled" />
+                                    <TextBlock Text="开启后，侧边栏「任务」可显示当前 Windows 用户上报的任务名和状态。不接收远程连接，也不会同步聊天内容。" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="SettingsAgentProgressStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <StackPanel x:Name="SettingsDiagnosticsPanel" Spacing="12" Visibility="Collapsed">

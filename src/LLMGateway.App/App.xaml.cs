@@ -318,7 +318,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         UpdateTrayTip();
         if (_session?.Sidebar == true) ShowInspirationWindow();
         _ = InitializeWebDavAutoSyncAsync();
-        _ = InitializeAgentProgressAsync();
+        _agentProgressInitialization = InitializeAgentProgressAsync();
         if (isSilent)
             _ = CompleteSilentStartupAsync();
 

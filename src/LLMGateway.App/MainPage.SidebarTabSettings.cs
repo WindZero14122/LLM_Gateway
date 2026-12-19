@@ -6,6 +6,52 @@ namespace LLMGateway.App;
 
 public sealed partial class MainPage
 {
+    private bool _updatingAgentProgressSwitch;
+
+    private async void SettingsAgentProgressSwitch_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not ToggleSwitch toggle || Application.Current is not App app) return;
+        var enabled = await app.GetAgentProgressEnabledAsync();
+        if (!ReferenceEquals(toggle, SettingsAgentProgressSwitch)) return;
+        ApplyAgentProgressSwitchState(toggle, enabled);
+    }
+
+    private async void SettingsAgentProgressSwitch_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_updatingAgentProgressSwitch || sender is not ToggleSwitch { IsEnabled: true } toggle ||
+            Application.Current is not App app) return;
+
+        toggle.IsEnabled = false;
+        var requested = toggle.IsOn;
+        var enabled = false;
+        var message = "";
+        try
+        {
+            enabled = await app.SetAgentProgressEnabledAsync(requested);
+            if (requested && !enabled) message = "未能开启本机进度上报。";
+        }
+        catch
+        {
+            enabled = await app.GetAgentProgressEnabledAsync();
+            message = requested ? "未能保存开启设置，请重试。" :
+                "本次运行已停用。设置未能保存，重启后请核对。";
+        }
+
+        if (!ReferenceEquals(toggle, SettingsAgentProgressSwitch)) return;
+        SettingsAgentProgressStatus.Text = message;
+        ApplyAgentProgressSwitchState(toggle, enabled);
+    }
+
+    private void ApplyAgentProgressSwitchState(ToggleSwitch toggle, bool enabled)
+    {
+        _updatingAgentProgressSwitch = true;
+        try { toggle.IsOn = enabled; }
+        finally
+        {
+            _updatingAgentProgressSwitch = false;
+            toggle.IsEnabled = true;
+        }
+    }
     private async void SettingsSidebarPanel_Loaded(object sender, RoutedEventArgs e)
     {
         var choices = SettingsSidebarTabChoices;

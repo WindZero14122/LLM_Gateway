@@ -7,6 +7,13 @@ namespace LLMGateway.App;
 public partial class App
 {
     private AgentProgressDesktopLifetime? _agentProgressLifetime;
+    private Task? _agentProgressInitialization;
+
+    internal async Task<bool> GetAgentProgressEnabledAsync()
+    {
+        if (_agentProgressInitialization is { } initialization) await initialization;
+        return _agentProgressLifetime?.Board.Snapshot().Enabled == true;
+    }
 
     internal AgentProgressBoard AgentProgressBoard =>
         _agentProgressLifetime?.Board ?? throw new InvalidOperationException("The activity board is not initialized.");
