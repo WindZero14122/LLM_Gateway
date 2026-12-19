@@ -75,9 +75,9 @@ public sealed class ProgressCheckMcpTests
 
             var repository = new SqliteProjectContextRepository(directories);
             var project = await repository.CreateProjectAsync("Fixture project", cancellationToken: cancellationToken);
-            var (projectKey, hash) = new ProjectContextCredentialService().GenerateCredential();
-            await repository.CreateCredentialAsync(project.Id, "Project MCP fixture", hash,
-                ProjectContextScopes.DefaultScopes, cancellationToken: cancellationToken);
+            var (projectKey, hash) = new ProjectContextCredentialService().GenerateCredential(unbound: true);
+            await repository.CreateUnboundCredentialAsync("Project MCP fixture", hash,
+                ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories, controller);
             await app.StartAsync(cancellationToken);
@@ -87,7 +87,7 @@ public sealed class ProgressCheckMcpTests
             {
                 Assert.True(controller.TryArm(TimeSpan.FromHours(1), (_, _) =>
                     throw new InvalidOperationException("No real send is permitted for this test.")));
-                foreach (var (path, key) in new[] { ("/mcp/search", LocalKey), ("/mcp", projectKey) })
+                foreach (var (path, key) in new[] { ("/mcp/search", LocalKey), ("/mcp/project-memory", projectKey) })
                 {
                     await using var rejected = await ConnectAsync(endpoint + path, key, cancellationToken);
                     Assert.DoesNotContain(await rejected.ListToolsAsync(cancellationToken: cancellationToken),

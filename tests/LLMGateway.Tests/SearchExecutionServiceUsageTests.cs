@@ -50,7 +50,7 @@ public sealed class SearchExecutionServiceUsageTests
     }
 
     [Fact]
-    public async Task Race_waits_for_cancelled_loser_and_persists_each_started_call_once()
+    public async Task Race_returns_winner_before_loser_and_persists_each_started_call_once()
     {
         var providers = new[]
         {
@@ -82,12 +82,12 @@ public sealed class SearchExecutionServiceUsageTests
 
             var execution = service.ExecuteSearchAsync(new SearchQuery("race settlement"));
             await Task.WhenAll(slowStarted.Task, slowCancelled.Task, persistence.FirstWriteStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.False(execution.IsCompleted);
-            releaseSlow.TrySetResult(true);
-            persistence.ReleaseWrites();
-
             var response = await execution.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal("race-fast", response.UpstreamProviderId);
+            Assert.Empty(persistence.Writes);
+            releaseSlow.TrySetResult(true);
+            persistence.ReleaseWrites();
+            await service.DisposeAsync(); // shutdown drains both reservations
             foreach (var provider in providers)
             {
                 var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
@@ -106,6 +106,43 @@ public sealed class SearchExecutionServiceUsageTests
         {
             releaseSlow.TrySetResult(true);
             persistence.ReleaseWrites();
+        }
+    }
+
+    [Fact]
+    public async Task Race_returns_result_while_usage_store_is_blocked_and_drains_once()
+    {
+        var writeStarted = NewSignal();
+        var releaseWrite = NewSignal();
+        var usage = new CapturingSearchUsageStore(async token =>
+        {
+            writeStarted.TrySetResult(true);
+            await releaseWrite.Task.WaitAsync(token);
+        });
+        using var handler = new StubHandler((_, _) => Task.FromResult(SearchResponseMessage()));
+        var service = new SearchExecutionService(new SearchQuotaManager(), new StubHttpClientFactory(handler),
+            NullLogger<SearchExecutionService>.Instance, usage);
+        service.UpdateConfiguration([CreateRaceProvider("race", "https://search.example.test/search", 1)],
+            new Dictionary<string, string?>(), SearchRoutingStrategy.RaceSpeed);
+        try
+        {
+            var search = service.ExecuteSearchAsync(new SearchQuery("fixture"), channel: SearchRequestChannel.Mcp);
+            await writeStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var result = await search.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal("race", result.UpstreamProviderId);
+            Assert.Empty(usage.Records);
+            var drain = service.DisposeAsync().AsTask();
+            Assert.False(drain.IsCompleted);
+            releaseWrite.TrySetResult(true);
+            await drain.WaitAsync(TimeSpan.FromSeconds(3));
+            var recorded = Assert.Single(usage.Records);
+            Assert.Equal(SearchRequestStatus.Succeeded, recorded.Status);
+            Assert.Equal(SearchRequestChannel.Mcp, recorded.Channel);
+        }
+        finally
+        {
+            releaseWrite.TrySetResult(true);
+            await service.DisposeAsync();
         }
     }
 
@@ -140,6 +177,7 @@ public sealed class SearchExecutionServiceUsageTests
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal("race-cancelling-winner", response.UpstreamProviderId);
+        await service.DisposeAsync();
         foreach (var provider in providers)
         {
             var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
@@ -180,6 +218,7 @@ public sealed class SearchExecutionServiceUsageTests
         persistence.ReleaseWrites();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+        await service.DisposeAsync();
         foreach (var provider in providers)
         {
             var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
@@ -188,6 +227,19 @@ public sealed class SearchExecutionServiceUsageTests
         }
         Assert.Equal(2, persistence.Writes.Count);
         Assert.All(persistence.Writes, quota => Assert.Equal(1, quota.TotalUsed));
+    }
+
+    [Theory]
+    [InlineData(SearchRoutingStrategy.PriorityFailover)]
+    [InlineData(SearchRoutingStrategy.RaceSpeed)]
+    public async Task Upstream_timeout_is_distinguished_from_caller_cancellation(SearchRoutingStrategy strategy)
+    {
+        var provider = CreateRaceProvider("timeout", "https://timeout.search.example.test/search", 1);
+        using var handler = new StubHandler((_, _) => throw new TaskCanceledException("simulated transport timeout"));
+        var (service, _) = CreateRaceService(handler, [provider]);
+        service.UpdateConfiguration([provider], new Dictionary<string, string?>(), strategy);
+
+        await Assert.ThrowsAsync<TimeoutException>(() => service.ExecuteSearchAsync(new SearchQuery("synthetic")));
     }
 
     [Fact]
@@ -706,14 +758,15 @@ public sealed class SearchExecutionServiceUsageTests
             Content = new StringContent("{\"results\":[{\"title\":\"Result\",\"url\":\"https://result.example.test/\",\"content\":\"snippet\"}]}")
         };
 
-    private sealed class CapturingSearchUsageStore : ISearchUsageStore
+    private sealed class CapturingSearchUsageStore(Func<CancellationToken, Task>? beforeRecord = null) : ISearchUsageStore
     {
         public List<SearchRequestRecord> Records { get; } = [];
 
-        public Task RecordAsync(SearchRequestRecord record, CancellationToken cancellationToken = default)
+        public async Task RecordAsync(SearchRequestRecord record, CancellationToken cancellationToken = default)
         {
+            if (beforeRecord is not null)
+                await beforeRecord(cancellationToken);
             Records.Add(record);
-            return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<SearchRequestRecord>> GetRecordsAsync(DateTimeOffset? from = null, CancellationToken cancellationToken = default)

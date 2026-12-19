@@ -19,6 +19,7 @@ public static class ProjectContextScopes
 public static class ProjectContextConstants
 {
     public const int CurrentSchemaVersion = 1;
+    public const string UnboundCredentialPrefix = "sk-pmem-";
     public const string ProjectCredentialPrefix = "sk-project-";
     public const int MaxDocumentPageBytes = 16 * 1024; // 16 KiB
     public const int MaxDocumentTotalBytes = 1024 * 1024; // 1 MiB
@@ -213,6 +214,9 @@ public sealed record ContextCredential(
     bool IsActive,
     DateTime CreatedAtUtc,
     DateTime? ExpiresAtUtc);
+
+public sealed record UnboundMcpCredential(string Id, string Name, string KeyHash,
+    IReadOnlyList<string> Scopes, DateTime CreatedAtUtc, DateTime? ExpiresAtUtc);
 
 public sealed record ContextEvent(
     long Cursor,

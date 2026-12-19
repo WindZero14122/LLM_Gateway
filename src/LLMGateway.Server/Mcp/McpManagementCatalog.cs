@@ -27,7 +27,8 @@ public enum McpConnectionFormat
 {
     ClaudeJson,
     CodexJson,
-    CodexToml
+    CodexToml,
+    DshJson
 }
 
 public enum McpToolGroup { Vision, Search, Inspiration, ProjectMemory }
@@ -42,10 +43,22 @@ public sealed record McpToolCatalogItem(
 
 public sealed record McpCodexEntry(string ServerName, string Url);
 
+public sealed record McpDshEntry(
+    string ServerName,
+    string Transport,
+    string UiTransportLabel,
+    string Url,
+    string UiAuthLabel);
+
 public sealed class McpManagementCatalog
 {
-    private const string LocalServerName = "LLMGateway-MCP";
-    private const string ProjectServerName = "LLMGateway-Project";
+    private const string LocalServerName = "LG-MCP";
+    private const string ProjectServerName = "LG-Project";
+    public const int MaxServerNameLength = 32;
+    public const string DshTransportName = "streamable-http";
+    public const string DshUiTransportLabel = "URL";
+    public const string DshUiAuthLabel = "Bearer 令牌";
+    public const string AuthorizationHeaderName = "Authorization";
     public const string WorkspaceIdHeaderName = "X-LLMGateway-Workspace-Id";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -97,10 +110,10 @@ public sealed class McpManagementCatalog
 
     internal static (string Path, string ServerName, McpCredentialKind CredentialKind) GetGroupConnection(McpToolGroup group) => group switch
     {
-        McpToolGroup.Vision => ("/mcp/vision", "LLMGateway-Vision", McpCredentialKind.LocalApiKey),
-        McpToolGroup.Search => ("/mcp/search", "LLMGateway-Search", McpCredentialKind.LocalApiKey),
-        McpToolGroup.Inspiration => ("/mcp/inspiration", "LLMGateway-Inspiration", McpCredentialKind.LocalApiKey),
-        McpToolGroup.ProjectMemory => ("/mcp/project-memory", "LLMGateway-ProjectMemory", McpCredentialKind.ProjectCredential),
+        McpToolGroup.Vision => ("/mcp/vision", "LG-Vision", McpCredentialKind.LocalApiKey),
+        McpToolGroup.Search => ("/mcp/search", "LG-Search", McpCredentialKind.LocalApiKey),
+        McpToolGroup.Inspiration => ("/mcp/inspiration", "LG-Inspiration", McpCredentialKind.LocalApiKey),
+        McpToolGroup.ProjectMemory => ("/mcp/project-memory", "LG-ProjectMemory", McpCredentialKind.ProjectCredential),
         _ => throw new ArgumentOutOfRangeException(nameof(group))
     };
 
@@ -120,19 +133,22 @@ public sealed class McpManagementCatalog
         McpCredentialKind credentialKind,
         string bearerKey,
         McpConnectionFormat format = McpConnectionFormat.ClaudeJson,
-        McpToolGroup? group = null)
+        McpToolGroup? group = null,
+        string? projectId = null)
     {
         if (format == McpConnectionFormat.CodexToml)
-            return GenerateCodexToml(port, credentialKind, bearerKey, group);
+            return GenerateCodexToml(port, credentialKind, bearerKey, group, projectId);
+        if (format == McpConnectionFormat.DshJson)
+            return GenerateDshConfigJson(port, credentialKind, bearerKey, group, projectId);
 
         if (!Enum.IsDefined(format))
             throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown MCP connection format.");
-        ValidateConnectionArguments(port, credentialKind, bearerKey);
+        ValidateConnectionArguments(port, credentialKind, bearerKey, group);
         var (url, serverName) = GetConnection(port, credentialKind, group);
 
         var headers = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["Authorization"] = "Bearer " + bearerKey
+            [AuthorizationHeaderName] = "Bearer " + bearerKey
         };
         var server = new Dictionary<string, object>(StringComparer.Ordinal)
         {
@@ -157,10 +173,59 @@ public sealed class McpManagementCatalog
         McpCredentialKind credentialKind,
         string bearerKey,
         McpConnectionFormat format = McpConnectionFormat.ClaudeJson,
-        McpToolGroup? group = null) =>
-        format == McpConnectionFormat.CodexToml
-            ? GenerateCodexToml(port, credentialKind, bearerKey, group)
-            : GenerateConnectionJson(port, credentialKind, bearerKey, format, group);
+        McpToolGroup? group = null,
+        string? projectId = null) =>
+        format switch
+        {
+            McpConnectionFormat.CodexToml => GenerateCodexToml(port, credentialKind, bearerKey, group, projectId),
+            McpConnectionFormat.DshJson => GenerateDshConfigJson(port, credentialKind, bearerKey, group, projectId),
+            _ => GenerateConnectionJson(port, credentialKind, bearerKey, format, group, projectId)
+        };
+
+    private static (string ServerName, string Url) ResolveEntry(
+        int port,
+        McpCredentialKind credentialKind,
+        McpToolGroup? group,
+        string? projectId)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
+        if (!Enum.IsDefined(credentialKind))
+            throw new ArgumentOutOfRangeException(nameof(credentialKind), credentialKind, "Unknown MCP credential kind.");
+        var (url, serverName) = GetConnection(port, credentialKind, group);
+        if (credentialKind == McpCredentialKind.ProjectCredential && !string.IsNullOrWhiteSpace(projectId))
+        {
+            var digest = SHA256.HashData(Encoding.UTF8.GetBytes(projectId));
+            // 6 bytes = 12 hex chars keeps LG-ProjectMemory-<hash> at 29 chars (<= DSH 32-char limit).
+            serverName += "-" + Convert.ToHexString(digest.AsSpan(0, 6)).ToLowerInvariant();
+        }
+        return (serverName, url);
+    }
+
+    public static bool IsValidDshServerName(string? serverName)
+    {
+        if (string.IsNullOrEmpty(serverName) || serverName.Length > MaxServerNameLength)
+            return false;
+
+        foreach (var ch in serverName)
+        {
+            if (ch is not ((>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '_' or '-'))
+                return false;
+        }
+        return true;
+    }
+
+    public static string NormalizeDshServerNameKey(string serverName)
+    {
+        var raw = $"MCP_{serverName}_".ToUpperInvariant();
+        var buffer = new char[raw.Length];
+        for (var i = 0; i < raw.Length; i++)
+        {
+            var ch = raw[i];
+            buffer[i] = ch is (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '_' ? ch : '_';
+        }
+        return new string(buffer);
+    }
 
     public static McpCodexEntry GetCodexEntry(
         int port,
@@ -168,15 +233,50 @@ public sealed class McpManagementCatalog
         McpToolGroup? group = null,
         string? projectId = null)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
-        var (url, serverName) = GetConnection(port, credentialKind, group);
-        if (credentialKind == McpCredentialKind.ProjectCredential && !string.IsNullOrWhiteSpace(projectId))
-        {
-            var digest = SHA256.HashData(Encoding.UTF8.GetBytes(projectId));
-            serverName += "-" + Convert.ToHexString(digest.AsSpan(0, 8)).ToLowerInvariant();
-        }
+        var (serverName, url) = ResolveEntry(port, credentialKind, group, projectId);
         return new McpCodexEntry(serverName, url);
+    }
+
+    public static McpDshEntry GetDshEntry(
+        int port,
+        McpCredentialKind credentialKind,
+        McpToolGroup? group = null,
+        string? projectId = null)
+    {
+        var (serverName, url) = ResolveEntry(port, credentialKind, group, projectId);
+        return new McpDshEntry(serverName, DshTransportName, DshUiTransportLabel, url, DshUiAuthLabel);
+    }
+
+    public static string GenerateDshConfigJson(
+        int port,
+        McpCredentialKind credentialKind,
+        string bearerKey,
+        McpToolGroup? group = null,
+        string? projectId = null)
+    {
+        ValidateConnectionArguments(port, credentialKind, bearerKey, group);
+        var entry = GetDshEntry(port, credentialKind, group, projectId);
+
+        var headers = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [AuthorizationHeaderName] = "Bearer " + bearerKey
+        };
+        var server = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["transport"] = entry.Transport,
+            ["url"] = entry.Url,
+            ["headers"] = headers
+        };
+
+        var configuration = new Dictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["servers"] = new Dictionary<string, object>(StringComparer.Ordinal)
+            {
+                [entry.ServerName] = server
+            }
+        };
+
+        return JsonSerializer.Serialize(configuration, JsonOptions);
     }
 
     public static string GenerateCodexToml(
@@ -186,7 +286,7 @@ public sealed class McpManagementCatalog
         McpToolGroup? group = null,
         string? projectId = null)
     {
-        ValidateConnectionArguments(port, credentialKind, bearerKey);
+        ValidateConnectionArguments(port, credentialKind, bearerKey, group);
         var (serverName, url) = GetCodexEntry(port, credentialKind, group, projectId);
         var lines = new List<string>
         {
@@ -210,13 +310,19 @@ public sealed class McpManagementCatalog
     private static void ValidateConnectionArguments(
         int port,
         McpCredentialKind credentialKind,
-        string bearerKey)
+        string bearerKey, McpToolGroup? group)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
         if (!Enum.IsDefined(credentialKind))
             throw new ArgumentOutOfRangeException(nameof(credentialKind), credentialKind, "Unknown MCP credential kind.");
         ArgumentException.ThrowIfNullOrWhiteSpace(bearerKey);
+        if (bearerKey.StartsWith(ProjectContextConstants.UnboundCredentialPrefix, StringComparison.Ordinal))
+        {
+            if (credentialKind == McpCredentialKind.ProjectCredential && group == McpToolGroup.ProjectMemory)
+                return;
+            throw new ArgumentException("Project memory credentials require the dedicated project-memory endpoint.", nameof(bearerKey));
+        }
         var expectedPrefix = credentialKind == McpCredentialKind.ProjectCredential
             ? ProjectContextConstants.ProjectCredentialPrefix
             : LocalApiKeyService.Prefix;

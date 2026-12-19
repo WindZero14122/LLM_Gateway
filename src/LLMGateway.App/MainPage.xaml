@@ -781,24 +781,11 @@
                                     <Grid x:Name="McpProjectContextHeaderGrid" Grid.Row="0" ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto" ColumnSpacing="12">
                                         <StackPanel Spacing="4">
                                             <TextBlock Text="项目记忆" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                            <TextBlock Text="按项目签发凭据，导出的配置不绑定工作区。密钥仅在签发时显示一次。"
+                                            <TextBlock Text="凭据可访问已登记项目，Agent 在会话中选择项目和工作区。升级后旧的项目绑定凭据停止工作，请在客户端更换为新凭据。"
                                                        TextWrapping="Wrap" Opacity="0.72" />
                                         </StackPanel>
-                                        <Button x:Name="McpProjectMemoryManageButton"
-                                                Grid.Column="1"
-                                                Content="管理项目与记忆"
-                                                Click="McpProjectMemoryManageButton_Click"
-                                                AutomationProperties.AutomationId="McpProjectMemoryManageButton"
-                                                AutomationProperties.Name="打开项目记忆管理" />
                                     </Grid>
-                                    <ComboBox x:Name="McpProjectCombo" Grid.Row="1"
-                                              Header="项目"
-                                              ItemsSource="{x:Bind McpProjects}"
-                                              DisplayMemberPath="Name"
-                                              SelectionChanged="McpProjectCombo_SelectionChanged"
-                                              HorizontalAlignment="Stretch"
-                                              AutomationProperties.AutomationId="McpProjectCombo"
-                                              AutomationProperties.Name="选择项目" />
+
                                     <Grid x:Name="McpCredentialInputGrid" Grid.Row="2" ColumnDefinitions="*,Auto" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="10">
                                         <TextBox x:Name="McpCredentialNameTextBox"
                                                  Header="新凭据名称"
@@ -848,6 +835,12 @@
                                                                        AutomationProperties.Name="{x:Bind ScopesText}" />
                                                         </StackPanel>
                                                         <StackPanel Grid.Column="1" Orientation="Vertical" Spacing="6" VerticalAlignment="Center">
+                                                            <Button Content="查看或复制"
+                                                                    Tag="{x:Bind}"
+                                                                    Click="McpCredentialViewButton_Click"
+                                                                    IsEnabled="{x:Bind CanView}"
+                                                                    HorizontalAlignment="Stretch"
+                                                                    AutomationProperties.AutomationId="McpCredentialViewButton" />
                                                             <Button Content="撤销"
                                                                     Tag="{x:Bind}"
                                                                     Click="McpCredentialRevokeButton_Click"

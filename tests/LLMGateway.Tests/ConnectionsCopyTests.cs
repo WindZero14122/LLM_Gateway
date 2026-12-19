@@ -134,6 +134,7 @@ public sealed class ConnectionsCopyTests
         var connectionsSection = doc.Descendants()
             .Single(el => (string?)el.Attribute(x + "Name") == "ConnectionsSection");
         var connectionsText = connectionsSection.ToString();
+        Assert.DoesNotContain("McpProjectCombo", connectionsText, StringComparison.Ordinal);
         Assert.DoesNotContain("McpWorkspaceCombo", connectionsText, StringComparison.Ordinal);
 
         foreach (var requiredId in new[]
@@ -143,7 +144,7 @@ public sealed class ConnectionsCopyTests
             "McpEnabledSwitch",
             "McpEnabledLabel",
             "McpProjectContextPanel",
-            "McpProjectCombo",
+            "McpCredentialViewButton",
             "McpCredentialNameTextBox",
             "McpIssueCredentialButton",
             "McpCredentialItemsControl"

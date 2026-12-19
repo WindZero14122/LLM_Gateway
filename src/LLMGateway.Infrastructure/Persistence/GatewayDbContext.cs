@@ -581,6 +581,13 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.HasIndex(row => new { row.ProjectId, row.IsActive });
         });
 
+        modelBuilder.Entity<UnboundMcpCredentialRow>(entity =>
+        {
+            entity.ToTable("project_context_unbound_credentials");
+            entity.HasKey(row => row.Id);
+            entity.HasIndex(row => row.KeyHash).IsUnique();
+        });
+
         modelBuilder.Entity<ProjectContextEventRow>(entity =>
         {
             entity.ToTable("project_context_events");

@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
-public sealed class SqliteProjectContextRepository : IProjectContextRepository
+public sealed partial class SqliteProjectContextRepository : IProjectContextRepository
 {
     private readonly DbContextOptions<GatewayDbContext> _options;
 
@@ -548,14 +548,14 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         return row is null ? null : ToContract(row);
     }
 
-    public async Task<ContextCheckpoint?> FindCheckpointByIdempotencyKeyAsync(string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
+    public async Task<ContextCheckpoint?> FindCheckpointByIdempotencyKeyAsync(string projectId, string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         await using var db = new GatewayDbContext(_options);
-        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId && s.ProjectId == projectId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ProjectContextCheckpoints.AsNoTracking()
-            .FirstOrDefaultAsync(r => sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
+            .FirstOrDefaultAsync(r => r.ProjectId == projectId && sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
             .ConfigureAwait(false);
         return row is null ? null : ToContract(row);
     }
@@ -606,14 +606,14 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         return ToContract(row);
     }
 
-    public async Task<ContextProposal?> FindProposalByIdempotencyKeyAsync(string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
+    public async Task<ContextProposal?> FindProposalByIdempotencyKeyAsync(string projectId, string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         await using var db = new GatewayDbContext(_options);
-        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId && s.ProjectId == projectId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ProjectContextProposals.AsNoTracking()
-            .FirstOrDefaultAsync(r => sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
+            .FirstOrDefaultAsync(r => r.ProjectId == projectId && sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
             .ConfigureAwait(false);
         return row is null ? null : ToContract(row);
     }
@@ -679,12 +679,31 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         return rows.Select(ToContract).ToArray();
     }
 
-    public async Task<ContextCredential> CreateCredentialAsync(
+    public Task<ContextCredential> CreateCredentialAsync(string projectId, string name, string keyHash,
+        IReadOnlyList<string> scopes, DateTime? expiresAtUtc = null, CancellationToken cancellationToken = default) =>
+        CreateProtectedCredentialAsync(projectId, name, keyHash, scopes, null, expiresAtUtc, cancellationToken);
+
+    public async Task<(string? Envelope, string? KeyHash)> GetRevealableCredentialAsync(
+        string projectId, string credentialId, CancellationToken cancellationToken)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var now = DateTime.UtcNow;
+        var row = await db.ProjectContextCredentials.AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.Id == credentialId && r.IsActive &&
+                (!r.ExpiresAtUtc.HasValue || r.ExpiresAtUtc > now) &&
+                db.ProjectContextProjects.Any(p => p.Id == projectId && !p.IsArchived))
+            .Select(r => new { r.ProtectedRawKey, r.KeyHash })
+            .SingleOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        return (row?.ProtectedRawKey, row?.KeyHash);
+    }
+
+    public async Task<ContextCredential> CreateProtectedCredentialAsync(
         string projectId,
         string name,
         string keyHash,
         IReadOnlyList<string> scopes,
-        DateTime? expiresAtUtc = null,
+        string? protectedRawKey,
+        DateTime? expiresAtUtc,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(projectId);
@@ -699,6 +718,7 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
             ProjectId = projectId,
             Name = name.Trim(),
             KeyHash = keyHash.Trim(),
+            ProtectedRawKey = protectedRawKey,
             ScopesJson = JsonSerializer.Serialize(scopes ?? Array.Empty<string>()),
             IsActive = true,
             CreatedAtUtc = now,

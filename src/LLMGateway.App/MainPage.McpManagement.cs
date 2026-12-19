@@ -16,14 +16,12 @@ namespace LLMGateway.App;
 
 public sealed partial class MainPage
 {
-    private readonly ObservableCollection<McpProjectRow> _mcpProjects = [];
     private readonly ObservableCollection<McpCredentialRow> _mcpCredentialItems = [];
     private readonly SemaphoreSlim _mcpManagementRefreshLock = new(1, 1);
     private bool _mcpManagementVisible;
     private bool _mcpRefreshPending;
     private bool _mcpNotifyRefresh;
     private DispatcherQueueTimer? _mcpRefreshTimer;
-    private bool _loadingMcpProjectSelection;
     private bool _mcpManagementRefreshRunning;
     private bool _projectCredentialOperationRunning;
     private bool _mcpLocalConfigRunning;
@@ -31,12 +29,9 @@ public sealed partial class MainPage
     private DispatcherQueueTimer? _mcpRefreshStatusTimer;
     private bool _mcpManagementResponsiveNarrow;
     private bool _mcpManagementLayoutScheduled;
-    private int _mcpProjectLoadVersion;
-    private int _mcpSelectionChangedLoadVersion;
 
     public ObservableCollection<McpLocalGroupRow> McpLocalGroups { get; } = [];
     public ObservableCollection<McpToolRow> McpProjectTools { get; } = [];
-    public ObservableCollection<McpProjectRow> McpProjects => _mcpProjects;
     public ObservableCollection<McpCredentialRow> McpCredentialItems => _mcpCredentialItems;
     private int McpToolCount => McpLocalGroups.Sum(group => group.Tools.Count) + McpProjectTools.Count;
 
@@ -133,13 +128,14 @@ public sealed partial class MainPage
 
             if (services is null)
             {
-                _mcpProjects.Clear();
-                ClearMcpProjectDetails();
+                SetProjectCredentialOperationBusy(false);
+                _mcpCredentialItems.Clear();
+                McpIssueCredentialButton.IsEnabled = false;
                 SetMcpManagementStatus(InfoBarSeverity.Warning, "网关未运行", "可先查看工具列表；启动网关后才能管理项目和凭据。");
                 return;
             }
 
-            await LoadMcpProjectsCoreAsync(services.GetRequiredService<ProjectMemoryManagementService>(), notify);
+            await LoadMcpCredentialsCoreAsync(services.GetRequiredService<ProjectMemoryManagementService>(), notify);
         }
         catch (Exception)
         {
@@ -153,165 +149,23 @@ public sealed partial class MainPage
         }
     }
 
-    private async Task LoadMcpProjectsCoreAsync(ProjectMemoryManagementService service, bool notify)
+    private async Task LoadMcpCredentialsCoreAsync(ProjectMemoryManagementService service, bool notify = false)
     {
-        var (projects, _, error) = await service.ListProjectsAsync();
-        if (error is not null)
-        {
-            SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目列表", error.Message);
-            return;
-        }
+        var credentials = await service.ListUnboundCredentialsAsync();
+        _mcpCredentialItems.Clear();
+        foreach (var credential in credentials)
+            _mcpCredentialItems.Add(new McpCredentialRow(credential));
 
-        _loadingMcpProjectSelection = true;
-        try
-        {
-            var selectedId = (McpProjectCombo.SelectedItem as McpProjectRow)?.Id;
-            _mcpProjects.Clear();
-            foreach (var project in projects)
-                _mcpProjects.Add(new McpProjectRow(project));
-
-            var selected = _mcpProjects.FirstOrDefault(project => project.Id == selectedId)
-                ?? _mcpProjects.FirstOrDefault(static project => !project.Project.IsArchived);
-            McpProjectCombo.SelectedItem = selected;
-        }
-        finally
-        {
-            _loadingMcpProjectSelection = false;
-        }
-
-        if (McpProjectCombo.SelectedItem is McpProjectRow selectedProject)
-        {
-            var version = Interlocked.Increment(ref _mcpProjectLoadVersion);
-            await LoadMcpProjectDetailsCoreAsync(service, selectedProject.Project, version, notify);
-        }
-        else
-        {
-            ClearMcpProjectDetails();
-            if (notify)
-                SetMcpManagementStatus(InfoBarSeverity.Success, "MCP 已刷新", $"已加载 {McpToolCount} 个工具，暂无项目。");
-        }
-    }
-
-    private void McpProjectCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        var version = Interlocked.Increment(ref _mcpSelectionChangedLoadVersion);
-        if (_loadingMcpProjectSelection || McpProjectCombo.SelectedItem is not McpProjectRow projectRow)
-            return;
-
-        ClearMcpProjectSelectionDetails();
-
-        var services = ((App)Application.Current).GetEmbeddedGatewayServices();
-        if (services is null)
-        {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "网关未运行", "请先启动网关，再读取项目工作区和凭据。");
-            return;
-        }
-
-        await LoadMcpProjectDetailsIfCurrentAsync(services.GetRequiredService<ProjectMemoryManagementService>(), projectRow.Project, version);
-    }, nameof(McpProjectCombo_SelectionChanged), ShowAsyncEventFailure);
-
-    private async Task LoadMcpProjectDetailsIfCurrentAsync(ProjectMemoryManagementService service, ContextProject project, int selectionVersion)
-    {
-        if (selectionVersion != Volatile.Read(ref _mcpSelectionChangedLoadVersion))
-            return;
-
-        await _mcpManagementRefreshLock.WaitAsync();
-        try
-        {
-            if (selectionVersion != Volatile.Read(ref _mcpSelectionChangedLoadVersion) ||
-                _projectCredentialOperationRunning ||
-                McpProjectCombo.SelectedItem is not McpProjectRow selectedProject ||
-                selectedProject.Id != project.Id)
-            {
-                return;
-            }
-
-            var projectLoadVersion = Interlocked.Increment(ref _mcpProjectLoadVersion);
-            await LoadMcpProjectDetailsCoreAsync(service, project, projectLoadVersion);
-        }
-        finally
-        {
-            _mcpManagementRefreshLock.Release();
-        }
-    }
-
-    private async Task LoadMcpProjectDetailsCoreAsync(ProjectMemoryManagementService service, ContextProject project, int version, bool notify = false)
-    {
-        try
-        {
-            var (credentials, credentialError) = await service.ListCredentialsAsync(project.Id);
-            if (version != Volatile.Read(ref _mcpProjectLoadVersion))
-                return;
-
-            if (credentialError is not null)
-            {
-                _mcpCredentialItems.Clear();
-                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取凭据列表", credentialError.Message);
-                return;
-            }
-
-            var credentialRows = (credentials ?? Array.Empty<ProjectMemoryCredentialInfo>())
-                .Select(static credential => new McpCredentialRow(credential))
-                .ToArray();
-            if (version != Volatile.Read(ref _mcpProjectLoadVersion))
-                return;
-
-            _mcpCredentialItems.Clear();
-            foreach (var credential in credentialRows)
-                _mcpCredentialItems.Add(credential);
-
-            if (version != Volatile.Read(ref _mcpProjectLoadVersion))
-                return;
-
-            var canIssue = !project.IsArchived;
-            McpCredentialNameTextBox.IsEnabled = canIssue && !_projectCredentialOperationRunning;
-            McpIssueCredentialButton.IsEnabled = canIssue && !_projectCredentialOperationRunning;
-            if (project.IsArchived)
-                SetMcpManagementStatus(InfoBarSeverity.Warning, "项目已归档", "已归档的项目不能签发新凭据。");
-            else if (notify)
-                SetMcpManagementStatus(InfoBarSeverity.Success, "MCP 已刷新", $"已加载 {McpToolCount} 个工具和 {credentials?.Count ?? 0} 个项目凭据。");
-
-            ApplyMcpManagementResponsiveLayout();
-        }
-        catch (Exception)
-        {
-            if (version == _mcpProjectLoadVersion)
-                SetMcpManagementStatus(InfoBarSeverity.Error, "无法读取项目详情", "请检查网关状态后重新选择项目。");
-        }
-    }
-
-    private void ClearMcpProjectDetails()
-    {
-        ClearMcpProjectSelectionDetails();
-    }
-
-    private async Task LoadMcpProjectDetailsWithoutLockAsync(
-        ProjectMemoryManagementService service,
-        ContextProject project,
-        int version)
-    {
-        await _mcpManagementRefreshLock.WaitAsync();
-        try
-        {
-            await LoadMcpProjectDetailsCoreAsync(service, project, version);
-        }
-        finally
-        {
-            _mcpManagementRefreshLock.Release();
-        }
+        SetProjectCredentialOperationBusy(_projectCredentialOperationRunning);
+        if (notify)
+            SetMcpManagementStatus(InfoBarSeverity.Success, "MCP 已刷新", $"已加载 {McpToolCount} 个工具和 {credentials.Count} 个凭据。");
+        ApplyMcpManagementResponsiveLayout();
     }
 
     private void McpIssueCredentialButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning || _mcpLocalConfigRunning || _mcpActiveContentDialog is not null)
             return;
-
-        if (McpProjectCombo.SelectedItem is not McpProjectRow projectRow || projectRow.Project.IsArchived)
-        {
-            SetMcpManagementStatus(InfoBarSeverity.Warning, "请选择未归档的项目", "项目凭据仅能访问所选项目。");
-            return;
-        }
-        var project = projectRow.Project;
 
         var name = McpCredentialNameTextBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(name))
@@ -332,7 +186,7 @@ public sealed partial class MainPage
         try
         {
             var (issued, error) = await services.GetRequiredService<ProjectMemoryManagementService>()
-                .IssueCredentialAsync(project.Id, name);
+                .IssueUnboundCredentialAsync(name);
             if (error is not null || issued is null)
             {
                 SetMcpManagementStatus(InfoBarSeverity.Error, "无法签发凭据", error?.Message ?? "请重试。");
@@ -341,8 +195,7 @@ public sealed partial class MainPage
 
             McpCredentialNameTextBox.Text = string.Empty;
             await ShowIssuedProjectCredentialAsync(issued);
-            var version = Interlocked.Increment(ref _mcpProjectLoadVersion);
-            await LoadMcpProjectDetailsWithoutLockAsync(services.GetRequiredService<ProjectMemoryManagementService>(), project, version);
+            await LoadMcpCredentialsCoreAsync(services.GetRequiredService<ProjectMemoryManagementService>());
         }
         catch (Exception exception)
         {
@@ -354,77 +207,90 @@ public sealed partial class MainPage
         }
     }, nameof(McpIssueCredentialButton_Click), ShowAsyncEventFailure);
 
-    private async Task ShowIssuedProjectCredentialAsync(ProjectMemoryCredentialIssue issue)
+    private async Task ShowIssuedProjectCredentialAsync(ProjectMemoryCredentialIssue issue, bool newlyIssued = true)
     {
-        var format = CreateMcpConnectionFormatComboBox("McpIssuedCredentialFormatComboBox");
-        var configurationText = GenerateMcpConnectionText(
+        var port = ((App)Application.Current).GatewayPort;
+        var state = new McpCredentialDialogState(
+            port,
             McpCredentialKind.ProjectCredential,
             issue.RawKey,
-            GetSelectedMcpConnectionFormat(format),
-            McpToolGroup.ProjectMemory, issue.Credential.ProjectId);
-        var configurationPreview = CreateSecretTextBlock(configurationText);
-        var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new InfoBar
-        {
-            IsOpen = true,
-            IsClosable = false,
-            Severity = InfoBarSeverity.Warning,
-            Title = "密钥仅显示这一次",
-            Message = "关闭窗口后将无法再次查看，请立即复制密钥或配置。"
-        });
-        content.Children.Add(new TextBlock { Text = "项目凭据", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        content.Children.Add(CreateSecretTextBlock(issue.RawKey));
-        content.Children.Add(new TextBlock { Text = "MCP 客户端配置", FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        content.Children.Add(new TextBlock { Text = "配置不绑定工作区。首次调用 project_context_open 时，请传入已登记的工作区绝对路径或 ID。", TextWrapping = TextWrapping.Wrap });
-        content.Children.Add(format);
-        var codexEntry = CreateCodexMcpEntryPanel(McpCredentialKind.ProjectCredential, issue.RawKey, McpToolGroup.ProjectMemory, issue.Credential.ProjectId);
-        content.Children.Add(codexEntry);
-        content.Children.Add(configurationPreview);
+            McpToolGroup.ProjectMemory,
+            projectId: null,
+            catalog: ResolveMcpCatalog());
+        var binding = McpCredentialDialogView.Create(
+            state,
+            new McpCredentialDialogViewOptions(
+                FormatComboAutomationId: "McpIssuedCredentialFormatComboBox",
+                RevealCheckBoxAutomationId: "McpIssuedCredentialRevealKeyCheckBox",
+                IncludeIssuedKeySection: true,
+                IntroText: "此凭据可访问已登记项目。Agent 在调用 project_context_open 时选择项目和工作区。",
+                CopySecret: CopyMcpSecretToClipboard,
+                OnActionError: ShowAsyncEventFailure));
 
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
-            Title = $"已签发项目凭据：{issue.Credential.Name}",
-            PrimaryButtonText = "复制 Codex TOML",
+            Title = newlyIssued ? $"已签发：{issue.Credential.Name}" : $"查看凭据：{issue.Credential.Name}",
+            PrimaryButtonText = state.PrimaryButtonText,
             SecondaryButtonText = "复制密钥",
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 520, Content = content }
+            Content = new ScrollViewer { MaxHeight = 520, Content = binding.Content }
         };
 
-        format.SelectionChanged += (_, _) =>
-        {
-            configurationText = GenerateMcpConnectionText(
-                McpCredentialKind.ProjectCredential,
-                issue.RawKey,
-                GetSelectedMcpConnectionFormat(format),
-                McpToolGroup.ProjectMemory, issue.Credential.ProjectId);
-            configurationPreview.Text = configurationText;
-            var isCodex = GetSelectedMcpConnectionFormat(format) == McpConnectionFormat.CodexToml;
-            codexEntry.Visibility = isCodex ? Visibility.Visible : Visibility.Collapsed;
-            dialog.PrimaryButtonText = isCodex ? "复制 Codex TOML" : "复制 JSON";
-        };
+        binding.PrimaryButtonTextChanged += text => dialog.PrimaryButtonText = text;
 
         var result = await ShowMcpContentDialogAsync(dialog);
         if (result == ContentDialogResult.Primary)
-            CopyMcpSecretToClipboard(configurationText);
+            CopyMcpSecretToClipboard(state.RawConfigurationText);
         else if (result == ContentDialogResult.Secondary)
             CopyMcpSecretToClipboard(issue.RawKey);
 
-        SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "密钥仅显示这一次；若需再次导出配置，请重新签发凭据。");
+        if (newlyIssued)
+            SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已签发", "可在凭据列表再次查看或复制。");
     }
+
+    private void McpCredentialViewButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning || _mcpLocalConfigRunning ||
+            _mcpActiveContentDialog is not null ||
+            (sender as FrameworkElement)?.Tag is not McpCredentialRow { CanView: true } row)
+            return;
+
+        var services = ((App)Application.Current).GetEmbeddedGatewayServices();
+        if (services is null)
+            return;
+
+        SetProjectCredentialOperationBusy(true);
+        try
+        {
+            var service = services.GetRequiredService<ProjectMemoryManagementService>();
+            var (key, error) = await service.RevealUnboundCredentialAsync(row.Id);
+            if (error is not null || key is null)
+            {
+                SetMcpManagementStatus(InfoBarSeverity.Warning, "无法查看凭据", "此凭据可能已过期、撤销，或不属于此 Windows 用户。");
+                return;
+            }
+
+            await ShowIssuedProjectCredentialAsync(new ProjectMemoryCredentialIssue(row.Info, key), newlyIssued: false);
+        }
+        catch (Exception)
+        {
+            SetMcpManagementStatus(InfoBarSeverity.Error, "无法查看凭据", "请刷新后重试。");
+        }
+        finally
+        {
+            SetProjectCredentialOperationBusy(false);
+        }
+    }, nameof(McpCredentialViewButton_Click), ShowAsyncEventFailure);
 
     private void McpCredentialRevokeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_projectCredentialOperationRunning || _mcpManagementRefreshRunning)
             return;
 
-        if ((sender as FrameworkElement)?.Tag is not McpCredentialRow row ||
-            McpProjectCombo.SelectedItem is not McpProjectRow projectRow)
-        {
+        if ((sender as FrameworkElement)?.Tag is not McpCredentialRow row || !row.CanRevoke || _mcpActiveContentDialog is not null)
             return;
-        }
-        var project = projectRow.Project;
 
         var confirm = new ContentDialog
         {
@@ -448,17 +314,16 @@ public sealed partial class MainPage
         SetProjectCredentialOperationBusy(true);
         try
         {
-            var (revoked, error) = await services.GetRequiredService<ProjectMemoryManagementService>()
-                .RevokeCredentialAsync(project.Id, row.Id);
-            if (error is not null || !revoked)
+            var revoked = await services.GetRequiredService<ProjectMemoryManagementService>()
+                .RevokeUnboundCredentialAsync(row.Id);
+            if (!revoked)
             {
-                SetMcpManagementStatus(InfoBarSeverity.Error, "无法撤销凭据", error?.Message ?? "请重试。");
+                SetMcpManagementStatus(InfoBarSeverity.Error, "无法撤销凭据", "请刷新后重试。");
                 return;
             }
 
             SetMcpManagementStatus(InfoBarSeverity.Success, "凭据已删除", $"“{row.Name}”已失效。");
-            var version = Interlocked.Increment(ref _mcpProjectLoadVersion);
-            await LoadMcpProjectDetailsWithoutLockAsync(services.GetRequiredService<ProjectMemoryManagementService>(), project, version);
+            await LoadMcpCredentialsCoreAsync(services.GetRequiredService<ProjectMemoryManagementService>());
         }
         catch (Exception exception)
         {
@@ -496,54 +361,38 @@ public sealed partial class MainPage
 
     private async Task ShowLocalMcpConfigAsync(McpLocalGroupRow group, string rawKey)
     {
-        var format = CreateMcpConnectionFormatComboBox("McpConnectionFormatComboBox");
-        var configurationText = GenerateMcpConnectionText(
+        var port = ((App)Application.Current).GatewayPort;
+        var state = new McpCredentialDialogState(
+            port,
             McpCredentialKind.LocalApiKey,
             rawKey,
-            GetSelectedMcpConnectionFormat(format),
-            group.Group);
-        var maskedConfigurationText = MaskSecretText(configurationText, rawKey);
-        var preview = CreateSecretTextBlock(maskedConfigurationText);
-        var reveal = new CheckBox { Content = "显示密钥", IsChecked = false };
-        AutomationProperties.SetAutomationId(reveal, "McpConfigRevealKeyCheckBox");
-        AutomationProperties.SetName(reveal, "显示配置中的密钥");
-        reveal.Checked += (_, _) => preview.Text = configurationText;
-        reveal.Unchecked += (_, _) => preview.Text = maskedConfigurationText;
+            group.Group,
+            catalog: ResolveMcpCatalog());
+        var binding = McpCredentialDialogView.Create(
+            state,
+            new McpCredentialDialogViewOptions(
+                FormatComboAutomationId: "McpConnectionFormatComboBox",
+                RevealCheckBoxAutomationId: "McpConfigRevealKeyCheckBox",
+                IncludeIssuedKeySection: false,
+                IntroText: "默认遮罩密钥；该 Local API Key 可访问支持它的全部网关工具。",
+                CopySecret: CopyMcpSecretToClipboard,
+                OnActionError: ShowAsyncEventFailure));
 
-        var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new TextBlock { Text = "默认遮罩密钥；该 Local API Key 可访问支持它的全部网关工具。", TextWrapping = TextWrapping.Wrap });
-        content.Children.Add(format);
-        var codexEntry = CreateCodexMcpEntryPanel(McpCredentialKind.LocalApiKey, rawKey, group.Group);
-        content.Children.Add(codexEntry);
-        content.Children.Add(reveal);
-        content.Children.Add(preview);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = $"MCP 导入配置：{group.DisplayName}",
-            PrimaryButtonText = "复制 Codex TOML",
+            PrimaryButtonText = state.PrimaryButtonText,
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Primary,
-            Content = new ScrollViewer { MaxHeight = 520, Content = content }
+            Content = new ScrollViewer { MaxHeight = 520, Content = binding.Content }
         };
 
-        format.SelectionChanged += (_, _) =>
-        {
-            configurationText = GenerateMcpConnectionText(
-                McpCredentialKind.LocalApiKey,
-                rawKey,
-                GetSelectedMcpConnectionFormat(format),
-                group.Group);
-            maskedConfigurationText = MaskSecretText(configurationText, rawKey);
-            preview.Text = reveal.IsChecked == true ? configurationText : maskedConfigurationText;
-            var isCodex = GetSelectedMcpConnectionFormat(format) == McpConnectionFormat.CodexToml;
-            codexEntry.Visibility = isCodex ? Visibility.Visible : Visibility.Collapsed;
-            dialog.PrimaryButtonText = isCodex ? "复制 Codex TOML" : "复制 JSON";
-        };
+        binding.PrimaryButtonTextChanged += text => dialog.PrimaryButtonText = text;
 
         if (await ShowMcpContentDialogAsync(dialog) == ContentDialogResult.Primary)
         {
-            CopyMcpSecretToClipboard(configurationText);
+            CopyMcpSecretToClipboard(state.RawConfigurationText);
             SetMcpManagementStatus(InfoBarSeverity.Success, "已复制配置", "已将完整 MCP 配置（含密钥）复制到剪贴板。");
         }
     }
@@ -610,60 +459,10 @@ public sealed partial class MainPage
         }));
     }
 
-    private void McpProjectMemoryManageButton_Click(object sender, RoutedEventArgs e)
-    {
-        RootNavView.SelectedItem = NavItemProjectMemory;
-    }
-
     private McpManagementCatalog ResolveMcpCatalog()
     {
         var services = ((App)Application.Current).GetEmbeddedGatewayServices();
         return services?.GetService<McpManagementCatalog>() ?? new McpManagementCatalog();
-    }
-
-    private string GenerateMcpConnectionText(
-        McpCredentialKind credentialKind,
-        string bearerKey,
-        McpConnectionFormat format,
-        McpToolGroup group,
-        string? projectId = null)
-    {
-        var port = ((App)Application.Current).GatewayPort;
-        return format == McpConnectionFormat.CodexToml
-            ? McpManagementCatalog.GenerateCodexToml(port, credentialKind, bearerKey, group, projectId)
-            : ResolveMcpCatalog().GenerateConnectionText(port, credentialKind, bearerKey, format, group);
-    }
-
-    private StackPanel CreateCodexMcpEntryPanel(
-        McpCredentialKind kind, string rawKey, McpToolGroup group, string? projectId = null)
-    {
-        var entry = McpManagementCatalog.GetCodexEntry(((App)Application.Current).GatewayPort, kind, group, projectId);
-        var panel = new StackPanel { Spacing = 6 };
-        AutomationProperties.SetAutomationId(panel, "McpCodexEntryFields");
-        panel.Children.Add(new TextBlock
-        {
-            Text = "Codex 添加条目",
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
-        });
-        panel.Children.Add(new TextBlock { Text = "Codex → 设置 → MCP 服务器 → 添加服务器。", TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(CreateSecretTextBlock($"名称：{entry.ServerName}"));
-        panel.Children.Add(CreateSecretTextBlock("传输：Streamable HTTP"));
-        panel.Children.Add(CreateSecretTextBlock($"URL：{entry.Url}"));
-        panel.Children.Add(CreateSecretTextBlock($"HTTP 标头：Authorization: Bearer {MaskSecret(rawKey)}"));
-        var copyAuth = new Button { Content = "复制 Authorization 值" };
-        AutomationProperties.SetAutomationId(copyAuth, "McpCodexCopyAuthorizationButton");
-        copyAuth.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(() =>
-        {
-            CopyMcpSecretToClipboard("Bearer " + rawKey);
-            return Task.CompletedTask;
-        }, "McpCodexCopyAuthorization", ShowAsyncEventFailure);
-        panel.Children.Add(copyAuth);
-        panel.Children.Add(new TextBlock
-        {
-            Text = "如果客户端没有 HTTP 标头输入框，复制下方 TOML 到本机 ~/.codex/config.toml 后重启。不要把含密钥的条目贴进对话或提交到仓库。",
-            TextWrapping = TextWrapping.Wrap
-        });
-        return panel;
     }
 
     private static void CopyMcpSecretToClipboard(string value)
@@ -676,32 +475,6 @@ public sealed partial class MainPage
             IsRoamable = false
         });
         Clipboard.Flush();
-    }
-
-
-    private static McpConnectionFormat GetSelectedMcpConnectionFormat(ComboBox format)
-    {
-        if (format.SelectedItem is ComboBoxItem { Tag: McpConnectionFormat selected })
-        {
-            return selected;
-        }
-
-        return McpConnectionFormat.CodexToml;
-    }
-
-    private static ComboBox CreateMcpConnectionFormatComboBox(string automationId)
-    {
-        var combo = new ComboBox
-        {
-            Header = "客户端格式",
-            HorizontalAlignment = HorizontalAlignment.Stretch
-        };
-        combo.Items.Add(new ComboBoxItem { Content = "Codex 添加条目 / TOML", Tag = McpConnectionFormat.CodexToml });
-        combo.Items.Add(new ComboBoxItem { Content = "通用 JSON（Claude 等）", Tag = McpConnectionFormat.ClaudeJson });
-        combo.SelectedIndex = 0;
-        AutomationProperties.SetAutomationId(combo, automationId);
-        AutomationProperties.SetName(combo, "选择客户端的 MCP 配置格式");
-        return combo;
     }
 
     public static string GetMcpToolDisplayAutomationId(string toolName) => "McpToolDisplay_" + toolName;
@@ -719,27 +492,6 @@ public sealed partial class MainPage
         _ => "设置"
     };
 
-    private static string MaskSecret(string value)
-    {
-        if (value.Length <= 10)
-            return new string('*', value.Length);
-        return value[..6] + new string('*', Math.Min(16, value.Length - 10)) + value[^4..];
-    }
-
-    private static string MaskSecretText(string value, string secret) =>
-        string.IsNullOrEmpty(secret)
-            ? value
-            : value.Replace(secret, MaskSecret(secret), StringComparison.Ordinal);
-
-    private static TextBlock CreateSecretTextBlock(string value) => new()
-    {
-        Text = value,
-        TextWrapping = TextWrapping.Wrap,
-        IsTextSelectionEnabled = true,
-        FontFamily = new FontFamily("Consolas"),
-        FontSize = 12
-    };
-
     private static void CopyTextToClipboard(string value)
     {
         var package = new DataPackage();
@@ -752,10 +504,9 @@ public sealed partial class MainPage
     {
         _projectCredentialOperationRunning = isBusy;
         if (!isBusy) SchedulePendingMcpRefresh();
-        McpProjectCombo.IsEnabled = !isBusy;
-        McpCredentialNameTextBox.IsEnabled = !isBusy && McpProjectCombo.SelectedItem is McpProjectRow project && !project.Project.IsArchived;
-        McpIssueCredentialButton.IsEnabled = !isBusy &&
-            McpProjectCombo.SelectedItem is McpProjectRow selectedProject && !selectedProject.Project.IsArchived;
+        McpCredentialNameTextBox.IsEnabled = !isBusy;
+        McpIssueCredentialButton.IsEnabled = !isBusy;
+        McpCredentialItemsControl.IsEnabled = !isBusy;
         McpToolCatalogItemsControl.IsEnabled = !isBusy;
         McpToolCatalogItemsControl.Opacity = isBusy ? 0.72 : 1.0;
     }
@@ -776,15 +527,6 @@ public sealed partial class MainPage
                 _mcpActiveContentDialog = null;
             SchedulePendingMcpRefresh();
         }
-    }
-
-    private void ClearMcpProjectSelectionDetails()
-    {
-        _mcpProjectLoadVersion++;
-        _mcpCredentialItems.Clear();
-        McpCredentialNameTextBox.Text = string.Empty;
-        McpCredentialNameTextBox.IsEnabled = false;
-        McpIssueCredentialButton.IsEnabled = false;
     }
 
     private void McpManagementCard_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -828,13 +570,6 @@ public sealed partial class MainPage
             Grid.SetColumn(McpIssueCredentialButton, narrow ? 0 : 1);
             McpIssueCredentialButton.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
 
-            McpProjectContextHeaderGrid.ColumnSpacing = narrow ? 0 : 12;
-            McpProjectContextHeaderGrid.RowSpacing = narrow ? 10 : 0;
-            Grid.SetRow(McpProjectMemoryManageButton, narrow ? 1 : 0);
-            Grid.SetColumn(McpProjectMemoryManageButton, narrow ? 0 : 1);
-            McpProjectMemoryManageButton.HorizontalAlignment = narrow ? HorizontalAlignment.Stretch : HorizontalAlignment.Left;
-            McpProjectMemoryManageButton.Margin = narrow ? new Thickness(0) : new Thickness(0, 0, 0, 0);
-            McpProjectMemoryManageButton.VerticalAlignment = VerticalAlignment.Center;
         }
         catch (Exception exception)
         {
@@ -916,24 +651,11 @@ public sealed class McpToolRow
     public McpSettingsDestination SettingsDestination { get; }
 }
 
-public sealed class McpProjectRow
-{
-    public McpProjectRow(ContextProject project)
-    {
-        Project = project;
-        Id = project.Id;
-        Name = project.Name;
-    }
-
-    internal ContextProject Project { get; }
-    public string Id { get; }
-    public string Name { get; }
-}
-
 public sealed class McpCredentialRow
 {
     public McpCredentialRow(ProjectMemoryCredentialInfo credential)
     {
+        Info = credential;
         Id = credential.Id;
         Name = credential.Name;
         NameAutomationId = "McpCredentialName_" + credential.Id;
@@ -950,7 +672,7 @@ public sealed class McpCredentialRow
                 : credential.IsActive
                     ? $"使用中 · 创建于 {credential.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}"
                     : $"已停用 · 创建于 {credential.CreatedAtUtc.ToLocalTime():yyyy-MM-dd HH:mm}")
-            + " · 密钥无法再次查看，如需导出请重新签发";
+            ;
     }
 
     public string Id { get; }
@@ -958,6 +680,8 @@ public sealed class McpCredentialRow
     public string NameAutomationId { get; }
     public string StatusAutomationId { get; }
     public string ScopesAutomationId { get; }
+    public ProjectMemoryCredentialInfo Info { get; }
+    public bool CanView => CanRevoke && !Info.IsExpired;
     public bool CanRevoke { get; }
     public string ScopesText { get; }
     public string StatusText { get; }

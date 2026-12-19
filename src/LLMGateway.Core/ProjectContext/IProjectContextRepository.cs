@@ -81,7 +81,7 @@ public interface IProjectContextRepository
         string? supersedesId = null,
         CancellationToken cancellationToken = default);
     Task<ContextCheckpoint?> GetLatestCheckpointAsync(string projectId, string? workstreamId, CancellationToken cancellationToken = default);
-    Task<ContextCheckpoint?> FindCheckpointByIdempotencyKeyAsync(string credentialId, string idempotencyKey, CancellationToken cancellationToken = default);
+    Task<ContextCheckpoint?> FindCheckpointByIdempotencyKeyAsync(string projectId, string credentialId, string idempotencyKey, CancellationToken cancellationToken = default);
 
     Task<ContextProposal> CreateProposalAsync(
         string projectId,
@@ -94,10 +94,17 @@ public interface IProjectContextRepository
         string proposedPayloadJson,
         string justification,
         CancellationToken cancellationToken = default);
-    Task<ContextProposal?> FindProposalByIdempotencyKeyAsync(string credentialId, string idempotencyKey, CancellationToken cancellationToken = default);
+    Task<ContextProposal?> FindProposalByIdempotencyKeyAsync(string projectId, string credentialId, string idempotencyKey, CancellationToken cancellationToken = default);
     Task<ContextProposal?> GetProposalAsync(string proposalId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ContextProposal>> ListProposalsAsync(string projectId, ProposalStatus? status = null, CancellationToken cancellationToken = default);
     Task<ContextProposal> ProcessProposalAsync(string proposalId, ProposalStatus status, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<ContextWorkspace>> ResolveRegisteredWorkspacesAsync(string? workspaceId, string? rootPath, string? projectId, CancellationToken cancellationToken);
+    Task<UnboundMcpCredential?> GetUnboundCredentialByHashAsync(string keyHash, CancellationToken cancellationToken);
+    Task<IReadOnlyList<UnboundMcpCredential>> ListUnboundCredentialsAsync(CancellationToken cancellationToken);
+    Task<UnboundMcpCredential> CreateUnboundCredentialAsync(string name, string keyHash, IReadOnlyList<string> scopes, string protectedRawKey, DateTime? expiresAtUtc, CancellationToken cancellationToken);
+    Task<(string? Envelope, string? KeyHash)> GetRevealableUnboundCredentialAsync(string credentialId, CancellationToken cancellationToken);
+    Task<bool> RevokeUnboundCredentialAsync(string credentialId, CancellationToken cancellationToken);
 
     Task<ContextCredential?> GetCredentialByHashAsync(string keyHash, CancellationToken cancellationToken = default);
     Task<ContextCredential?> GetCredentialByIdAsync(string credentialId, CancellationToken cancellationToken = default);
@@ -109,6 +116,9 @@ public interface IProjectContextRepository
         IReadOnlyList<string> scopes,
         DateTime? expiresAtUtc = null,
         CancellationToken cancellationToken = default);
+    Task<ContextCredential> CreateProtectedCredentialAsync(string projectId, string name, string keyHash,
+        IReadOnlyList<string> scopes, string? protectedRawKey, DateTime? expiresAtUtc, CancellationToken cancellationToken);
+    Task<(string? Envelope, string? KeyHash)> GetRevealableCredentialAsync(string projectId, string credentialId, CancellationToken cancellationToken);
     Task<bool> RevokeCredentialAsync(string projectId, string credentialId, CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<ContextEvent>> GetEventsAsync(string projectId, long afterCursor, int limit = 50, CancellationToken cancellationToken = default);

@@ -93,20 +93,10 @@ public sealed class ProjectContextMcpHandoffTests
                 cancellationToken: cancellationToken);
 
             var credentialService = new ProjectContextCredentialService();
-            var (rawKeyA, hashA) = credentialService.GenerateCredential();
-            var (rawKeyB, hashB) = credentialService.GenerateCredential();
-            await projectRepository.CreateCredentialAsync(
-                project.Id,
-                "Client A",
-                hashA,
-                ProjectContextScopes.DefaultScopes,
-                cancellationToken: cancellationToken);
-            await projectRepository.CreateCredentialAsync(
-                project.Id,
-                "Client B",
-                hashB,
-                ProjectContextScopes.DefaultScopes,
-                cancellationToken: cancellationToken);
+            var (rawKeyA, hashA) = credentialService.GenerateCredential(unbound: true);
+            var (rawKeyB, hashB) = credentialService.GenerateCredential(unbound: true);
+            await projectRepository.CreateUnboundCredentialAsync("Client A", hashA, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
+            await projectRepository.CreateUnboundCredentialAsync("Client B", hashB, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
@@ -114,7 +104,7 @@ public sealed class ProjectContextMcpHandoffTests
             var port = new Uri(app.Urls.First()).Port;
             using var exported = JsonDocument.Parse(new McpManagementCatalog().GenerateConnectionJson(
                 port, McpCredentialKind.ProjectCredential, rawKeyA, group: McpToolGroup.ProjectMemory));
-            var server = exported.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-ProjectMemory");
+            var server = exported.RootElement.GetProperty("mcpServers").GetProperty("LG-ProjectMemory");
             var headers = server.GetProperty("headers").EnumerateObject().ToDictionary(item => item.Name, item => item.Value.GetString()!);
             Assert.Equal("Authorization", Assert.Single(headers).Key);
             var projectEndpoint = new Uri(server.GetProperty("url").GetString()!).AbsolutePath;
@@ -123,7 +113,28 @@ public sealed class ProjectContextMcpHandoffTests
             (clientB, httpB) = await ConnectMcpClientAsync(app, rawKeyB, "client-b", cancellationToken);
             var noWorkspace = await clientA.CallToolAsync(ProjectContextMcpConstants.OpenToolName,
                 new Dictionary<string, object?>(), cancellationToken: cancellationToken);
-            Assert.True(noWorkspace.IsError == true);
+            string ErrorText(CallToolResult result, string code)
+            {
+                Assert.True(result.IsError == true);
+                var raw = Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text;
+                using var json = JsonDocument.Parse(raw);
+                Assert.Equal(code, json.RootElement.GetProperty("code").GetString());
+                Assert.False(string.IsNullOrWhiteSpace(json.RootElement.GetProperty("guidance").GetString()));
+                return raw;
+            }
+            ErrorText(noWorkspace, "workspace_required");
+            var nonexistent = await clientA.CallToolAsync(ProjectContextMcpConstants.OpenToolName,
+                new Dictionary<string, object?> { ["workspaceId"] = "unknown-test-workspace" }, cancellationToken: cancellationToken);
+            var wrongProject = await clientA.CallToolAsync(ProjectContextMcpConstants.OpenToolName,
+                new Dictionary<string, object?> { ["workspaceId"] = registeredWorkspaceA.Id, ["projectId"] = "not-this-project" },
+                cancellationToken: cancellationToken);
+            Assert.Equal(ErrorText(nonexistent, "workspace_not_registered"), ErrorText(wrongProject, "workspace_not_registered"));
+            var wrongSession = await clientA.CallToolAsync(ProjectContextMcpConstants.SearchMemoryToolName,
+                new Dictionary<string, object?> { ["sessionId"] = "unknown-test-session", ["query"] = "test query" }, cancellationToken: cancellationToken);
+            Assert.DoesNotContain("unknown-test-session", ErrorText(wrongSession, "session_not_found"), StringComparison.Ordinal);
+            var missingSession = await clientA.CallToolAsync(ProjectContextMcpConstants.SearchMemoryToolName,
+                new Dictionary<string, object?> { ["sessionId"] = "", ["query"] = "test query" }, cancellationToken: cancellationToken);
+            ErrorText(missingSession, "session_required");
 
             var aOpen = await CallToolAsync(clientA, ProjectContextMcpConstants.OpenToolName, cancellationToken, new Dictionary<string, object?>
             {
@@ -135,6 +146,9 @@ public sealed class ProjectContextMcpHandoffTests
             });
             Assert.Equal(registeredWorkspaceA.Id, aOpen.GetProperty("WorkspaceId").GetString());
             var sessionA = aOpen.GetProperty("SessionId").GetString();
+            var foreignSession = await clientB.CallToolAsync(ProjectContextMcpConstants.SearchMemoryToolName,
+                new Dictionary<string, object?> { ["sessionId"] = sessionA, ["query"] = "test query" }, cancellationToken: cancellationToken);
+            Assert.Equal(ErrorText(wrongSession, "session_not_found"), ErrorText(foreignSession, "session_not_found"));
             Assert.False(string.IsNullOrWhiteSpace(sessionA));
 
             var standard = await CallToolAsync(clientA, ProjectContextMcpConstants.StoreMemoryToolName, cancellationToken, new Dictionary<string, object?>
@@ -232,7 +246,7 @@ public sealed class ProjectContextMcpHandoffTests
     }
 
     [Fact]
-    public async Task Project_context_open_imports_a_sidebar_workspace_before_the_project_memory_page_loads()
+    public async Task Project_context_open_does_not_import_a_sidebar_only_workspace()
     {
         using var timeout = new CancellationTokenSource(AcceptanceTimeout);
         var cancellationToken = timeout.Token;
@@ -260,29 +274,17 @@ public sealed class ProjectContextMcpHandoffTests
             var sidebarProject = await sidebarRepository.CreateAsync("Sidebar only project", workspace, cancellationToken);
             var projectRepository = new SqliteProjectContextRepository(dataDirectories);
             var credentialService = new ProjectContextCredentialService();
-            var (rawKey, hash) = credentialService.GenerateCredential();
-            await projectRepository.CreateCredentialAsync(
-                sidebarProject.Id,
-                "Fresh client",
-                hash,
-                ProjectContextScopes.DefaultScopes,
-                cancellationToken: cancellationToken);
+            var (rawKey, hash) = credentialService.GenerateCredential(unbound: true);
+            await projectRepository.CreateUnboundCredentialAsync("Fresh client", hash, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
             (client, http) = await ConnectMcpClientAsync(app, rawKey, "sidebar-import-client", cancellationToken);
 
-            var open = await CallToolAsync(client, ProjectContextMcpConstants.OpenToolName, cancellationToken,
-                new Dictionary<string, object?>
-                {
-                    ["workspacePath"] = workspace,
-                    ["harnessName"] = "fresh-default-harness"
-                });
-
-            Assert.Equal(sidebarProject.Id, open.GetProperty("ProjectId").GetString());
-            Assert.False(string.IsNullOrWhiteSpace(open.GetProperty("WorkspaceId").GetString()));
-            Assert.Equal("Development",
-                open.GetProperty("Bootstrap").GetProperty("Focus").GetProperty("Phase").GetString());
+            var open = await client.CallToolAsync(ProjectContextMcpConstants.OpenToolName,
+                new Dictionary<string, object?> { ["workspacePath"] = workspace }, cancellationToken: cancellationToken);
+            Assert.True(open.IsError == true);
+            Assert.Null(await projectRepository.FindWorkspaceByPathAsync(workspace, cancellationToken));
         }
         finally
         {
@@ -353,13 +355,8 @@ public sealed class ProjectContextMcpHandoffTests
                 newName: null,
                 newDefaultWorkstreamId: workspaceAWorkstream.Id,
                 cancellationToken: cancellationToken);
-            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
-            await projectRepository.CreateCredentialAsync(
-                project.Id,
-                "workspace-precedence-client",
-                keyHash,
-                ProjectContextScopes.DefaultScopes,
-                cancellationToken: cancellationToken);
+            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential(unbound: true);
+            await projectRepository.CreateUnboundCredentialAsync("workspace-precedence-client", keyHash, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
@@ -436,13 +433,8 @@ public sealed class ProjectContextMcpHandoffTests
                 true,
                 DateTime.UtcNow,
                 null), cancellationToken);
-            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
-            await projectRepository.CreateCredentialAsync(
-                project.Id,
-                "tool-scope-client",
-                keyHash,
-                ProjectContextScopes.DefaultScopes,
-                cancellationToken: cancellationToken);
+            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential(unbound: true);
+            await projectRepository.CreateUnboundCredentialAsync("tool-scope-client", keyHash, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
@@ -465,7 +457,7 @@ public sealed class ProjectContextMcpHandoffTests
             Assert.Contains("web_search", localToolNames);
             Assert.Contains("list_inspiration_projects", localToolNames);
             Assert.Contains("create_inspiration", localToolNames);
-            Assert.All(ProjectContextMcpConstants.AllToolNames, name => Assert.Contains(name, localToolNames));
+            Assert.All(ProjectContextMcpConstants.AllToolNames, name => Assert.DoesNotContain(name, localToolNames));
 
             (string Path, string Key, string[] Names, string DeniedTool)[] groups =
             [
@@ -529,7 +521,7 @@ public sealed class ProjectContextMcpHandoffTests
                 var result = await projectClient.CallToolAsync(toolName, arguments, cancellationToken: cancellationToken);
                 Assert.True(result.IsError == true, $"Project credential unexpectedly invoked host tool {toolName}.");
                 var message = Assert.Single(result.Content!.OfType<TextContentBlock>()).Text;
-                Assert.Contains(toolName, message, StringComparison.Ordinal);
+                Assert.Equal("Tool is not accessible in this MCP group.", message);
             }
         }
         finally
@@ -549,7 +541,7 @@ public sealed class ProjectContextMcpHandoffTests
     }
 
     [Fact]
-    public async Task Project_context_open_uses_the_workspace_header_from_the_mcp_connection()
+    public async Task Project_context_open_does_not_use_the_workspace_header_from_the_mcp_connection()
     {
         using var timeout = new CancellationTokenSource(AcceptanceTimeout);
         var cancellationToken = timeout.Token;
@@ -585,14 +577,8 @@ public sealed class ProjectContextMcpHandoffTests
                 ["Open without an explicit workspaceId"],
                 workspaceId: registeredWorkspace.Id,
                 cancellationToken: cancellationToken);
-            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
-            await projectRepository.CreateCredentialAsync(
-                project.Id,
-                "workspace-header-client",
-                keyHash,
-                ProjectContextScopes.DefaultScopes,
-                expiresAtUtc: null,
-                cancellationToken);
+            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential(unbound: true);
+            await projectRepository.CreateUnboundCredentialAsync("workspace-header-client", keyHash, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
@@ -606,14 +592,10 @@ public sealed class ProjectContextMcpHandoffTests
                     [McpManagementCatalog.WorkspaceIdHeaderName] = registeredWorkspace.Id
                 }, path: "/mcp/project-memory");
 
-            var open = await CallToolAsync(client, ProjectContextMcpConstants.OpenToolName, cancellationToken,
-                new Dictionary<string, object?>
-                {
-                    ["harnessName"] = "workspace-header-harness"
-                });
-
-            Assert.Equal(registeredWorkspace.Id, open.GetProperty("WorkspaceId").GetString());
-            Assert.Equal(FocusText, open.GetProperty("Bootstrap").GetProperty("Focus").GetProperty("Objective").GetString());
+            var open = await client.CallToolAsync(ProjectContextMcpConstants.OpenToolName,
+                new Dictionary<string, object?> { ["harnessName"] = "workspace-header-harness" },
+                cancellationToken: cancellationToken);
+            Assert.True(open.IsError == true);
         }
         finally
         {
@@ -676,13 +658,8 @@ public sealed class ProjectContextMcpHandoffTests
                 newDefaultWorkstreamId: pathWorkstream.Id,
                 cancellationToken: cancellationToken);
 
-            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
-            await projectRepository.CreateCredentialAsync(
-                project.Id,
-                "header-path-client",
-                keyHash,
-                ProjectContextScopes.DefaultScopes,
-                cancellationToken: cancellationToken);
+            var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential(unbound: true);
+            await projectRepository.CreateUnboundCredentialAsync("header-path-client", keyHash, ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, cancellationToken);
 
             app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
             await app.StartAsync(cancellationToken);
@@ -728,6 +705,8 @@ public sealed class ProjectContextMcpHandoffTests
         IReadOnlyDictionary<string, string>? additionalHeaders = null,
         string path = "/mcp")
     {
+        if (path == "/mcp" && apiKey.StartsWith(ProjectContextConstants.UnboundCredentialPrefix, StringComparison.Ordinal))
+            path = "/mcp/project-memory";
         var headers = new Dictionary<string, string>
         {
             ["Authorization"] = "Bearer " + apiKey,

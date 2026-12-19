@@ -68,7 +68,7 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { type = "error", error = new { type = "no_search_providers", message = "No enabled search providers are available." } }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (TimeoutException)
             {
                 return Results.Json(new { type = "error", error = new { type = "search_timeout", message = "Search upstream timed out." } }, statusCode: StatusCodes.Status504GatewayTimeout);
             }
@@ -76,11 +76,15 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { type = "error", error = new { type = "search_rate_limited", message = "Search provider request limits were reached." } }, statusCode: StatusCodes.Status429TooManyRequests);
             }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception exception)
             {
                 context.RequestServices.GetRequiredService<ILoggerFactory>()
                     .CreateLogger("LLMGateway.Server.Search")
-                    .LogWarning(exception, "Search compatibility request failed.");
+                    .LogWarning("Search compatibility request failed with {ExceptionType}.", exception.GetType().Name);
                 return Results.Json(new { type = "error", error = new { type = "search_failed", message = "The search upstream request failed." } }, statusCode: StatusCodes.Status502BadGateway);
             }
         });
@@ -131,11 +135,19 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { error = "search_rate_limited", message = "Search provider request limits were reached." }, statusCode: StatusCodes.Status429TooManyRequests);
             }
+            catch (TimeoutException)
+            {
+                return Results.Json(new { error = "search_timeout", message = "Search upstream timed out." }, statusCode: StatusCodes.Status504GatewayTimeout);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception exception)
             {
                 context.RequestServices.GetRequiredService<ILoggerFactory>()
                     .CreateLogger("LLMGateway.Server.Search")
-                    .LogWarning(exception, "Search request failed.");
+                    .LogWarning("Search request failed with {ExceptionType}.", exception.GetType().Name);
                 return Results.Json(new { error = "search_failed", message = "The search upstream request failed." }, statusCode: StatusCodes.Status502BadGateway);
             }
         });
@@ -181,11 +193,19 @@ public static class SearchEndpoints
             {
                 return Results.Json(new { error = "search_rate_limited", message = "Search provider request limits were reached." }, statusCode: StatusCodes.Status429TooManyRequests);
             }
+            catch (TimeoutException)
+            {
+                return Results.Json(new { error = "search_timeout", message = "Search upstream timed out." }, statusCode: StatusCodes.Status504GatewayTimeout);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
             catch (Exception exception)
             {
                 context.RequestServices.GetRequiredService<ILoggerFactory>()
                     .CreateLogger("LLMGateway.Server.Search")
-                    .LogWarning(exception, "Search request failed.");
+                    .LogWarning("Search request failed with {ExceptionType}.", exception.GetType().Name);
                 return Results.Json(new { error = "search_failed", message = "The search upstream request failed." }, statusCode: StatusCodes.Status502BadGateway);
             }
         });

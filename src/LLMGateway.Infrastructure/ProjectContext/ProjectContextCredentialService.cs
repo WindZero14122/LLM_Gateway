@@ -7,14 +7,14 @@ public sealed class ProjectContextCredentialService
 {
     public const int DefaultEntropyBytes = 32;
 
-    public (string RawKey, string KeyHash) GenerateCredential()
+    public (string RawKey, string KeyHash) GenerateCredential(bool unbound = false)
     {
         var entropy = RandomNumberGenerator.GetBytes(DefaultEntropyBytes);
         var base64 = Convert.ToBase64String(entropy)
             .Replace('+', '-')
             .Replace('/', '_')
             .TrimEnd('=');
-        var rawKey = ProjectContextConstants.ProjectCredentialPrefix + base64;
+        var rawKey = (unbound ? ProjectContextConstants.UnboundCredentialPrefix : ProjectContextConstants.ProjectCredentialPrefix) + base64;
         var keyHash = ComputeKeyHash(rawKey);
         return (rawKey, keyHash);
     }
