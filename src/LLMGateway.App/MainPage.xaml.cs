@@ -10813,6 +10813,7 @@ private void UpdateGatewayStatus()
         var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（最近 7 天）", modelPerformance, performanceUnavailable);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
         var protocolCombo = new ComboBox { Header = "该模型的请求协议", HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetAutomationId(protocolCombo, "ModelProtocolSelector");
         protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Chat Completions", Tag = UpstreamProtocol.ChatCompletions });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Responses", Tag = UpstreamProtocol.Responses });
@@ -14142,6 +14143,7 @@ private void UpdateGatewayStatus()
         foreach (var (type, label) in ModelTypeEditorPolicy.Labels)
         {
             var comboItem = new ComboBoxItem { Content = label, Tag = type };
+            AutomationProperties.SetAutomationId(comboItem, $"ModelTypeOption{type}");
             selector.Items.Add(comboItem);
             if (type == selectedType)
             {
@@ -14672,6 +14674,7 @@ public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChang
     public string Name => _source.Name;
     public bool IsEnabled => _source.Enabled;
     public string KeyHashPrefix => "sk-local-" + (_source.KeyHash.Length > 12 ? _source.KeyHash[..12] : _source.KeyHash);
+    public string SpecialGrantAccessibleName => $"{Name} 的特殊模型权限";
     public string DetailText => "创建 " + _source.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") +
                                 (_source.LastUsedAtUtc is { } last ? " · 最近使用 " + last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : " · 未使用") +
                                 " · " + (_source.Enabled ? "已启用" : "已停用");

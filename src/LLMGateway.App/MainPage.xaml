@@ -567,6 +567,7 @@
                                                 </Grid>
                                                 <Button HorizontalAlignment="Left"
                                                     Content="特殊模型权限" Tag="{x:Bind Source}"
+                                                    AutomationProperties.Name="{x:Bind SpecialGrantAccessibleName, Mode=OneWay}"
                                                     Click="EditSpecialApiGrants_Click"
                                                     AutomationProperties.AutomationId="KeySpecialModelAccess" />
                                             </StackPanel>

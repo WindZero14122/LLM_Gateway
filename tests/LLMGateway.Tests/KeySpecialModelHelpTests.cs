@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Xml.Linq;
 using LLMGateway.App;
+using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Tests;
 
@@ -76,6 +77,42 @@ public sealed class KeySpecialModelHelpTests
         using var asr = JsonDocument.Parse(rows[3]);
         Assert.Equal("data:audio/wav;base64,<WAV_BASE64>", asr.RootElement.GetProperty("input")
             .GetProperty("messages")[0].GetProperty("content")[0].GetProperty("input_audio").GetProperty("data").GetString());
+    }
+
+    [Fact]
+    public async Task Hosted_fixture_seeds_a_usable_loopback_grant_without_a_real_provider()
+    {
+        var root = new DirectoryInfo(AppContext.BaseDirectory);
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "eng", "Smoke-BailianKeyFixture.sql")))
+            root = root.Parent;
+        Assert.NotNull(root);
+        var data = new LLMGateway.Infrastructure.LocalAppDataDirectoryProvider("BailianFixture",
+            Path.Combine(Path.GetTempPath(), "BailianSmokeFixtureContract", Guid.NewGuid().ToString("N")));
+        await using var app = LLMGateway.Server.GatewayHost.CreateHost("http://127.0.0.1:0", data);
+        var repo = (LLMGateway.Infrastructure.Persistence.SqliteGatewayConfigurationRepository)
+            app.Services.GetService(typeof(LLMGateway.Infrastructure.Persistence.SqliteGatewayConfigurationRepository))!;
+        var protector = (LLMGateway.Infrastructure.IReversibleSecretProtector)
+            app.Services.GetService(typeof(LLMGateway.Infrastructure.IReversibleSecretProtector))!;
+        await repo.InitializeAsync();
+        var seed = await File.ReadAllTextAsync(Path.Combine(root.FullName, "eng", "Smoke-BailianKeyFixture.sql"));
+        seed = seed.Replace("__FIXTURE_ENVELOPE__", protector.Protect("b75-ci-provider-fixture-only"), StringComparison.Ordinal)
+            .Replace("__FIXTURE_HASH__", LLMGateway.Core.LocalApiKey.ComputeSecretHash("b75-ci-local-key-fixture-only"), StringComparison.Ordinal);
+        await using (var db = new LLMGateway.Infrastructure.Persistence.GatewayDbContext(repo.DatabaseOptions))
+        {
+            await using var connection = db.Database.GetDbConnection();
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = seed;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var runtime = (LLMGateway.Server.GatewayRuntimeConfiguration)
+            app.Services.GetService(typeof(LLMGateway.Server.GatewayRuntimeConfiguration))!;
+        await runtime.ReloadAsync();
+        var candidate = Assert.Single(LLMGateway.Server.SpecialApiGrantCatalog.List(runtime, "b75-ui-key"));
+        Assert.Equal(new LLMGateway.Core.SpecialApiModelGrant("b75-ui-key", "b75-public-vector",
+            "b75-ui-provider", "b75-ui-model", LLMGateway.Core.SpecialApiModelGrants.Embeddings), candidate.Grant);
+        Assert.Single((await repo.LoadAsync()).ProviderModels);
     }
 
     [Fact]

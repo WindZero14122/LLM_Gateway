@@ -9,11 +9,16 @@ param(
     [string]$SqliteCli,
     [switch]$KeepSmokeFiles,
     [switch]$CheckRequestServiceTiers,
-    [switch]$CheckProviderScrollbarEdge
+    [switch]$CheckProviderScrollbarEdge,
+    [switch]$CheckBailianKeyGuide
 )
 
 $ErrorActionPreference = 'Stop'
-if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+if ($CheckBailianKeyGuide -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge)) {
+    throw 'The Bailian guide requires an exclusive GitHub-hosted Windows UI session.'
+}
+if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
     throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
@@ -119,7 +124,7 @@ function Write-HostedStartupFailureSummary {
     # Never inspect an installed Gateway, another process, or a profile outside the
     # disposable UI runner's existing copy. Only project safe values, not raw logs.
     if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
-        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge)) { return }
+        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide)) { return }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted diagnostic root'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted diagnostic profile'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted diagnostic EXE'
@@ -270,7 +275,7 @@ function Stop-ProviderSmokeBootstrapCleanly {
     )
     # Only this workflow's fresh copied app can be signaled. The production
     # installer exit command uses the same unique, child-only data-root mutex.
-    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckProviderScrollbarEdge) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckProviderScrollbarEdge -or $CheckBailianKeyGuide)) {
         throw 'Graceful provider bootstrap shutdown is only for the hosted synthetic profile.'
     }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Provider bootstrap smoke root'
@@ -393,7 +398,7 @@ if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
     if ($sqliteCommand) {
         $script:sqliteCliPath = $sqliteCommand.Source
-    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge) {
+    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide) {
         $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $script:sqlitePythonPath -I -c 'import sqlite3'
         if ($LASTEXITCODE -ne 0) { throw 'Hosted acceptance smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
@@ -504,7 +509,7 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    if ($CheckProviderScrollbarEdge) {
+    if ($CheckProviderScrollbarEdge -or $CheckBailianKeyGuide) {
         # Seeing all migration history rows does not prove EF has released its
         # SQLite lock row. Killing the bootstrap in that gap can leave the next
         # launch waiting indefinitely. Never clear that lock to make CI pass.
@@ -535,6 +540,11 @@ try {
     if ($CheckProviderScrollbarEdge) {
         . (Join-Path $PSScriptRoot 'Smoke-ProviderScrollbarEdge.ps1')
         Add-SmokeProviderScrollbarRows -DatabasePath $databasePath
+    }
+
+    if ($CheckBailianKeyGuide) {
+        . (Join-Path $PSScriptRoot 'Smoke-BailianKeyGuide.ps1')
+        Add-SmokeBailianKeyFixture -DatabasePath $databasePath -DataDirectory $dataDirectory
     }
 
     Assert-ProfileMutexAvailable -Name $profileMutexName
@@ -589,6 +599,10 @@ try {
             }
             throw
         }
+    }
+
+    if ($CheckBailianKeyGuide) {
+        Assert-SmokeBailianKeyGuide -WindowHandle $windowHandle -ProcessId $process.Id -DatabasePath $databasePath -Port $GatewayPort
     }
 
     $databaseInfo = Get-Item -LiteralPath $databasePath

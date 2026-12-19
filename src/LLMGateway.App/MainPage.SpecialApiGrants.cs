@@ -139,9 +139,13 @@ public sealed partial class MainPage
     }
 
     private static ComboBoxItem CreateSpecialGrantChoice(string text, SpecialApiModelGrant grant, bool add)
-        => new()
+    {
+        var item = new ComboBoxItem
         {
             Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxLines = 3 },
             Tag = (grant, add)
         };
+        AutomationProperties.SetName(item, text);
+        return item;
+    }
 }

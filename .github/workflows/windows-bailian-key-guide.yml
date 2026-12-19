@@ -1,0 +1,40 @@
+name: Windows Bailian Key Guide UI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-bailian-key-guide.yml'
+      - 'eng/Smoke-BailianKeyGuide.ps1'
+      - 'eng/Smoke-BailianKeyFixture.sql'
+      - 'eng/Smoke-PublishedApp.ps1'
+      - 'src/LLMGateway.App/KeySpecialModelHelp.cs'
+      - 'src/LLMGateway.App/MainPage*'
+      - 'src/LLMGateway.Core/ModelEditorProtocolLabels.cs'
+      - 'src/LLMGateway.Server/BailianSpecial/**'
+      - 'src/LLMGateway.Server/SpecialApiGrantCatalog.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  bailian-key-guide:
+    if: github.repository == 'WindZero14122/LLM_Gateway' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Publish isolated x64 acceptance application
+        shell: pwsh
+        run: |
+          dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o artifacts/bailian-key-guide-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true -p:PublishTrimmed=false -p:EnableMsixTooling=false
+          if ($LASTEXITCODE -ne 0) { throw "x64 application publish failed ($LASTEXITCODE)." }
+      - name: Verify Key help, exact grant persistence and model labels
+        shell: pwsh
+        run: |
+          & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/bailian-key-guide-publish -CheckBailianKeyGuide
