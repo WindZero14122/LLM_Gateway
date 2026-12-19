@@ -22,7 +22,7 @@ function Wait-SmokeSidebarCondition {
 }
 
 function Find-SmokeSidebarElement {
-    param([int]$ProcessId, [string]$Value, [switch]$ByName)
+    param([int]$ProcessId, [string]$Value, [switch]$ByName, [switch]$IncludeOffscreen)
     $ae = [System.Windows.Automation.AutomationElement]
     $children = [System.Windows.Automation.TreeScope]::Children
     $descendants = [System.Windows.Automation.TreeScope]::Descendants
@@ -32,8 +32,75 @@ function Find-SmokeSidebarElement {
         [System.Windows.Automation.PropertyCondition]::new($property, $Value))
     foreach ($window in $ae::RootElement.FindAll($children, $owner)) {
         foreach ($node in $window.FindAll($descendants, $match)) {
-            if (-not $node.Current.IsOffscreen) { return $node }
+            if ($IncludeOffscreen -or -not $node.Current.IsOffscreen) { return $node }
         }
+    }
+}
+
+function Wait-SmokeSidebarSettingsControl {
+    param([int]$OwnerPid, [string]$Id)
+    # Settings controls below the fold can still have a UIA peer on WinUI.
+    # Only this settings path can scroll; the sidebar hidden-tab checks must
+    # continue to require a visible element.
+    $observed = @{ Target = 'not found'; Scroll = 'no owned vertical scroll pattern'; Moves = 0; ItemMoves = 0 }
+    try {
+        return (Wait-SmokeSidebarCondition "$Id enabled and visible in Settings" {
+            $item = Find-SmokeSidebarElement $OwnerPid $Id -IncludeOffscreen
+            if ($item) {
+                $observed.Target = "enabled=$($item.Current.IsEnabled), offscreen=$($item.Current.IsOffscreen)"
+                if (-not $item.Current.IsOffscreen) {
+                    if ($item.Current.IsEnabled) { return $item }
+                    return
+                }
+                $pattern = $null
+                if ($observed.ItemMoves -lt 2 -and $item.TryGetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern, [ref]$pattern)) {
+                    $observed.Scroll = 'owned target ScrollItemPattern'
+                    $observed.Moves++
+                    $observed.ItemMoves++
+                    $pattern.ScrollIntoView()
+                    return
+                }
+            } else {
+                $observed.Target = 'not found'
+            }
+
+            # WinUI buttons need not expose ScrollItemPattern. Follow only the
+            # target's or Settings selector's same-process ancestor chain.
+            $anchor = if ($item) { $item } else {
+                Find-SmokeSidebarElement $OwnerPid 'SettingsSidebarTab' -IncludeOffscreen
+            }
+            if (-not $anchor) {
+                $anchor = Find-SmokeSidebarElement $OwnerPid 'MainScrollViewer' -IncludeOffscreen
+            }
+            $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+            for ($depth = 0; $anchor -and $depth -lt 28; $depth++) {
+                if ($anchor.Current.ProcessId -ne $OwnerPid) { break }
+                $pattern = $null
+                if ($anchor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+                    $pattern.Current.VerticallyScrollable) {
+                    $percent = $pattern.Current.VerticalScrollPercent
+                    $observed.Scroll = "owned ScrollPattern at $percent percent"
+                    $targetBounds = if ($item) { $item.Current.BoundingRectangle } else { $null }
+                    $above = $targetBounds -and $targetBounds.Width -gt 0 -and $targetBounds.Height -gt 0 -and
+                        $targetBounds.Bottom -le $anchor.Current.BoundingRectangle.Top
+                    if ($above -and $percent -gt 0) {
+                        $pattern.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                            [System.Windows.Automation.ScrollAmount]::SmallDecrement)
+                        $observed.Moves++
+                    } elseif (-not $above -and $percent -lt 100) {
+                        $pattern.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount,
+                            [System.Windows.Automation.ScrollAmount]::SmallIncrement)
+                        $observed.Moves++
+                    }
+                    return
+                }
+                $anchor = $walker.GetParent($anchor)
+            }
+        })
+    } catch {
+        Write-Host ("Settings UIA diagnostics for {0}: target {1}; {2}; moves {3}." -f
+            $Id, $observed.Target, $observed.Scroll, $observed.Moves)
+        throw
     }
 }
 
@@ -60,20 +127,21 @@ function Select-SmokeSidebarItem {
 }
 
 function Invoke-SmokeSidebarButton {
-    param([int]$OwnerPid, [string]$Id)
-    $target = Wait-SmokeSidebarCondition $Id {
-        $item = Find-SmokeSidebarElement $OwnerPid $Id
-        if ($item -and $item.Current.IsEnabled) { $item }
+    param([int]$OwnerPid, [string]$Id, [switch]$SettingsScroll)
+    $target = if ($SettingsScroll) {
+        Wait-SmokeSidebarSettingsControl $OwnerPid $Id
+    } else {
+        Wait-SmokeSidebarCondition $Id {
+            $item = Find-SmokeSidebarElement $OwnerPid $Id
+            if ($item -and $item.Current.IsEnabled) { $item }
+        }
     }
     $target.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 
 function Get-SmokeSidebarToggle {
     param([int]$OwnerPid, [string]$Id)
-    $target = Wait-SmokeSidebarCondition $Id {
-        $item = Find-SmokeSidebarElement $OwnerPid $Id
-        if ($item -and $item.Current.IsEnabled) { $item }
-    }
+    $target = Wait-SmokeSidebarSettingsControl $OwnerPid $Id
     return $target.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
 }
 
@@ -165,7 +233,7 @@ function Assert-SmokeSidebarComponents {
             throw 'A clean sidebar profile did not start with Inspiration visible.'
         }
         $inspiration.Toggle()
-        Invoke-SmokeSidebarButton $ProcessId 'SaveSidebarTabSettingsButton'
+        Invoke-SmokeSidebarButton $ProcessId 'SaveSidebarTabSettingsButton' -SettingsScroll
         Assert-SmokeSidebarSetting $DatabasePath 'Inspiration.HiddenTabs' 'inspiration'
     }
     [void](Wait-SmokeSidebarCondition 'Inspiration hidden and Files selected as fallback' {
