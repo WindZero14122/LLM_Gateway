@@ -156,25 +156,39 @@ function Assert-SmokeSidebarSetting {
 }
 
 function Invoke-SmokeSidebarHelper {
-    param([string]$HelperPath, [hashtable]$Variables, [hashtable]$Envelope, [int]$ExpectedCode, [string]$ExpectedReply)
+    param([string]$HelperPath, [hashtable]$Variables, [hashtable]$Envelope, [int]$ExpectedCode, [string]$ExpectedReply,
+        [Parameter(Mandatory)] [ValidateSet('InitialOff', 'Start', 'Update', 'Finish', 'Disabled', 'RestartOff')]
+        [string]$Phase)
     if ([IO.Path]::GetFileName($HelperPath) -cne 'lg-progress.exe' -or
         -not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) { throw 'The smoke helper is missing.' }
     $si = New-SmokeProcessStartInfo -Executable $HelperPath -WorkingDirectory (Split-Path -Parent $HelperPath) -Variables $Variables
     $si.CreateNoWindow = $true
     $si.RedirectStandardInput = $true
     $si.RedirectStandardOutput = $true
+    $si.RedirectStandardError = $true
     $si.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
     $si.ArgumentList.Add('submit')
     $helper = [Diagnostics.Process]::Start($si)
     if ($null -eq $helper) { throw 'The isolated helper did not start.' }
     try {
+        $reply = $helper.StandardOutput.ReadToEndAsync()
+        $discard = $helper.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
         try { $helper.StandardInput.Write(($Envelope | ConvertTo-Json -Compress -Depth 4)) }
         finally { $helper.StandardInput.Close() }
-        $reply = $helper.StandardOutput.ReadToEndAsync()
-        if (-not $helper.WaitForExit(10000) -or -not $reply.Wait(2000) -or
-            $helper.ExitCode -ne $ExpectedCode -or $reply.Result.Trim() -cne $ExpectedReply) {
-            # This runs only on a disposable same-owner runner; never print IPC input.
-            throw "The isolated marker helper did not report the expected $ExpectedReply result."
+        if (-not $helper.WaitForExit(10000) -or -not $reply.Wait(2000) -or -not $discard.Wait(2000)) {
+            throw "Isolated marker $Phase did not finish within its deadline."
+        }
+
+        # Emit only a fixed phase, exit code, and known outcome. Do not print
+        # payloads, captured output, or diagnostic streams.
+        $text = $reply.Result.Trim()
+        $result = if ($text -cin @('Applied','Duplicate','Disabled','Invalid','Conflict','Capacity','Unavailable')) { $text }
+            elseif ($text.Length -eq 0) { 'EmptyOutput' }
+            else { 'UnexpectedOutput' }
+        $exitCode = $helper.ExitCode
+        Write-Host ("Isolated marker {0}: exit={1}, result={2}." -f $Phase,$exitCode,$result)
+        if ($exitCode -ne $ExpectedCode -or $result -cne $ExpectedReply) {
+            throw "Isolated marker $Phase expected $ExpectedReply (exit $ExpectedCode)."
         }
     } finally {
         if (-not $helper.HasExited) { $helper.Kill(); [void]$helper.WaitForExit(10000) }
@@ -254,14 +268,18 @@ function Assert-SmokeSidebarComponents {
     $id = [Guid]::NewGuid()
     $label = 'Sidebar CI marker'
     $start = @{ Reporter=$reporter; Command=@{ Action='Start'; Id=$id; Sequence=1; Category='Gateway'; Role='Test'; Stage='Working'; Label=$label } }
-    Invoke-SmokeSidebarHelper $HelperPath $Variables $start 3 'Unavailable'
+    $offPhase = if ($AfterRestart) { 'RestartOff' } else { 'InitialOff' }
+    Invoke-SmokeSidebarHelper $HelperPath $Variables $start 3 'Unavailable' -Phase $offPhase
     if ($AfterRestart) {
         Write-Host 'Published sidebar: theme selection, hidden tab and disabled reporting persisted across restart.'
         return
     }
     $reporting.Toggle()
     Assert-SmokeSidebarSetting $DatabasePath 'AgentProgress.LocalReportingEnabled' 'true'
-    Invoke-SmokeSidebarHelper $HelperPath $Variables $start 0 'Applied'
+    if ((Get-SmokeSidebarToggle $ProcessId $reportingId).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+        throw 'The reporting switch did not settle to On after isolated opt-in.'
+    }
+    Invoke-SmokeSidebarHelper $HelperPath $Variables $start 0 'Applied' -Phase Start
     [void](Wait-SmokeSidebarCondition 'one active marker in the sidebar accessible badge' {
         $button = Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton'
         $button -and $button.Current.Name -ceq '任务，未结束 1 项'
@@ -270,7 +288,7 @@ function Assert-SmokeSidebarComponents {
     [void](Wait-SmokeSidebarCondition 'the synthetic marker title in the task flyout' {
         Find-SmokeSidebarElement $ProcessId $label -ByName
     })
-    Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied'
+    Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied' -Phase Update
     [void](Wait-SmokeSidebarCondition 'updated synthetic marker stage in the flyout' {
         # Local clock display varies; match only the fixed text preceding it.
         $ae = [System.Windows.Automation.AutomationElement]
@@ -283,7 +301,7 @@ function Assert-SmokeSidebarComponents {
         }
         return $false
     })
-    Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Finish'; Id=$id; Sequence=3 } } 0 'Applied'
+    Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Finish'; Id=$id; Sequence=3 } } 0 'Applied' -Phase Finish
     [void](Wait-SmokeSidebarCondition 'finished marker absent from flyout and badge' {
         $button = Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressButton'
         $button -and $button.Current.Name -ceq '任务' -and
@@ -291,6 +309,9 @@ function Assert-SmokeSidebarComponents {
     })
     (Get-SmokeSidebarToggle $ProcessId $reportingId).Toggle()
     Assert-SmokeSidebarSetting $DatabasePath 'AgentProgress.LocalReportingEnabled' 'false'
-    Invoke-SmokeSidebarHelper $HelperPath $Variables (@{ Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); Sequence=1; Category='Gateway'; Role='Test'; Stage='Working' } }) 3 'Unavailable'
+    if ((Get-SmokeSidebarToggle $ProcessId $reportingId).Current.ToggleState -ne [System.Windows.Automation.ToggleState]::Off) {
+        throw 'The reporting switch did not settle to Off after isolated opt-out.'
+    }
+    Invoke-SmokeSidebarHelper $HelperPath $Variables (@{ Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); Sequence=1; Category='Gateway'; Role='Test'; Stage='Working' } }) 3 'Unavailable' -Phase Disabled
     Write-Host 'Published sidebar: tested three setting selections, active-tab fallback, and default-off synthetic marker start/update/finish.'
 }
