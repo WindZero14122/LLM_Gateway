@@ -63,6 +63,7 @@ public sealed partial class InspirationWindow : Window
     private long _projectMenuRequestVersion;
     private bool _isSidebarHostVisible = true;
     private bool _windowClosed;
+    private readonly WindowThemeBinding? _themeBinding;
     private XamlRoot? _dpiRoot;
     private double _preferredMinimumScale;
     private bool _layoutLocked;
@@ -112,6 +113,7 @@ public sealed partial class InspirationWindow : Window
         PageNavigationButton.AddHandler(UIElement.KeyDownEvent, _pageNavigationKeyDownHandler, true);
         if (Application.Current is App appearanceApp)
         {
+            _themeBinding = new WindowThemeBinding(WindowRoot, appearanceApp.MainWindowBackgroundPreferences);
             BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
             BackgroundSurface.Attach(appearanceApp.MainWindowBackgroundPreferences, appearanceApp.MainWindowBackgroundImageStore, isPreviewMode: false);
             OnBackgroundRenderStateChanged(BackgroundSurface.CurrentRenderState);
@@ -231,6 +233,7 @@ public sealed partial class InspirationWindow : Window
         {
             _windowClosed = true;
             CloseAgentProgress();
+            _themeBinding?.Dispose();
             ClearPopupJoin();
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
