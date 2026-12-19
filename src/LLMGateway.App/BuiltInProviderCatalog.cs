@@ -88,6 +88,9 @@ public sealed record ProviderAddTemplate(
     bool RequiresApiKey,
     bool IsAntigravityAcp = false)
 {
+    public bool AcceptsApiKey(string key)
+        => Kind is not (ProviderKind.OpenCodeZenApiKey or ProviderKind.OpenCodeGoApiKey) || OpenCodeApiKeyFormat.IsSingleToken(key);
+
     /// <summary>Builds a seed only; does not persist it or create an OAuth/ACP connection.</summary>
     public StoredProvider CreateUnlinked(string generatedProviderId, int sortOrder, string protectedApiKey = "")
     {

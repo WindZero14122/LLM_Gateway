@@ -106,6 +106,91 @@ public sealed class ProviderMetadataAutosaveTests : IDisposable
         Assert.Equal(before with { Name = "Edited", TestConcurrency = 2, TimeoutSeconds = 90 }, saved);
     }
 
+    [Fact]
+    public async Task Mixed_save_rejects_stale_metadata_before_credential_or_setting_changes()
+    {
+        var repository = await OpenAsync();
+        await repository.UpsertProviderAsync(new("provider", "Original", Endpoint, KeyEnvelope, true, 0));
+        var initial = await repository.LoadAsync();
+        var stale = Assert.Single(initial.Providers);
+        var originalCredential = Assert.Single(initial.ProviderCredentials!);
+        const string replacementKey = "dpapi:v1:AQ==";
+        var replacementCredential = originalCredential with { ProtectedApiKey = replacementKey };
+
+        var concurrent = await repository.SaveProviderMetadataAsync(stale, new("Newer name", true, 8, 30));
+        Assert.Equal(stale.CredentialRevision, concurrent.CredentialRevision);
+        const string settingKey = "provider.network.provider";
+        ProviderConfigurationSaveRequest Mixed(StoredProvider baseline) => new(
+            baseline with { Enabled = false, ProtectedApiKey = replacementKey },
+            ProviderId: null, ExpectedCredentialRevision: baseline.CredentialRevision,
+            CredentialStrategy: ProviderCredentialStrategy.LegacySingle,
+            Credentials: [replacementCredential], PrimaryCredentialId: originalCredential.Id,
+            LegacyKeyIsUnconfigured: false, AppSettingKey: settingKey, AppSettingValue: "direct",
+            ExpectedProvider: baseline);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.SaveProviderConfigurationAsync(Mixed(stale)));
+        var rejected = await repository.LoadAsync();
+        Assert.Equal(concurrent, Assert.Single(rejected.Providers));
+        Assert.Equal(originalCredential, Assert.Single(rejected.ProviderCredentials!));
+        Assert.Null(await repository.GetAppSettingAsync(settingKey));
+
+        await repository.UpdateProviderQuotaReferenceAsync(stale.Id, "{}");
+        await repository.SaveProviderConfigurationAsync(Mixed(concurrent));
+        var accepted = await repository.LoadAsync();
+        var saved = Assert.Single(accepted.Providers);
+        Assert.Equal("Newer name", saved.Name);
+        Assert.False(saved.Enabled);
+        Assert.Equal(replacementKey, saved.ProtectedApiKey);
+        Assert.Equal("{}", saved.QuotaReferenceJson);
+        Assert.Equal(replacementKey, Assert.Single(accepted.ProviderCredentials!).ProtectedApiKey);
+        Assert.Equal("direct", await repository.GetAppSettingAsync(settingKey));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Singleton_detail_save_rejects_stale_editor_with_or_without_network_setting(bool withNetwork)
+    {
+        var repository = await OpenAsync();
+        var kind = withNetwork ? ProviderKind.CommandCodeApiKey : ProviderKind.OpenCodeZenApiKey;
+        await repository.UpsertProviderAsync(new("provider", "Original", Endpoint, KeyEnvelope, true, 0, Kind: kind));
+        var stale = Assert.Single((await repository.LoadAsync()).Providers);
+        var concurrent = await repository.SaveProviderMetadataAsync(stale, new("Newer name", true, 8, 30));
+        const string replacementKey = "dpapi:v1:AQ==";
+        var settingKey = withNetwork ? "provider.network.provider" : null;
+        var settingValue = withNetwork ? "direct" : null;
+        Task Attempt(StoredProvider baseline) => repository.SaveExistingProviderDetailsAsync(
+            baseline, baseline with { ProtectedApiKey = replacementKey, CredentialRevision = baseline.CredentialRevision + 1 },
+            settingKey, settingValue);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Attempt(stale));
+        Assert.Equal(concurrent, Assert.Single((await repository.LoadAsync()).Providers));
+        if (withNetwork) Assert.Null(await repository.GetAppSettingAsync(settingKey!));
+
+        await repository.UpdateProviderQuotaReferenceAsync(stale.Id, "{}");
+        await Attempt(concurrent);
+        var saved = Assert.Single((await repository.LoadAsync()).Providers);
+        Assert.Equal("Newer name", saved.Name);
+        Assert.Equal("{}", saved.QuotaReferenceJson);
+        Assert.Equal(replacementKey, saved.ProtectedApiKey);
+        if (withNetwork) Assert.Equal("direct", await repository.GetAppSettingAsync(settingKey!));
+    }
+
+    [Fact]
+    public async Task Freshly_added_template_can_be_renamed_using_its_persisted_editor_snapshot()
+    {
+        var repository = await OpenAsync();
+        var template = LLMGateway.App.BuiltInProviderCatalog.AddTemplates.Single(row => row.Kind == ProviderKind.OpenCodeGoApiKey);
+        var seed = template.CreateUnlinked("provider-new", 0, KeyEnvelope);
+        Assert.Null(seed.PrimaryCredentialId);
+        await repository.UpsertProviderAsync(seed);
+
+        var persisted = Assert.Single((await repository.LoadAsync()).Providers, row => row.Id == seed.Id);
+        Assert.False(string.IsNullOrWhiteSpace(persisted.PrimaryCredentialId));
+        var saved = await repository.SaveProviderMetadataAsync(persisted, new("Renamed immediately", true, 20, 30));
+        Assert.Equal(persisted with { Name = "Renamed immediately" }, saved);
+    }
+
     public void Dispose()
     {
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();

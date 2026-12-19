@@ -6,6 +6,18 @@ namespace LLMGateway.Tests;
 
 public sealed class BuiltInProviderCatalogTests
 {
+    [Theory]
+    [InlineData(ProviderKind.OpenCodeZenApiKey)]
+    [InlineData(ProviderKind.OpenCodeGoApiKey)]
+    public void OpenCode_templates_require_one_opaque_key(ProviderKind kind)
+    {
+        var template = BuiltInProviderCatalog.AddTemplates.Single(row => row.Kind == kind);
+        Assert.True(template.AcceptsApiKey("single-token-fixture"));
+        Assert.False(template.AcceptsApiKey("two tokens"));
+        Assert.False(template.AcceptsApiKey("two\nlines"));
+        Assert.False(template.AcceptsApiKey(string.Empty));
+    }
+
     [Fact]
     public void Add_templates_include_each_current_preset_once_without_changing_upstream_defaults()
     {

@@ -19,7 +19,8 @@ public sealed record ProviderConfigurationSaveRequest(
     string? PrimaryCredentialId,
     bool LegacyKeyIsUnconfigured,
     string? AppSettingKey = null,
-    string? AppSettingValue = null);
+    string? AppSettingValue = null,
+    StoredProvider? ExpectedProvider = null);
 public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null, bool UseFastMode = false, int? ContextWindowTokens = null, string? ModelTypesJson = null, ModelType? PrimaryModelType = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(
@@ -504,6 +505,8 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         ArgumentNullException.ThrowIfNull(request);
         var providerId = request.Provider?.Id ?? request.ProviderId;
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
+        if (request.Provider is null != (request.ExpectedProvider is null))
+            throw new ArgumentException("Saving provider details requires the original editor snapshot.", nameof(request));
         return SaveProviderConfigurationCoreAsync(request, providerId, cancellationToken);
     }
 
@@ -560,8 +563,9 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         {
             if (!string.Equals(requestedProvider.Id, providerId, StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("The provider identity does not match the requested ID.", nameof(request));
+            EnsureProviderEditSnapshot(provider, request.ExpectedProvider!);
             await RebindProviderCredentialsAsync(db, provider, requestedProvider, cancellationToken).ConfigureAwait(false);
-            ApplyProvider(provider, requestedProvider, now);
+            ApplyProvider(provider, PreserveIndependentProviderSettings(provider, requestedProvider), now);
             provider.CredentialStrategy = strategy;
             provider.PrimaryCredentialId = request.PrimaryCredentialId;
             provider.CredentialRevision = Math.Max(provider.CredentialRevision, request.ExpectedCredentialRevision) + 1;
@@ -661,14 +665,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.Providers.FindAsync([expected.Id], cancellationToken).ConfigureAwait(false)
             ?? throw new InvalidOperationException("The provider no longer exists.");
-        // Without rewriting connection fields, reject a stale editor (including a key/transport change).
-        // Sort order and quota settings are managed independently and are never written here.
-        if (row.Name != expected.Name || row.Enabled != expected.Enabled ||
-            row.TestConcurrency != expected.TestConcurrency || row.TimeoutSeconds != expected.TimeoutSeconds ||
-            row.Kind != expected.Kind || row.BaseUrl != expected.BaseUrl || row.Protocol != expected.Protocol ||
-            row.ProtectedApiKey != expected.ProtectedApiKey || row.CredentialStrategy != expected.CredentialStrategy ||
-            row.PrimaryCredentialId != expected.PrimaryCredentialId || row.CredentialRevision != expected.CredentialRevision)
-            throw new InvalidOperationException("The provider changed while this editor was open. Reload and try again.");
+        EnsureProviderEditSnapshot(row, expected);
 
         row.Name = name;
         row.Enabled = metadata.Enabled;
@@ -680,7 +677,40 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         return ToStored(row);
     }
 
-    public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
+    private static void EnsureProviderEditSnapshot(ProviderRow row, StoredProvider expected)
+    {
+        // Sort order and quota settings are managed independently and are not part of this editor's snapshot.
+        if (row.Id != expected.Id || row.Name != expected.Name || row.Enabled != expected.Enabled ||
+            row.TestConcurrency != expected.TestConcurrency || row.TimeoutSeconds != expected.TimeoutSeconds ||
+            row.Kind != expected.Kind || row.BaseUrl != expected.BaseUrl || row.Protocol != expected.Protocol ||
+            row.ProtectedApiKey != expected.ProtectedApiKey || row.CredentialStrategy != expected.CredentialStrategy ||
+            row.PrimaryCredentialId != expected.PrimaryCredentialId || row.CredentialRevision != expected.CredentialRevision)
+            throw new InvalidOperationException("The provider changed while this editor was open. Reload and try again.");
+    }
+
+    private static StoredProvider PreserveIndependentProviderSettings(ProviderRow row, StoredProvider provider)
+        => provider with { SortOrder = row.SortOrder, QuotaReferenceJson = row.QuotaReferenceJson };
+
+    public Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)
+        => UpsertProviderCoreAsync(provider, null, null, null, cancellationToken);
+
+    public Task SaveExistingProviderDetailsAsync(
+        StoredProvider expected, StoredProvider provider, string? settingKey = null, string? settingValue = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(provider);
+        if (expected.Id != provider.Id)
+            throw new ArgumentException("The provider identity does not match the editor snapshot.", nameof(provider));
+        if (settingKey is null != (settingValue is null))
+            throw new ArgumentException("Provider network settings require both a key and value.");
+        if (settingKey is not null) ArgumentException.ThrowIfNullOrWhiteSpace(settingKey);
+        return UpsertProviderCoreAsync(provider, expected, settingKey, settingValue, cancellationToken);
+    }
+
+    private async Task UpsertProviderCoreAsync(
+        StoredProvider provider, StoredProvider? expected, string? settingKey, string? settingValue,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(provider);
         var managedCredentials = provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle &&
@@ -696,7 +726,15 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
             throw new ArgumentException("API-key provider credentials must be a valid DPAPI envelope; OAuth providers may omit the API key.", nameof(provider));
         }
         await using var db = new GatewayDbContext(_options);
-        var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
+        await using var transaction = expected is null ? null : await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var row = await db.Providers.FindAsync([provider.Id], cancellationToken).ConfigureAwait(false);
+        if (expected is not null)
+        {
+            if (row is null) throw new InvalidOperationException("The provider no longer exists.");
+            EnsureProviderEditSnapshot(row, expected);
+            provider = PreserveIndependentProviderSettings(row, provider);
+        }
+        row ??= new ProviderRow { Id = provider.Id, CreatedAtUtc = DateTime.UtcNow };
         ValidateBailianProviderBinding(row, provider, db.Entry(row).State != EntityState.Detached);
         await RebindProviderCredentialsAsync(db, row, provider, cancellationToken).ConfigureAwait(false);
         row.Name = Required(provider.Name);
@@ -744,7 +782,16 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
                 db.ProviderModels.Add(model);
             }
         }
+        if (settingKey is not null)
+        {
+            var setting = await db.AppSettings.FindAsync([settingKey], cancellationToken).ConfigureAwait(false)
+                ?? new AppSettingRow { Key = settingKey };
+            setting.Value = settingValue!;
+            setting.UpdatedAtUtc = DateTime.UtcNow;
+            if (db.Entry(setting).State == EntityState.Detached) db.AppSettings.Add(setting);
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static void ValidateBailianProviderBinding(ProviderRow row, StoredProvider provider, bool exists)
