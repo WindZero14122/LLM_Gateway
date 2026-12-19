@@ -265,6 +265,8 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.CostSource).HasMaxLength(32);
             entity.Property(row => row.OAuthAccountScopeKey).HasMaxLength(64);
             entity.Property(row => row.ProviderCredentialId).HasMaxLength(64);
+            entity.Property(row => row.RequestedServiceTier).HasMaxLength(16);
+            entity.Property(row => row.ReportedServiceTier).HasMaxLength(16);
             entity.HasIndex(row => row.LogicalRequestId);
             entity.HasIndex(row => row.ProviderId);
             entity.HasIndex(row => row.ProviderModelId);
@@ -767,6 +769,8 @@ public sealed class UpstreamAttemptRow
     public string? CostSource { get; set; }
     public string? OAuthAccountScopeKey { get; set; }
     public string? ProviderCredentialId { get; set; }
+    public string? RequestedServiceTier { get; set; }
+    public string? ReportedServiceTier { get; set; }
 }
 
 public sealed class SearchRequestRow

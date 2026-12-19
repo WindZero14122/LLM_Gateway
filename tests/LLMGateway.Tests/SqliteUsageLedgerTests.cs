@@ -3,6 +3,7 @@ using LLMGateway.Core.Usage;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Tests;
 
@@ -28,6 +29,61 @@ public sealed class SqliteUsageLedgerTests : IDisposable
 
     private static UsageTokens Tokens(long input, long output)
         => new(input, null, null, output, null, input + output);
+
+    [Fact]
+    public async Task Migrating_pre_tier_database_preserves_old_usage_as_unknown()
+    {
+        var directories = new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot);
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("historical", DateTimeOffset.UtcNow, attempts:
+        [
+            new UsageAttempt("codex", "old", "codex", 200, true, false, Tokens(10, 5), 100, 800)
+        ]));
+        var options = new DbContextOptionsBuilder<GatewayDbContext>()
+            .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
+            .Options;
+        await using (var db = new GatewayDbContext(options))
+        {
+            // Recreate only the prior schema difference. EF's named target lookup
+            // does not support this repository's historical 12-digit migration IDs.
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE upstream_attempts DROP COLUMN RequestedServiceTier");
+            await db.Database.ExecuteSqlRawAsync("ALTER TABLE upstream_attempts DROP COLUMN ReportedServiceTier");
+            await db.Database.ExecuteSqlRawAsync(
+                "DELETE FROM __EFMigrationsHistory WHERE MigrationId = '202612190061_CodexUsageServiceTiers'");
+            Assert.DoesNotContain("202612190061_CodexUsageServiceTiers", await db.Database.GetAppliedMigrationsAsync());
+        }
+        await new SqliteGatewayConfigurationRepository(directories).InitializeAsync();
+
+        var row = Assert.Single(Assert.Single(await new SqliteUsageLedger(directories).GetRecentAsync()).Attempts);
+        Assert.Equal(10, row.Tokens.InputTokens);
+        Assert.Null(row.RequestedServiceTier);
+        Assert.Null(row.ReportedServiceTier);
+    }
+
+    [Fact]
+    public async Task Persists_requested_and_reported_oauth_tiers_independently()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("request-tiers", DateTimeOffset.UtcNow, attempts:
+        [
+            new UsageAttempt("codex", "fast", "codex", 200, true, false, Tokens(10, 5), 100, 800,
+                RequestedServiceTier: "priority", ReportedServiceTier: "default"),
+            new UsageAttempt("codex", "older", "codex", 502, false, false, UsageTokens.Unknown, null, 10),
+            new UsageAttempt("codex", "invalid", "codex", 200, false, false, UsageTokens.Unknown, null, 10,
+                RequestedServiceTier: "arbitrary input", ReportedServiceTier: "arbitrary upstream")
+        ]));
+
+        var record = Assert.Single(await new SqliteUsageLedger(
+            new LocalAppDataDirectoryProvider("GatewayData", _temporaryRoot)).GetRecentAsync());
+        var fast = Assert.Single(record.Attempts, row => row.ProviderModelId == "fast");
+        Assert.Equal("priority", fast.RequestedServiceTier);
+        Assert.Equal("default", fast.ReportedServiceTier);
+        Assert.All(record.Attempts.Where(row => row.ProviderModelId != "fast"), row =>
+        {
+            Assert.Null(row.RequestedServiceTier);
+            Assert.Null(row.ReportedServiceTier);
+        });
+    }
 
     [Fact]
     public async Task Home_snapshot_uses_one_read_for_summary_and_performance_and_keeps_unknown_values_null()

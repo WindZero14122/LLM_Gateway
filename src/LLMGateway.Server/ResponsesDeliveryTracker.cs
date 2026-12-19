@@ -14,6 +14,8 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
     private bool _discardFrame;
     private const int MaximumFrameCharacters = 20 * 1024 * 1024;
 
+    private string? _reportedServiceTier;
+    internal string? ReportedServiceTier => Completed && !Failed ? _reportedServiceTier : null;
     internal bool Completed { get; private set; }
     internal bool Failed { get; private set; }
     internal bool MissingTerminalEvent => streaming && !Completed && !Failed;
@@ -131,7 +133,11 @@ internal sealed class ResponsesDeliveryTracker(bool streaming)
                 Failed = true;
             else if ((!streaming && status == "completed") ||
                 (streaming && type == "response.completed" && nested.ValueKind == JsonValueKind.Object && (status is null or "completed")))
+            {
+                var tier = UsageServiceTier.Read(response);
+                _reportedServiceTier = !Completed || tier == _reportedServiceTier ? tier : null;
                 Completed = true;
+            }
         }
         catch (JsonException)
         {

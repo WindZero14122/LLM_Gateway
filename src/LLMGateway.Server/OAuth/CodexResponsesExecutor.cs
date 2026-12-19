@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using LLMGateway.Core;
+using LLMGateway.Core.Usage;
 using LLMGateway.Core.OAuth;
 using LLMGateway.Server.Diagnostics;
 using LLMGateway.Providers;
@@ -210,6 +211,16 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         if (executionCapture is not null)
         {
             executionCapture.RawRequestJson = normalizedJson;
+            try
+            {
+                using var finalRequest = JsonDocument.Parse(normalizedJson);
+                executionCapture.RequestedServiceTier = UsageServiceTier.Read(finalRequest.RootElement);
+            }
+            catch (JsonException)
+            {
+                // Telemetry must not alter the native request path or validation.
+                executionCapture.RequestedServiceTier = null;
+            }
         }
         // Resolve and snapshot once so transport/auth retries share the same routing state.
         var effectiveSessionId = passthrough ? sessionId : CodexRoutingHeaders.ResolveSessionId(rawJson, sessionId);

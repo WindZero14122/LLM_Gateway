@@ -269,6 +269,14 @@ internal static class ResponsesUsageSettler
 
         if (selectedProvider is { } provider)
         {
+            if (provider.Kind == ProviderKind.CodexOAuth && codexExecutionCapture is { UpstreamRequestSent: true } capture)
+            {
+                attempts = CodexUsageAttemptMapper.ApplyObservedServiceTiers(
+                    attempts,
+                    capture.RequestedServiceTier,
+                    compactionLocalFallback || capture.ProtocolFailed ? null : usageCapture.Delivery?.ReportedServiceTier);
+            }
+
             attempts = CodexUsageAttemptMapper.ApplyVerifiedAutoReviewLocalAccounting(
                 provider.Kind, codexExecutionCapture, attempts);
         }

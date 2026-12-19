@@ -9,6 +9,18 @@ namespace LLMGateway.Tests;
 public sealed class CodexUsageAttemptMapperTests
 {
     [Fact]
+    public void Service_tier_facts_preserve_accounting_and_are_separate_on_retries()
+    {
+        var first = new UsageAttempt("p", "m", "upstream", 502, false, false, UsageTokens.Unknown, null, 35);
+        var final = new UsageAttempt("p", "m", "upstream", 200, true, false, UsageTokens.Unknown, null, 99,
+            EstimatedCost: 0m, CostSource: "gateway-codex-auto-review-zero");
+        var attempts = CodexUsageAttemptMapper.ApplyObservedServiceTiers([first, final], "priority", "default");
+        Assert.Equal(first with { RequestedServiceTier = "priority" }, attempts[0]);
+        Assert.Equal(final with { RequestedServiceTier = "priority", ReportedServiceTier = "default" }, attempts[1]);
+        Assert.Null(CodexUsageAttemptMapper.ApplyObservedServiceTiers([first], "priority", "default")[0].ReportedServiceTier);
+    }
+
+    [Fact]
     public void Map_expands_transport_attempts_and_assigns_tokens_only_to_final_winner()
     {
         var attempts = CodexUsageAttemptMapper.Map(

@@ -33,6 +33,18 @@ public static class CodexUsageAttemptMapper
             failureReason,
             oauthAccountScopeKey);
 
+    internal static IReadOnlyList<UsageAttempt> ApplyObservedServiceTiers(
+        IReadOnlyList<UsageAttempt> attempts, string? requested, string? reported)
+        => requested is null && reported is null
+            ? attempts
+            : attempts.Select((attempt, index) => attempt with
+            {
+                RequestedServiceTier = UsageServiceTier.Normalize(requested),
+                ReportedServiceTier = index == attempts.Count - 1 && attempt.IsWinner
+                    ? UsageServiceTier.Normalize(reported)
+                    : null
+            }).ToArray();
+
     internal static IReadOnlyList<UsageAttempt> ApplyVerifiedAutoReviewLocalAccounting(
         ProviderKind providerKind,
         CodexExecutionCapture? capture,

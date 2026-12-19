@@ -395,7 +395,7 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         await _configurationRepository.SetAppSettingAsync(CodexConnectionModeSettings.SettingKey, statistics ? "statistics" : "external");
         await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
 
-        const string completed = """{"id":"resp-review","object":"response","status":"completed","output":[],"usage":{"input_tokens":17,"input_tokens_details":{"cached_tokens":6},"output_tokens":4,"total_tokens":21}}""";
+        const string completed = """{"id":"resp-review","object":"response","status":"completed","service_tier":"default","output":[],"usage":{"input_tokens":17,"input_tokens_details":{"cached_tokens":6},"output_tokens":4,"total_tokens":21}}""";
         _executor.JsonResponse = completed;
         _executor.StreamingResponse = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + completed + "}\n\n";
         _executor.RecordSyntheticSend = true;
@@ -426,6 +426,8 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Equal("test-oauth-scope", attempt.OAuthAccountScopeKey);
         Assert.Equal(authenticated ? 0m : (decimal?)null, attempt.EstimatedCost);
         Assert.Equal(authenticated, attempt.CostSource == "gateway-codex-auto-review-zero");
+        Assert.Null(attempt.RequestedServiceTier);
+        Assert.Equal("default", attempt.ReportedServiceTier);
     }
 
     [Fact]

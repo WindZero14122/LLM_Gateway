@@ -83,7 +83,9 @@ public sealed record UsageAttempt(
     string? PoolStage = null,
     string? FailureReason = null,
     string? OAuthAccountScopeKey = null,
-    string? ProviderCredentialId = null);
+    string? ProviderCredentialId = null,
+    string? RequestedServiceTier = null,
+    string? ReportedServiceTier = null);
 
 public sealed record UsageRecord(
     string RequestId,
