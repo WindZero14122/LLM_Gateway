@@ -1310,14 +1310,16 @@
                                         <TextBlock x:Name="ProviderAutoSaveFeedback" AutomationProperties.AutomationId="ProviderAutoSaveFeedback" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
                                         <TextBox x:Name="DetailNameBox" AutomationProperties.AutomationId="DetailNameBox" Header="供应商名称" HorizontalAlignment="Stretch" TextChanged="ProviderDetailBasicChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
                                         <TextBox x:Name="DetailUrlBox" AutomationProperties.AutomationId="DetailUrlBox" Header="OpenAI Compatible Base URL" HorizontalAlignment="Stretch" TextChanged="DetailUrlBox_TextChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
+                                        <TextBlock x:Name="DetailUrlValidationText" AutomationProperties.AutomationId="DetailUrlValidationText" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" Visibility="Collapsed" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
                                         <TextBlock x:Name="BailianProviderModeHint" TextWrapping="Wrap" Visibility="Collapsed" />
                                         <ComboBox x:Name="DetailProtocolBox" Header="供应商协议" HorizontalAlignment="Stretch" SelectionChanged="DetailProtocolBox_SelectionChanged">
                                             <ComboBoxItem Content="Chat Completions" Tag="ChatCompletions" />
                                             <ComboBoxItem Content="Responses" Tag="Responses" />
                                             <ComboBoxItem Content="Anthropic Messages" Tag="AnthropicMessages" />
-                                            <ComboBoxItem Content="System One" Tag="SystemOne" />
                                             <ComboBoxItem Content="Google Gemini（原生 API）" Tag="GoogleGemini" />
                                         </ComboBox>
+                                        <TextBox x:Name="DetailSystemOneProtocol" AutomationProperties.AutomationId="DetailSystemOneProtocol"
+                                                 Header="供应商协议" Text="System One" IsReadOnly="True" Visibility="Collapsed" />
                                         <Grid x:Name="ProviderKeyRow" ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                             <PasswordBox x:Name="DetailKeyBox" AutomationProperties.AutomationId="DetailKeyBox" Header="供应商 API Key" PasswordRevealMode="Hidden" PasswordChanged="DetailKeyBox_PasswordChanged" LostFocus="ProviderDetailEditCommitted" KeyDown="ProviderDetailInput_KeyDown" />
                                             <TextBox x:Name="DetailRevealedKeyBox" AutomationProperties.AutomationId="DetailRevealedKeyBox" Header="供应商 API Key" Visibility="Collapsed"
