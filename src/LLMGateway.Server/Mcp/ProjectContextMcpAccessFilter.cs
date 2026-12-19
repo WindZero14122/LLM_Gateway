@@ -8,6 +8,7 @@ namespace LLMGateway.Server.Mcp;
 public sealed class ProjectContextMcpCredentialState
 {
     public ContextCredential? Credential { get; init; }
+    public UnboundMcpCredential? UnboundCredential { get; init; }
     public string? WorkspaceId { get; init; }
     public McpToolGroup? Group { get; init; }
 }
@@ -63,30 +64,33 @@ public static class ProjectContextMcpAccessFilter
             return;
         }
 
-        var isProjectKey = token.StartsWith(ProjectContextConstants.ProjectCredentialPrefix, StringComparison.OrdinalIgnoreCase);
-        if (route.Group is { } group && isProjectKey != (McpManagementCatalog.GetGroupConnection(group).CredentialKind == McpCredentialKind.ProjectCredential))
+        var isUnbound = token.StartsWith(ProjectContextConstants.UnboundCredentialPrefix, StringComparison.Ordinal);
+        if (token.StartsWith(ProjectContextConstants.ProjectCredentialPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            context.Response.StatusCode = StatusCodes.Status401Unauthorized;
+            await context.Response.WriteAsJsonAsync(new { error = "legacy_project_credential_retired",
+                hint = "Generate a new Project Memory MCP credential in Gateway, then select the project when opening context." }, context.RequestAborted);
+            return;
+        }
+        if (isUnbound != (route.Group == McpToolGroup.ProjectMemory))
         {
             context.Response.StatusCode = StatusCodes.Status403Forbidden;
             await context.Response.WriteAsJsonAsync(new { error = "mcp_credential_kind_mismatch" }, context.RequestAborted).ConfigureAwait(false);
             return;
         }
 
-        ContextCredential? projectCredential = null;
-        if (isProjectKey)
+        UnboundMcpCredential? unbound = null;
+        if (isUnbound)
         {
             var repository = context.RequestServices.GetRequiredService<IProjectContextRepository>();
-            var keyHash = ProjectContextCredentialService.ComputeKeyHash(token);
-            var cred = await repository.GetCredentialByHashAsync(keyHash, context.RequestAborted).ConfigureAwait(false);
-
-            if (cred is null || !cred.IsActive || (cred.ExpiresAtUtc.HasValue && cred.ExpiresAtUtc.Value < DateTime.UtcNow))
+            unbound = await repository.GetUnboundCredentialByHashAsync(
+                ProjectContextCredentialService.ComputeKeyHash(token), context.RequestAborted).ConfigureAwait(false);
+            if (unbound is null || (unbound.ExpiresAtUtc.HasValue && unbound.ExpiresAtUtc <= DateTime.UtcNow))
             {
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                context.Response.ContentType = "application/json; charset=utf-8";
-                await context.Response.WriteAsync("{\"error\":\"invalid_project_credential\",\"hint\":\"the provided project credential is invalid, revoked, or expired\"}").ConfigureAwait(false);
+                await context.Response.WriteAsJsonAsync(new { error = "invalid_project_credential" }, context.RequestAborted).ConfigureAwait(false);
                 return;
             }
-
-            projectCredential = cred;
         }
         else
         {
@@ -106,13 +110,9 @@ public static class ProjectContextMcpAccessFilter
         var state = new ProjectContextMcpCredentialState
         {
             Group = route.Group,
-            Credential = projectCredential,
-            WorkspaceId = projectCredential is null
-                ? null
-                : context.Request.Headers[McpManagementCatalog.WorkspaceIdHeaderName].ToString().Trim()
+            UnboundCredential = unbound
         };
         context.Items[typeof(ProjectContextMcpCredentialState).FullName!] = state;
-        context.Items["ProjectContext.Credential"] = projectCredential;
 
         var previous = CurrentStateHolder.Value;
         CurrentStateHolder.Value = state;

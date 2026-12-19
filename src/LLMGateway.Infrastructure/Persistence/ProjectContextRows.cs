@@ -129,6 +129,17 @@ public sealed class ProjectContextCredentialRow
     public DateTime? ExpiresAtUtc { get; set; }
 }
 
+public sealed class UnboundMcpCredentialRow
+{
+    public string Id { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string KeyHash { get; set; } = string.Empty;
+    public string ProtectedRawKey { get; set; } = string.Empty;
+    public string ScopesJson { get; set; } = "[]";
+    public DateTime CreatedAtUtc { get; set; }
+    public DateTime? ExpiresAtUtc { get; set; }
+}
+
 public sealed class ProjectContextEventRow
 {
     public long Cursor { get; set; }

@@ -71,7 +71,10 @@ public static class ProjectContextMcpOptionsExtensions
         if (string.Equals(name, ProgressCheckTools.StopToolName, StringComparison.OrdinalIgnoreCase))
             return ProgressCheckTools.IsAllowed(context, state);
 
-        return (state.Credential is null || ProjectContextMcpConstants.AllToolNames.Contains(name)) &&
+        if (ProjectContextMcpConstants.AllToolNames.Contains(name))
+            return state.UnboundCredential is not null && state.Group == McpToolGroup.ProjectMemory;
+
+        return state.UnboundCredential is null &&
             (state.Group is not { } group || McpManagementCatalog.IsToolInGroup(group, name));
     }
 

@@ -442,33 +442,31 @@ public sealed class ProjectCatalogSynchronizerTests
     }
 
     [Fact]
-    public async Task Project_mcp_opens_a_secondary_root_only_for_the_right_credential()
+    public async Task Project_mcp_does_not_reactivate_an_inactive_secondary_root()
     {
         await using var fixture = await Fixture.CreateAsync();
         var first = fixture.CreateDirectory("mcp-primary");
         var second = fixture.CreateDirectory("mcp-secondary");
         var created = await fixture.Synchronizer.CreateProjectAsync("MCP scoped", [first, second], Environment.MachineName);
-        var unrelated = await fixture.Synchronizer.CreateProjectAsync("Other", fixture.CreateDirectory("mcp-other"), Environment.MachineName);
         var secondary = Assert.Single(await fixture.ContextRepository.ListWorkspacesAsync(created.ContextProjectId),
             workspace => workspace.RootPath == second);
         await fixture.ContextRepository.SetWorkspaceActiveAsync(secondary.Id, false);
         var tokenService = new ProjectContextCredentialService();
-        var (raw, keyHash) = tokenService.GenerateCredential();
-        var (wrongRaw, wrongHash) = tokenService.GenerateCredential();
-        await fixture.ContextRepository.CreateCredentialAsync(created.ContextProjectId, "fixture", keyHash, ["context:read"]);
-        await fixture.ContextRepository.CreateCredentialAsync(unrelated.ContextProjectId, "unrelated fixture", wrongHash, ["context:read"]);
+        var (raw, keyHash) = tokenService.GenerateCredential(unbound: true);
+        await fixture.ContextRepository.CreateUnboundCredentialAsync("fixture", keyHash,
+            ProjectContextScopes.DefaultScopes, "synthetic-envelope", null, default);
 
         var configuration = await fixture.CreateMcpRuntimeAsync();
         await using var provider = new ServiceCollection()
             .AddSingleton(configuration)
             .AddSingleton<IProjectContextRepository>(fixture.ContextRepository)
             .BuildServiceProvider();
-        var tools = new ProjectContextTools(new ProjectContextService(fixture.ContextRepository), fixture.Synchronizer);
+        var tools = new ProjectContextTools(new ProjectContextService(fixture.ContextRepository), repository: fixture.ContextRepository);
 
         async Task<string> Open(string key)
         {
             var context = new DefaultHttpContext { RequestServices = provider };
-            context.Request.Path = "/mcp";
+            context.Request.Path = "/mcp/project-memory";
             context.Request.Headers.Authorization = "Bearer " + key;
             string? payload = null;
             await ProjectContextMcpAccessFilter.HandleMcpRequestAsync(context, async () =>
@@ -479,13 +477,77 @@ public sealed class ProjectCatalogSynchronizerTests
             return Assert.IsType<string>(payload);
         }
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => Open(wrongRaw));
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Open(raw));
         Assert.False((await fixture.ContextRepository.GetWorkspaceAsync(secondary.Id))!.IsActive);
+        await fixture.ContextRepository.SetWorkspaceActiveAsync(secondary.Id, true);
         var payload = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Open(raw));
         Assert.NotNull(payload);
         Assert.Equal(secondary.Id, payload.WorkspaceId);
         Assert.Equal(created.InspirationProjectId, payload.ProjectId);
         Assert.NotEmpty(payload.SessionId);
+    }
+
+    [Fact]
+    public async Task Unbound_mcp_can_select_project_but_never_reuses_or_reassigns_its_sessions()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var repo = fixture.ContextRepository;
+        var a = await repo.CreateProjectAsync("Fixture A");
+        var b = await repo.CreateProjectAsync("Fixture B");
+        var shared = fixture.CreateDirectory("shared-on-two-machines");
+        var wa = await repo.RegisterWorkspaceAsync(a.Id, "machine-one", shared);
+        var wb = await repo.RegisterWorkspaceAsync(b.Id, "machine-two", shared);
+        var service = new ProjectContextCredentialService();
+        var (raw, hash) = service.GenerateCredential(unbound: true);
+        var (other, otherHash) = service.GenerateCredential(unbound: true);
+        var (old, oldHash) = service.GenerateCredential();
+        await repo.CreateUnboundCredentialAsync("unbound", hash, ProjectContextScopes.DefaultScopes, "synthetic", null, default);
+        await repo.CreateUnboundCredentialAsync("second unbound", otherHash, ProjectContextScopes.DefaultScopes, "synthetic", null, default);
+        await repo.CreateCredentialAsync(a.Id, "old bound fixture", oldHash, ProjectContextScopes.DefaultScopes);
+        var configuration = await fixture.CreateMcpRuntimeAsync();
+        await using var provider = new ServiceCollection().AddSingleton(configuration)
+            .AddSingleton<IProjectContextRepository>(repo).BuildServiceProvider();
+        var tools = new ProjectContextTools(new ProjectContextService(repo), repository: repo);
+        async Task<string> Call(string key, Func<Task<string>> action)
+        {
+            var context = new DefaultHttpContext { RequestServices = provider };
+            context.Response.Body = new MemoryStream();
+            context.Request.Path = "/mcp/project-memory";
+            context.Request.Headers.Authorization = "Bearer " + key;
+            string? result = null;
+            await ProjectContextMcpAccessFilter.HandleMcpRequestAsync(context, async () => result = await action());
+            Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+            return Assert.IsType<string>(result);
+        }
+
+        Assert.Equal(2, (await repo.ResolveRegisteredWorkspacesAsync(null, shared, null, default)).Count);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.OpenContextAsync(workspacePath: shared)));
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.OpenContextAsync(workspaceId: wa.Id, projectId: b.Id)));
+        var one = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Call(raw,
+            () => tools.OpenContextAsync(workspacePath: shared, projectId: a.Id, clientSessionKey: "one")))!;
+        Assert.Equal(a.Id, one.ProjectId);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Call(raw, () => tools.OpenContextAsync(workspaceId: wb.Id, clientSessionKey: "one")));
+        var two = JsonSerializer.Deserialize<ProjectContextOpenResponse>(await Call(raw,
+            () => tools.OpenContextAsync(workspaceId: wb.Id, clientSessionKey: "two")))!;
+        Assert.Equal(b.Id, two.ProjectId);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(other, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic")));
+        await Call(raw, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic"));
+        await repo.SetWorkspaceActiveAsync(wa.Id, false);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.SearchMemoriesAsync(one.SessionId, "synthetic")));
+        await repo.UpdateProjectAsync(b.Id, b.Revision, null, null, isArchived: true);
+        await Assert.ThrowsAsync<ModelContextProtocol.McpException>(() => Call(raw, () => tools.SearchMemoriesAsync(two.SessionId, "synthetic")));
+
+        foreach (var path in new[] { "/mcp", "/mcp/project-memory" })
+        {
+            var context = new DefaultHttpContext { RequestServices = provider };
+            await using var body = new MemoryStream();
+            context.Response.Body = body;
+            context.Request.Path = path;
+            context.Request.Headers.Authorization = "Bearer " + old;
+            await ProjectContextMcpAccessFilter.HandleMcpRequestAsync(context, () => throw new InvalidOperationException("Retired credential must not reach a handler."));
+            Assert.Equal(StatusCodes.Status401Unauthorized, context.Response.StatusCode);
+            Assert.Contains("legacy_project_credential_retired", System.Text.Encoding.UTF8.GetString(body.ToArray()), StringComparison.Ordinal);
+        }
     }
 
     [Fact]

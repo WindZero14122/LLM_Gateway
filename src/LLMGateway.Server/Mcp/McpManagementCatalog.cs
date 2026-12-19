@@ -143,7 +143,7 @@ public sealed class McpManagementCatalog
 
         if (!Enum.IsDefined(format))
             throw new ArgumentOutOfRangeException(nameof(format), format, "Unknown MCP connection format.");
-        ValidateConnectionArguments(port, credentialKind, bearerKey);
+        ValidateConnectionArguments(port, credentialKind, bearerKey, group);
         var (url, serverName) = GetConnection(port, credentialKind, group);
 
         var headers = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -286,7 +286,7 @@ public sealed class McpManagementCatalog
         McpToolGroup? group = null,
         string? projectId = null)
     {
-        ValidateConnectionArguments(port, credentialKind, bearerKey);
+        ValidateConnectionArguments(port, credentialKind, bearerKey, group);
         var (serverName, url) = GetCodexEntry(port, credentialKind, group, projectId);
         var lines = new List<string>
         {
@@ -310,13 +310,19 @@ public sealed class McpManagementCatalog
     private static void ValidateConnectionArguments(
         int port,
         McpCredentialKind credentialKind,
-        string bearerKey)
+        string bearerKey, McpToolGroup? group)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(port, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(port, 65_535);
         if (!Enum.IsDefined(credentialKind))
             throw new ArgumentOutOfRangeException(nameof(credentialKind), credentialKind, "Unknown MCP credential kind.");
         ArgumentException.ThrowIfNullOrWhiteSpace(bearerKey);
+        if (bearerKey.StartsWith(ProjectContextConstants.UnboundCredentialPrefix, StringComparison.Ordinal))
+        {
+            if (credentialKind == McpCredentialKind.ProjectCredential && group == McpToolGroup.ProjectMemory)
+                return;
+            throw new ArgumentException("Project memory credentials require the dedicated project-memory endpoint.", nameof(bearerKey));
+        }
         var expectedPrefix = credentialKind == McpCredentialKind.ProjectCredential
             ? ProjectContextConstants.ProjectCredentialPrefix
             : LocalApiKeyService.Prefix;

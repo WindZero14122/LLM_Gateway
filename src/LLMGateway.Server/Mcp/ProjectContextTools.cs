@@ -60,14 +60,13 @@ public static class ProjectContextMcpConstants
 [McpServerToolType]
 public sealed class ProjectContextTools(
     ProjectContext.ProjectContextService service,
-    ProjectCatalogSynchronizer? catalogSynchronizer = null)
+    IProjectContextRepository? repository = null)
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = false };
     private readonly ProjectContext.ProjectContextService _service = service ?? throw new ArgumentNullException(nameof(service));
-    private readonly ProjectCatalogSynchronizer? _catalogSynchronizer = catalogSynchronizer;
 
     [McpServerTool(Name = ProjectContextMcpConstants.OpenToolName, Title = "Open Project Context")]
-    [Description("Call first with the registered workspacePath or workspaceId. The project credential does not pick a workspace. Returns core standards, current objective, latest checkpoint and handoff workflow.")]
+    [Description("Call first with a registered workspacePath or workspaceId. Optionally pass projectId to disambiguate a workspace path. This credential does not pick a project or workspace. Returns core standards, current objective, latest checkpoint and handoff workflow.")]
     public async Task<string> OpenContextAsync(
         [Description("Registered workspace ID; omit when passing workspacePath.")] string? workspaceId = null,
         [Description("Optional stable key for this session; omit for a fresh session.")] string? clientSessionKey = null,
@@ -78,18 +77,27 @@ public sealed class ProjectContextTools(
         string[]? targetPaths = null,
         string? harnessName = null,
         [Description("Absolute registered workspace root on the gateway host; pass this instead of workspaceId.")] string? workspacePath = null,
+        string? projectId = null,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
-        if (string.IsNullOrWhiteSpace(workspaceId) && string.IsNullOrWhiteSpace(workspacePath))
-            workspaceId = ProjectContextMcpAccessFilter.CurrentWorkspaceId;
-
-        var syncWarning = await TrySynchronizeWorkspaceAsync(
-            workspacePath,
-            credential.ProjectId,
-            cancellationToken).ConfigureAwait(false);
-
+        var token = GetUnboundCredential();
+        if (repository is null) throw new InvalidOperationException("Project context is unavailable.");
+        if (string.IsNullOrWhiteSpace(workspaceId) == string.IsNullOrWhiteSpace(workspacePath))
+            throw new ModelContextProtocol.McpException("Pass exactly one registered workspace ID or absolute workspace path.");
+        if (!string.IsNullOrWhiteSpace(workspacePath) && !Path.IsPathFullyQualified(workspacePath))
+            throw new ModelContextProtocol.McpException("Use an absolute registered workspace path.");
+        IReadOnlyList<ContextWorkspace> candidates;
+        try { candidates = await repository.ResolveRegisteredWorkspacesAsync(workspaceId, workspacePath, projectId, cancellationToken).ConfigureAwait(false); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        { throw new ModelContextProtocol.McpException("Use a valid absolute registered workspace path."); }
+        if (candidates.Count != 1)
+            throw new ModelContextProtocol.McpException(candidates.Count == 0
+                ? "Workspace is not available in the selected project. Choose a registered active workspace in Gateway."
+                : "Workspace path matches multiple projects or workspaces. Pass projectId or workspaceId.");
+        var workspace = candidates[0];
+        var credential = Scope(token, workspace.ProjectId);
+        workspaceId = workspace.Id;
+        workspacePath = null;
         var request = new ProjectContextOpenRequest(
             workspaceId,
             workstreamId,
@@ -103,45 +111,30 @@ public sealed class ProjectContextTools(
 
         var (response, error) = await _service.OpenAsync(credential, request, cancellationToken).ConfigureAwait(false);
         if (error is not null)
-        {
-            var details = syncWarning is null
-                ? error.Details
-                : new { error.Details, workspaceSyncWarning = syncWarning };
-            throw new InvalidOperationException(ProjectContextToolError.Format(error with { Details = details }, credential.ProjectId));
-        }
-
+            throw new InvalidOperationException(ProjectContextToolError.Format(error, credential.ProjectId));
         return JsonSerializer.Serialize(response, JsonOptions);
     }
 
-    private async Task<string?> TrySynchronizeWorkspaceAsync(
-        string? workspacePath,
-        string projectId,
-        CancellationToken cancellationToken)
-    {
-        if (_catalogSynchronizer is null || string.IsNullOrWhiteSpace(workspacePath))
-            return null;
+    private static UnboundMcpCredential GetUnboundCredential() =>
+        ProjectContextMcpAccessFilter.CurrentState?.UnboundCredential
+        ?? throw new ModelContextProtocol.McpException("A current Project Memory MCP credential is required.");
 
-        try
-        {
-            if (!Path.IsPathFullyQualified(workspacePath))
-                return "workspacePath must be absolute; the workspace was not synchronized.";
-            var sync = await _catalogSynchronizer.SynchronizeWorkspacePathAsync(
-                Environment.MachineName,
-                workspacePath,
-                projectId,
-                cancellationToken).ConfigureAwait(false);
-            return sync.Warnings is { Count: > 0 }
-                ? string.Join(" ", sync.Warnings)
-                : null;
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            return "Workspace synchronization did not complete: " + exception.Message;
-        }
+    private static ContextCredential Scope(UnboundMcpCredential token, string projectId) =>
+        new(token.Id, projectId, token.Name, token.KeyHash, token.Scopes, true, token.CreatedAtUtc, token.ExpiresAtUtc);
+
+    private async Task<ContextCredential> ResolveSessionCredentialAsync(string sessionId, CancellationToken cancellationToken)
+    {
+        var token = GetUnboundCredential();
+        if (repository is null) throw new InvalidOperationException("Project context is unavailable.");
+        if (string.IsNullOrWhiteSpace(sessionId))
+            throw new ModelContextProtocol.McpException("Open project context first and pass the returned session ID.");
+        var session = await repository.GetSessionAsync(sessionId, cancellationToken).ConfigureAwait(false);
+        if (session is null || session.CredentialId != token.Id)
+            throw new ModelContextProtocol.McpException("Session is unavailable. Open project context with this credential.");
+        var active = await repository.ResolveRegisteredWorkspacesAsync(session.WorkspaceId, null, session.ProjectId, cancellationToken).ConfigureAwait(false);
+        if (active.Count != 1)
+            throw new ModelContextProtocol.McpException("Session is unavailable. Open context in an active registered workspace.");
+        return Scope(token, session.ProjectId);
     }
 
     [McpServerTool(Name = ProjectContextMcpConstants.ReadDocumentToolName, Title = "Read Project Document")]
@@ -151,8 +144,7 @@ public sealed class ProjectContextTools(
         string? pageToken = null,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         var request = new ProjectDocumentReadRequest(sessionId, documentId, pageToken);
         var (response, error) = await _service.ReadDocumentAsync(credential, request, cancellationToken).ConfigureAwait(false);
@@ -169,8 +161,7 @@ public sealed class ProjectContextTools(
         int limit = 50,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         var request = new ProjectContextChangesRequest(sessionId, afterCursor, limit);
         var (response, error) = await _service.GetChangesAsync(credential, request, cancellationToken).ConfigureAwait(false);
@@ -192,8 +183,7 @@ public sealed class ProjectContextTools(
         string[]? changedPaths = null,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         var payload = new CheckpointPayload(
             summary,
@@ -224,8 +214,7 @@ public sealed class ProjectContextTools(
         string? targetId = null,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         var request = new ProjectChangeProposeRequest(
             sessionId,
@@ -252,8 +241,7 @@ public sealed class ProjectContextTools(
         [Description("workspace (default) binds to this workspace; project shares with every workspace.")] string scope = "workspace",
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         var (response, error) = await _service.StoreMemoryAsync(
             credential,
@@ -279,8 +267,7 @@ public sealed class ProjectContextTools(
         bool restrictToWorkspace = false,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
         var (response, error) = await _service.SearchMemoriesAsync(
             credential,
             sessionId,
@@ -302,8 +289,7 @@ public sealed class ProjectContextTools(
         string memoryId,
         CancellationToken cancellationToken = default)
     {
-        var credential = ProjectContextMcpAccessFilter.CurrentCredential
-            ?? throw new InvalidOperationException("Project context authentication required.");
+        var credential = await ResolveSessionCredentialAsync(sessionId, cancellationToken).ConfigureAwait(false);
 
         var (response, error) = await _service.ForgetMemoryAsync(
             credential,

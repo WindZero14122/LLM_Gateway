@@ -178,17 +178,16 @@ public sealed class ProjectMemoryManagementServiceTests
     public async Task Issue_credential_returns_key_once_and_list_contains_only_safe_metadata()
     {
         await using var fixture = await Fixture.CreateAsync();
-        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(), secretProtector: new FixtureProtector());
         var expiresAtUtc = DateTime.UtcNow.AddDays(7);
 
-        var (issued, issueError) = await service.IssueCredentialAsync(
-            fixture.ProjectId,
+        var (issued, issueError) = await service.IssueUnboundCredentialAsync(
             "  Codex worktree  ",
             expiresAtUtc);
 
         Assert.Null(issueError);
         Assert.NotNull(issued);
-        Assert.StartsWith(ProjectContextConstants.ProjectCredentialPrefix, issued.RawKey);
+        Assert.StartsWith(ProjectContextConstants.UnboundCredentialPrefix, issued.RawKey);
         Assert.Equal("Codex worktree", issued.Credential.Name);
         Assert.Equal(ProjectContextScopes.DefaultScopes, issued.Credential.Scopes);
         Assert.True(issued.Credential.IsActive);
@@ -196,13 +195,12 @@ public sealed class ProjectMemoryManagementServiceTests
         Assert.False(issued.Credential.IsRevoked);
         Assert.Equal(expiresAtUtc, issued.Credential.ExpiresAtUtc);
 
-        var stored = await fixture.Repository.GetCredentialByIdAsync(issued.Credential.Id);
+        var stored = await fixture.Repository.GetUnboundCredentialByHashAsync(ProjectContextCredentialService.ComputeKeyHash(issued.RawKey), default);
         Assert.NotNull(stored);
         Assert.NotEqual(issued.RawKey, stored.KeyHash);
         Assert.True(ProjectContextCredentialService.VerifyCredential(issued.RawKey, stored.KeyHash));
 
-        var (listed, listError) = await service.ListCredentialsAsync(fixture.ProjectId);
-        Assert.Null(listError);
+        var listed = await service.ListUnboundCredentialsAsync();
         Assert.NotNull(listed);
         var listedJson = JsonSerializer.Serialize(listed);
         Assert.DoesNotContain(issued.RawKey, listedJson, StringComparison.Ordinal);
@@ -225,13 +223,10 @@ public sealed class ProjectMemoryManagementServiceTests
     public async Task Credential_list_keeps_expired_and_deletes_revoked()
     {
         await using var fixture = await Fixture.CreateAsync();
-        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
-        var (active, activeError) = await service.IssueCredentialAsync(
-            fixture.ProjectId, "active", DateTime.UtcNow.AddDays(1));
-        var (expired, expiredError) = await service.IssueCredentialAsync(
-            fixture.ProjectId, "expired", DateTime.UtcNow.AddMinutes(-1));
-        var (revoked, revokedError) = await service.IssueCredentialAsync(
-            fixture.ProjectId, "revoked", DateTime.UtcNow.AddDays(1));
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(), secretProtector: new FixtureProtector());
+        var (active, activeError) = await service.IssueUnboundCredentialAsync( "active", DateTime.UtcNow.AddDays(1));
+        var (expired, expiredError) = await service.IssueUnboundCredentialAsync( "expired", DateTime.UtcNow.AddMinutes(-1));
+        var (revoked, revokedError) = await service.IssueUnboundCredentialAsync( "revoked", DateTime.UtcNow.AddDays(1));
 
         Assert.Null(activeError);
         Assert.Null(expiredError);
@@ -239,12 +234,9 @@ public sealed class ProjectMemoryManagementServiceTests
         Assert.NotNull(active);
         Assert.NotNull(expired);
         Assert.NotNull(revoked);
-        var (didRevoke, revokeError) = await service.RevokeCredentialAsync(fixture.ProjectId, revoked.Credential.Id);
-        Assert.True(didRevoke);
-        Assert.Null(revokeError);
+        Assert.True(await service.RevokeUnboundCredentialAsync(revoked.Credential.Id));
 
-        var (credentials, listError) = await service.ListCredentialsAsync(fixture.ProjectId);
-        Assert.Null(listError);
+        var credentials = await service.ListUnboundCredentialsAsync();
         Assert.NotNull(credentials);
         Assert.True(Assert.Single(credentials, item => item.Id == active.Credential.Id).IsActive);
         var expiredInfo = Assert.Single(credentials, item => item.Id == expired.Credential.Id);
@@ -261,9 +253,11 @@ public sealed class ProjectMemoryManagementServiceTests
         await using var fixture = await Fixture.CreateAsync();
         var otherProject = await fixture.Repository.CreateProjectAsync("Other project");
         var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
-        var (issued, issueError) = await service.IssueCredentialAsync(fixture.ProjectId, "worktree");
-        Assert.Null(issueError);
-        Assert.NotNull(issued);
+        var (rawKey, keyHash) = new ProjectContextCredentialService().GenerateCredential();
+        var issued = new ProjectMemoryCredentialIssue(new ProjectMemoryCredentialInfo(
+            (await fixture.Repository.CreateCredentialAsync(fixture.ProjectId, "fixture", keyHash,
+                ProjectContextScopes.DefaultScopes)).Id, fixture.ProjectId, "fixture",
+            ProjectContextScopes.DefaultScopes, true, false, false, DateTime.UtcNow, null), rawKey);
 
         var (crossProjectRevoked, crossProjectError) = await service.RevokeCredentialAsync(
             otherProject.Id, issued.Credential.Id);
@@ -290,12 +284,11 @@ public sealed class ProjectMemoryManagementServiceTests
     public async Task Issue_credential_rejects_empty_and_overlong_names()
     {
         await using var fixture = await Fixture.CreateAsync();
-        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
+        var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(), secretProtector: new FixtureProtector());
 
-        var (emptyName, emptyError) = await service.IssueCredentialAsync(fixture.ProjectId, "  ");
-        var (longName, longError) = await service.IssueCredentialAsync(fixture.ProjectId, new string('x', 256));
-        var (trimmedLongName, trimmedLongError) = await service.IssueCredentialAsync(
-            fixture.ProjectId,
+        var (emptyName, emptyError) = await service.IssueUnboundCredentialAsync( "  ");
+        var (longName, longError) = await service.IssueUnboundCredentialAsync( new string('x', 256));
+        var (trimmedLongName, trimmedLongError) = await service.IssueUnboundCredentialAsync(
             " " + new string('x', 257) + " ");
 
         Assert.Null(emptyName);
@@ -308,7 +301,7 @@ public sealed class ProjectMemoryManagementServiceTests
     }
 
     [Fact]
-    public async Task Issue_credential_rejects_unknown_and_archived_projects()
+    public async Task Issue_credential_rejects_legacy_project_bound_requests()
     {
         await using var fixture = await Fixture.CreateAsync();
         var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
@@ -328,7 +321,7 @@ public sealed class ProjectMemoryManagementServiceTests
         Assert.Equal(ProjectContextErrorCodes.InvalidArgument, missingError?.Code);
         Assert.Null(archived);
         Assert.Equal(ProjectContextErrorCodes.InvalidArgument, archivedError?.Code);
-        Assert.Contains("archived", archivedError!.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("retired", archivedError!.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Empty(await fixture.Repository.ListCredentialsAsync(fixture.ProjectId));
     }
 
@@ -417,19 +410,19 @@ public sealed class ProjectMemoryManagementServiceTests
         await using var fixture = await Fixture.CreateAsync();
         var service = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(),
             secretProtector: new LLMGateway.Infrastructure.WindowsDpapiSecretProtector());
-        var (issue, issueError) = await service.IssueCredentialAsync(fixture.ProjectId, "local fixture");
+        var (issue, issueError) = await service.IssueUnboundCredentialAsync( "local fixture");
         Assert.Null(issueError);
         Assert.NotNull(issue);
         var id = issue.Credential.Id;
         var restarted = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(),
             secretProtector: new LLMGateway.Infrastructure.WindowsDpapiSecretProtector());
-        var (raw, error) = await restarted.RevealCredentialAsync(fixture.ProjectId, id);
+        var (raw, error) = await restarted.RevealUnboundCredentialAsync(id);
         Assert.Null(error);
         Assert.Equal(issue.RawKey, raw);
-        Assert.Null((await restarted.RevealCredentialAsync("wrong-project", id)).RawKey);
-        Assert.True((await restarted.RevokeCredentialAsync(fixture.ProjectId, id)).Revoked);
         Assert.Null((await restarted.RevealCredentialAsync(fixture.ProjectId, id)).RawKey);
-        Assert.Null((await fixture.Repository.GetRevealableCredentialAsync(fixture.ProjectId, id, default)).Envelope);
+        Assert.True(await restarted.RevokeUnboundCredentialAsync(id));
+        Assert.Null((await restarted.RevealUnboundCredentialAsync(id)).RawKey);
+        Assert.Null((await fixture.Repository.GetRevealableUnboundCredentialAsync(id, default)).Envelope);
     }
 
     [Fact]
@@ -440,12 +433,19 @@ public sealed class ProjectMemoryManagementServiceTests
         var legacy = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder());
         var modern = new ProjectMemoryManagementService(fixture.Repository, new FakeEmbedder(),
             secretProtector: new LLMGateway.Infrastructure.WindowsDpapiSecretProtector());
-        var old = (await legacy.IssueCredentialAsync(fixture.ProjectId, "legacy fixture")).Credential!;
-        var expired = (await modern.IssueCredentialAsync(fixture.ProjectId, "expired fixture", DateTime.UtcNow.AddDays(-1))).Credential!;
+        var old = new ProjectContextCredentialService().GenerateCredential();
+        var oldRow = await fixture.Repository.CreateCredentialAsync(fixture.ProjectId, "legacy fixture", old.KeyHash, ProjectContextScopes.DefaultScopes);
+        var expired = (await modern.IssueUnboundCredentialAsync( "expired fixture", DateTime.UtcNow.AddDays(-1))).Credential!;
         Assert.NotNull(await fixture.Repository.GetCredentialByHashAsync(
             LLMGateway.Infrastructure.ProjectContext.ProjectContextCredentialService.ComputeKeyHash(old.RawKey)));
-        Assert.Null((await modern.RevealCredentialAsync(fixture.ProjectId, old.Credential.Id)).RawKey);
-        Assert.Null((await modern.RevealCredentialAsync(fixture.ProjectId, expired.Credential.Id)).RawKey);
+        Assert.Null((await modern.RevealCredentialAsync(fixture.ProjectId, oldRow.Id)).RawKey);
+        Assert.Null((await modern.RevealUnboundCredentialAsync(expired.Credential.Id)).RawKey);
+    }
+
+    private sealed class FixtureProtector : LLMGateway.Infrastructure.IReversibleSecretProtector
+    {
+        public string Protect(string plaintext) => "synthetic-envelope";
+        public string Unprotect(string protectedValue) => throw new NotSupportedException();
     }
 
     private sealed class FakeEmbedder : IProjectContextEmbedder

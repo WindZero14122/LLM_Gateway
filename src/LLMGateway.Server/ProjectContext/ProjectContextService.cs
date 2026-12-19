@@ -537,7 +537,7 @@ public sealed class ProjectContextService(
             sanitizedEvidence,
             request.Payload.ReportedGitState);
 
-        var existing = await _repository.FindCheckpointByIdempotencyKeyAsync(credential.Id, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+        var existing = await _repository.FindCheckpointByIdempotencyKeyAsync(credential.ProjectId, credential.Id, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
         {
             var cursor = await _repository.GetLatestEventCursorAsync(credential.ProjectId, cancellationToken).ConfigureAwait(false);
@@ -593,7 +593,7 @@ public sealed class ProjectContextService(
 
         await _repository.TouchSessionAsync(session.Id, cancellationToken).ConfigureAwait(false);
 
-        var existing = await _repository.FindProposalByIdempotencyKeyAsync(credential.Id, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
+        var existing = await _repository.FindProposalByIdempotencyKeyAsync(credential.ProjectId, credential.Id, request.IdempotencyKey, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
         {
             var currentRev = await GetCurrentEntityRevisionAsync(credential.ProjectId, existing.TargetKind, existing.TargetId, cancellationToken).ConfigureAwait(false);

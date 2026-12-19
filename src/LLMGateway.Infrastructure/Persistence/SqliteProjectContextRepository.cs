@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace LLMGateway.Infrastructure.Persistence;
 
-public sealed class SqliteProjectContextRepository : IProjectContextRepository
+public sealed partial class SqliteProjectContextRepository : IProjectContextRepository
 {
     private readonly DbContextOptions<GatewayDbContext> _options;
 
@@ -548,14 +548,14 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         return row is null ? null : ToContract(row);
     }
 
-    public async Task<ContextCheckpoint?> FindCheckpointByIdempotencyKeyAsync(string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
+    public async Task<ContextCheckpoint?> FindCheckpointByIdempotencyKeyAsync(string projectId, string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         await using var db = new GatewayDbContext(_options);
-        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId && s.ProjectId == projectId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ProjectContextCheckpoints.AsNoTracking()
-            .FirstOrDefaultAsync(r => sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
+            .FirstOrDefaultAsync(r => r.ProjectId == projectId && sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
             .ConfigureAwait(false);
         return row is null ? null : ToContract(row);
     }
@@ -606,14 +606,14 @@ public sealed class SqliteProjectContextRepository : IProjectContextRepository
         return ToContract(row);
     }
 
-    public async Task<ContextProposal?> FindProposalByIdempotencyKeyAsync(string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
+    public async Task<ContextProposal?> FindProposalByIdempotencyKeyAsync(string projectId, string credentialId, string idempotencyKey, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(credentialId);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
         await using var db = new GatewayDbContext(_options);
-        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
+        var sessionIds = await db.ProjectContextSessions.Where(s => s.CredentialId == credentialId && s.ProjectId == projectId).Select(s => s.Id).ToListAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ProjectContextProposals.AsNoTracking()
-            .FirstOrDefaultAsync(r => sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
+            .FirstOrDefaultAsync(r => r.ProjectId == projectId && sessionIds.Contains(r.SessionId) && r.IdempotencyKey == idempotencyKey, cancellationToken)
             .ConfigureAwait(false);
         return row is null ? null : ToContract(row);
     }
