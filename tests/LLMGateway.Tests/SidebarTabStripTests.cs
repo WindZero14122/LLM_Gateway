@@ -198,7 +198,7 @@ public sealed class SidebarTabStripTests
 
         var header = doc.Descendants(ns + "Grid")
             .Single(element => (string?)element.Attribute(x + "Name") == "TabHeader");
-        Assert.Equal("*,Auto", (string?)header.Attribute("ColumnDefinitions"));
+        Assert.Equal("*,Auto,Auto", (string?)header.Attribute("ColumnDefinitions"));
 
         var scroller = header.Elements(ns + "ScrollViewer").Single();
         Assert.Equal("TabStripScrollViewer", (string?)scroller.Attribute(x + "Name"));
@@ -223,7 +223,11 @@ public sealed class SidebarTabStripTests
 
         var hamburger = header.Elements(ns + "Button")
             .Single(button => (string?)button.Attribute(x + "Name") == "PageNavigationButton");
-        Assert.Equal("1", (string?)hamburger.Attribute("Grid.Column"));
+        var progress = header.Elements(ns + "Button")
+            .Single(button => (string?)button.Attribute(x + "Name") == "AgentProgressButton");
+        Assert.Equal("0", (string?)scroller.Attribute("Grid.Column"));
+        Assert.Equal("1", (string?)progress.Attribute("Grid.Column"));
+        Assert.Equal("2", (string?)hamburger.Attribute("Grid.Column"));
         Assert.Equal("32", (string?)hamburger.Attribute("Width"));
     }
 
