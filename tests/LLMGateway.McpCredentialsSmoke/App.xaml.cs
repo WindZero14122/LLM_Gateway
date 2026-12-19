@@ -151,6 +151,7 @@ public partial class App : Application
         Require(!binding.ConfigurationPreview.Text.Contains(fakeKey, StringComparison.Ordinal), $"{scenario}: Codex preview masked by default");
         if (includeIssuedKeySection)
         {
+            Require(!binding.Content.Children.OfType<InfoBar>().Any(info => info.Title == "密钥仅显示这一次"), $"${scenario}: obsolete one-time warning absent");
             Require(binding.IssuedRawKeyTextBlock is not null, $"{scenario}: issued raw key block exists");
             Require(!binding.IssuedRawKeyTextBlock!.Text.Contains(fakeKey, StringComparison.Ordinal), $"{scenario}: issued raw key masked by default");
         }

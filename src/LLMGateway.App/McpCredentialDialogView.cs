@@ -77,14 +77,6 @@ internal static class McpCredentialDialogView
 
         if (options.IncludeIssuedKeySection)
         {
-            content.Children.Add(new InfoBar
-            {
-                IsOpen = true,
-                IsClosable = false,
-                Severity = InfoBarSeverity.Warning,
-                Title = "密钥仅显示这一次",
-                Message = "关闭窗口后将无法再次查看，请立即复制密钥或配置。"
-            });
             content.Children.Add(CreateSectionHeading("项目凭据"));
             issuedRawKeyTextBlock = CreateSecretTextBlock(state.DisplayedRawKey, "McpIssuedRawKeyTextBlock", "项目凭据密钥");
             content.Children.Add(issuedRawKeyTextBlock);
