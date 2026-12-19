@@ -135,6 +135,8 @@ public sealed partial class MainPage : Page
     private int _mcpEnabledVersion;
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
+    private StoredProvider? _providerEditBaseline;
+    private StoredProvider? ProviderEditBaseline => _providerEditBaseline ?? _currentProvider;
     private bool _modelTestRunning;
     private const string RequestLogsSubview = "logs";
     private string _statisticsSubview = "overview";
@@ -5085,6 +5087,7 @@ private void UpdateGatewayStatus()
         _providerBalanceLoadVersion++;
         InvalidateProviderNetworkSettingsLoad();
         _currentProvider = null;
+        _providerEditBaseline = null;
         _currentProviderId = string.Empty;
         AddProviderButton.Visibility = Visibility.Visible;
         ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
@@ -5113,6 +5116,7 @@ private void UpdateGatewayStatus()
         _antigravityOAuthQuotaScopeKey = null;
         await CancelProviderNetworkCheckAsync();
         _currentProvider = provider;
+        _providerEditBaseline = provider;
         _currentProviderId = provider.Id;
         var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
         var isCodexOAuth = provider.Kind == ProviderKind.CodexOAuth;
@@ -5141,15 +5145,10 @@ private void UpdateGatewayStatus()
             : provider.Protocol == UpstreamProtocol.GoogleGemini ? "Gemini API 地址" : "OpenAI Compatible Base URL";
         DetailUrlBox.IsEnabled = !isOAuth && !isBailianMedia && !isBasalt;
         var isFixedResponses = provider.Kind == ProviderKind.SenseNovaResponsesApiKey;
-        DetailProtocolBox.SelectedIndex = (provider.Protocol ?? (isCodexOAuth || isFixedResponses ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions)) switch
-        {
-            UpstreamProtocol.Responses => 1,
-            UpstreamProtocol.AnthropicMessages => 2,
-            UpstreamProtocol.SystemOne => 3,
-            UpstreamProtocol.GoogleGemini => 4,
-            _ => 0
-        };
-        DetailProtocolBox.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
+        SelectProviderDetailProtocol(provider);
+        DetailSystemOneProtocol.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
+        DetailProtocolBox.Visibility = isBailianMedia || isBasalt || provider.Protocol == UpstreamProtocol.SystemOne
+            ? Visibility.Collapsed : Visibility.Visible;
         DetailProtocolBox.IsEnabled = !isOAuth && !isBailianMedia && !isFixedResponses && provider.Protocol != UpstreamProtocol.SystemOne;
         SystemOneModelCatalogHint.Visibility = provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Visible : Visibility.Collapsed;
         ProviderTestAllModelsButton.Visibility = isBailianMedia || provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
@@ -5828,20 +5827,61 @@ private void UpdateGatewayStatus()
         }
     }
 
-    private UpstreamProtocol GetProviderCredentialEditorProtocol()
-        => DetailProtocolBox.SelectedIndex switch
+    private void SelectProviderDetailProtocol(StoredProvider provider)
+    {
+        var protocol = provider.Protocol ?? (provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses : UpstreamProtocol.ChatCompletions);
+        DetailProtocolBox.SelectedIndex = protocol switch
         {
-            1 => UpstreamProtocol.Responses,
-            2 => UpstreamProtocol.AnthropicMessages,
-            3 => UpstreamProtocol.SystemOne,
-            4 => UpstreamProtocol.GoogleGemini,
-            _ => UpstreamProtocol.ChatCompletions
+            UpstreamProtocol.SystemOne => -1,
+            UpstreamProtocol.Responses => 1,
+            UpstreamProtocol.AnthropicMessages => 2,
+            UpstreamProtocol.GoogleGemini => 3,
+            _ => 0
         };
+    }
+
+    private UpstreamProtocol GetProviderCredentialEditorProtocol()
+        => ProviderEditBaseline?.Protocol == UpstreamProtocol.SystemOne ? UpstreamProtocol.SystemOne
+            : DetailProtocolBox.SelectedIndex switch
+            {
+                1 => UpstreamProtocol.Responses,
+                2 => UpstreamProtocol.AnthropicMessages,
+                3 => UpstreamProtocol.GoogleGemini,
+                _ => UpstreamProtocol.ChatCompletions
+            };
+
+    private (string BaseUrl, UpstreamProtocol Protocol, string? Error) ReadProviderEndpointDraft(StoredProvider provider)
+    {
+        var isOAuth = IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent;
+        var isBailianMedia = BailianMediaProvider.IsNativeMedia(provider.Kind);
+        var baseUrl = isBailianMedia ? BailianMediaProvider.BaseUrl(provider.Kind)
+            : provider.Kind == ProviderKind.Basalt ? provider.BaseUrl : DetailUrlBox.Text.Trim();
+        var protocol = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
+            ? UpstreamProtocol.Responses
+            : isOAuth || isBailianMedia || provider.Kind == ProviderKind.Basalt
+                ? provider.Protocol ?? UpstreamProtocol.ChatCompletions
+                : GetProviderCredentialEditorProtocol();
+        var error = !isOAuth && (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var endpoint)
+                       || endpoint.Scheme is not ("http" or "https") || string.IsNullOrEmpty(endpoint.Host))
+            ? "请填写完整的 HTTP 或 HTTPS 地址。"
+            : !isOAuth && protocol == UpstreamProtocol.GoogleGemini &&
+                (!GeminiTextProtocolAdapter.IsOfficialEndpoint(baseUrl) || provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
+                ? "Gemini 原生协议须使用 Google 官方 Developer API 地址。"
+                : BailianSystemOneProtocol.IsEndpoint(baseUrl) != (protocol == UpstreamProtocol.SystemOne) ||
+                    protocol == UpstreamProtocol.SystemOne && provider.Kind != ProviderKind.OpenAiCompatibleApiKey
+                    ? "System One 协议须使用专用端点地址。"
+                    : null;
+        return (baseUrl, protocol, error);
+    }
 
     private bool HasUnsavedProviderEndpointOrProtocolChange()
-        => _currentProvider is { } provider &&
-           (!ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl.Trim()) ||
-            GetProviderCredentialEditorProtocol() != (provider.Protocol ?? UpstreamProtocol.ChatCompletions));
+    {
+        if (ProviderEditBaseline is not { } provider) return false;
+        var draft = ReadProviderEndpointDraft(provider);
+        return !ProviderCredentialEndpoint.Matches(draft.BaseUrl, provider.BaseUrl) ||
+               draft.Protocol != (provider.Protocol ?? UpstreamProtocol.ChatCompletions);
+    }
 
     private void UpdateProviderCredentialDraftStatus(bool scheduleSave = true)
     {
@@ -5887,6 +5927,20 @@ private void UpdateGatewayStatus()
 
     private void UpdateProviderAutoSaveFeedback()
     {
+        var provider = ProviderEditBaseline;
+        var endpoint = provider is not null ? ReadProviderEndpointDraft(provider) : default;
+        var validation = endpoint.Error is null ? null : string.IsNullOrWhiteSpace(endpoint.BaseUrl)
+            ? string.IsNullOrWhiteSpace(provider?.BaseUrl)
+                ? "尚未填写供应商地址。填写有效地址后才能使用该端点。"
+                : "地址不能为空。仍保留上次保存的端点。"
+            : $"{endpoint.Error} 未应用此地址，仍保留上次保存的端点。";
+        var validationChanged = !string.Equals(DetailUrlValidationText.Text, validation ?? string.Empty, StringComparison.Ordinal);
+        DetailUrlValidationText.Text = validation ?? string.Empty;
+        DetailUrlValidationText.Visibility = validation is not null && DetailUrlBox.IsEnabled
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (validationChanged && DetailUrlValidationText.Visibility == Visibility.Visible)
+            RaiseLiveRegionChanged(DetailUrlValidationText);
+
         var message = _providerAutoSaveError ??
             (_providerDetailsSavePending
                 ? "正在保存…"
@@ -5901,7 +5955,7 @@ private void UpdateGatewayStatus()
     }
 
     private bool HasPendingProviderDetails()
-        => _currentProvider is { } provider && (HasUnsavedProviderBasicChanges() || IsProviderCredentialListDraftDirtyFor(provider) ||
+        => ProviderEditBaseline is { } provider && (HasUnsavedProviderBasicChanges() || IsProviderCredentialListDraftDirtyFor(provider) ||
             (ProviderKeyRow.Visibility == Visibility.Visible && HasEditedLegacyProviderKey(provider)) || HasUnsavedProviderNetworkChanges());
 
     private bool IsProviderCredentialListDraftDirtyFor(StoredProvider provider)
@@ -5916,7 +5970,7 @@ private void UpdateGatewayStatus()
 
     private void QueueProviderAutoSave()
     {
-        if (_currentProvider is null || _loadingProviderDetails || _loadingProviderCredentialEditor || _loadingProviderNetworkSettings ||
+        if (ProviderEditBaseline is null || _loadingProviderDetails || _loadingProviderCredentialEditor || _loadingProviderNetworkSettings ||
             _providerDetailsSavePending || !IsProviderDetailVisible()) return;
         _providerAutoSaveTimer.Stop();
         _providerAutoSaveError = null;
@@ -6020,20 +6074,28 @@ private void UpdateGatewayStatus()
            _providerCredentialBaselineStrategy == ProviderCredentialStrategy.LegacySingle &&
            _providerCredentialLegacyMigrationId is not null;
 
+    private ProviderEditableMetadata ReadProviderMetadata(StoredProvider provider)
+        => new(DetailNameBox.Text.Trim(), DetailEnabledBox.IsOn,
+            double.IsNaN(DetailConcurrencyBox.Value) ? provider.TestConcurrency
+                : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
+            double.IsNaN(DetailTimeoutBox.Value) ? null : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600));
+
+    private static ProviderEditableMetadata SavedProviderMetadata(StoredProvider provider)
+        => new(provider.Name, provider.Enabled, provider.TestConcurrency, provider.TimeoutSeconds);
+
     private bool HasUnsavedProviderBasicChanges()
+        => ProviderEditBaseline is { } provider &&
+           (ReadProviderMetadata(provider) != SavedProviderMetadata(provider) ||
+            ReadProviderEndpointDraft(provider).Error is null && HasUnsavedProviderEndpointOrProtocolChange());
+
+    private async Task SaveProviderMetadataOnlyAsync(StoredProvider expected, ProviderEditableMetadata metadata)
     {
-        if (_currentProvider is not { } provider) return false;
-        var protocol = provider.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
-            ? UpstreamProtocol.Responses
-            : IsOAuthProviderKind(provider.Kind) || provider.Kind == ProviderKind.AcpAgent
-                ? provider.Protocol ?? UpstreamProtocol.ChatCompletions
-                : GetProviderCredentialEditorProtocol();
-        return !string.Equals(DetailNameBox.Text.Trim(), provider.Name, StringComparison.Ordinal) ||
-               !ProviderCredentialEndpoint.Matches(DetailUrlBox.Text.Trim(), provider.BaseUrl) ||
-               protocol != (provider.Protocol ?? UpstreamProtocol.ChatCompletions) ||
-               DetailEnabledBox.IsOn != provider.Enabled ||
-               (!double.IsNaN(DetailConcurrencyBox.Value) && (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128) != provider.TestConcurrency) ||
-               (double.IsNaN(DetailTimeoutBox.Value) ? (int?)null : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600)) != provider.TimeoutSeconds;
+        // A blank name is not a usable edit, but it need not keep a changed timeout or concurrency from being saved.
+        if (string.IsNullOrWhiteSpace(metadata.Name)) metadata = metadata with { Name = expected.Name };
+        if (metadata == SavedProviderMetadata(expected)) return;
+        _providerEditBaseline = _currentProvider = await _repository.SaveProviderMetadataAsync(expected, metadata);
+        // Refresh cards/runtime without rebuilding the editor; unresolved endpoint/key text remains available.
+        await AfterSaveAsync();
     }
 
     private string GetProviderCredentialTestStatusText(StoredProviderCredential credential)
@@ -6863,9 +6925,9 @@ private void UpdateGatewayStatus()
         };
         AutomationProperties.SetAutomationId(dialog, "ProviderUnsavedChangesDialog");
         var result = await GatewayDialog.ShowWorkAsync(dialog, root);
-        if (result == ContentDialogResult.Primary && _currentProvider is { } provider)
+        if (result == ContentDialogResult.Primary)
         {
-            await ShowProviderDetailAsync(provider);
+            if (_currentProvider is { } provider) await ShowProviderDetailAsync(provider);
             return true;
         }
         return false;
@@ -6879,7 +6941,8 @@ private void UpdateGatewayStatus()
 
     internal async Task<bool> ResolveProviderChangesBeforeExitAsync()
     {
-        if (HasPendingProviderDetails() && !await ResolveProviderCredentialDraftAsync("退出应用"))
+        if ((_providerAutoSaveTask is { IsCompleted: false } || HasPendingProviderDetails()) &&
+            !await ResolveProviderCredentialDraftAsync("退出应用"))
         {
             return false;
         }
@@ -6970,42 +7033,37 @@ private void UpdateGatewayStatus()
 
     private async Task<bool> SaveProviderDetailsCoreAsync()
     {
-        if (_currentProvider is null) return false;
-        var existing = _currentProvider;
-        var name = DetailNameBox.Text.Trim();
-        var baseUrl = DetailUrlBox.Text.Trim();
+        if (_currentProvider is not { } existing || ProviderEditBaseline is not { } baseline) return false;
+        var metadata = ReadProviderMetadata(baseline);
+        var (baseUrl, protocol, endpointError) = ReadProviderEndpointDraft(baseline);
+        if (endpointError is not null)
+        {
+            await SaveProviderMetadataOnlyAsync(baseline, metadata);
+            if (!HasPendingProviderDetails()) return true;
+            _providerAutoSaveError = "地址尚未应用。请修正地址，再保存其他待处理的更改。";
+            return false;
+        }
+        if (string.IsNullOrWhiteSpace(metadata.Name))
+        {
+            _providerAutoSaveError = "未保存：供应商名称不能为空。";
+            return false;
+        }
+
+        if (_snapshot?.Providers.Any(provider => provider.Id == baseline.Id) == true &&
+            !HasUnsavedProviderEndpointOrProtocolChange() && !IsProviderCredentialListDraftDirtyFor(baseline) &&
+            !(ProviderKeyRow.Visibility == Visibility.Visible && HasEditedLegacyProviderKey(baseline)) &&
+            !HasUnsavedProviderNetworkChanges())
+        {
+            await SaveProviderMetadataOnlyAsync(baseline, metadata);
+            return true;
+        }
+
         var isOAuth = IsOAuthProviderKind(existing.Kind) || existing.Kind == ProviderKind.AcpAgent;
         var isApiKey = !isOAuth && existing.Kind != ProviderKind.AcpAgent;
         var isBailianMedia = BailianMediaProvider.IsNativeMedia(existing.Kind);
-        if (isBailianMedia) baseUrl = BailianMediaProvider.BaseUrl(existing.Kind);
-        if (existing.Kind == ProviderKind.Basalt) baseUrl = existing.BaseUrl;
         var isMultikey = isApiKey && existing.Kind == ProviderKind.OpenAiCompatibleApiKey;
         var strategy = GetProviderCredentialDraftStrategy();
         if (isMultikey) SynchronizeProviderCredentialDraftFromRows();
-
-        if (string.IsNullOrWhiteSpace(name) || (!isOAuth &&
-            (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var endpoint) || endpoint.Scheme is not ("http" or "https"))))
-        {
-            _providerAutoSaveError = string.IsNullOrWhiteSpace(name)
-                ? "未保存：供应商名称不能为空。"
-                : "未保存：请填写完整的 HTTP 或 HTTPS Base URL。";
-            return false;
-        }
-
-        if (!isOAuth && GetProviderCredentialEditorProtocol() == UpstreamProtocol.GoogleGemini &&
-            (!GeminiTextProtocolAdapter.IsOfficialEndpoint(baseUrl) || existing.Kind != ProviderKind.OpenAiCompatibleApiKey))
-        {
-            _providerAutoSaveError = "未保存：Gemini 原生协议仅能使用 Google 官方 Developer API 地址与 AI Studio API Key。";
-            return false;
-        }
-
-        var systemOneEndpoint = BailianSystemOneProtocol.IsEndpoint(baseUrl);
-        var systemOneProtocol = GetProviderCredentialEditorProtocol() == UpstreamProtocol.SystemOne;
-        if (systemOneEndpoint != systemOneProtocol || systemOneProtocol && existing.Kind != ProviderKind.OpenAiCompatibleApiKey)
-        {
-            _providerAutoSaveError = "未保存：System One 协议必须匹配支持的端点 URL。";
-            return false;
-        }
 
         var enteredKey = DetailKeyBox.Password.Trim();
         var oldKey = string.Empty;
@@ -7035,20 +7093,12 @@ private void UpdateGatewayStatus()
 
         var updated = existing with
         {
-            Name = name,
+            Name = metadata.Name,
             BaseUrl = baseUrl,
-            Enabled = DetailEnabledBox.IsOn,
-            TestConcurrency = double.IsNaN(DetailConcurrencyBox.Value)
-                ? existing.TestConcurrency
-                : (int)Math.Clamp(Math.Round(DetailConcurrencyBox.Value), 1, 128),
-            TimeoutSeconds = double.IsNaN(DetailTimeoutBox.Value)
-                ? null
-                : (int)Math.Clamp(Math.Round(DetailTimeoutBox.Value), 1, 600),
-            Protocol = existing.Kind is ProviderKind.CodexOAuth or ProviderKind.SenseNovaResponsesApiKey
-                ? UpstreamProtocol.Responses
-                : isOAuth || isBailianMedia || existing.Kind == ProviderKind.Basalt
-                    ? existing.Protocol ?? UpstreamProtocol.ChatCompletions
-                    : GetProviderCredentialEditorProtocol()
+            Enabled = metadata.Enabled,
+            TestConcurrency = metadata.TestConcurrency,
+            TimeoutSeconds = metadata.TimeoutSeconds,
+            Protocol = protocol
         };
 
         IReadOnlyList<StoredProviderCredential> credentials = isMultikey
@@ -7203,16 +7253,10 @@ private void UpdateGatewayStatus()
             };
             if (await GatewayDialog.ShowWorkAsync(rebind, XamlRoot) != ContentDialogResult.Primary)
             {
-                DetailUrlBox.Text = existing.BaseUrl;
-                DetailProtocolBox.SelectedIndex = existing.Protocol switch
-                {
-                    UpstreamProtocol.Responses => 1,
-                    UpstreamProtocol.AnthropicMessages => 2,
-                    UpstreamProtocol.SystemOne => 3,
-                    UpstreamProtocol.GoogleGemini => 4,
-                    _ => 0
-                };
-                return false;
+                DetailUrlBox.Text = baseline.BaseUrl;
+                SelectProviderDetailProtocol(baseline);
+                await SaveProviderMetadataOnlyAsync(baseline, metadata);
+                return !HasPendingProviderDetails();
             }
             updated = updated with { ConfirmCredentialEndpointRebind = true };
         }
@@ -7227,7 +7271,7 @@ private void UpdateGatewayStatus()
                 await _repository.SaveProviderConfigurationAsync(new ProviderConfigurationSaveRequest(
                     updated,
                     ProviderId: null,
-                    ExpectedCredentialRevision: existing.CredentialRevision,
+                    ExpectedCredentialRevision: baseline.CredentialRevision,
                     CredentialStrategy: strategy,
                     Credentials: credentials,
                     PrimaryCredentialId: primaryCredentialId,
@@ -7247,6 +7291,7 @@ private void UpdateGatewayStatus()
             await AfterSaveAsync();
             if (_currentProvider is { } savedProvider)
             {
+                _providerEditBaseline = savedProvider;
                 LoadProviderCredentialDraft(savedProvider);
                 LoadProviderBalancePanel(savedProvider);
             }

@@ -8,6 +8,7 @@ using Microsoft.EntityFrameworkCore;
 namespace LLMGateway.Infrastructure.Persistence;
 
 public sealed record StoredProvider(string Id, string Name, string BaseUrl, string ProtectedApiKey, bool Enabled, int SortOrder, int TestConcurrency = 20, int? TimeoutSeconds = 30, ProviderKind Kind = ProviderKind.OpenAiCompatibleApiKey, string? QuotaReferenceJson = null, UpstreamProtocol? Protocol = null, ProviderCredentialStrategy CredentialStrategy = ProviderCredentialStrategy.LegacySingle, string? PrimaryCredentialId = null, int CredentialRevision = 0, bool ConfirmCredentialEndpointRebind = false);
+public sealed record ProviderEditableMetadata(string Name, bool Enabled, int TestConcurrency, int? TimeoutSeconds);
 public sealed record StoredProviderCredential(string Id, string ProviderId, string Alias, string ProtectedApiKey, string BaseUrlBinding, UpstreamProtocol ProtocolBinding, bool Enabled, int SortOrder, DateTime? LastTestedAtUtc = null, bool? LastTestSucceeded = null, string? LastTestCode = null);
 public sealed record ProviderConfigurationSaveRequest(
     StoredProvider? Provider,
@@ -82,6 +83,9 @@ public interface IStoredGatewayConfigurationRepository
         string providerId, CancellationToken cancellationToken = default)
         => Task.FromResult<StoredSearchProvider?>(null);
     Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default);
+    Task<StoredProvider> SaveProviderMetadataAsync(
+        StoredProvider expected, ProviderEditableMetadata metadata, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support independent provider metadata saves.");
     Task SaveProviderCredentialsAsync(
         string providerId,
         int expectedRevision,
@@ -642,6 +646,38 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         row.LastTestSucceeded = succeeded;
         row.LastTestCode = resultCode;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<StoredProvider> SaveProviderMetadataAsync(
+        StoredProvider expected, ProviderEditableMetadata metadata, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(metadata);
+        var name = Required(metadata.Name);
+        if (metadata.TestConcurrency is < 1 or > 128 || metadata.TimeoutSeconds is < 1 or > 600)
+            throw new ArgumentOutOfRangeException(nameof(metadata));
+
+        await using var db = new GatewayDbContext(_options);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var row = await db.Providers.FindAsync([expected.Id], cancellationToken).ConfigureAwait(false)
+            ?? throw new InvalidOperationException("The provider no longer exists.");
+        // Without rewriting connection fields, reject a stale editor (including a key/transport change).
+        // Sort order and quota settings are managed independently and are never written here.
+        if (row.Name != expected.Name || row.Enabled != expected.Enabled ||
+            row.TestConcurrency != expected.TestConcurrency || row.TimeoutSeconds != expected.TimeoutSeconds ||
+            row.Kind != expected.Kind || row.BaseUrl != expected.BaseUrl || row.Protocol != expected.Protocol ||
+            row.ProtectedApiKey != expected.ProtectedApiKey || row.CredentialStrategy != expected.CredentialStrategy ||
+            row.PrimaryCredentialId != expected.PrimaryCredentialId || row.CredentialRevision != expected.CredentialRevision)
+            throw new InvalidOperationException("The provider changed while this editor was open. Reload and try again.");
+
+        row.Name = name;
+        row.Enabled = metadata.Enabled;
+        row.TestConcurrency = metadata.TestConcurrency;
+        row.TimeoutSeconds = metadata.TimeoutSeconds;
+        row.UpdatedAtUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return ToStored(row);
     }
 
     public async Task UpsertProviderAsync(StoredProvider provider, CancellationToken cancellationToken = default)

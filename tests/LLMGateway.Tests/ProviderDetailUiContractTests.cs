@@ -270,7 +270,7 @@ public sealed class ProviderDetailUiContractTests
         var repoRoot = FindRepositoryRoot();
         var doc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
         var ns = doc.Root!.Name.Namespace;
-        foreach (var name in new[] { "ProviderAutoSaveFeedback", "ProviderCredentialFeedbackText" })
+        foreach (var name in new[] { "ProviderAutoSaveFeedback", "ProviderCredentialFeedbackText", "DetailUrlValidationText" })
         {
             var region = Assert.Single(doc.Descendants(ns + "TextBlock"), element =>
                 (string?)element.Attribute(XamlNamespace + "Name") == name);
@@ -304,6 +304,30 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("IsProviderCredentialListDraftDirtyFor(provider)", pendingDraft, StringComparison.Ordinal);
         Assert.Contains("HasEditedLegacyProviderKey(provider)", pendingDraft, StringComparison.Ordinal);
         Assert.Contains("HasUnsavedProviderNetworkChanges()", pendingDraft, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Incomplete_endpoint_saves_metadata_without_counting_as_an_unsaved_connection_draft()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var basic = ExtractMethod(source, "private bool HasUnsavedProviderBasicChanges()", "private string GetProviderCredentialTestStatusText(");
+        Assert.Contains("ReadProviderEndpointDraft(provider).Error is null && HasUnsavedProviderEndpointOrProtocolChange()", basic, StringComparison.Ordinal);
+        Assert.Contains("SaveProviderMetadataAsync(expected, metadata)", basic, StringComparison.Ordinal);
+        Assert.DoesNotContain("LoadProviderCredentialDraft", basic, StringComparison.Ordinal);
+        var save = ExtractMethod(source, "private async Task<bool> SaveProviderDetailsCoreAsync()", "private bool TryValidateProviderCredentialDraft(");
+        var validation = save.IndexOf("if (endpointError is not null)", StringComparison.Ordinal);
+        var confirm = save.IndexOf("if (await GatewayDialog.ShowWorkAsync(rebind", StringComparison.Ordinal);
+        Assert.True(validation >= 0 && validation < confirm);
+        Assert.Contains("await SaveProviderMetadataOnlyAsync(baseline, metadata);", save[validation..confirm], StringComparison.Ordinal);
+        Assert.Contains("if (!HasPendingProviderDetails()) return true;", save[validation..confirm], StringComparison.Ordinal);
+        Assert.Contains("DetailUrlBox.Text = baseline.BaseUrl;", save[confirm..], StringComparison.Ordinal);
+        Assert.Contains("return !HasPendingProviderDetails();", save[confirm..], StringComparison.Ordinal);
+        Assert.Contains("ConfirmCredentialEndpointRebind = true", save[confirm..], StringComparison.Ordinal);
+        var leave = ExtractMethod(source, "private async Task<bool> ResolveProviderCredentialDraftAsync(", "private static string HashCredential(");
+        Assert.True(leave.IndexOf("await saving;", StringComparison.Ordinal) <
+                    leave.IndexOf("if (!HasPendingProviderDetails()) return true;", StringComparison.Ordinal));
+        Assert.Contains("ProviderUnsavedChangesDialog", leave, StringComparison.Ordinal);
+        Assert.Contains("_providerAutoSaveTask is { IsCompleted: false } || HasPendingProviderDetails()", leave, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -460,7 +484,18 @@ public sealed class ProviderDetailUiContractTests
         var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
 
         Assert.DoesNotContain("阿里云百炼 SystemOne", xaml, StringComparison.Ordinal);
-        Assert.Contains("<ComboBoxItem Content=\"System One\" Tag=\"SystemOne\" />", xaml, StringComparison.Ordinal);
+        var doc = XDocument.Parse(xaml);
+        var ns = doc.Root!.Name.Namespace;
+        var protocol = Assert.Single(doc.Descendants(ns + "ComboBox"),
+            element => (string?)element.Attribute(XamlNamespace + "Name") == "DetailProtocolBox");
+        Assert.DoesNotContain(protocol.Elements(ns + "ComboBoxItem"),
+            item => (string?)item.Attribute("Tag") == "SystemOne");
+        var readonlyProtocol = Assert.Single(doc.Descendants(ns + "TextBox"),
+            element => (string?)element.Attribute(XamlNamespace + "Name") == "DetailSystemOneProtocol");
+        Assert.Equal("System One", (string?)readonlyProtocol.Attribute("Text"));
+        Assert.Equal("True", (string?)readonlyProtocol.Attribute("IsReadOnly"));
+        Assert.Contains("ProviderEditBaseline?.Protocol == UpstreamProtocol.SystemOne ? UpstreamProtocol.SystemOne", source, StringComparison.Ordinal);
+        Assert.Contains("UpstreamProtocol.SystemOne => -1", source, StringComparison.Ordinal);
         Assert.DoesNotContain("OpenBailianProviderAsync", source, StringComparison.Ordinal);
         Assert.DoesNotContain("CreateBailianProvider", source, StringComparison.Ordinal);
         Assert.DoesNotContain("BailianProfilePrefix", source, StringComparison.Ordinal);
