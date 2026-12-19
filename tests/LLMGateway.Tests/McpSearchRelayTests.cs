@@ -27,6 +27,23 @@ public sealed class McpSearchRelayTests
     }
 
     [Fact]
+    public async Task Negotiates_current_stateless_protocol_without_initializing_a_session()
+    {
+        using var handler = new ProtocolHandler(false, new
+        {
+            resultType = "complete",
+            content = new[] { new { type = "text", text = "Stateless search result" } }
+        }, stateless: true);
+        using var client = new HttpClient(handler);
+
+        var response = await CreateAdapter(client).SearchAsync(new SearchQuery("synthetic"));
+
+        Assert.Equal("Stateless search result", Assert.Single(response.Results).Snippet);
+        Assert.Equal(new[] { "server/discover", "tools/call" }, handler.Methods);
+        Assert.Null(handler.ToolSession);
+    }
+
+    [Fact]
     public async Task Tool_error_is_not_a_result()
     {
         using var handler = new ProtocolHandler(false, new
@@ -55,7 +72,7 @@ public sealed class McpSearchRelayTests
     private static McpSearchUpstreamAdapter CreateAdapter(HttpClient client)
         => new("test", null, "https://search.example.test/mcp", null, client);
 
-    private sealed class ProtocolHandler(bool useSse, object toolResult) : HttpMessageHandler
+    private sealed class ProtocolHandler(bool useSse, object toolResult, bool stateless = false) : HttpMessageHandler
     {
         public List<string> Methods { get; } = [];
         public string? ToolSession { get; private set; }
@@ -69,6 +86,27 @@ public sealed class McpSearchRelayTests
             Methods.Add(method);
             if (method == "server/discover")
             {
+                if (stateless)
+                {
+                    var discover = new JsonObject
+                    {
+                        ["jsonrpc"] = "2.0", ["id"] = JsonNode.Parse(root.GetProperty("id").GetRawText()),
+                        ["result"] = new JsonObject
+                        {
+                            ["resultType"] = "complete", ["supportedVersions"] = new JsonArray("2026-07-28"),
+                            ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
+                            ["_meta"] = new JsonObject
+                            {
+                                ["io.modelcontextprotocol/serverInfo"] =
+                                    new JsonObject { ["name"] = "fixture", ["version"] = "1.0" }
+                            }
+                        }
+                    };
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent(discover.ToJsonString(), Encoding.UTF8, "application/json")
+                    };
+                }
                 var error = new JsonObject
                 {
                     ["jsonrpc"] = "2.0", ["id"] = JsonNode.Parse(root.GetProperty("id").GetRawText()),

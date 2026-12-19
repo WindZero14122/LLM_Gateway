@@ -110,6 +110,43 @@ public sealed class SearchExecutionServiceUsageTests
     }
 
     [Fact]
+    public async Task Race_returns_result_while_usage_store_is_blocked_and_drains_once()
+    {
+        var writeStarted = NewSignal();
+        var releaseWrite = NewSignal();
+        var usage = new CapturingSearchUsageStore(async token =>
+        {
+            writeStarted.TrySetResult(true);
+            await releaseWrite.Task.WaitAsync(token);
+        });
+        using var handler = new StubHandler((_, _) => Task.FromResult(SearchResponseMessage()));
+        var service = new SearchExecutionService(new SearchQuotaManager(), new StubHttpClientFactory(handler),
+            NullLogger<SearchExecutionService>.Instance, usage);
+        service.UpdateConfiguration([CreateRaceProvider("race", "https://search.example.test/search", 1)],
+            new Dictionary<string, string?>(), SearchRoutingStrategy.RaceSpeed);
+        try
+        {
+            var search = service.ExecuteSearchAsync(new SearchQuery("fixture"), channel: SearchRequestChannel.Mcp);
+            await writeStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            var result = await search.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal("race", result.UpstreamProviderId);
+            Assert.Empty(usage.Records);
+            var drain = service.DisposeAsync().AsTask();
+            Assert.False(drain.IsCompleted);
+            releaseWrite.TrySetResult(true);
+            await drain.WaitAsync(TimeSpan.FromSeconds(3));
+            var recorded = Assert.Single(usage.Records);
+            Assert.Equal(SearchRequestStatus.Succeeded, recorded.Status);
+            Assert.Equal(SearchRequestChannel.Mcp, recorded.Channel);
+        }
+        finally
+        {
+            releaseWrite.TrySetResult(true);
+            await service.DisposeAsync();
+        }
+    }
+
+    [Fact]
     public async Task Race_winner_cancels_loser_and_persists_its_quota_without_failure()
     {
         var providers = new[]
@@ -721,14 +758,15 @@ public sealed class SearchExecutionServiceUsageTests
             Content = new StringContent("{\"results\":[{\"title\":\"Result\",\"url\":\"https://result.example.test/\",\"content\":\"snippet\"}]}")
         };
 
-    private sealed class CapturingSearchUsageStore : ISearchUsageStore
+    private sealed class CapturingSearchUsageStore(Func<CancellationToken, Task>? beforeRecord = null) : ISearchUsageStore
     {
         public List<SearchRequestRecord> Records { get; } = [];
 
-        public Task RecordAsync(SearchRequestRecord record, CancellationToken cancellationToken = default)
+        public async Task RecordAsync(SearchRequestRecord record, CancellationToken cancellationToken = default)
         {
+            if (beforeRecord is not null)
+                await beforeRecord(cancellationToken);
             Records.Add(record);
-            return Task.CompletedTask;
         }
 
         public Task<IReadOnlyList<SearchRequestRecord>> GetRecordsAsync(DateTimeOffset? from = null, CancellationToken cancellationToken = default)

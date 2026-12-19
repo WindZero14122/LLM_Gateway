@@ -19,9 +19,14 @@ public sealed class SearchExecutionService(
     ISearchProviderCredentialDispatchValidator? credentialDispatchValidator = null,
     TimeProvider? timeProvider = null) : IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<long, Task> _raceSettlements = new();
-    private long _nextSettlementId;
+    private readonly ConcurrentDictionary<long, Task> _backgroundAccounting = new();
+    private long _nextAccountingId;
     private readonly object _syncLock = new();
+    private const int PendingRaceUsageLimit = 64;
+    private static readonly TimeSpan UsageWriteTimeout = TimeSpan.FromSeconds(10);
+    private readonly SemaphoreSlim _raceUsageSlots = new(PendingRaceUsageLimit, PendingRaceUsageLimit);
+    private readonly SemaphoreSlim _raceUsageWriter = new(1, 1);
+    private readonly CancellationTokenSource _raceUsageShutdown = new();
     private readonly SemaphoreSlim _quotaPersistenceLock = new(1, 1);
     private List<SearchProviderConfig> _providers = [];
     private readonly Dictionary<string, string?> _apiKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -65,15 +70,19 @@ public sealed class SearchExecutionService(
 
         try
         {
-            var response = await ExecuteSearchCoreAsync(query, cancellationToken).ConfigureAwait(false);
-            await TryRecordAsync(new SearchRequestRecord(
+            var (response, deferUsage) = await ExecuteSearchCoreAsync(query, cancellationToken).ConfigureAwait(false);
+            var record = new SearchRequestRecord(
                 startedAtUtc,
                 channel,
                 response.UpstreamProviderId ?? string.Empty,
                 response.UpstreamProviderName ?? string.Empty,
                 response.Results.Count == 0 ? SearchRequestStatus.EmptyResults : SearchRequestStatus.Succeeded,
                 stopwatch.ElapsedMilliseconds,
-                response.Results.Count)).ConfigureAwait(false);
+                response.Results.Count);
+            if (deferUsage)
+                TrackBackgroundAccounting(Task.Run(() => RecordRaceUsageAsync(record)));
+            else
+                await TryRecordAsync(record).ConfigureAwait(false);
             return response;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -94,7 +103,7 @@ public sealed class SearchExecutionService(
         }
     }
 
-    private async Task<SearchResponse> ExecuteSearchCoreAsync(SearchQuery query, CancellationToken cancellationToken)
+    private async Task<(SearchResponse Response, bool DeferUsage)> ExecuteSearchCoreAsync(SearchQuery query, CancellationToken cancellationToken)
     {
         List<SearchProviderConfig> currentProviders;
         Dictionary<string, string?> currentApiKeys;
@@ -131,9 +140,24 @@ public sealed class SearchExecutionService(
             throw new InvalidOperationException("no_search_providers_available");
         }
 
-        return currentStrategy == SearchRoutingStrategy.RaceSpeed
-            ? await ExecuteRaceAsync(query, candidates, currentApiKeys, cancellationToken).ConfigureAwait(false)
-            : await ExecuteSequentialAsync(query, candidates, currentApiKeys, cancellationToken).ConfigureAwait(false);
+        if (currentStrategy != SearchRoutingStrategy.RaceSpeed)
+            return (await ExecuteSequentialAsync(query, candidates, currentApiKeys, cancellationToken).ConfigureAwait(false), false);
+
+        // Reserve before dispatch so a completed search never waits on a full accounting queue.
+        // Saturation applies backpressure before the upstream quota is spent.
+        var deferUsage = _searchUsageStore is not null;
+        if (deferUsage)
+            await _raceUsageSlots.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return (await ExecuteRaceAsync(query, candidates, currentApiKeys, cancellationToken).ConfigureAwait(false), deferUsage);
+        }
+        catch
+        {
+            if (deferUsage)
+                _raceUsageSlots.Release();
+            throw;
+        }
     }
 
     private async Task ValidateSearchCredentialAsync(
@@ -147,7 +171,31 @@ public sealed class SearchExecutionService(
         if (invalidCode is not null) throw new InvalidOperationException(invalidCode);
     }
 
-    private async Task TryRecordAsync(SearchRequestRecord record)
+    private async Task RecordRaceUsageAsync(SearchRequestRecord record)
+    {
+        var acquired = false;
+        try
+        {
+            // Do not expire records just because a previous write is still in progress.
+            await _raceUsageWriter.WaitAsync(_raceUsageShutdown.Token).ConfigureAwait(false);
+            acquired = true;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_raceUsageShutdown.Token);
+            timeout.CancelAfter(UsageWriteTimeout);
+            await TryRecordAsync(record, timeout.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_raceUsageShutdown.IsCancellationRequested)
+        {
+            // DisposeAsync reports a single warning when the shutdown deadline is reached.
+        }
+        finally
+        {
+            if (acquired)
+                _raceUsageWriter.Release();
+            _raceUsageSlots.Release();
+        }
+    }
+
+    private async Task TryRecordAsync(SearchRequestRecord record, CancellationToken cancellationToken = default)
     {
         if (_searchUsageStore is null)
         {
@@ -156,7 +204,7 @@ public sealed class SearchExecutionService(
 
         try
         {
-            await _searchUsageStore.RecordAsync(record, CancellationToken.None).ConfigureAwait(false);
+            await _searchUsageStore.RecordAsync(record, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
@@ -513,11 +561,13 @@ public sealed class SearchExecutionService(
     }
 
     private void TrackRaceSettlement(Task<SearchAttemptResult>[] tasks, CancellationTokenSource cancellation)
+        => TrackBackgroundAccounting(ObserveRaceSettlementAsync(tasks, cancellation));
+
+    private void TrackBackgroundAccounting(Task task)
     {
-        var id = Interlocked.Increment(ref _nextSettlementId);
-        var settlement = ObserveRaceSettlementAsync(tasks, cancellation);
-        _raceSettlements[id] = settlement;
-        _ = RemoveRaceSettlementAsync(id, settlement);
+        var id = Interlocked.Increment(ref _nextAccountingId);
+        _backgroundAccounting[id] = task;
+        _ = RemoveAccountingAsync(id, task);
     }
 
     private async Task ObserveRaceSettlementAsync(Task<SearchAttemptResult>[] tasks, CancellationTokenSource cancellation)
@@ -533,10 +583,10 @@ public sealed class SearchExecutionService(
         }
     }
 
-    private async Task RemoveRaceSettlementAsync(long id, Task settlement)
+    private async Task RemoveAccountingAsync(long id, Task settlement)
     {
         try { await settlement.ConfigureAwait(false); }
-        finally { _raceSettlements.TryRemove(id, out _); }
+        finally { _backgroundAccounting.TryRemove(id, out _); }
     }
 
     public async ValueTask DisposeAsync()
@@ -544,11 +594,23 @@ public sealed class SearchExecutionService(
         // ASP.NET shuts down request handling before disposing singleton services.
         try
         {
-            await Task.WhenAll(_raceSettlements.Values).WaitAsync(TimeSpan.FromSeconds(65)).ConfigureAwait(false);
+            await Task.WhenAll(_backgroundAccounting.Values).WaitAsync(TimeSpan.FromSeconds(65)).ConfigureAwait(false);
         }
         catch (TimeoutException)
         {
-            _logger.LogWarning("Timed out draining outstanding search attempts during shutdown.");
+            _logger.LogWarning("Timed out draining outstanding search accounting during shutdown.");
+            // Signal cancellation without waiting for potentially stalled storage callbacks.
+            _ = SignalUsageShutdownAsync();
+
+        }
+    }
+
+    private async Task SignalUsageShutdownAsync()
+    {
+        try { await _raceUsageShutdown.CancelAsync().ConfigureAwait(false); }
+        catch (Exception exception)
+        {
+            _logger.LogWarning("Search accounting shutdown callback failed with {ExceptionType}.", exception.GetType().Name);
         }
     }
 
