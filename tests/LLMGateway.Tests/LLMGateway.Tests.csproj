@@ -54,6 +54,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SkillLibraryMigration.cs" Link="Skills\SkillLibraryMigration.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SkillPagePresentation.cs" Link="Skills\SkillPagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarAgentProgressPresentation.cs" Link="Sidebar\SidebarAgentProgressPresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserAddress.cs" Link="Sidebar\SidebarBrowserAddress.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ToolbarGaussianBlur.cs" Link="Sidebar\ToolbarGaussianBlur.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserToolbarState.cs" Link="Sidebar\SidebarBrowserToolbarState.cs" />
@@ -103,6 +104,7 @@
     <Compile Include="..\..\src\LLMGateway.App\CardInteractiveRules.cs" Link="UI\CardInteractiveRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\StatisticsHeaderScrollRules.cs" Link="UI\StatisticsHeaderScrollRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProviderListViewportLayout.cs" Link="UI\ProviderListViewportLayout.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ModelImportCatalog.cs" Link="UI\ModelImportCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\UsageChartLayout.cs" Link="UI\UsageChartLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SettingsCategoryRules.cs" Link="UI\SettingsCategoryRules.cs" />
     <Compile Include="..\..\src\LLMGateway.App\HomeFloatingBarLayoutRules.cs" Link="UI\HomeFloatingBarLayoutRules.cs" />

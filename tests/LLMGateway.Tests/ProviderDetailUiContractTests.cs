@@ -270,7 +270,7 @@ public sealed class ProviderDetailUiContractTests
         var repoRoot = FindRepositoryRoot();
         var doc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
         var ns = doc.Root!.Name.Namespace;
-        foreach (var name in new[] { "ProviderAutoSaveFeedback", "ProviderCredentialFeedbackText" })
+        foreach (var name in new[] { "ProviderAutoSaveFeedback", "ProviderCredentialFeedbackText", "DetailUrlValidationText" })
         {
             var region = Assert.Single(doc.Descendants(ns + "TextBlock"), element =>
                 (string?)element.Attribute(XamlNamespace + "Name") == name);
@@ -304,6 +304,30 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("IsProviderCredentialListDraftDirtyFor(provider)", pendingDraft, StringComparison.Ordinal);
         Assert.Contains("HasEditedLegacyProviderKey(provider)", pendingDraft, StringComparison.Ordinal);
         Assert.Contains("HasUnsavedProviderNetworkChanges()", pendingDraft, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Incomplete_endpoint_saves_metadata_without_counting_as_an_unsaved_connection_draft()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var basic = ExtractMethod(source, "private bool HasUnsavedProviderBasicChanges()", "private string GetProviderCredentialTestStatusText(");
+        Assert.Contains("ReadProviderEndpointDraft(provider).Error is null && HasUnsavedProviderEndpointOrProtocolChange()", basic, StringComparison.Ordinal);
+        Assert.Contains("SaveProviderMetadataAsync(expected, metadata)", basic, StringComparison.Ordinal);
+        Assert.DoesNotContain("LoadProviderCredentialDraft", basic, StringComparison.Ordinal);
+        var save = ExtractMethod(source, "private async Task<bool> SaveProviderDetailsCoreAsync()", "private bool TryValidateProviderCredentialDraft(");
+        var validation = save.IndexOf("if (endpointError is not null)", StringComparison.Ordinal);
+        var confirm = save.IndexOf("if (await GatewayDialog.ShowWorkAsync(rebind", StringComparison.Ordinal);
+        Assert.True(validation >= 0 && validation < confirm);
+        Assert.Contains("await SaveProviderMetadataOnlyAsync(baseline, metadata);", save[validation..confirm], StringComparison.Ordinal);
+        Assert.Contains("if (!HasPendingProviderDetails()) return true;", save[validation..confirm], StringComparison.Ordinal);
+        Assert.Contains("DetailUrlBox.Text = baseline.BaseUrl;", save[confirm..], StringComparison.Ordinal);
+        Assert.Contains("return !HasPendingProviderDetails();", save[confirm..], StringComparison.Ordinal);
+        Assert.Contains("ConfirmCredentialEndpointRebind = true", save[confirm..], StringComparison.Ordinal);
+        var leave = ExtractMethod(source, "private async Task<bool> ResolveProviderCredentialDraftAsync(", "private static string HashCredential(");
+        Assert.True(leave.IndexOf("await saving;", StringComparison.Ordinal) <
+                    leave.IndexOf("if (!HasPendingProviderDetails()) return true;", StringComparison.Ordinal));
+        Assert.Contains("ProviderUnsavedChangesDialog", leave, StringComparison.Ordinal);
+        Assert.Contains("_providerAutoSaveTask is { IsCompleted: false } || HasPendingProviderDetails()", leave, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -426,7 +450,7 @@ public sealed class ProviderDetailUiContractTests
         var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
 
         Assert.DoesNotContain("AddAcpProvider_Click", xaml, StringComparison.Ordinal);
-        var order = new[] { "OpenAiCompatible", "GoogleGemini", "Bailian", "Basalt", "AntigravityAcp" };
+        var order = new[] { "OpenAiCompatible", "GoogleGemini", "Bailian", "Basalt" };
         var previous = -1;
         foreach (var type in order)
         {
@@ -434,20 +458,20 @@ public sealed class ProviderDetailUiContractTests
             Assert.True(option > previous, $"Missing or out-of-order option: {type}");
             previous = option;
         }
-        Assert.Contains("Content = \"Antigravity ACP\"", add, StringComparison.Ordinal);
+        Assert.Contains("Tag = template", add, StringComparison.Ordinal);
         Assert.Contains("?.Tag is ProviderAddType type", add, StringComparison.Ordinal);
         Assert.Contains("nameBox.Visibility = acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
-        Assert.Contains("urlBox.Visibility = bailian || acp || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed", add, StringComparison.Ordinal);
-        Assert.Contains("keyBox.Visibility = basalt || acp ? Visibility.Collapsed", add, StringComparison.Ordinal);
+        Assert.Contains("urlBox.Visibility = bailian || template is not null || type == ProviderAddType.GoogleGemini ? Visibility.Collapsed", add, StringComparison.Ordinal);
+        Assert.Contains("keyBox.Visibility = basalt || template is { RequiresApiKey: false } ? Visibility.Collapsed", add, StringComparison.Ordinal);
         Assert.Contains("type == ProviderAddType.GoogleGemini ? UpstreamProtocol.GoogleGemini : null", add, StringComparison.Ordinal);
         Assert.Contains("type == ProviderAddType.GoogleGemini ? \"https://generativelanguage.googleapis.com/v1beta\"", add, StringComparison.Ordinal);
 
-        var skipGenericSave = add.IndexOf("if (type == ProviderAddType.AntigravityAcp)", StringComparison.Ordinal);
+        var skipGenericSave = add.IndexOf("if (template?.IsAntigravityAcp == true)", StringComparison.Ordinal);
         var recordAcpChoice = add.IndexOf("openAcpSetup = true;", StringComparison.Ordinal);
         var providerWrite = add.IndexOf("await _repository.UpsertProviderAsync(provider);", StringComparison.Ordinal);
         var showGeneric = add.IndexOf("var result = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);", StringComparison.Ordinal);
         var gate = add.IndexOf("result == ContentDialogResult.Primary && openAcpSetup", StringComparison.Ordinal);
-        var showAcp = add.IndexOf("await ShowAcpConfigurationAsync(null);", StringComparison.Ordinal);
+        var showAcp = add.IndexOf("await ShowAcpConfigurationAsync(null, reservedId);", StringComparison.Ordinal);
         Assert.True(skipGenericSave >= 0 && skipGenericSave < recordAcpChoice && recordAcpChoice < providerWrite &&
             providerWrite < showGeneric && showGeneric < gate && gate < showAcp);
     }
@@ -460,7 +484,18 @@ public sealed class ProviderDetailUiContractTests
         var source = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
 
         Assert.DoesNotContain("阿里云百炼 SystemOne", xaml, StringComparison.Ordinal);
-        Assert.Contains("<ComboBoxItem Content=\"System One\" Tag=\"SystemOne\" />", xaml, StringComparison.Ordinal);
+        var doc = XDocument.Parse(xaml);
+        var ns = doc.Root!.Name.Namespace;
+        var protocol = Assert.Single(doc.Descendants(ns + "ComboBox"),
+            element => (string?)element.Attribute(XamlNamespace + "Name") == "DetailProtocolBox");
+        Assert.DoesNotContain(protocol.Elements(ns + "ComboBoxItem"),
+            item => (string?)item.Attribute("Tag") == "SystemOne");
+        var readonlyProtocol = Assert.Single(doc.Descendants(ns + "TextBox"),
+            element => (string?)element.Attribute(XamlNamespace + "Name") == "DetailSystemOneProtocol");
+        Assert.Equal("System One", (string?)readonlyProtocol.Attribute("Text"));
+        Assert.Equal("True", (string?)readonlyProtocol.Attribute("IsReadOnly"));
+        Assert.Contains("ProviderEditBaseline?.Protocol == UpstreamProtocol.SystemOne ? UpstreamProtocol.SystemOne", source, StringComparison.Ordinal);
+        Assert.Contains("UpstreamProtocol.SystemOne => -1", source, StringComparison.Ordinal);
         Assert.DoesNotContain("OpenBailianProviderAsync", source, StringComparison.Ordinal);
         Assert.DoesNotContain("CreateBailianProvider", source, StringComparison.Ordinal);
         Assert.DoesNotContain("BailianProfilePrefix", source, StringComparison.Ordinal);
@@ -471,7 +506,7 @@ public sealed class ProviderDetailUiContractTests
 
         var reload = ExtractMethod(source, "private async Task ReloadAsync()", "private async Task LoadSidebarQuotaVisibilityAsync(");
         Assert.Contains("foreach (var provider in snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider)))", reload, StringComparison.Ordinal);
-        Assert.Contains("CreateBuiltInProviderPlaceholders(snapshot.Providers", reload, StringComparison.Ordinal);
+        Assert.DoesNotContain("CreateBuiltInProviderPlaceholders(snapshot.Providers", reload, StringComparison.Ordinal);
         Assert.DoesNotContain("BuiltInProviderCatalog.IsBailianEntry", reload, StringComparison.Ordinal);
 
         var detailStart = source.IndexOf("private async Task ShowProviderDetailAsync(", StringComparison.Ordinal);
@@ -569,13 +604,21 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
-    public void Model_import_gives_only_the_list_a_flexible_row_and_keeps_manual_input_above_footer()
+    public void Model_import_gives_only_the_list_a_flexible_row_and_keeps_search_and_manual_entry_above_commands()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
         Assert.Contains("GridUnitType.Star", import, StringComparison.Ordinal);
         Assert.Contains("Grid.SetRow(modelList, 1);", import, StringComparison.Ordinal);
-        Assert.Contains("Grid.SetRow(manualBox, 2);", import, StringComparison.Ordinal);
+        Assert.Contains("Grid.SetRow(footer, 2);", import, StringComparison.Ordinal);
+        Assert.Contains("Children = { searchBox, filterStatus, manualPanel }", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.TextChanged += (_, _) => RenderCatalog();", import, StringComparison.Ordinal);
+        Assert.Contains("DefaultButton = ContentDialogButton.None", import, StringComparison.Ordinal);
+        Assert.Contains("catalog.SelectedFromSnapshot().ToList()", import, StringComparison.Ordinal);
+        Assert.Contains("Content = manualBox", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.Text,", import, StringComparison.Ordinal);
+        var save = import[import.IndexOf("dialog.PrimaryButtonClick", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("searchBox.Text", save, StringComparison.Ordinal);
         Assert.Contains("Content = contentGrid", import, StringComparison.Ordinal);
         Assert.DoesNotContain("MaxHeight = 300", import, StringComparison.Ordinal);
     }
@@ -672,6 +715,34 @@ public sealed class ProviderDetailUiContractTests
         Assert.Matches(@"(?s)UpdateProviderSort\(session, .*var target = session.TargetIndex;.*CancelProviderReorder\(\);", release);
     }
 
+    [Fact]
+    public void Add_template_validates_before_protecting_key_and_opens_the_persisted_snapshot()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
+        var tokenValidation = add.IndexOf("!template.AcceptsApiKey(key)", StringComparison.Ordinal);
+        var keyProtection = add.IndexOf("template.RequiresApiKey ? _secretProtector.Protect(key)", StringComparison.Ordinal);
+        var reload = add.IndexOf("await AfterSaveAsync();", StringComparison.Ordinal);
+        var lookup = add.IndexOf("_snapshot?.Providers.SingleOrDefault(provider => provider.Id == saved.Id)", StringComparison.Ordinal);
+        Assert.True(tokenValidation >= 0 && keyProtection > tokenValidation);
+        Assert.True(reload >= 0 && lookup > reload);
+        Assert.Contains("ShowProviderDetailAsync(persistedProvider)", add, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShowProviderDetailAsync(saved)", add, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Delete_clears_editor_state_only_for_its_current_provider()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var delete = ExtractMethod(source, "private async Task ConfirmAndDeleteProviderAsync(", "private void ProviderBalanceRefresh_Click(");
+        var activeMatch = delete.IndexOf("if (_currentProvider?.Id == providerId)", StringComparison.Ordinal);
+        Assert.True(activeMatch >= 0 && delete.IndexOf("ClearProviderEditSelection();", StringComparison.Ordinal) > activeMatch);
+        var clear = ExtractMethod(source, "private void ClearProviderEditSelection()", "private async Task ShowProviderDetailAsync(");
+        Assert.Contains("_providerEditBaseline = null;", clear, StringComparison.Ordinal);
+        Assert.Contains("_currentProvider = null;", clear, StringComparison.Ordinal);
+        Assert.Contains("_providerAutoSaveTimer.Stop();", clear, StringComparison.Ordinal);
+    }
+
     private static string ExtractMethod(string source, string startMarker, string endMarker, int searchStart = 0)
     {
         var start = source.IndexOf(startMarker, searchStart, StringComparison.Ordinal);
@@ -702,6 +773,47 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("TryRenameBailianNativeModelAsync", editor);
         Assert.DoesNotContain("UpsertProviderModelAsync", editor);
         Assert.Contains("DeleteModelVisibility", main);
+    }
+
+    [Fact]
+    public void Provider_templates_are_explicit_and_opening_existing_cards_is_read_only()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.DoesNotContain("CreateBuiltInProviderPlaceholders", code);
+        Assert.Contains("snapshot.Providers.Where(static provider => !IsRetiredSenseNovaBuiltIn(provider))", code);
+        var add = code[code.IndexOf("private async Task ShowAddProviderDialogAsync()", StringComparison.Ordinal)..];
+        add = add[..add.IndexOf("private static void ReportProviderAddStatus", StringComparison.Ordinal)];
+        Assert.Contains("foreach (var template in BuiltInProviderCatalog.AddTemplates)", add);
+        Assert.Contains("template.RequiresApiKey ? _secretProtector.Protect(key) : string.Empty", add);
+        Assert.Contains("template.CreateUnlinked", add);
+        Assert.Contains("ShowAcpConfigurationAsync(null, reservedId)", add);
+        Assert.DoesNotContain("StartOAuthBrowserLoginAsync", add);
+        var open = code[code.IndexOf("private async Task ActivateProviderCardAsync", StringComparison.Ordinal)..];
+        open = open[..open.IndexOf("private async Task RefreshProviderOAuthActionButtonsAsync", StringComparison.Ordinal)];
+        Assert.Contains("ShowProviderDetailAsync(provider)", open);
+        Assert.DoesNotContain("UpsertProviderAsync", open);
+
+        var acp = File.ReadAllText(Path.Combine(app, "MainPage.Acp.cs"));
+        Assert.Contains("provider is null && newProviderId is not null && existing is not null", acp);
+    }
+
+    [Fact]
+    public void Provider_deletion_is_confirmed_once_and_both_buttons_target_the_selected_provider()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        Assert.Contains("ConfirmAndDeleteProviderAsync(selected.Id, fromDetail: true)", code);
+        Assert.Contains("ConfirmAndDeleteProviderAsync(selected.Id, fromDetail: false)", code);
+        var deletion = code[code.IndexOf("private async Task ConfirmAndDeleteProviderAsync", StringComparison.Ordinal)..];
+        deletion = deletion[..deletion.IndexOf("// ----------", StringComparison.Ordinal)];
+        var confirmation = deletion.IndexOf("if (!await ConfirmDeleteAsync", StringComparison.Ordinal);
+        Assert.True(confirmation >= 0);
+        Assert.True(confirmation < deletion.IndexOf("ResolveProviderCredentialDraftAsync", StringComparison.Ordinal));
+        Assert.True(confirmation < deletion.IndexOf("DeleteProviderAsync(providerId)", StringComparison.Ordinal));
+        Assert.Contains("IsOAuthProviderKind(provider.Kind)", deletion);
+        Assert.Contains("AcpConfigurationTransaction.DeleteAsync", deletion);
+        Assert.Contains("_currentProvider?.Id != providerId", deletion);
     }
 
     private static string FindRepositoryRoot()

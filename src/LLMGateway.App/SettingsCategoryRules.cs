@@ -5,6 +5,7 @@ public static class SettingsCategoryRules
     public const string AppearanceCategory = "appearance";
     public const string WindowCategory = "window";
     public const string MemorySyncCategory = "memory-sync";
+    public const string SidebarCategory = "sidebar";
     public const string DiagnosticsCategory = "diagnostics";
 
     public static IReadOnlyList<(string Key, string Label)> Categories { get; } =
@@ -12,12 +13,13 @@ public static class SettingsCategoryRules
         (AppearanceCategory, "外观"),
         (WindowCategory, "窗口与启动"),
         (MemorySyncCategory, "记忆与同步"),
+        (SidebarCategory, "侧边栏"),
         (DiagnosticsCategory, "诊断")
     ];
 
     public static string NormalizeCategory(string? key) => key switch
     {
-        AppearanceCategory or WindowCategory or MemorySyncCategory or DiagnosticsCategory => key,
+        AppearanceCategory or WindowCategory or MemorySyncCategory or SidebarCategory or DiagnosticsCategory => key,
         _ => AppearanceCategory
     };
 

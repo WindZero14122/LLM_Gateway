@@ -10,6 +10,24 @@ namespace LLMGateway.Tests;
 public sealed class SidebarTabStripTests
 {
     [Fact]
+    public void Hidden_tabs_default_visible_preserve_order_and_never_strand_selection()
+    {
+        Assert.Empty(SidebarTabStripLogic.ParseHidden(null));
+        Assert.Empty(SidebarTabStripLogic.ParseHidden("unknown"));
+        Assert.Empty(SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal"));
+        var order = new[] { SidebarTab.Terminal, SidebarTab.Browser, SidebarTab.Inspiration, SidebarTab.Files, SidebarTab.Cost };
+        var hidden = SidebarTabStripLogic.ParseHidden("browser, terminal,unknown");
+        Assert.Equal(2, hidden.Count);
+        Assert.Equal(SidebarTab.Inspiration, SidebarTabStripLogic.ResolveVisibleTab(order, hidden, SidebarTab.Browser));
+        Assert.Equal(SidebarTab.Files, SidebarTabStripLogic.ResolveVisibleTab(order, hidden, SidebarTab.Files));
+        Assert.Equal(SidebarTab.Terminal, SidebarTabStripLogic.ResolveVisibleTab(order, new HashSet<SidebarTab>(), SidebarTab.Terminal));
+        Assert.Equal(SidebarTab.Terminal, order[0]);
+        var moved = SidebarTabStripLogic.MoveVisibleAdjacent(order, SidebarTabStripLogic.ParseHidden("browser"), SidebarTab.Terminal, 1);
+        Assert.Equal(new[] { SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Terminal, SidebarTab.Files, SidebarTab.Cost }, moved);
+        Assert.Null(SidebarTabStripLogic.MoveVisibleAdjacent(order, hidden, SidebarTab.Browser, 1));
+    }
+
+    [Fact]
     public void Slide_direction_follows_reordered_tabs_and_respects_reduced_motion()
     {
         var order = SidebarTabStripLogic.ParseOrder("browser|files|cost|terminal|inspiration");
@@ -180,7 +198,7 @@ public sealed class SidebarTabStripTests
 
         var header = doc.Descendants(ns + "Grid")
             .Single(element => (string?)element.Attribute(x + "Name") == "TabHeader");
-        Assert.Equal("*,Auto", (string?)header.Attribute("ColumnDefinitions"));
+        Assert.Equal("*,Auto,Auto", (string?)header.Attribute("ColumnDefinitions"));
 
         var scroller = header.Elements(ns + "ScrollViewer").Single();
         Assert.Equal("TabStripScrollViewer", (string?)scroller.Attribute(x + "Name"));
@@ -205,7 +223,11 @@ public sealed class SidebarTabStripTests
 
         var hamburger = header.Elements(ns + "Button")
             .Single(button => (string?)button.Attribute(x + "Name") == "PageNavigationButton");
-        Assert.Equal("1", (string?)hamburger.Attribute("Grid.Column"));
+        var progress = header.Elements(ns + "Button")
+            .Single(button => (string?)button.Attribute(x + "Name") == "AgentProgressButton");
+        Assert.Equal("0", (string?)scroller.Attribute("Grid.Column"));
+        Assert.Equal("1", (string?)progress.Attribute("Grid.Column"));
+        Assert.Equal("2", (string?)hamburger.Attribute("Grid.Column"));
         Assert.Equal("32", (string?)hamburger.Attribute("Width"));
     }
 

@@ -234,10 +234,21 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
                     : Visibility.Collapsed
             };
 
+            const string dotsPage = "https://chatgpt.com/dots";
+            var openDotsButton = new Button
+            {
+                Content = "打开 Dots",
+                Visibility = status.State == SidebarProgressCheckState.Stopped
+                    ? Visibility.Visible : Visibility.Collapsed,
+                HorizontalAlignment = HorizontalAlignment.Left
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(openDotsButton, "ProgressCheckOpenDots");
+            ToolTipService.SetToolTip(openDotsButton, "在侧边栏浏览器的新标签页打开 Dots，不会启用定时检查。");
+
             var panel = new StackPanel
             {
                 Spacing = 10,
-                Children = { stateBlock, targetBlock, messageBlock, preflightBlock, lastStatusBlock, intervalBox, retryButton }
+                Children = { stateBlock, targetBlock, messageBlock, preflightBlock, lastStatusBlock, intervalBox, retryButton, openDotsButton }
             };
 
             var dialog = new ContentDialog
@@ -254,6 +265,17 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
 
             using var refreshLifetime = new CancellationTokenSource();
             var refreshing = false;
+            var openDotsRequested = false;
+            void OnOpenDots(object sender, RoutedEventArgs args)
+            {
+                if (_closed || openDotsRequested ||
+                    _progressCheckCoordinator.State != SidebarProgressCheckState.Stopped)
+                    return;
+                openDotsRequested = true;
+                openDotsButton.IsEnabled = false;
+                refreshLifetime.Cancel();
+                dialog.Hide();
+            }
             async void OnRetry(object sender, RoutedEventArgs args) => await RefreshPreflightAsync();
             async void OnOpened(ContentDialog sender, ContentDialogOpenedEventArgs args)
             {
@@ -314,6 +336,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
             }
 
             retryButton.Click += OnRetry;
+            openDotsButton.Click += OnOpenDots;
             dialog.Opened += OnOpened;
             ContentDialogResult result;
             try
@@ -324,10 +347,18 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
             {
                 refreshLifetime.Cancel();
                 retryButton.Click -= OnRetry;
+                openDotsButton.Click -= OnOpenDots;
                 dialog.Opened -= OnOpened;
             }
             if (_closed)
             {
+                return;
+            }
+
+            if (openDotsRequested)
+            {
+                if (_progressCheckCoordinator.State == SidebarProgressCheckState.Stopped)
+                    CreateTab(dotsPage, "Dots");
                 return;
             }
 

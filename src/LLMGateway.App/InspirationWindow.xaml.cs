@@ -63,6 +63,7 @@ public sealed partial class InspirationWindow : Window
     private long _projectMenuRequestVersion;
     private bool _isSidebarHostVisible = true;
     private bool _windowClosed;
+    private readonly WindowThemeBinding? _themeBinding;
     private XamlRoot? _dpiRoot;
     private double _preferredMinimumScale;
     private bool _layoutLocked;
@@ -112,6 +113,7 @@ public sealed partial class InspirationWindow : Window
         PageNavigationButton.AddHandler(UIElement.KeyDownEvent, _pageNavigationKeyDownHandler, true);
         if (Application.Current is App appearanceApp)
         {
+            _themeBinding = new WindowThemeBinding(WindowRoot, appearanceApp.MainWindowBackgroundPreferences);
             BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
             BackgroundSurface.Attach(appearanceApp.MainWindowBackgroundPreferences, appearanceApp.MainWindowBackgroundImageStore, isPreviewMode: false);
             OnBackgroundRenderStateChanged(BackgroundSurface.CurrentRenderState);
@@ -230,6 +232,8 @@ public sealed partial class InspirationWindow : Window
         Closed += (_, _) =>
         {
             _windowClosed = true;
+            CloseAgentProgress();
+            _themeBinding?.Dispose();
             ClearPopupJoin();
             _boundsDebounceTimer.Stop();
             _projectPickerCloseTimer?.Stop();
@@ -274,6 +278,8 @@ public sealed partial class InspirationWindow : Window
                 currentPresenter.IsAlwaysOnTop = value;
             _ = _settingsRepository.SetAppSettingAsync(PinSettingKey, value ? "true" : "false");
         };
+        InitializeAgentProgress();
+        UpdateBackgroundHostState();
         _initializationTask = InitializeWindowAsync();
     }
 
@@ -444,6 +450,7 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.ApplyAppearanceState(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
+        if (_agentProgressPanelOpen) MaterialSurface.Apply(AgentProgressPanel, state);
         UpdateHeaderCorners();
         foreach (var card in _projectCardSurfaces)
             MaterialSurface.Apply(card, state, floating: false);
@@ -475,6 +482,7 @@ public sealed partial class InspirationWindow : Window
         var isVisible = _isSidebarHostVisible && Visible && AppWindow.IsVisible;
 
         BackgroundSurface.SetHostState(isVisible, isMinimized, isOffscreen);
+        UpdateAgentProgressHost(isVisible && !isMinimized && !isOffscreen);
     }
 
     private void InspirationTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Inspiration);
@@ -485,6 +493,7 @@ public sealed partial class InspirationWindow : Window
 
     private void SelectTab(SidebarTab tab)
     {
+        if (_hiddenSidebarTabs.Contains(tab)) return;
         HideProjectPickerImmediate();
         if (tab != SidebarTab.Browser)
             BrowserPageContent.ClearHoverState();
@@ -634,6 +643,7 @@ public sealed partial class InspirationWindow : Window
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
             var savedTabOrder = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey);
+            var savedTabVisibility = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
             var resolvedTabOrder = SidebarTabStripLogic.ParseOrder(savedTabOrder);
             if (!_userReorderedTabs && !_windowClosed)
             {
@@ -645,6 +655,7 @@ public sealed partial class InspirationWindow : Window
                     _ = PersistTabOrderAsync(resolvedTabOrder);
                 }
             }
+            if (!_userChangedSidebarTabs) ApplySidebarTabVisibility(savedTabVisibility, fromSettings: false);
             var pinEnabled = bool.TryParse(pin, out var configuredPin) && configuredPin;
             if (AppWindow.Presenter is OverlappedPresenter presenter)
                 presenter.IsAlwaysOnTop = pinEnabled;

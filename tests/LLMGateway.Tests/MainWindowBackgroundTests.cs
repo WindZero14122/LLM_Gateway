@@ -688,6 +688,100 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Null(store.TryResolveStoredImagePath(savedFile));
     }
 
+    [Theory]
+    [InlineData(null, 0)]
+    [InlineData("", 0)]
+    [InlineData("invalid", 0)]
+    [InlineData("system", 0)]
+    [InlineData(" LIGHT ", 1)]
+    [InlineData("dark", 2)]
+    public void Theme_saved_values_are_bounded_and_missing_values_keep_system(string? stored, int expectedMode)
+    {
+        var expected = (WindowThemeMode)expectedMode;
+        Assert.Equal(expected, MainWindowBackgroundPolicy.ParseTheme(stored));
+        Assert.Equal(expected, MainWindowBackgroundPolicy.ParseTheme(MainWindowBackgroundPolicy.SerializeTheme(expected)));
+    }
+
+    [Fact]
+    public void System_theme_tracks_windows_but_manual_preferences_and_high_contrast_win()
+    {
+        Assert.False(MainWindowBackgroundPolicy.IsLightWindowsForeground(10, 12, 15));
+        Assert.True(MainWindowBackgroundPolicy.IsLightWindowsForeground(245, 250, 252));
+        Assert.Equal(WindowThemeMode.Light, MainWindowBackgroundPolicy.ResolveTheme(WindowThemeMode.System, false, false));
+        Assert.Equal(WindowThemeMode.Dark, MainWindowBackgroundPolicy.ResolveTheme(WindowThemeMode.System, false, true));
+        Assert.Equal(WindowThemeMode.System, MainWindowBackgroundPolicy.ResolveTheme(WindowThemeMode.System, false, null));
+        Assert.Equal(WindowThemeMode.Light, MainWindowBackgroundPolicy.ResolveTheme(WindowThemeMode.Light, false, true));
+        Assert.Equal(WindowThemeMode.Dark, MainWindowBackgroundPolicy.ResolveTheme(WindowThemeMode.Dark, false, false));
+        Assert.Equal(WindowThemeMode.System, MainWindowBackgroundPolicy.ResolveTheme(WindowThemeMode.Dark, true, true));
+    }
+
+    [Fact]
+    public async Task Theme_applies_before_save_and_rolls_back_without_writing_background_fields()
+    {
+        var persisted = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [MainWindowBackgroundPolicy.ModeSettingKey] = MainWindowBackgroundPolicy.LiquidRainbowModeToken,
+            [MainWindowBackgroundPolicy.MaterialStyleSettingKey] = MainWindowBackgroundPolicy.LiquidGlassStyleToken
+        };
+        Task<IReadOnlyDictionary<string, string?>> Read(IReadOnlyList<string> keys) =>
+            Task.FromResult<IReadOnlyDictionary<string, string?>>(keys.ToDictionary(
+                key => key, key => persisted.GetValueOrDefault(key), StringComparer.Ordinal));
+        var writeGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var imageStore = new MainWindowBackgroundImageStore(Path.Combine(_tempRoot, "appearance"));
+        var settings = new MainWindowBackgroundSettings(Read, async values =>
+        {
+            var value = Assert.Single(values);
+            Assert.Equal(MainWindowBackgroundPolicy.ThemeSettingKey, value.Key);
+            await writeGate.Task;
+            persisted[value.Key] = value.Value;
+        }, imageStore);
+
+        await settings.LoadAsync();
+        Assert.Equal(WindowThemeMode.System, settings.Theme);
+        var dark = settings.SetThemeAsync(WindowThemeMode.Dark);
+        Assert.Equal(WindowThemeMode.Dark, settings.Theme);
+        Assert.False(dark.IsCompleted);
+        Assert.False(await settings.SetThemeAsync(WindowThemeMode.Light));
+        writeGate.SetResult();
+        Assert.True(await dark);
+
+        var failedWrite = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        writeGate = failedWrite;
+        var light = settings.SetThemeAsync(WindowThemeMode.Light);
+        Assert.Equal(WindowThemeMode.Light, settings.Theme);
+        failedWrite.SetException(new IOException("fixture write failure"));
+        Assert.False(await light);
+        Assert.Equal(WindowThemeMode.Dark, settings.Theme);
+        Assert.True(settings.SaveFailed);
+
+        var reloaded = new MainWindowBackgroundSettings(Read, _ => Task.CompletedTask, imageStore);
+        await reloaded.LoadAsync();
+        Assert.Equal(WindowThemeMode.Dark, reloaded.Theme);
+        Assert.Equal(MainWindowBackgroundMode.LiquidRainbow, reloaded.Mode);
+        Assert.Equal(WindowMaterialStyle.LiquidGlass, reloaded.MaterialStyle);
+        Assert.False(SyncScopePolicy.IsAllowedSetting(MainWindowBackgroundPolicy.ThemeSettingKey));
+    }
+
+    [Fact]
+    public void Theme_picker_and_shared_windows_use_the_same_preference_and_native_resources()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        string Read(string path) => File.ReadAllText(Path.Combine(app, path));
+        var control = Read(Path.Combine("Controls", "AppearanceSettingsControl.cs"));
+        Assert.Contains("AppearanceThemeLight", control, StringComparison.Ordinal);
+        Assert.Contains("AppearanceThemeDark", control, StringComparison.Ordinal);
+        Assert.Contains("AppearanceThemeSystem", control, StringComparison.Ordinal);
+        Assert.Contains("_themeSelector.MaxColumns = columns", control, StringComparison.Ordinal);
+        Assert.Contains("new WindowThemeBinding(WindowRootGrid, app.MainWindowBackgroundPreferences)", Read("MainWindow.xaml.cs"), StringComparison.Ordinal);
+        Assert.Contains("new WindowThemeBinding(WindowRoot, appearanceApp.MainWindowBackgroundPreferences)", Read("InspirationWindow.xaml.cs"), StringComparison.Ordinal);
+        var binding = Read("WindowThemeBinding.cs");
+        Assert.Contains("colors.ColorValuesChanged += colorChanged", binding, StringComparison.Ordinal);
+        Assert.Contains("accessibility.HighContrastChanged += contrastChanged", binding, StringComparison.Ordinal);
+        Assert.Contains("_root.RequestedTheme = requested", binding, StringComparison.Ordinal);
+        Assert.DoesNotContain("Application.Current.RequestedTheme =", binding, StringComparison.Ordinal);
+        Assert.Contains("dialog.RequestedTheme = owner.ActualTheme", Read("WindowBackdropCoordinator.cs"), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task Settings_load_failure_can_be_retried_and_missing_disk_image_falls_back()
     {
