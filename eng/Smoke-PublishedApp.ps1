@@ -520,7 +520,7 @@ try {
     if ($CheckProviderScrollbarEdge) {
         Assert-SmokeProviderScrollbarFixtureRows -DatabasePath $databasePath -Phase 'app ready'
         try {
-            Assert-SmokeProviderScrollbarEdge -WindowHandle $windowHandle -ProcessId $process.Id
+            Assert-SmokeProviderViewportScroll -WindowHandle $windowHandle -ProcessId $process.Id
         } catch {
             try {
                 Write-HostedStartupFailureSummary -Process $process -ExpectedExecutable $smokeExecutable `

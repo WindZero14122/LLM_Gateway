@@ -18,6 +18,16 @@
     <!-- Version properties are centralized in Directory.Build.props. -->
   </PropertyGroup>
 
+  <!-- The real MainPage and native WinUI resources are built into an isolated,
+       separately named geometry test executable, never into the deliverable. -->
+  <PropertyGroup Condition="'$(ProviderScrollbarGeometrySmoke)' == 'true'">
+    <AssemblyName>LLMGateway.ProviderScrollbarGeometrySmoke</AssemblyName>
+    <StartupObject>LLMGateway.App.ProviderScrollbarGeometrySmoke</StartupObject>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ProviderScrollbarGeometrySmoke)' == 'true'">
+    <Compile Include="../../tests/ProviderScrollbarGeometrySmoke/ProviderScrollbarGeometrySmoke.cs" Link="ProviderScrollbarGeometrySmoke.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <Content Include="ThirdPartyNotices\Markdig-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="ThirdPartyNotices\YamlDotNet-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

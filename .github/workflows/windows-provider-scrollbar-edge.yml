@@ -8,6 +8,9 @@ on:
       - 'eng/Smoke-PublishedApp.ps1'
       - 'eng/Smoke-ProviderScrollbarEdge.ps1'
       - 'eng/Smoke-ProviderScrollbarFixture.sql'
+      - 'eng/Smoke-ProviderScrollbarGeometry.ps1'
+      - 'src/LLMGateway.App/LLMGateway.App.csproj'
+      - 'tests/ProviderScrollbarGeometrySmoke/**'
       - 'src/LLMGateway.App/MainPage.xaml'
       - 'src/LLMGateway.App/MainPage.xaml.cs'
       - 'src/LLMGateway.App/ProviderListViewportLayout.cs'
@@ -32,7 +35,19 @@ jobs:
         run: |
           dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o artifacts/provider-scrollbar-edge-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true -p:PublishTrimmed=false -p:EnableMsixTooling=false
           if ($LASTEXITCODE -ne 0) { throw "x64 application publish failed ($LASTEXITCODE)." }
-      - name: Verify provider scrollbar geometry and native scrolling
+      - name: Verify published provider viewport and native scrolling
         shell: pwsh
         run: |
           & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/provider-scrollbar-edge-publish -CheckProviderScrollbarEdge
+      - name: Publish geometry-only WinUI fixture
+        id: geometry-build
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o artifacts/provider-scrollbar-geometry-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=false -p:PublishTrimmed=false -p:EnableMsixTooling=false -p:ProviderScrollbarGeometrySmoke=true
+          if ($LASTEXITCODE -ne 0) { throw "WinUI geometry fixture publish failed ($LASTEXITCODE)." }
+      - name: Verify native thumb and responsive geometry in the production MainPage
+        if: ${{ !cancelled() && steps.geometry-build.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          & ./eng/Smoke-ProviderScrollbarGeometry.ps1 -PublishDirectory artifacts/provider-scrollbar-geometry-publish
