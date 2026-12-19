@@ -29,7 +29,18 @@ function Assert-SmokeProviderScrollbarEdge {
 using System;
 using System.Runtime.InteropServices;
 public static class ProviderScrollbarFixtureNative {
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X; public int Y; }
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    public static bool OwnsPoint(IntPtr root, uint pid, int x, int y) {
+        var candidate = WindowFromPoint(new Point { X = x, Y = y });
+        if (candidate == IntPtr.Zero || GetAncestor(candidate, 2) != root) return false;
+        return GetWindowThreadProcessId(candidate, out uint owner) != 0 && owner == pid;
+    }
 }
 "@
 
@@ -52,54 +63,131 @@ public static class ProviderScrollbarFixtureNative {
     if (-not $nav) { throw 'The provider navigation entry did not appear.' }
     $nav.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
 
+    # Raw view retains WinUI template peers that may not be in the default
+    # control view. Traverse only the window/list owned by this fixture PID.
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    function Get-OwnedRawNodes($owner, [int]$maxNodes = 1000) {
+        $pending = [Collections.Generic.Queue[System.Windows.Automation.AutomationElement]]::new()
+        $child = $walker.GetFirstChild($owner)
+        while ($child -and $pending.Count -lt $maxNodes) { $pending.Enqueue($child); $child = $walker.GetNextSibling($child) }
+        $seen = 0
+        while ($pending.Count -gt 0 -and $seen -lt $maxNodes) {
+            $node = $pending.Dequeue()
+            $seen++
+            try {
+                if ($node.Current.ProcessId -ne $ProcessId) { continue }
+                $node
+                $child = $walker.GetFirstChild($node)
+                while ($child -and ($seen + $pending.Count) -lt $maxNodes) {
+                    $pending.Enqueue($child)
+                    $child = $walker.GetNextSibling($child)
+                }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {}
+        }
+    }
+
+    function Format-OwnedNode($node) {
+        if ($null -eq $node) { return 'absent' }
+        try {
+            $b = $node.Current.BoundingRectangle
+            return ('offscreen={0} x={1:F1} y={2:F1} w={3:F1} h={4:F1}' -f
+                $node.Current.IsOffscreen,$b.X,$b.Y,$b.Width,$b.Height)
+        } catch [System.Windows.Automation.ElementNotAvailableException] { return 'stale' }
+    }
+
     $list = $null
     $bar = $null
     $titleAction = $null
+    $sampleItem = $null
+    $rawBarSummaries = @()
+    $hoverPoint = $null
+    $cursorWasSaved = $false
+    $previousCursor = [ProviderScrollbarFixtureNative+Point]::new()
     $deadline = [DateTime]::UtcNow.AddSeconds(20)
-    $barType = [System.Windows.Automation.PropertyCondition]::new(
-        $type::ControlTypeProperty, [System.Windows.Automation.ControlType]::ScrollBar)
-    do {
-        $list = $root.FindFirst($tree, [System.Windows.Automation.PropertyCondition]::new($byId, 'ProviderList'))
-        if ($list) {
-            $titleAction = $list.FindFirst($tree, [System.Windows.Automation.PropertyCondition]::new($byId, 'AddProviderButton'))
-            $bars = $list.FindAll($tree, $barType)
-            foreach ($candidate in $bars) {
-                $bounds = $candidate.Current.BoundingRectangle
-                if ($bounds.Height -gt 3 * $bounds.Width -and $bounds.Width -gt 0 -and -not $candidate.Current.IsOffscreen) {
-                    $bar = $candidate
-                    break
+    try {
+        do {
+            $list = $root.FindFirst($tree, [System.Windows.Automation.PropertyCondition]::new($byId, 'ProviderList'))
+            if (-not $list) { $list = Get-OwnedRawNodes $root | Where-Object { $_.Current.AutomationId -ceq 'ProviderList' } | Select-Object -First 1 }
+            if ($list -and $list.Current.ProcessId -eq $ProcessId) {
+                $children = @(Get-OwnedRawNodes $list 600)
+                $titleAction = $children | Where-Object { $_.Current.AutomationId -ceq 'AddProviderButton' } | Select-Object -First 1
+                if (-not $titleAction) {
+                    $titleAction = $root.FindFirst($tree, [System.Windows.Automation.PropertyCondition]::new($byId, 'AddProviderButton'))
+                    if ($titleAction -and $titleAction.Current.ProcessId -ne $ProcessId) { $titleAction = $null }
+                }
+                $sampleItem = $children | Where-Object { $_.Current.AutomationId -match '^scrollbar-fixture-d{2}$' } | Select-Object -First 1
+                $bars = @($children | Where-Object {
+                    $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::ScrollBar -or
+                    $_.Current.AutomationId -ceq 'VerticalScrollBar'
+                })
+                $rawBarSummaries = @($bars | Select-Object -First 6 | ForEach-Object { Format-OwnedNode $_ })
+                $bar = $null
+                foreach ($candidate in $bars) {
+                    $bounds = $candidate.Current.BoundingRectangle
+                    if ($bounds.Height -gt 3 * $bounds.Width -and $bounds.Width -gt 0 -and -not $candidate.Current.IsOffscreen) {
+                        $bar = $candidate
+                        break
+                    }
+                }
+                if ($bar -and $titleAction -and $sampleItem) { break }
+
+                if (-not $hoverPoint) {
+                    $viewport = $list.Current.BoundingRectangle
+                    if (-not $viewport.IsEmpty -and $viewport.Width -ge 16 -and $viewport.Height -ge 30) {
+                        # Hover reveals the transient WinUI scrollbar. The pointer is
+                        # moved only if hit-testing proves this coordinate belongs to
+                        # the exact native test HWND and PID, not another window.
+                        $x = [int][Math]::Floor($viewport.Right - 4 * $scale)
+                        $y = [int][Math]::Floor($viewport.Top + $viewport.Height / 2)
+                        if ([ProviderScrollbarFixtureNative]::OwnsPoint($WindowHandle, [uint32]$ProcessId, $x, $y)) {
+                            $cursorWasSaved = [ProviderScrollbarFixtureNative]::GetCursorPos([ref]$previousCursor)
+                            if ($cursorWasSaved -and [ProviderScrollbarFixtureNative]::SetCursorPos($x, $y)) {
+                                $hoverPoint = @{ X = $x; Y = $y }
+                            }
+                        }
+                    }
                 }
             }
-            if ($bar -and $titleAction) { break }
+            Start-Sleep -Milliseconds 200
+        } while ([DateTime]::UtcNow -lt $deadline)
+        Write-Host ("Owned provider raw UIA: list [{0}]; header [{1}]; fixture item [{2}]; vertical bar [{3}]; raw bars seen={4}; hover={5}; raw bounds: {6}" -f
+            (Format-OwnedNode $list),(Format-OwnedNode $titleAction),(Format-OwnedNode $sampleItem),(Format-OwnedNode $bar),
+            $rawBarSummaries.Count,($null -ne $hoverPoint),($rawBarSummaries -join ' | '))
+        if (-not $list -or -not $bar -or -not $titleAction -or -not $sampleItem) {
+            throw 'The owned provider list, its native vertical scrollbar, header, and seeded item must expose UIA peers.'
         }
-        Start-Sleep -Milliseconds 200
-    } while ([DateTime]::UtcNow -lt $deadline)
-    if (-not $list -or -not $bar -or -not $titleAction) {
-        throw 'The owned provider list, its native vertical scrollbar, and header must expose measurable UIA bounds.'
-    }
 
-    $windowBounds = $root.Current.BoundingRectangle
-    $listBounds = $list.Current.BoundingRectangle
-    $barBounds = $bar.Current.BoundingRectangle
-    $headerBounds = $titleAction.Current.BoundingRectangle
-    if ($listBounds.IsEmpty -or $windowBounds.IsEmpty -or $headerBounds.IsEmpty -or $titleAction.Current.IsOffscreen) {
-        throw 'Provider list geometry includes hidden or empty bounds.'
-    }
-    $windowGap = ($windowBounds.Right - $listBounds.Right) / $scale
-    $scrollbarGap = ($listBounds.Right - $barBounds.Right) / $scale
-    $headerGap = ($listBounds.Right - $headerBounds.Right) / $scale
-    if ([Math]::Abs($windowGap) -gt 12 -or $scrollbarGap -lt -2 -or $scrollbarGap -gt 5 -or $headerGap -lt 12) {
-        throw ("Provider geometry mismatch (DIP): window→list {0:F1}, list→scrollbar {1:F1}, list→header {2:F1}." -f $windowGap, $scrollbarGap, $headerGap)
-    }
+        $windowBounds = $root.Current.BoundingRectangle
+        $listBounds = $list.Current.BoundingRectangle
+        $barBounds = $bar.Current.BoundingRectangle
+        $headerBounds = $titleAction.Current.BoundingRectangle
+        if ($listBounds.IsEmpty -or $windowBounds.IsEmpty -or $headerBounds.IsEmpty -or $titleAction.Current.IsOffscreen) {
+            throw 'Provider list geometry includes hidden or empty bounds.'
+        }
+        $windowGap = ($windowBounds.Right - $listBounds.Right) / $scale
+        $scrollbarGap = ($listBounds.Right - $barBounds.Right) / $scale
+        $headerGap = ($listBounds.Right - $headerBounds.Right) / $scale
+        if ([Math]::Abs($windowGap) -gt 12 -or $scrollbarGap -lt -2 -or $scrollbarGap -gt 5 -or $headerGap -lt 12) {
+            throw ("Provider geometry mismatch (DIP): window→list {0:F1}, list→scrollbar {1:F1}, list→header {2:F1}." -f $windowGap, $scrollbarGap, $headerGap)
+        }
 
-    $scroll = $list.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
-    if (-not $scroll.Current.VerticallyScrollable) { throw 'The seeded provider list is not vertically scrollable.' }
-    $before = $scroll.Current.VerticalScrollPercent
-    $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::LargeIncrement)
-    $deadline = [DateTime]::UtcNow.AddSeconds(5)
-    while ($scroll.Current.VerticalScrollPercent -le $before -and [DateTime]::UtcNow -lt $deadline) {
-        Start-Sleep -Milliseconds 100
+        $scroll = $list.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        if (-not $scroll.Current.VerticallyScrollable) { throw 'The seeded provider list is not vertically scrollable.' }
+        $before = $scroll.Current.VerticalScrollPercent
+        $scroll.Scroll([System.Windows.Automation.ScrollAmount]::NoAmount, [System.Windows.Automation.ScrollAmount]::LargeIncrement)
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while ($scroll.Current.VerticalScrollPercent -le $before -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 100
+        }
+        if ($scroll.Current.VerticalScrollPercent -le $before) { throw 'The provider list did not move with its native scroll pattern.' }
+        Write-Host ("Owned provider list geometry in DIP ({0} DPI): window→list {1:F1}, list→scrollbar {2:F1}, content inset {3:F1}; native scrolling moved." -f $dpi, $windowGap, $scrollbarGap, $headerGap)
+    } finally {
+        if ($hoverPoint -and $cursorWasSaved) {
+            $currentCursor = [ProviderScrollbarFixtureNative+Point]::new()
+            if ([ProviderScrollbarFixtureNative]::GetCursorPos([ref]$currentCursor) -and
+                $currentCursor.X -eq $hoverPoint.X -and $currentCursor.Y -eq $hoverPoint.Y) {
+                [void][ProviderScrollbarFixtureNative]::SetCursorPos($previousCursor.X, $previousCursor.Y)
+            }
+        }
     }
-    if ($scroll.Current.VerticalScrollPercent -le $before) { throw 'The provider list did not move with its native scroll pattern.' }
-    Write-Host ("Owned provider list geometry in DIP ({0} DPI): window→list {1:F1}, list→scrollbar {2:F1}, content inset {3:F1}; native scrolling moved." -f $dpi, $windowGap, $scrollbarGap, $headerGap)
 }
