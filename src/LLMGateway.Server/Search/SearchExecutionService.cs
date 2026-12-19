@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Collections.Concurrent;
 using LLMGateway.Core.Search;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers.Search;
@@ -16,8 +17,10 @@ public sealed class SearchExecutionService(
     IStoredGatewayConfigurationRepository? configurationRepository = null,
     GatewayRuntimeSnapshotStore? runtimeSnapshots = null,
     ISearchProviderCredentialDispatchValidator? credentialDispatchValidator = null,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null) : IAsyncDisposable
 {
+    private readonly ConcurrentDictionary<long, Task> _raceSettlements = new();
+    private long _nextSettlementId;
     private readonly object _syncLock = new();
     private readonly SemaphoreSlim _quotaPersistenceLock = new(1, 1);
     private List<SearchProviderConfig> _providers = [];
@@ -72,6 +75,10 @@ public sealed class SearchExecutionService(
                 stopwatch.ElapsedMilliseconds,
                 response.Results.Count)).ConfigureAwait(false);
             return response;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {
@@ -199,6 +206,7 @@ public sealed class SearchExecutionService(
         CancellationToken cancellationToken)
     {
         var errors = new List<string>();
+        var timedOut = false;
         SearchResponse? emptyFallback = null;
         var rateLimited = false;
         var quotaBlocked = false;
@@ -208,7 +216,7 @@ public sealed class SearchExecutionService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             var attempt = await ExecuteCandidateAttemptAsync(query, candidate, apiKeys, cancellationToken).ConfigureAwait(false);
-            await attempt.PersistenceTask.ConfigureAwait(false);
+            await attempt.PersistenceTask.WaitAsync(cancellationToken).ConfigureAwait(false);
 
             switch (attempt.Status)
             {
@@ -229,9 +237,12 @@ public sealed class SearchExecutionService(
                     errors.Add(candidate.Config.Id);
                     _logger.LogWarning("Search provider '{ProviderId}' cancelled its call without a request cancellation.", candidate.Config.Id);
                     continue;
+                case SearchAttemptStatus.TimedOut:
+                    timedOut = true;
+                    break;
                 case SearchAttemptStatus.Failed:
                     errors.Add(candidate.Config.Id);
-                    _logger.LogWarning(attempt.Error, "Search provider '{ProviderId}' failed with {ExceptionType}; falling over to next candidate.", candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
+                    _logger.LogWarning("Search provider '{ProviderId}' failed with {ExceptionType}; falling over to next candidate.", candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
                     continue;
                 case SearchAttemptStatus.Succeeded:
                     var response = AttachProvider(attempt.Response!, candidate.Config);
@@ -251,6 +262,8 @@ public sealed class SearchExecutionService(
             return emptyFallback;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
+        if (timedOut && errors.Count == 0) throw new TimeoutException("Search upstream timed out.");
         if (errors.Count == 0 && (quotaBlocked || circuitBlocked))
         {
             throw new InvalidOperationException("no_search_providers_available");
@@ -270,84 +283,103 @@ public sealed class SearchExecutionService(
         IReadOnlyDictionary<string, string?> apiKeys,
         CancellationToken cancellationToken)
     {
-        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var allTasks = candidates
             .Select(candidate => ExecuteCandidateAttemptAsync(query, candidate, apiKeys, linkedCts.Token))
             .ToArray();
         var pendingTasks = allTasks.ToList();
-
-        SearchResponse? emptyFallback = null;
-        var rateLimited = false;
-        var quotaBlocked = false;
-        var circuitBlocked = false;
-        var upstreamFailed = false;
-        while (pendingTasks.Count > 0)
+        var settlementTransferred = false;
+        try
         {
-            var finished = await Task.WhenAny(pendingTasks).ConfigureAwait(false);
-            pendingTasks.Remove(finished);
-            var attempt = await finished.ConfigureAwait(false);
 
-            switch (attempt.Status)
+            SearchResponse? emptyFallback = null;
+            var rateLimited = false;
+            var quotaBlocked = false;
+            var circuitBlocked = false;
+            var upstreamFailed = false;
+            var timedOut = false;
+            while (pendingTasks.Count > 0)
             {
-                case SearchAttemptStatus.RateLimited:
-                    rateLimited = true;
-                    _logger.LogWarning("Search race candidate {ProviderId} exceeded its requests-per-minute limit.", attempt.Candidate.Config.Id);
-                    break;
-                case SearchAttemptStatus.QuotaExceeded:
-                    quotaBlocked = true;
-                    _logger.LogWarning("Search race candidate {ProviderId} has no remaining hard quota.", attempt.Candidate.Config.Id);
-                    break;
-                case SearchAttemptStatus.CircuitOpen:
-                    circuitBlocked = true;
-                    _logger.LogWarning("Search race candidate {ProviderId} is blocked by its circuit breaker.", attempt.Candidate.Config.Id);
-                    break;
-                case SearchAttemptStatus.Failed:
-                    upstreamFailed = true;
-                    _logger.LogWarning(attempt.Error, "A race candidate {ProviderId} failed with {ExceptionType}.", attempt.Candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
-                    break;
-                case SearchAttemptStatus.Cancelled:
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        upstreamFailed = true;
-                        _logger.LogDebug("Search race candidate {ProviderId} was cancelled by the request.", attempt.Candidate.Config.Id);
-                    }
-                    break;
-                case SearchAttemptStatus.Succeeded:
-                    var response = AttachProvider(attempt.Response!, attempt.Candidate.Config);
-                    if (response.Results.Count == 0)
-                    {
-                        emptyFallback ??= response;
-                        _logger.LogWarning("Search race candidate '{ProviderId}' returned 0 results; waiting for a non-empty result.", attempt.Candidate.Config.Id);
+                var finished = await Task.WhenAny(pendingTasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+                pendingTasks.Remove(finished);
+                var attempt = await finished.ConfigureAwait(false);
+
+                switch (attempt.Status)
+                {
+                    case SearchAttemptStatus.RateLimited:
+                        rateLimited = true;
+                        _logger.LogWarning("Search race candidate {ProviderId} exceeded its requests-per-minute limit.", attempt.Candidate.Config.Id);
                         break;
-                    }
+                    case SearchAttemptStatus.QuotaExceeded:
+                        quotaBlocked = true;
+                        _logger.LogWarning("Search race candidate {ProviderId} has no remaining hard quota.", attempt.Candidate.Config.Id);
+                        break;
+                    case SearchAttemptStatus.CircuitOpen:
+                        circuitBlocked = true;
+                        _logger.LogWarning("Search race candidate {ProviderId} is blocked by its circuit breaker.", attempt.Candidate.Config.Id);
+                        break;
+                    case SearchAttemptStatus.TimedOut:
+                        timedOut = true;
+                        break;
+                    case SearchAttemptStatus.Failed:
+                        upstreamFailed = true;
+                        _logger.LogWarning("A race candidate {ProviderId} failed with {ExceptionType}.", attempt.Candidate.Config.Id, attempt.Error?.GetType().Name ?? "Unknown");
+                        break;
+                    case SearchAttemptStatus.Cancelled:
+                        if (cancellationToken.IsCancellationRequested)
+                        {
+                            upstreamFailed = true;
+                            _logger.LogDebug("Search race candidate {ProviderId} was cancelled by the request.", attempt.Candidate.Config.Id);
+                        }
+                        break;
+                    case SearchAttemptStatus.Succeeded:
+                        var response = AttachProvider(attempt.Response!, attempt.Candidate.Config);
+                        if (response.Results.Count == 0)
+                        {
+                            emptyFallback ??= response;
+                            _logger.LogWarning("Search race candidate '{ProviderId}' returned 0 results; waiting for a non-empty result.", attempt.Candidate.Config.Id);
+                            break;
+                        }
 
-                    CancelRace(linkedCts);
-                    await AwaitCandidateSettlementsAsync(allTasks).ConfigureAwait(false);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _logger.LogInformation("Search race won by provider '{ProviderId}' ({ProviderName}) in {ElapsedMs}ms.", attempt.Candidate.Config.Id, attempt.Candidate.Config.Name, response.ElapsedMilliseconds);
-                    return response;
+                        TrackRaceSettlement(allTasks, linkedCts);
+                        settlementTransferred = true;
+                        cancellationToken.ThrowIfCancellationRequested();
+                        _logger.LogInformation("Search race won by provider '{ProviderId}' ({ProviderName}) in {ElapsedMs}ms.", attempt.Candidate.Config.Id, attempt.Candidate.Config.Name, response.ElapsedMilliseconds);
+                        return response;
+                }
             }
+
+            await AwaitCandidateSettlementsAsync(allTasks).WaitAsync(cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (emptyFallback is not null)
+            {
+                return emptyFallback;
+            }
+
+            if (timedOut && !upstreamFailed) throw new TimeoutException("Search upstream timed out.");
+            if (!upstreamFailed && (quotaBlocked || circuitBlocked))
+            {
+                throw new InvalidOperationException("no_search_providers_available");
+            }
+
+            if (rateLimited && !upstreamFailed)
+            {
+                throw new InvalidOperationException("search_rate_limited");
+            }
+
+            throw new HttpRequestException("All search race candidates failed.");
         }
-
-        await AwaitCandidateSettlementsAsync(allTasks).ConfigureAwait(false);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (emptyFallback is not null)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && !settlementTransferred)
         {
-            return emptyFallback;
+            TrackRaceSettlement(allTasks, linkedCts);
+            settlementTransferred = true;
+            throw;
         }
-
-        if (!upstreamFailed && (quotaBlocked || circuitBlocked))
+        finally
         {
-            throw new InvalidOperationException("no_search_providers_available");
+            if (!settlementTransferred) linkedCts.Dispose();
         }
-
-        if (rateLimited && !upstreamFailed)
-        {
-            throw new InvalidOperationException("search_rate_limited");
-        }
-
-        throw new HttpRequestException("All search race candidates failed.");
     }
 
     private async Task<SearchAttemptResult> ExecuteCandidateAttemptAsync(
@@ -461,6 +493,11 @@ public sealed class SearchExecutionService(
                 reservation.CompleteCancellation();
                 return new SearchAttemptResult(candidate, SearchAttemptStatus.Cancelled, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
             }
+            catch (Exception exception) when (exception is TimeoutException or OperationCanceledException)
+            {
+                reservation.CompleteFailure(_timeProvider.GetUtcNow());
+                return new SearchAttemptResult(candidate, SearchAttemptStatus.TimedOut, null, exception, PersistQuotaAsync(config.Id, dispatchDate));
+            }
             catch (Exception exception)
             {
                 reservation.CompleteFailure(_timeProvider.GetUtcNow());
@@ -475,15 +512,55 @@ public sealed class SearchExecutionService(
         await Task.WhenAll(results.Select(static result => result.PersistenceTask)).ConfigureAwait(false);
     }
 
-    private void CancelRace(CancellationTokenSource cancellationTokenSource)
+    private void TrackRaceSettlement(Task<SearchAttemptResult>[] tasks, CancellationTokenSource cancellation)
+    {
+        var id = Interlocked.Increment(ref _nextSettlementId);
+        var settlement = ObserveRaceSettlementAsync(tasks, cancellation);
+        _raceSettlements[id] = settlement;
+        _ = RemoveRaceSettlementAsync(id, settlement);
+    }
+
+    private async Task ObserveRaceSettlementAsync(Task<SearchAttemptResult>[] tasks, CancellationTokenSource cancellation)
+    {
+        using (cancellation)
+        {
+            await CancelRaceAsync(cancellation).ConfigureAwait(false);
+            try { await AwaitCandidateSettlementsAsync(tasks).ConfigureAwait(false); }
+            catch (Exception exception)
+            {
+                _logger.LogWarning("Search settlement failed with {ExceptionType}.", exception.GetType().Name);
+            }
+        }
+    }
+
+    private async Task RemoveRaceSettlementAsync(long id, Task settlement)
+    {
+        try { await settlement.ConfigureAwait(false); }
+        finally { _raceSettlements.TryRemove(id, out _); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // ASP.NET shuts down request handling before disposing singleton services.
+        try
+        {
+            await Task.WhenAll(_raceSettlements.Values).WaitAsync(TimeSpan.FromSeconds(65)).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning("Timed out draining outstanding search attempts during shutdown.");
+        }
+    }
+
+    private async Task CancelRaceAsync(CancellationTokenSource cancellationTokenSource)
     {
         try
         {
-            cancellationTokenSource.Cancel();
+            await cancellationTokenSource.CancelAsync().ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            _logger.LogWarning(exception, "A search race cancellation callback failed.");
+            _logger.LogWarning("A search race cancellation callback failed with {ExceptionType}.", exception.GetType().Name);
         }
     }
 
@@ -494,7 +571,8 @@ public sealed class SearchExecutionService(
         CircuitOpen,
         Succeeded,
         Failed,
-        Cancelled
+        Cancelled,
+        TimedOut
     }
 
     private sealed record SearchAttemptResult(

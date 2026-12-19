@@ -50,7 +50,7 @@ public sealed class SearchExecutionServiceUsageTests
     }
 
     [Fact]
-    public async Task Race_waits_for_cancelled_loser_and_persists_each_started_call_once()
+    public async Task Race_returns_winner_before_loser_and_persists_each_started_call_once()
     {
         var providers = new[]
         {
@@ -82,12 +82,12 @@ public sealed class SearchExecutionServiceUsageTests
 
             var execution = service.ExecuteSearchAsync(new SearchQuery("race settlement"));
             await Task.WhenAll(slowStarted.Task, slowCancelled.Task, persistence.FirstWriteStarted.Task).WaitAsync(TimeSpan.FromSeconds(10));
-            Assert.False(execution.IsCompleted);
-            releaseSlow.TrySetResult(true);
-            persistence.ReleaseWrites();
-
             var response = await execution.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal("race-fast", response.UpstreamProviderId);
+            Assert.Empty(persistence.Writes);
+            releaseSlow.TrySetResult(true);
+            persistence.ReleaseWrites();
+            await service.DisposeAsync(); // shutdown drains both reservations
             foreach (var provider in providers)
             {
                 var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
@@ -140,6 +140,7 @@ public sealed class SearchExecutionServiceUsageTests
             .WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.Equal("race-cancelling-winner", response.UpstreamProviderId);
+        await service.DisposeAsync();
         foreach (var provider in providers)
         {
             var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
@@ -180,6 +181,7 @@ public sealed class SearchExecutionServiceUsageTests
         persistence.ReleaseWrites();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => execution);
+        await service.DisposeAsync();
         foreach (var provider in providers)
         {
             var usage = quotaManager.GetUsage(provider.Id, DateOnly.FromDateTime(DateTime.UtcNow));
@@ -188,6 +190,19 @@ public sealed class SearchExecutionServiceUsageTests
         }
         Assert.Equal(2, persistence.Writes.Count);
         Assert.All(persistence.Writes, quota => Assert.Equal(1, quota.TotalUsed));
+    }
+
+    [Theory]
+    [InlineData(SearchRoutingStrategy.PriorityFailover)]
+    [InlineData(SearchRoutingStrategy.RaceSpeed)]
+    public async Task Upstream_timeout_is_distinguished_from_caller_cancellation(SearchRoutingStrategy strategy)
+    {
+        var provider = CreateRaceProvider("timeout", "https://timeout.search.example.test/search", 1);
+        using var handler = new StubHandler((_, _) => throw new TaskCanceledException("simulated transport timeout"));
+        var (service, _) = CreateRaceService(handler, [provider]);
+        service.UpdateConfiguration([provider], new Dictionary<string, string?>(), strategy);
+
+        await Assert.ThrowsAsync<TimeoutException>(() => service.ExecuteSearchAsync(new SearchQuery("synthetic")));
     }
 
     [Fact]

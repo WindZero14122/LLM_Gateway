@@ -205,6 +205,8 @@ public static class GatewayHost
             services.GetRequiredService<CodexOAuthRuntimeConfiguration>());
         // 搜索工具中转：上游客户端（60s 超时、禁用代理）。
         builder.Services.AddHttpClient("SearchUpstreamClient", static client => client.Timeout = TimeSpan.FromSeconds(60))
+            // Search terms and credentials may be encoded in upstream query strings.
+            .RemoveAllLoggers()
             .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(useProxy: false));
         builder.Services.AddHttpClient("InspirationPriorityDecisionClient", static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .ConfigurePrimaryHttpMessageHandler(static () => ProviderHttpTransportDefaults.CreateSocketsHttpHandler(
