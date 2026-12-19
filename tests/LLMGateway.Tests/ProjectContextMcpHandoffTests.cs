@@ -114,7 +114,7 @@ public sealed class ProjectContextMcpHandoffTests
             var port = new Uri(app.Urls.First()).Port;
             using var exported = JsonDocument.Parse(new McpManagementCatalog().GenerateConnectionJson(
                 port, McpCredentialKind.ProjectCredential, rawKeyA, group: McpToolGroup.ProjectMemory));
-            var server = exported.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-ProjectMemory");
+            var server = exported.RootElement.GetProperty("mcpServers").GetProperty("LG-ProjectMemory");
             var headers = server.GetProperty("headers").EnumerateObject().ToDictionary(item => item.Name, item => item.Value.GetString()!);
             Assert.Equal("Authorization", Assert.Single(headers).Key);
             var projectEndpoint = new Uri(server.GetProperty("url").GetString()!).AbsolutePath;

@@ -76,7 +76,7 @@ public sealed class McpManagementCatalogTests
         const string key = "sk-local-test-key";
 
         using var json = JsonDocument.Parse(_catalog.GenerateConnectionJson(9234, McpCredentialKind.LocalApiKey, key));
-        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-MCP");
+        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LG-MCP");
 
         Assert.Equal("http", server.GetProperty("type").GetString());
         Assert.Equal(GatewayHost.BuildMcpEndpointUrl(9234), server.GetProperty("url").GetString());
@@ -92,7 +92,7 @@ public sealed class McpManagementCatalogTests
 
         using var json = JsonDocument.Parse(_catalog.GenerateConnectionJson(
             14567, McpCredentialKind.ProjectCredential, key));
-        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-Project");
+        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LG-Project");
 
         Assert.Equal("http", server.GetProperty("type").GetString());
         Assert.Equal("http://127.0.0.1:14567/mcp", server.GetProperty("url").GetString());
@@ -112,7 +112,7 @@ public sealed class McpManagementCatalogTests
             key,
             McpConnectionFormat.CodexJson);
         using var json = JsonDocument.Parse(text);
-        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-Project");
+        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LG-Project");
 
         Assert.Equal("http", server.GetProperty("type").GetString());
         Assert.Equal("Bearer " + key, server.GetProperty("headers").GetProperty("Authorization").GetString());
@@ -130,7 +130,7 @@ public sealed class McpManagementCatalogTests
             key,
             format: McpConnectionFormat.CodexJson);
         using var json = JsonDocument.Parse(text);
-        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LLMGateway-MCP");
+        var server = json.RootElement.GetProperty("mcpServers").GetProperty("LG-MCP");
 
         Assert.Equal("http", server.GetProperty("type").GetString());
         Assert.Equal("Bearer " + key, server.GetProperty("headers").GetProperty("Authorization").GetString());
@@ -153,6 +153,11 @@ public sealed class McpManagementCatalogTests
             McpToolGroup.ProjectMemory, "project-a"));
         Assert.NotEqual(a.ServerName, b.ServerName);
         Assert.Equal("http://127.0.0.1:8317/mcp/project-memory", a.Url);
+        Assert.StartsWith("LG-ProjectMemory-", a.ServerName, StringComparison.Ordinal);
+        Assert.True(a.ServerName.Length <= McpManagementCatalog.MaxServerNameLength);
+        Assert.True(b.ServerName.Length <= McpManagementCatalog.MaxServerNameLength);
+        Assert.True(McpManagementCatalog.IsValidDshServerName(a.ServerName));
+        Assert.True(McpManagementCatalog.IsValidDshServerName(b.ServerName));
         Assert.Contains($"[mcp_servers.{a.ServerName}]", t);
         Assert.Contains($"[mcp_servers.{a.ServerName}.http_headers]", t);
         Assert.Contains($"url = \"{a.Url}\"", t);
@@ -181,7 +186,7 @@ public sealed class McpManagementCatalogTests
             key,
             format: McpConnectionFormat.CodexToml);
 
-        Assert.Contains("[mcp_servers.LLMGateway-MCP]", text, StringComparison.Ordinal);
+        Assert.Contains("[mcp_servers.LG-MCP]", text, StringComparison.Ordinal);
         Assert.Contains("url = \"http://127.0.0.1:9234/mcp\"", text, StringComparison.Ordinal);
         Assert.Contains("http_headers = { Authorization = \"Bearer " + key + "\" }", text, StringComparison.Ordinal);
         Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
@@ -198,16 +203,16 @@ public sealed class McpManagementCatalogTests
             key,
             McpConnectionFormat.CodexToml);
 
-        Assert.Contains("[mcp_servers.LLMGateway-Project]", text, StringComparison.Ordinal);
+        Assert.Contains("[mcp_servers.LG-Project]", text, StringComparison.Ordinal);
         Assert.Contains("url = \"http://127.0.0.1:9234/mcp\"", text, StringComparison.Ordinal);
-        Assert.Contains("[mcp_servers.LLMGateway-Project.http_headers]", text, StringComparison.Ordinal);
+        Assert.Contains("[mcp_servers.LG-Project.http_headers]", text, StringComparison.Ordinal);
         Assert.Contains("Authorization = \"Bearer " + key + "\"", text, StringComparison.Ordinal);
         Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData(McpCredentialKind.LocalApiKey, "LLMGateway-MCP", "sk-local-test-key")]
-    [InlineData(McpCredentialKind.ProjectCredential, "LLMGateway-Project", "sk-project-test-key")]
+    [InlineData(McpCredentialKind.LocalApiKey, "LG-MCP", "sk-local-test-key")]
+    [InlineData(McpCredentialKind.ProjectCredential, "LG-Project", "sk-project-test-key")]
     public void GenerateConnectionText_Produces_One_Stable_Server_Per_Credential_Kind_In_Each_Format(
         McpCredentialKind credentialKind,
         string expectedServerName,
@@ -243,6 +248,24 @@ public sealed class McpManagementCatalogTests
 
                 if (credentialKind == McpCredentialKind.ProjectCredential)
                     Assert.Contains($"[mcp_servers.{expectedServerName}.http_headers]", lines);
+                Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
+            }
+            else if (format == McpConnectionFormat.DshJson)
+            {
+                using var json = JsonDocument.Parse(text);
+                var server = Assert.Single(json.RootElement.GetProperty("servers").EnumerateObject());
+                actualServerName = server.Name;
+                actualUrl = server.Value.GetProperty("url").GetString();
+                Assert.Equal(McpManagementCatalog.DshTransportName, server.Value.GetProperty("transport").GetString());
+                Assert.False(server.Value.TryGetProperty("oauth", out _));
+                Assert.False(server.Value.TryGetProperty("command", out _));
+                Assert.False(server.Value.TryGetProperty("args", out _));
+                Assert.False(server.Value.TryGetProperty("env", out _));
+                Assert.False(server.Value.TryGetProperty("cwd", out _));
+
+                var headers = server.Value.GetProperty("headers");
+                Assert.Equal("Authorization", Assert.Single(headers.EnumerateObject()).Name);
+                Assert.Equal("Bearer " + bearerKey, headers.GetProperty("Authorization").GetString());
                 Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
             }
             else
@@ -285,10 +308,10 @@ public sealed class McpManagementCatalogTests
     {
         var groups = new[]
         {
-            (McpToolGroup.Vision, "LLMGateway-Vision", "/mcp/vision"),
-            (McpToolGroup.Search, "LLMGateway-Search", "/mcp/search"),
-            (McpToolGroup.Inspiration, "LLMGateway-Inspiration", "/mcp/inspiration"),
-            (McpToolGroup.ProjectMemory, "LLMGateway-ProjectMemory", "/mcp/project-memory")
+            (McpToolGroup.Vision, "LG-Vision", "/mcp/vision"),
+            (McpToolGroup.Search, "LG-Search", "/mcp/search"),
+            (McpToolGroup.Inspiration, "LG-Inspiration", "/mcp/inspiration"),
+            (McpToolGroup.ProjectMemory, "LG-ProjectMemory", "/mcp/project-memory")
         };
         Assert.Equal(_catalog.Items.Select(item => item.ToolName).Order(StringComparer.Ordinal),
             groups.SelectMany(group => _catalog.ItemsForGroup(group.Item1)).Select(item => item.ToolName).Order(StringComparer.Ordinal));
@@ -304,6 +327,15 @@ public sealed class McpManagementCatalogTests
                 Assert.StartsWith($"[mcp_servers.{serverName}]", text, StringComparison.Ordinal);
                 Assert.Contains($"url = \"{url}\"", text, StringComparison.Ordinal);
             }
+            else if (format == McpConnectionFormat.DshJson)
+            {
+                using var json = JsonDocument.Parse(text);
+                var server = Assert.Single(json.RootElement.GetProperty("servers").EnumerateObject());
+                Assert.Equal(serverName, server.Name);
+                Assert.Equal(McpManagementCatalog.DshTransportName, server.Value.GetProperty("transport").GetString());
+                Assert.Equal(url, server.Value.GetProperty("url").GetString());
+                Assert.False(server.Value.TryGetProperty("oauth", out _));
+            }
             else
             {
                 using var json = JsonDocument.Parse(text);
@@ -314,6 +346,72 @@ public sealed class McpManagementCatalogTests
             Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
         }
         Assert.Throws<ArgumentException>(() => _catalog.GenerateConnectionText(9234, McpCredentialKind.LocalApiKey, "sk-local-test", group: McpToolGroup.ProjectMemory));
+    }
+
+    [Fact]
+    public void AllGeneratedServerNames_FitDshLengthAndPattern_AndAreDistinctAfterNormalization()
+    {
+        var names = new[]
+        {
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.LocalApiKey).ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.ProjectCredential).ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.ProjectCredential, projectId: "proj-alpha").ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.LocalApiKey, McpToolGroup.Vision).ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.LocalApiKey, McpToolGroup.Search).ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.LocalApiKey, McpToolGroup.Inspiration).ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.ProjectCredential, McpToolGroup.ProjectMemory).ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.ProjectCredential, McpToolGroup.ProjectMemory, "proj-alpha").ServerName,
+            McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.ProjectCredential, McpToolGroup.ProjectMemory, "proj-beta").ServerName
+        };
+
+        Assert.All(names, name =>
+        {
+            Assert.StartsWith("LG-", name, StringComparison.Ordinal);
+            Assert.InRange(name.Length, 1, McpManagementCatalog.MaxServerNameLength);
+            Assert.True(McpManagementCatalog.IsValidDshServerName(name), $"Invalid DSH server name: {name}");
+        });
+        Assert.Equal(names.Length, names.Distinct(StringComparer.Ordinal).Count());
+        var normalized = names.Select(McpManagementCatalog.NormalizeDshServerNameKey).ToArray();
+        Assert.Equal(names.Length, normalized.Distinct(StringComparer.Ordinal).Count());
+
+        Assert.False(McpManagementCatalog.IsValidDshServerName(""));
+        Assert.False(McpManagementCatalog.IsValidDshServerName(new string('A', 33)));
+        Assert.False(McpManagementCatalog.IsValidDshServerName("LG.Bad"));
+        Assert.False(McpManagementCatalog.IsValidDshServerName("LG Space"));
+    }
+
+    [Fact]
+    public void DshConfigJson_IncludesProjectScopedName_AndRejectsInvalidArguments()
+    {
+        const string projectKey = "sk-project-dsh-fake-0123456789";
+        var entry = McpManagementCatalog.GetDshEntry(8317, McpCredentialKind.ProjectCredential, McpToolGroup.ProjectMemory, "project-one");
+        Assert.Equal(McpManagementCatalog.DshTransportName, entry.Transport);
+        Assert.Equal("URL", entry.UiTransportLabel);
+        Assert.Equal("Bearer 令牌", entry.UiAuthLabel);
+        Assert.Equal("http://127.0.0.1:8317/mcp/project-memory", entry.Url);
+        Assert.StartsWith("LG-ProjectMemory-", entry.ServerName, StringComparison.Ordinal);
+        Assert.Equal(29, entry.ServerName.Length);
+
+        var text = McpManagementCatalog.GenerateDshConfigJson(
+            8317, McpCredentialKind.ProjectCredential, projectKey, McpToolGroup.ProjectMemory, "project-one");
+        using var json = JsonDocument.Parse(text);
+        var server = json.RootElement.GetProperty("servers").GetProperty(entry.ServerName);
+        Assert.Equal("streamable-http", server.GetProperty("transport").GetString());
+        Assert.Equal(entry.Url, server.GetProperty("url").GetString());
+        var headers = server.GetProperty("headers");
+        Assert.Equal("Authorization", Assert.Single(headers.EnumerateObject()).Name);
+        Assert.Equal("Bearer " + projectKey, headers.GetProperty("Authorization").GetString());
+        Assert.False(server.TryGetProperty("oauth", out _));
+        Assert.DoesNotContain(McpManagementCatalog.WorkspaceIdHeaderName, text, StringComparison.Ordinal);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            McpManagementCatalog.GenerateDshConfigJson(0, McpCredentialKind.LocalApiKey, "sk-local-fake"));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            McpManagementCatalog.GenerateDshConfigJson(65536, McpCredentialKind.LocalApiKey, "sk-local-fake"));
+        Assert.Throws<ArgumentException>(() =>
+            McpManagementCatalog.GenerateDshConfigJson(8317, McpCredentialKind.LocalApiKey, projectKey));
+        Assert.Throws<ArgumentException>(() =>
+            McpManagementCatalog.GenerateDshConfigJson(8317, McpCredentialKind.ProjectCredential, "sk-local-fake"));
     }
 
     private McpToolCatalogItem Find(string name) => _catalog.Items.Single(item => item.ToolName == name);
