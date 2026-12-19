@@ -715,6 +715,34 @@ public sealed class ProviderDetailUiContractTests
         Assert.Matches(@"(?s)UpdateProviderSort\(session, .*var target = session.TargetIndex;.*CancelProviderReorder\(\);", release);
     }
 
+    [Fact]
+    public void Add_template_validates_before_protecting_key_and_opens_the_persisted_snapshot()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
+        var tokenValidation = add.IndexOf("!template.AcceptsApiKey(key)", StringComparison.Ordinal);
+        var keyProtection = add.IndexOf("template.RequiresApiKey ? _secretProtector.Protect(key)", StringComparison.Ordinal);
+        var reload = add.IndexOf("await AfterSaveAsync();", StringComparison.Ordinal);
+        var lookup = add.IndexOf("_snapshot?.Providers.SingleOrDefault(provider => provider.Id == saved.Id)", StringComparison.Ordinal);
+        Assert.True(tokenValidation >= 0 && keyProtection > tokenValidation);
+        Assert.True(reload >= 0 && lookup > reload);
+        Assert.Contains("ShowProviderDetailAsync(persistedProvider)", add, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShowProviderDetailAsync(saved)", add, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Delete_clears_editor_state_only_for_its_current_provider()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var delete = ExtractMethod(source, "private async Task ConfirmAndDeleteProviderAsync(", "private void ProviderBalanceRefresh_Click(");
+        var activeMatch = delete.IndexOf("if (_currentProvider?.Id == providerId)", StringComparison.Ordinal);
+        Assert.True(activeMatch >= 0 && delete.IndexOf("ClearProviderEditSelection();", StringComparison.Ordinal) > activeMatch);
+        var clear = ExtractMethod(source, "private void ClearProviderEditSelection()", "private async Task ShowProviderDetailAsync(");
+        Assert.Contains("_providerEditBaseline = null;", clear, StringComparison.Ordinal);
+        Assert.Contains("_currentProvider = null;", clear, StringComparison.Ordinal);
+        Assert.Contains("_providerAutoSaveTimer.Stop();", clear, StringComparison.Ordinal);
+    }
+
     private static string ExtractMethod(string source, string startMarker, string endMarker, int searchStart = 0)
     {
         var start = source.IndexOf(startMarker, searchStart, StringComparison.Ordinal);

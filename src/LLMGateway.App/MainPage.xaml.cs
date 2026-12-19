@@ -136,7 +136,7 @@ public sealed partial class MainPage : Page
     private string _currentProviderId = string.Empty;
     private StoredProvider? _currentProvider;
     private StoredProvider? _providerEditBaseline;
-    private StoredProvider? ProviderEditBaseline => _providerEditBaseline ?? _currentProvider;
+    private StoredProvider? ProviderEditBaseline => _currentProvider is null ? null : _providerEditBaseline ?? _currentProvider;
     private bool _modelTestRunning;
     private const string RequestLogsSubview = "logs";
     private string _statisticsSubview = "overview";
@@ -2188,6 +2188,7 @@ private void UpdateGatewayStatus()
             if (_currentProvider is not null)
             {
                 _currentProvider = snapshot.Providers.FirstOrDefault(candidate => candidate.Id == _currentProvider.Id);
+                if (_currentProvider is null) ClearProviderEditSelection();
             }
 
             ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
@@ -3798,6 +3799,12 @@ private void UpdateGatewayStatus()
                 ReportProviderAddStatus(status, "请填写此供应商的 API Key。");
                 return;
             }
+            if (template is not null && !template.AcceptsApiKey(key))
+            {
+                args.Cancel = true;
+                ReportProviderAddStatus(status, "请填写单个 OpenCode API Key，不能包含空格或换行。");
+                return;
+            }
             if (template is null &&
                 (name.Length == 0 || (!bailian && !basalt && key.Length == 0) || !Uri.TryCreate(baseUrl, UriKind.Absolute, out _)))
             {
@@ -3888,7 +3895,12 @@ private void UpdateGatewayStatus()
                 return;
             }
             await AfterSaveAsync();
-            if (openTemplateDetails) await ShowProviderDetailAsync(saved);
+            if (openTemplateDetails)
+            {
+                var persistedProvider = _snapshot?.Providers.SingleOrDefault(provider => provider.Id == saved.Id)
+                    ?? throw new InvalidOperationException("The newly saved provider could not be reloaded.");
+                await ShowProviderDetailAsync(persistedProvider);
+            }
         }
         catch (Exception exception)
         {
@@ -5087,9 +5099,7 @@ private void UpdateGatewayStatus()
         _oauthQuotaLoadVersion++;
         _providerBalanceLoadVersion++;
         InvalidateProviderNetworkSettingsLoad();
-        _currentProvider = null;
-        _providerEditBaseline = null;
-        _currentProviderId = string.Empty;
+        ClearProviderEditSelection();
         AddProviderButton.Visibility = Visibility.Visible;
         ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
         ProviderListPanel.Visibility = Visibility.Visible;
@@ -5102,6 +5112,16 @@ private void UpdateGatewayStatus()
                 _snapshot.ProviderModels.ToDictionary(static model => model.Id, static model => model.DisplayName, StringComparer.OrdinalIgnoreCase));
         }
     }, nameof(ProviderDetailBack_Click), ShowAsyncEventFailure);
+
+    private void ClearProviderEditSelection()
+    {
+        _providerAutoSaveTimer.Stop();
+        _providerAutoSaveBlocked = false;
+        _providerAutoSaveError = null;
+        _currentProvider = null;
+        _providerEditBaseline = null;
+        _currentProviderId = string.Empty;
+    }
 
     private async Task ShowProviderDetailAsync(StoredProvider provider)
     {
@@ -7034,7 +7054,8 @@ private void UpdateGatewayStatus()
 
     private async Task<bool> SaveProviderDetailsCoreAsync()
     {
-        if (_currentProvider is not { } existing || ProviderEditBaseline is not { } baseline) return false;
+        if (ProviderEditBaseline is not { } baseline) return false;
+        var existing = baseline;
         var metadata = ReadProviderMetadata(baseline);
         var (baseUrl, protocol, endpointError) = ReadProviderEndpointDraft(baseline);
         if (endpointError is not null)
@@ -7278,14 +7299,12 @@ private void UpdateGatewayStatus()
                     PrimaryCredentialId: primaryCredentialId,
                     LegacyKeyIsUnconfigured: legacyKeyIsUnconfigured,
                     AppSettingKey: settingKey,
-                    AppSettingValue: settingValue));
+                    AppSettingValue: settingValue,
+                    ExpectedProvider: baseline));
             }
             else
             {
-                if (settingKey is not null && settingValue is not null)
-                    await _repository.SaveProviderAndAppSettingAsync(updated, settingKey, settingValue);
-                else
-                    await _repository.UpsertProviderAsync(updated);
+                await _repository.SaveExistingProviderDetailsAsync(baseline, updated, settingKey, settingValue);
             }
             persisted = true;
             _providerSavedNetworkOptions = network;
@@ -7419,8 +7438,7 @@ private void UpdateGatewayStatus()
                 _oauthQuotaLoadVersion++;
                 InvalidateProviderNetworkSettingsLoad();
                 ResetBasaltEditor();
-                _currentProvider = null;
-                _currentProviderId = string.Empty;
+                ClearProviderEditSelection();
                 AddProviderButton.Visibility = Visibility.Visible;
                 ProviderDetailBackTopButton.Visibility = Visibility.Collapsed;
                 ProviderListPanel.Visibility = Visibility.Visible;
