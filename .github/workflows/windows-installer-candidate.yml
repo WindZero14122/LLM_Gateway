@@ -1,6 +1,19 @@
 name: Windows EXE Installer Candidate
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'installer/**'
+      - 'eng/**'
+      - 'tools/**'
+      - '.github/workflows/windows-installer-candidate.yml'
+      - 'Directory.Build.*'
+      - 'Directory.Packages.props'
+      - 'global.json'
+      - 'NuGet.Config'
+      - 'LLMGateway.slnx'
   push:
     branches: [main, 'codex/release-1.0.0', 'codex/publish-v1.0.0']
   workflow_dispatch:
@@ -20,10 +33,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { architecture: x64, runner: windows-2025, smoke: clean }
-          - { architecture: arm64, runner: windows-11-arm, smoke: clean }
-          - { architecture: x64, runner: windows-2025, smoke: upgrade }
+        # PRs exercise the installed app once, not all release architectures. Main
+        # pushes and explicit dispatch retain the full clean/upgrade matrix.
+        include: >-
+          ${{ fromJSON(
+            github.event_name == 'pull_request'
+            && '[{"architecture":"x64","runner":"windows-2025","smoke":"clean"}]'
+            || '[{"architecture":"x64","runner":"windows-2025","smoke":"clean"},{"architecture":"arm64","runner":"windows-11-arm","smoke":"clean"},{"architecture":"x64","runner":"windows-2025","smoke":"upgrade"}]'
+          ) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -108,8 +125,19 @@ jobs:
             }
           }
           $exe = Join-Path $installDirectory 'LLMGateway.exe'
-          $app = Start-Process -FilePath $exe -WorkingDirectory $installDirectory -PassThru
+          $summary = [ordered]@{
+            testedCommit = $env:GITHUB_SHA
+            architecture = $env:CANDIDATE_ARCH
+            phase = 'starting-app'
+            ready = $false
+            appExitCode = $null
+            appExitHex = $null
+            passed = $false
+          }
+          $app = $null
           try {
+            $app = Start-Process -FilePath $exe -WorkingDirectory $installDirectory -PassThru
+            $summary.phase = 'waiting-for-loopback-health'
             $deadline = [DateTime]::UtcNow.AddSeconds(75)
             $ready = $false
             do {
@@ -125,12 +153,15 @@ jobs:
               if (-not $ready) { Start-Sleep -Milliseconds 500 }
             } until ($ready -or [DateTime]::UtcNow -gt $deadline)
             if (-not $ready) { throw 'Installed process did not serve its health endpoint.' }
+            $summary.ready = $true
+            $summary.phase = 'checking-isolated-database'
             if (-not (Test-Path -LiteralPath (Join-Path $dataDirectory 'gateway.db') -PathType Leaf)) {
               throw 'Installed app did not initialize its isolated database.'
             }
 
             # Run the real installer while the app is idle. It must signal and wait for the
             # existing process rather than replacing its files while the gateway is running.
+            $summary.phase = 'graceful-installer-exit'
             $version = ([xml](Get-Content ./Directory.Build.props -Raw)).Project.PropertyGroup.ProductVersion
             $installer = (Get-Item "./Release/LLMGateway-Setup-$version-$env:CANDIDATE_ARCH.exe").FullName
             $log = Join-Path $env:RUNNER_TEMP 'LLMGateway-reinstall-while-running.log'
@@ -147,11 +178,34 @@ jobs:
             } finally {
               if (-not $setup.HasExited) { Stop-Process -Id $setup.Id -Force }
             }
+            $summary.phase = 'complete'
+            $summary.passed = $true
             Write-Host "Installed $env:CANDIDATE_ARCH app served its gateway, and a real Inno run closed it normally."
           } finally {
-            $app.Refresh()
-            if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
+            try {
+              if ($null -ne $app) {
+                $app.Refresh()
+                if ($app.HasExited) {
+                  $summary.appExitCode = $app.ExitCode
+                  $summary.appExitHex = '0x{0:X8}' -f [int]$app.ExitCode
+                } else {
+                  Stop-Process -Id $app.Id -Force
+                }
+              }
+            } finally {
+              # This is only synthetic runner metadata; don't archive application
+              # logs, data, credentials, crash dumps or screen captures.
+              $summary | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'gateway-native-startup.json') -Encoding utf8
+            }
           }
+      - name: Preserve PR native startup result
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-native-startup-x64
+          path: ${{ runner.temp }}/gateway-native-startup.json
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Start and upgrade pinned 0.97.6 with its real SQLite schema
         if: matrix.smoke == 'upgrade'
         shell: pwsh
