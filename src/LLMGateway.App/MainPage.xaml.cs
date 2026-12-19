@@ -422,22 +422,38 @@ public sealed partial class MainPage : Page
         ? new Thickness(36, 28, 36, 48)
         : new Thickness(16, 20, 16, 32);
 
+    // Resize events from the page and the native viewport can arrive in either
+    // order. Read both actual widths after that layout pass, without using the
+    // shared responsive flags that can also describe the provider detail grid.
+    private bool _providerListViewportUpdateScheduled;
+
+    private void ProviderViewportOwner_SizeChanged(object sender, SizeChangedEventArgs e)
+        => ScheduleProviderListViewportUpdate();
+
     private void ProviderList_SizeChanged(object sender, SizeChangedEventArgs e)
-        => UpdateProviderListViewport(e.NewSize.Width, MainContentMargin(_responsiveWideMargin));
+        => ScheduleProviderListViewportUpdate();
 
-    private void UpdateProviderListViewport(double viewportWidth, Thickness contentMargin)
+    private void ScheduleProviderListViewportUpdate()
     {
-        if (ProviderListPanel is not { } panel || ProviderList is not { } list) return;
+        if (!ProvidersSectionState.IsLoaded || _providerListViewportUpdateScheduled) return;
 
-        var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);
-        if (!panel.Margin.Equals(viewportMargin)) panel.Margin = viewportMargin;
+        _providerListViewportUpdateScheduled = DispatcherQueue.TryEnqueue(() =>
+        {
+            _providerListViewportUpdateScheduled = false;
+            if (ProvidersSectionState.SectionVisibility != Visibility.Visible ||
+                ProviderListPanel is not { Visibility: Visibility.Visible } panel ||
+                ProviderList is not { ActualWidth: > 0 } list || ActualWidth <= 0) return;
 
-        // The native ListView template applies Padding to ItemsPresenter, not its
-        // ScrollViewer. Preserve the original centered content width and move the
-        // scrollbar, track and thumb together with the full-width native viewport.
-        var inset = ProviderListViewportLayout.ResolveContentInset(viewportWidth, contentMargin.Left);
-        var padding = new Thickness(inset, 0, inset, 0);
-        if (!list.Padding.Equals(padding)) list.Padding = padding;
+            var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);
+            var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);
+            if (!panel.Margin.Equals(viewportMargin)) panel.Margin = viewportMargin;
+
+            // The native ListView template applies Padding to ItemsPresenter, not
+            // its ScrollViewer, so the native rail and thumb remain at the edge.
+            var inset = ProviderListViewportLayout.ResolveContentInset(list.ActualWidth, contentMargin.Left);
+            var padding = new Thickness(inset, 0, inset, 0);
+            if (!list.Padding.Equals(padding)) list.Padding = padding;
+        });
     }
 
     private void ApplyResponsiveLayout(double width)
@@ -490,7 +506,7 @@ public sealed partial class MainPage : Page
             if (ProvidersSectionState.IsLoaded)
             {
                 var margin = MainContentStackPanel.Margin;
-                UpdateProviderListViewport(ProviderList.ActualWidth, margin);
+                ScheduleProviderListViewportUpdate();
                 ProviderDetailContent.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 12);
                 ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
                 ProviderDetailGrid.RowSpacing = narrow ? 12 : 0;
@@ -1598,6 +1614,7 @@ private void UpdateGatewayStatus()
                     _responsiveAppliedNarrow = null;
                 }
                 ApplyResponsiveLayout(ActualWidth);
+                ScheduleProviderListViewportUpdate();
                 break;
             case "racepools":
                 if (!_racePoolSectionInitialized)

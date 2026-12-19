@@ -9,7 +9,8 @@
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     mc:Ignorable="d"
     Loaded="Page_Loaded"
-    Unloaded="Page_Unloaded">
+    Unloaded="Page_Unloaded"
+    SizeChanged="ProviderViewportOwner_SizeChanged">
 
     <Page.Resources>
         <ItemsPanelTemplate x:Key="ProviderCredentialActionsPanel">

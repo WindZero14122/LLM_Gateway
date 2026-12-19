@@ -68,16 +68,19 @@ public sealed class ProviderDetailUiContractTests
 
         var code = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         Assert.Equal("ProviderList_SizeChanged", (string?)list.Attribute("SizeChanged"));
-        Assert.Contains("UpdateProviderListViewport(e.NewSize.Width, MainContentMargin(_responsiveWideMargin));", code);
-        Assert.Contains("UpdateProviderListViewport(ProviderList.ActualWidth, margin);", code);
+        Assert.Equal("ProviderViewportOwner_SizeChanged", (string?)xaml.Root.Attribute("SizeChanged"));
+        Assert.Contains("ProviderViewportOwner_SizeChanged(object sender, SizeChangedEventArgs e)", code);
 
-        var start = code.IndexOf("private void UpdateProviderListViewport(", StringComparison.Ordinal);
+        var start = code.IndexOf("private void ScheduleProviderListViewportUpdate(", StringComparison.Ordinal);
         var end = code.IndexOf("private void ApplyResponsiveLayout(", StringComparison.Ordinal);
         Assert.True(start >= 0 && end > start);
         var viewport = code[start..end];
+        Assert.Contains("DispatcherQueue.TryEnqueue(", viewport);
+        Assert.Contains("var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);", viewport);
+        Assert.DoesNotContain("_responsiveWideMargin", viewport);
         Assert.Contains("var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);", viewport);
         Assert.Contains("panel.Margin = viewportMargin;", viewport);
-        Assert.Contains("ResolveContentInset(viewportWidth, contentMargin.Left);", viewport);
+        Assert.Contains("ResolveContentInset(list.ActualWidth, contentMargin.Left);", viewport);
         Assert.Contains("var padding = new Thickness(inset, 0, inset, 0);", viewport);
         Assert.Contains("list.Padding = padding;", viewport);
     }
