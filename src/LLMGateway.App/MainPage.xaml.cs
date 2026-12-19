@@ -231,9 +231,10 @@ public sealed partial class MainPage : Page
     private sealed record ModelImportSession(
         IReadOnlyCollection<string> SelectedUpstreamIds,
         string ManualText,
+        string SearchText,
         OAuthModelCatalogRecoveryAction RecoveryAction)
     {
-        public static readonly ModelImportSession Empty = new(Array.Empty<string>(), string.Empty, OAuthModelCatalogRecoveryAction.None);
+        public static readonly ModelImportSession Empty = new(Array.Empty<string>(), string.Empty, string.Empty, OAuthModelCatalogRecoveryAction.None);
     }
 
     private sealed record ModelImportOutcome(ModelImportCloseReason Reason, ModelImportSession? Session);
@@ -10310,6 +10311,18 @@ private void UpdateGatewayStatus()
     {
         var manualBox = new TextBox { Header = "手动添加（多个模型 ID 用逗号分隔）", PlaceholderText = "model-a, model-b", Text = session.ManualText };
         AutomationProperties.SetAutomationId(manualBox, "ProviderModelImportManualInput");
+        var searchBox = new TextBox { Header = "筛选模型", PlaceholderText = "输入模型名称或 ID", Text = session.SearchText };
+        AutomationProperties.SetAutomationId(searchBox, "ProviderModelImportSearchInput");
+        var filterStatus = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        AutomationProperties.SetAutomationId(filterStatus, "ProviderModelImportFilterStatus");
+        AutomationProperties.SetLiveSetting(filterStatus, AutomationLiveSetting.Polite);
+        var manualPanel = new Expander
+        {
+            Header = "手动填写模型 ID",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = manualBox
+        };
         var fetchButton = new Button { Content = "重新获取", HorizontalAlignment = HorizontalAlignment.Stretch };
         var statusText = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap };
         var modelList = new ListView
@@ -10367,22 +10380,52 @@ private void UpdateGatewayStatus()
         var fetchGate = new SemaphoreSlim(1, 1);
         var saveInProgress = false;
 
-        void RestoreCatalogSelection(IReadOnlyList<OAuthModelOption> models)
+        var catalog = new ModelImportCatalog<OAuthModelOption>(
+            static model => model.Id, static model => model.DisplayName, session.SelectedUpstreamIds);
+        var updatingVisibleRows = false;
+        var dialogClosed = false;
+
+        void RefreshSelectionStatus(int visibleCount)
         {
-            if (session.SelectedUpstreamIds.Count == 0)
-                return;
-            var byId = models.ToDictionary(static model => model.Id, StringComparer.OrdinalIgnoreCase);
-            foreach (var id in session.SelectedUpstreamIds)
-            {
-                // IDs missing from a refreshed catalog stay unselected but remain in the session so
-                // they can come back with a later fetch instead of being silently dropped.
-                if (byId.TryGetValue(id, out var option))
-                    modelList.SelectedItems.Add(option);
-            }
+            filterStatus.Visibility = catalog.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            if (catalog.Count == 0) return;
+            filterStatus.Text = visibleCount == 0
+                ? $"没有匹配的模型 · 已勾选 {catalog.AvailableSelectionCount} 个"
+                : $"显示 {visibleCount}/{catalog.Count} 个 · 已勾选 {catalog.AvailableSelectionCount} 个";
+            RaiseLiveRegionChanged(filterStatus);
         }
+
+        void RenderCatalog()
+        {
+            var visible = catalog.Filter(searchBox.Text);
+            updatingVisibleRows = true;
+            try
+            {
+                modelList.ItemsSource = visible;
+                foreach (var model in visible)
+                    if (catalog.IsSelected(model.Id)) modelList.SelectedItems.Add(model);
+            }
+            finally
+            {
+                updatingVisibleRows = false;
+            }
+            RefreshSelectionStatus(visible.Count);
+        }
+
+        searchBox.TextChanged += (_, _) => RenderCatalog();
+        modelList.SelectionChanged += (_, args) =>
+        {
+            if (updatingVisibleRows) return;
+            foreach (var item in args.RemovedItems.OfType<OAuthModelOption>())
+                catalog.SetSelected(item.Id, false);
+            foreach (var item in args.AddedItems.OfType<OAuthModelOption>())
+                catalog.SetSelected(item.Id, true);
+            RefreshSelectionStatus(modelList.Items.Count);
+        };
 
         async Task FetchIntoListAsync()
         {
+            if (dialogClosed || saveInProgress) return;
             if (usesManagedCredentials && catalogCredentialCombo.SelectedItem is not ComboBoxItem { Tag: string })
             {
                 statusText.Text = "请先导入并保存 API Key 后再获取模型列表；也可以在下方手动填写模型 ID。";
@@ -10394,7 +10437,9 @@ private void UpdateGatewayStatus()
             var selectedCredentialId = (catalogCredentialCombo.SelectedItem as ComboBoxItem)?.Tag as string;
             var selectedCredentialAlias = catalogCredentials.FirstOrDefault(credential => credential.Id == selectedCredentialId)?.Alias;
             statusText.Text = $"正在获取“{provider.Name}”的模型列表" + (selectedCredentialAlias is null ? "…" : $"（{selectedCredentialAlias}）…");
-            modelList.Items.Clear();
+            catalog.ReplaceSnapshot(Array.Empty<OAuthModelOption>());
+            commandCodeEntries.Clear();
+            RenderCatalog();
             try
             {
                 OAuthModelOption[] models;
@@ -10433,12 +10478,10 @@ private void UpdateGatewayStatus()
                         .Select(static id => new OAuthModelOption(id, id))
                         .ToArray();
                 }
-                foreach (var model in models)
-                {
-                    modelList.Items.Add(model);
-                }
-
-                RestoreCatalogSelection(models);
+                if (dialogClosed) return;
+                catalog.ReplaceSnapshot(models);
+                pendingRecoveryAction = OAuthModelCatalogRecoveryAction.None;
+                RenderCatalog();
                 statusText.Text = models.Length == 0
                     ? provider.Kind == ProviderKind.AcpAgent
                         ? "未获取到可用模型。请确认官方 CLI 已登录，或在下方手动填写模型 ID。"
@@ -10449,9 +10492,10 @@ private void UpdateGatewayStatus()
             }
             catch (Exception exception)
             {
+                if (dialogClosed) return;
                 var code = exception is OAuthModelCatalogException catalogException ? catalogException.Code : null;
                 pendingRecoveryAction = OAuthModelCatalogRecovery.ResolveAction(provider.Kind, code);
-                RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
+
                 statusText.Text = pendingRecoveryAction == OAuthModelCatalogRecoveryAction.None
                     ? (provider.Kind == ProviderKind.AcpAgent
                         ? "ACP 模型目录获取失败：" + GetAcpCatalogFailureMessage(exception) + " 可在下方手动填写精确模型 ID。"
@@ -10462,8 +10506,11 @@ private void UpdateGatewayStatus()
             }
             finally
             {
-                UpdateRecoveryButton();
-                fetchButton.IsEnabled = !usesManagedCredentials || catalogCredentials.Length > 0;
+                if (!dialogClosed)
+                {
+                    UpdateRecoveryButton();
+                    fetchButton.IsEnabled = !usesManagedCredentials || catalogCredentials.Length > 0;
+                }
                 fetchGate.Release();
             }
         }
@@ -10484,8 +10531,9 @@ private void UpdateGatewayStatus()
         }
 
         ModelImportSession CaptureSession() => new(
-            modelList.SelectedItems.Cast<OAuthModelOption>().Select(static model => model.Id).ToArray(),
+            catalog.CaptureSelection(),
             manualBox.Text,
+            searchBox.Text,
             pendingRecoveryAction);
 
         ContentDialog? dialog = null;
@@ -10510,7 +10558,11 @@ private void UpdateGatewayStatus()
         heading.Children.Add(recoverButton);
         heading.Children.Add(recoverHint);
 
-        // Only the list scrolls. The text box stays immediately above the dialog commands.
+        // Keep search fixed beside the commands; only the result list scrolls.
+        searchBox.Visibility = supportsModelDiscovery ? Visibility.Visible : Visibility.Collapsed;
+        manualPanel.IsExpanded = !supportsModelDiscovery || (usesManagedCredentials && catalogCredentials.Length == 0)
+            || !string.IsNullOrWhiteSpace(manualBox.Text);
+        var footer = new StackPanel { Spacing = 6, Children = { searchBox, filterStatus, manualPanel } };
         var contentGrid = new Grid { RowSpacing = 8 };
         contentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         contentGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -10519,10 +10571,10 @@ private void UpdateGatewayStatus()
         ScrollViewer.SetHorizontalScrollMode(modelList, ScrollMode.Disabled);
         ScrollViewer.SetHorizontalScrollBarVisibility(modelList, ScrollBarVisibility.Disabled);
         Grid.SetRow(modelList, 1);
-        Grid.SetRow(manualBox, 2);
+        Grid.SetRow(footer, 2);
         contentGrid.Children.Add(heading);
         contentGrid.Children.Add(modelList);
-        contentGrid.Children.Add(manualBox);
+        contentGrid.Children.Add(footer);
 
         dialog = new ContentDialog
         {
@@ -10530,10 +10582,12 @@ private void UpdateGatewayStatus()
             Title = $"同步模型：{provider.Name}",
             PrimaryButtonText = "导入并完成",
             CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
+            // Only an explicit primary-button action imports; Enter while typing in search is not a save.
+            DefaultButton = ContentDialogButton.None,
             Content = contentGrid
         };
 
+        dialog.Closed += (_, _) => dialogClosed = true;
         dialog.PrimaryButtonClick += (sender, args) =>
         {
             Action? completeDeferral = null;
@@ -10549,7 +10603,8 @@ private void UpdateGatewayStatus()
             };
             try
             {
-                var selectedModels = modelList.SelectedItems.Cast<OAuthModelOption>().ToList();
+                var selectedModels = catalog.SelectedFromSnapshot().ToList();
+                var catalogEntriesAtSave = new Dictionary<string, CommandCodeModelCatalogEntry>(commandCodeEntries, StringComparer.OrdinalIgnoreCase);
                 var manual = manualBox.Text
                     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                     .Select(static id => new OAuthModelOption(id, id));
@@ -10608,7 +10663,7 @@ private void UpdateGatewayStatus()
                             ?? model.ReasoningEfforts;
                         var displayName = model.DisplayName;
 
-                        if (commandCodeEntries.TryGetValue(model.Id, out var catalogEntry))
+                        if (catalogEntriesAtSave.TryGetValue(model.Id, out var catalogEntry))
                         {
                             displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;
                             contextTokens = catalogEntry.ContextLength;
@@ -10668,10 +10723,6 @@ private void UpdateGatewayStatus()
         if (supportsModelDiscovery && (!usesManagedCredentials || catalogCredentials.Length > 0))
         {
             await FetchIntoListAsync();
-        }
-        else
-        {
-            RestoreCatalogSelection(Array.Empty<OAuthModelOption>());
         }
         await showTask;
         return completeOutcome ?? new ModelImportOutcome(ModelImportCloseReason.Canceled, CaptureSession() with { RecoveryAction = OAuthModelCatalogRecoveryAction.None });
