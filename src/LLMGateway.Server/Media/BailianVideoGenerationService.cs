@@ -28,29 +28,29 @@ internal sealed class BailianVideoGenerationService(
         string? State = null, string? VideoUrl = null, double? DurationSeconds = null, int? Fps = null);
 
     internal async Task<VideoGenerationResult> SubmitAsync(string owner, string providerId, string prompt,
-        string ratio, CancellationToken cancellationToken)
+        string ratio, CancellationToken cancellationToken, string? providerModelId = null)
     {
-        var (provider, credential, rejection) = Resolve(providerId);
+        var (provider, credential, model, rejection) = Resolve(providerId, providerModelId);
         if (rejection is not null) return rejection;
         if (provider is null || credential is not { } selected) return new(503, "bailian_token_plan_key_required");
-        var id = jobs.Reserve(owner, Bind(provider.Id, selected), DateTimeOffset.UtcNow);
+        var id = jobs.Reserve(owner, Bind(provider.Id, selected, model?.Id), DateTimeOffset.UtcNow);
         if (id is null) return new(429, "video_generation_job_store_full");
 
         var published = false;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Post,
-                BailianMediaProvider.TokenPlanBaseUrl + BailianMediaProvider.VideoGenerationPath)
+                BailianNativeModelCatalog.VideoGeneration.TokenPlanEndpoint)
             {
                 Content = JsonContent.Create(new
                 {
-                    model = BailianMediaProvider.VideoGenerationModel,
+                    model = BailianNativeModelCatalog.VideoGeneration.UpstreamModelId,
                     input = new { prompt },
                     parameters = new { resolution = "720P", ratio, duration = 5, audio = false, prompt_extend = false }
                 })
             };
             request.Headers.Add("X-DashScope-Async", "enable");
-            var wire = await SendAsync(provider, selected, request, null, cancellationToken).ConfigureAwait(false);
+            var wire = await SendAsync(provider, selected, request, null, cancellationToken, model?.Id).ConfigureAwait(false);
             if (wire.Status != 200) return new(wire.Status, wire.Error);
 
             jobs.Publish(id, wire.TaskId!, DateTimeOffset.UtcNow);
@@ -70,9 +70,11 @@ internal sealed class BailianVideoGenerationService(
             return status == 404 ? new(404, "video_generation_job_not_found") : new(429, "video_generation_query_too_soon");
         try
         {
-            var (provider, credential, rejection) = Resolve(lookup.Binding.ProviderId);
+            var (provider, credential, _, rejection) = Resolve(lookup.Binding.ProviderId, lookup.Binding.ProviderModelId);
+            // An old implicit job remains on the same fixed upstream model after a valid row is added.
+            // Never replace its stored binding or let the caller supply another model/credential.
             if (rejection is not null || provider is null || credential is not { } selected ||
-                Bind(provider.Id, selected) != lookup.Binding)
+                Bind(provider.Id, selected, lookup.Binding.ProviderModelId) != lookup.Binding)
                 return new(409, "video_generation_provider_changed");
 
             using var request = new HttpRequestMessage(HttpMethod.Get,
@@ -90,35 +92,36 @@ internal sealed class BailianVideoGenerationService(
         }
     }
 
-    private (StoredProvider? Provider, ProviderCredentialSelection? Credential, VideoGenerationResult? Rejection)
-        Resolve(string providerId)
+    private (StoredProvider? Provider, ProviderCredentialSelection? Credential, StoredProviderModel? Model, VideoGenerationResult? Rejection)
+        Resolve(string providerId, string? providerModelId)
     {
         var snapshot = runtime.CurrentSnapshot;
-        if (!snapshot.Providers.TryGetValue(providerId, out var provider) || !provider.Enabled ||
-            provider.Kind != ProviderKind.BailianTokenPlan ||
-            !BailianMediaProvider.HasFixedEndpoint(provider.Kind, provider.BaseUrl) ||
-            provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
-            return (null, null, new(422, "bailian_token_plan_provider_required"));
+        if (!snapshot.Providers.TryGetValue(providerId, out var provider) ||
+            !BailianNativeModelResolver.IsProviderAvailable(provider))
+            return (null, null, null, new(422, "bailian_token_plan_provider_required"));
+        if (!BailianNativeModelResolver.TryResolve(snapshot, provider, BailianNativeModelCatalog.VideoGeneration,
+                providerModelId, out var model))
+            return (null, null, null, new(422, "bailian_video_generation_model_unavailable"));
         try
         {
             var key = runtime.SelectProviderCredential(provider.Id);
             if (BailianMediaProvider.HasFixedEndpoint(provider.Kind, key.EndpointBinding) &&
                 BailianMediaProvider.AcceptsApiKey(provider.Kind, key.ApiKey))
-                return (provider, key, null);
+                return (provider, key, model, null);
         }
         catch (Exception e) when (e is CryptographicException or ProviderCredentialUnavailableException or FormatException or ArgumentException)
         {
             // Do not expose decrypted credentials or provider debug data.
         }
-        return (null, null, new(503, "bailian_token_plan_key_required"));
+        return (null, null, null, new(503, "bailian_token_plan_key_required"));
     }
 
-    private static BailianVideoJobs.Binding Bind(string providerId, ProviderCredentialSelection key)
+    private static BailianVideoJobs.Binding Bind(string providerId, ProviderCredentialSelection key, string? providerModelId)
         => new(providerId, key.CredentialId, key.CredentialRevision,
-            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ApiKey))));
+            Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key.ApiKey))), providerModelId);
 
     private async Task<WireResult> SendAsync(StoredProvider provider, ProviderCredentialSelection credential,
-        HttpRequestMessage request, string? queriedId, CancellationToken cancellationToken)
+        HttpRequestMessage request, string? queriedId, CancellationToken cancellationToken, string? providerModelId = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(provider.TimeoutSeconds ?? 60, 1, 120)));
@@ -160,19 +163,19 @@ internal sealed class BailianVideoGenerationService(
         finally
         {
             if (queriedId is null)
-                await RecordSubmissionAsync(provider.Id, credential.CredentialId, result, started, timer.ElapsedMilliseconds)
+                await RecordSubmissionAsync(provider.Id, providerModelId, credential.CredentialId, result, started, timer.ElapsedMilliseconds)
                     .ConfigureAwait(false);
         }
     }
 
-    private async Task RecordSubmissionAsync(string providerId, string? credentialId, WireResult result,
+    private async Task RecordSubmissionAsync(string providerId, string? providerModelId, string? credentialId, WireResult result,
         DateTimeOffset started, long elapsed)
     {
         var status = result.Status == 200 ? 202 : result.Status;
         try
         {
             // Acceptance is a request metric, not a claim the video succeeded or what Credits it cost.
-            var attempt = new UsageAttempt(providerId, null, BailianMediaProvider.VideoGenerationModel, status,
+            var attempt = new UsageAttempt(providerId, providerModelId!, BailianMediaProvider.VideoGenerationModel, status,
                 status == 202, status == 499, UsageTokens.Unknown, null, elapsed,
                 FailureReason: result.Error, ProviderCredentialId: credentialId);
             await ledger.RecordAsync(new UsageRecord(Guid.NewGuid().ToString("N"), started,

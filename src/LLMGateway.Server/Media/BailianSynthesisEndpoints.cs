@@ -31,11 +31,13 @@ internal static class BailianSynthesisEndpoints
             var properties = new HashSet<string>(StringComparer.Ordinal);
             foreach (var property in body.EnumerateObject())
                 if (!properties.Add(property.Name) ||
-                    property.Name is not ("provider_id" or "text" or "voice" or "format" or "allow_cloud_processing"))
+                    property.Name is not ("provider_id" or "provider_model_id" or "text" or "voice" or "format" or "allow_cloud_processing"))
                     return Invalid();
             if (!body.TryGetProperty("allow_cloud_processing", out var consent) || consent.ValueKind != JsonValueKind.True)
                 return Error(422, "speech_cloud_consent_required", "Explicit permission to send this text to Bailian is required.");
 
+            if (!BailianNativeModelResolver.TryReadOptionalProviderModelId(body, out var providerModelId))
+                return Invalid();
             var providerId = ReadString(body, "provider_id");
             var text = ReadString(body, "text");
             var voice = ReadString(body, "voice");
@@ -49,7 +51,7 @@ internal static class BailianSynthesisEndpoints
                 format is not ("wav" or "mp3"))
                 return Invalid();
 
-            var result = await service.SynthesizeAsync(providerId, text, voice, format, context.RequestAborted).ConfigureAwait(false);
+            var result = await service.SynthesizeAsync(providerId, text, voice, format, context.RequestAborted, providerModelId).ConfigureAwait(false);
             if (result.Status == 499 && context.RequestAborted.IsCancellationRequested) return Results.Empty;
             return result.Status == 200
                 ? Results.Json(new

@@ -5159,7 +5159,9 @@ private void UpdateGatewayStatus()
         ProviderTestAllModelsButton.Visibility = isBailianMedia || provider.Protocol == UpstreamProtocol.SystemOne ? Visibility.Collapsed : Visibility.Visible;
         ProviderTestAllModelsButton.IsEnabled = !isBasalt;
         BasaltTestUnavailableHint.Visibility = isBasalt ? Visibility.Visible : Visibility.Collapsed;
-        AddProviderModelButton.Visibility = isBailianMedia || isBasalt ? Visibility.Collapsed : Visibility.Visible;
+        var canConfigureNative = CanConfigureBailianNativeModels(provider);
+        AddProviderModelButton.Visibility = isBasalt || (isBailianMedia && !canConfigureNative) ? Visibility.Collapsed : Visibility.Visible;
+        AddProviderModelButton.Content = canConfigureNative ? "添加原生模型" : "添加模型";
         var supportsMultipleProviderKeys = provider.Kind == ProviderKind.OpenAiCompatibleApiKey;
         ProviderCredentialPanel.Visibility = supportsMultipleProviderKeys && provider.Protocol != UpstreamProtocol.SystemOne
             ? Visibility.Visible : Visibility.Collapsed;
@@ -10133,7 +10135,9 @@ private void UpdateGatewayStatus()
 
     /// <summary>同步模型：调用供应商 GET /models 拉取列表，勾选后导入；也可在此手动输入。</summary>
     private Task AddProviderModelsFromProviderAsync(StoredProvider provider)
-        => BailianMediaProvider.IsNativeMedia(provider.Kind)
+        => IsBailianNativeModelOwner(provider)
+            ? ShowBailianNativeModelEditorAsync(provider)
+            : BailianMediaProvider.IsNativeMedia(provider.Kind)
             ? ShowMessageAsync("百炼原生模型", "套餐转写模型随供应商添加；此处不导入聊天模型。", null)
             : provider.Protocol == UpstreamProtocol.SystemOne || ProviderHasOpenAiDecisionModel(provider)
             ? AddSystemOneModelAsync(provider)
@@ -10774,6 +10778,11 @@ private void UpdateGatewayStatus()
     {
         var model = GetLatestProviderModel(taggedModel);
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        if (provider is not null && BailianMediaProvider.IsNativeMedia(provider.Kind))
+        {
+            await ShowBailianNativeModelEditorAsync(provider, model);
+            return;
+        }
         BasaltModelEditSession? basaltModelSession = null;
         if (provider?.Kind == ProviderKind.Basalt)
         {
@@ -10804,6 +10813,7 @@ private void UpdateGatewayStatus()
         var performancePanel = BuildPerformanceMetricsPanel("API 性能统计（最近 7 天）", modelPerformance, performanceUnavailable);
         var displayNameBox = new TextBox { Text = model.DisplayName, Header = "显示名称" };
         var protocolCombo = new ComboBox { Header = "该模型的请求协议", HorizontalAlignment = HorizontalAlignment.Stretch };
+        AutomationProperties.SetAutomationId(protocolCombo, "ModelProtocolSelector");
         protocolCombo.Items.Add(new ComboBoxItem { Content = "继承供应商设置", Tag = null });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Chat Completions", Tag = UpstreamProtocol.ChatCompletions });
         protocolCombo.Items.Add(new ComboBoxItem { Content = "Responses", Tag = UpstreamProtocol.Responses });
@@ -10839,12 +10849,48 @@ private void UpdateGatewayStatus()
         AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + DecisionModelProtocolPolicy.LabelFor(initialDecisionProtocol));
         decisionProtocolCombo.Visibility = Visibility.Collapsed;
         var modelTypeEditor = BuildModelTypeEditor(model);
+        var protocolLabelContext = new ModelEditorProtocolContext(provider?.Kind,
+            provider is null ? null : inheritedProtocol, provider?.BaseUrl,
+            OfficialGeminiEndpoint: GeminiTextProtocolAdapter.IsOfficialEndpoint(provider?.BaseUrl),
+            UpstreamModelId: model.UpstreamModelId);
+        void RefreshProtocolAndModelTypeLabels()
+        {
+            var type = ReadModelType(modelTypeEditor);
+            var textProtocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+            var decisionProtocol = (decisionProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+            foreach (var item in modelTypeEditor.Selector.Items.OfType<ComboBoxItem>())
+            {
+                if (item.Tag is ModelType optionType)
+                    item.Content = ModelEditorProtocolLabels.ModelTypeLabel(optionType, protocolLabelContext,
+                        optionType == ModelType.Decision ? decisionProtocol : textProtocol);
+            }
+            foreach (var item in protocolCombo.Items.OfType<ComboBoxItem>())
+                item.Content = ModelEditorProtocolLabels.ProtocolLabel(type, protocolLabelContext, item.Tag as UpstreamProtocol?);
+            foreach (var item in decisionProtocolCombo.Items.OfType<ComboBoxItem>())
+                item.Content = ModelEditorProtocolLabels.ProtocolLabel(ModelType.Decision, protocolLabelContext, item.Tag as UpstreamProtocol?);
+
+            AutomationProperties.SetName(modelTypeEditor.Selector, "模型类型：" + (modelTypeEditor.Selector.SelectedItem as ComboBoxItem)?.Content);
+            AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + (decisionProtocolCombo.SelectedItem as ComboBoxItem)?.Content);
+        }
+        var storedCapabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
         var audioInputSwitch = CreateCapabilityToggle(
-            "ModelCapabilityAudio",
-            "音频输入",
-            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).GetState(Capability.Audio)
-                == CapabilityState.Supported);
+            "ModelCapabilityAudio", "音频输入", storedCapabilities.Supports(Capability.Audio));
         ToolTipService.SetToolTip(audioInputSwitch, "仅标记模型是否支持独立音频输入，不会启用网关音频转发或转写。");
+        var videoInputSwitch = CreateCapabilityToggle(
+            "ModelCapabilityVideo", "视频输入", storedCapabilities.Supports(Capability.Video));
+        var otherCapabilities = new Expander
+        {
+            Header = "其他能力",
+            IsExpanded = false,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = new StackPanel
+            {
+                Spacing = 4,
+                Children = { BuildToggleRow("音频输入", audioInputSwitch), BuildToggleRow("视频输入", videoInputSwitch) }
+            }
+        };
+        AutomationProperties.SetAutomationId(otherCapabilities, "ModelCapabilityOtherExpander");
         var capabilityEditor = BuildCapabilityEditor(
             model,
             provider?.Kind ?? ProviderKind.OpenAiCompatibleApiKey);
@@ -10865,8 +10911,15 @@ private void UpdateGatewayStatus()
                 : Visibility.Collapsed;
             modelTypeEditor.Selector.IsEnabled = !protocolControlsFixed;
         }
-        modelTypeEditor.Selector.SelectionChanged += (_, _) => UpdateModelEditorVisibility();
+        modelTypeEditor.Selector.SelectionChanged += (_, _) =>
+        {
+            UpdateModelEditorVisibility();
+            RefreshProtocolAndModelTypeLabels();
+        };
+        protocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
+        decisionProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
         UpdateModelEditorVisibility();
+        RefreshProtocolAndModelTypeLabels();
         var pricingPanel = BuildPricingEditor(model, provider?.Kind);
         var pricingHint = provider?.Kind == ProviderKind.CodexOAuth
             ? "API 参考价（每百万 Token）。预填值按标准短上下文计算，不代表 ChatGPT 订阅扣费。"
@@ -10884,8 +10937,8 @@ private void UpdateGatewayStatus()
             {
                 displayNameBox, protocolCombo, decisionProtocolCombo,
                 modelTypeEditor.Root,
-                BuildToggleRow("音频输入", audioInputSwitch),
                 capabilitySection,
+                otherCapabilities,
                 new TextBlock { Text = pricingHint, Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
                 pricingPanel, reasoningPolicyCombo, performancePanel
             }
@@ -10933,8 +10986,8 @@ private void UpdateGatewayStatus()
                 UpstreamModelId = effectiveAlias,
                 DisplayName = effectiveDisplayName,
                 CapabilitiesJson = GatewayConfigurationJson.SerializeCapabilities(
-                    ReadCapabilityEditor(capabilityEditor, model, primaryModelType)
-                        .With(Capability.Audio, audioInputSwitch.IsOn ? CapabilityState.Supported : CapabilityState.Unsupported)),
+                    ReadCapabilityEditor(capabilityEditor, storedCapabilities, primaryModelType,
+                        audioInputSwitch.IsOn, videoInputSwitch.IsOn)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
                 ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
@@ -11235,6 +11288,11 @@ private void UpdateGatewayStatus()
 
         var model = GetLatestProviderModel(taggedModel);
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
+        if (provider?.Kind == ProviderKind.BailianTokenPlan && FindBailianNativeIdentity(model) is not null)
+        {
+            await ShowMessageAsync("请停用此原生模型", "直接删除可能重新启用兼容调用。请使用模型卡片上的开关停用。", null);
+            return;
+        }
         if (provider?.Kind == ProviderKind.Basalt && _basaltRemoveModel is not null &&
             _currentProviderId == provider.Id && _basaltEditorProviderId == provider.Id)
         {
@@ -14085,6 +14143,7 @@ private void UpdateGatewayStatus()
         foreach (var (type, label) in ModelTypeEditorPolicy.Labels)
         {
             var comboItem = new ComboBoxItem { Content = label, Tag = type };
+            AutomationProperties.SetAutomationId(comboItem, $"ModelTypeOption{type}");
             selector.Items.Add(comboItem);
             if (type == selectedType)
             {
@@ -14110,26 +14169,10 @@ private void UpdateGatewayStatus()
 
     private sealed record ModelCapabilityEditor(
         StackPanel Root,
-        IReadOnlyDictionary<Capability, ComboBox> CapabilityCombos,
         ToggleSwitch VisionSwitch,
         ToggleSwitch ReasoningSwitch,
         IReadOnlyList<ToggleSwitch> ReasoningEffortSwitches,
         ComboBox ContextWindowCombo);
-
-    private static readonly (Capability Capability, string Label)[] AdditionalCapabilityLabels =
-    [
-        (Capability.Streaming, "流式"),
-        (Capability.ToolCalling, "工具调用"),
-        (Capability.Video, "视频输入"),
-        (Capability.StructuredOutput, "结构化输出")
-    ];
-
-    private static readonly (CapabilityState State, string Label)[] CapabilityStateOptions =
-    [
-        (CapabilityState.Unknown, "未知"),
-        (CapabilityState.Supported, "支持"),
-        (CapabilityState.Unsupported, "不支持")
-    ];
 
     private static readonly (ReasoningEffort Effort, string Label)[] ReasoningEffortLabels =
     [
@@ -14145,7 +14188,6 @@ private void UpdateGatewayStatus()
         ProviderKind providerKind)
     {
         var profile = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
-        var capabilityCombos = new Dictionary<Capability, ComboBox>();
         var panel = new StackPanel { Spacing = 8 };
         var visionSwitch = CreateCapabilityToggle(
             "ModelCapabilityVision",
@@ -14229,17 +14271,8 @@ private void UpdateGatewayStatus()
         }
 
         panel.Children.Add(contextWindowCombo);
-        panel.Children.Add(new Expander
-        {
-            Header = "其他能力",
-            IsExpanded = false,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            Content = BuildCapabilityComboGrid(AdditionalCapabilityLabels, profile, capabilityCombos)
-        });
-
         return new ModelCapabilityEditor(
             panel,
-            capabilityCombos,
             visionSwitch,
             reasoningSwitch,
             reasoningSwitches,
@@ -14283,50 +14316,6 @@ private void UpdateGatewayStatus()
         return row;
     }
 
-    private static Grid BuildCapabilityComboGrid(
-        IReadOnlyList<(Capability Capability, string Label)> labels,
-        CapabilityProfile profile,
-        IDictionary<Capability, ComboBox> combos)
-    {
-        var grid = new Grid { ColumnSpacing = 8, RowSpacing = 2 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        for (var index = 0; index < labels.Count; index++)
-        {
-            var (capability, label) = labels[index];
-            var combo = new ComboBox
-            {
-                Header = label,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                MinWidth = 0
-            };
-            AutomationProperties.SetAutomationId(combo, $"ModelCapability{capability}");
-            AutomationProperties.SetName(combo, $"{label}能力状态");
-            foreach (var (state, stateLabel) in CapabilityStateOptions)
-            {
-                var item = new ComboBoxItem { Content = stateLabel, Tag = state };
-                combo.Items.Add(item);
-                if (state == profile.GetState(capability))
-                {
-                    combo.SelectedItem = item;
-                }
-            }
-
-            combos[capability] = combo;
-            var row = index / 2;
-            if (grid.RowDefinitions.Count <= row)
-            {
-                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
-
-            Grid.SetRow(combo, row);
-            Grid.SetColumn(combo, index % 2);
-            grid.Children.Add(combo);
-        }
-
-        return grid;
-    }
-
     private static IReadOnlyList<ReasoningEffort> ReadReasoningEfforts(ModelCapabilityEditor editor)
         => editor.ReasoningEffortSwitches
             .Where(static toggle => toggle.IsOn)
@@ -14341,22 +14330,24 @@ private void UpdateGatewayStatus()
 
     private static CapabilityProfile ReadCapabilityEditor(
         ModelCapabilityEditor editor,
-        StoredProviderModel model,
-        ModelType modelType)
+        CapabilityProfile stored,
+        ModelType modelType,
+        bool audioEnabled,
+        bool videoEnabled)
     {
-        var states = editor.CapabilityCombos.ToDictionary(
-            static pair => pair.Key,
-            static pair => pair.Value.SelectedItem is ComboBoxItem { Tag: CapabilityState state }
-                ? state
-                : CapabilityState.Unknown);
-        states[Capability.Reasoning] = editor.ReasoningSwitch.IsOn
-            ? CapabilityState.Supported
-            : CapabilityState.Unsupported;
+        var states = new Dictionary<Capability, CapabilityState>();
+        var isText = modelType == ModelType.TextGeneration;
+        if (isText)
+            states[Capability.Reasoning] = editor.ReasoningSwitch.IsOn
+                ? CapabilityState.Supported
+                : CapabilityState.Unsupported;
+        if (ModelCapabilityEditorDefaults.ResolveMediaToggleEdit(stored.GetState(Capability.Audio), audioEnabled) is { } audio)
+            states[Capability.Audio] = audio;
+        if (ModelCapabilityEditorDefaults.ResolveMediaToggleEdit(stored.GetState(Capability.Video), videoEnabled) is { } video)
+            states[Capability.Video] = video;
+
         return ModelCapabilityEditorDefaults.ResolveEditedCapabilities(
-            GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson),
-            modelType,
-            states,
-            editor.VisionSwitch.IsOn);
+            stored, modelType, states, visionEnabled: isText ? editor.VisionSwitch.IsOn : null);
     }
 
     private static StackPanel BuildPricingEditor(StoredProviderModel model, ProviderKind? providerKind)
@@ -14583,6 +14574,9 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public bool CanTest => !_isBasalt || _basaltModelRunning;
     public string? TestToolTip => _isBasalt && !_basaltModelRunning ? "启动并验证模型后，才能测试。" : null;
     public bool CanToggleEnabled => !_isBasalt || !_basaltRunningInstance;
+    public Visibility DeleteModelVisibility =>
+        _providerKind == ProviderKind.BailianTokenPlan && MainPage.FindBailianNativeIdentity(_source) is not null
+            ? Visibility.Collapsed : Visibility.Visible;
     public string? ToggleToolTip => _isBasalt && _basaltRunningInstance
         ? "请先在左侧点击「卸载」关闭当前实例，再切换模型。"
         : null;
@@ -14680,6 +14674,7 @@ public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChang
     public string Name => _source.Name;
     public bool IsEnabled => _source.Enabled;
     public string KeyHashPrefix => "sk-local-" + (_source.KeyHash.Length > 12 ? _source.KeyHash[..12] : _source.KeyHash);
+    public string SpecialGrantAccessibleName => $"{Name} 的特殊模型权限";
     public string DetailText => "创建 " + _source.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") +
                                 (_source.LastUsedAtUtc is { } last ? " · 最近使用 " + last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : " · 未使用") +
                                 " · " + (_source.Enabled ? "已启用" : "已停用");

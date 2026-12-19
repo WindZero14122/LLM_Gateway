@@ -31,6 +31,8 @@
     <Compile Include="..\..\src\LLMGateway.App\UiAsyncEventGuard.cs" Link="App\UiAsyncEventGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\MediaMcpDesktopConfig.cs" Link="App\MediaMcpDesktopConfig.cs" />
     <Compile Include="..\..\src\LLMGateway.App\McpCredentialDialogPresentation.cs" Link="App\McpCredentialDialogPresentation.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SpecialApiGrantEdit.cs" Link="App\SpecialApiGrantEdit.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\KeySpecialModelHelp.cs" Link="App\KeySpecialModelHelp.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalApiKeyEnvironment.cs" Link="App\LocalApiKeyEnvironment.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ModelTestPayloadFormatter.cs" Link="App\ModelTestPayloadFormatter.cs" />

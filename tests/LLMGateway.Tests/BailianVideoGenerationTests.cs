@@ -22,14 +22,21 @@ public sealed class BailianVideoGenerationTests
     private const string PlanKey = "sk-sp-video-fixture";
     private const string Accepted = """{"output":{"task_id":"wan-task-123","task_status":"PENDING"}}""";
 
-    [Fact]
-    public async Task Submits_once_and_returns_result_only_to_the_submitter()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Submits_once_and_returns_result_only_to_the_submitter(bool explicitModel)
     {
         await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", Directories());
         var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
         var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
         await repository.InitializeAsync();
         await repository.UpsertProviderAsync(Provider("plan", protector.Protect(PlanKey), ProviderKind.BailianTokenPlan));
+        var native = BailianNativeModelCatalog.VideoGeneration;
+        var modelId = native.GetProviderModelId("plan");
+        if (explicitModel)
+            await repository.UpsertProviderModelAsync(new(modelId, "plan", native.UpstreamModelId,
+                native.DisplayName, "{}", true, 0, PrimaryModelType: native.ModelType));
         var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
         await runtime.InitializeAsync();
 
@@ -40,7 +47,7 @@ public sealed class BailianVideoGenerationTests
         var ledger = new InMemoryUsageLedger();
         var service = Make(app.Services, runtime, fake, ledger);
 
-        var submission = await service.SubmitAsync("caller-A", "plan", Prompt, "9:16", CancellationToken.None);
+        var submission = await service.SubmitAsync("caller-A", "plan", Prompt, "9:16", CancellationToken.None, explicitModel ? modelId : null);
         Assert.Equal(202, submission.Status);
         Assert.Equal("pending", submission.State);
         Assert.NotNull(submission.JobId);
@@ -77,6 +84,7 @@ public sealed class BailianVideoGenerationTests
         Assert.Null(poll.AsyncHeader);
 
         var attempt = Assert.Single(Assert.Single(await ledger.GetRecentAsync()).Attempts);
+        Assert.Equal(explicitModel ? modelId : null, attempt.ProviderModelId);
         Assert.Null(attempt.EstimatedCost);
         var serialized = JsonSerializer.Serialize(attempt);
         foreach (var secret in new[] { Prompt, Clip, PlanKey, UpstreamId })
@@ -104,6 +112,32 @@ public sealed class BailianVideoGenerationTests
         var answer = await service.PollAsync("caller", submission.JobId!, CancellationToken.None);
         Assert.Equal(409, answer.Status);
         Assert.Equal("video_generation_provider_changed", answer.Error);
+        Assert.Single(fake.Requests);
+    }
+
+    [Fact]
+    public async Task Poll_does_not_rebind_an_explicit_job_when_native_row_is_disabled()
+    {
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", Directories());
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(Provider("plan", protector.Protect(PlanKey), ProviderKind.BailianTokenPlan));
+        var native = BailianNativeModelCatalog.VideoGeneration;
+        var model = new StoredProviderModel(native.GetProviderModelId("plan"), "plan", native.UpstreamModelId,
+            native.DisplayName, "{}", true, 0, PrimaryModelType: native.ModelType);
+        await repository.UpsertProviderModelAsync(model);
+        var runtime = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        await runtime.InitializeAsync();
+        var fake = new StubHandler((HttpStatusCode.OK, Accepted));
+        var service = Make(app.Services, runtime, fake, new InMemoryUsageLedger());
+        var submission = await service.SubmitAsync("caller", "plan", Prompt, "16:9", CancellationToken.None, model.Id);
+        Assert.Equal(202, submission.Status);
+
+        await repository.UpsertProviderModelAsync(model with { Enabled = false });
+        await runtime.ReloadAsync();
+        Assert.Equal(409, (await service.PollAsync("caller", submission.JobId!, CancellationToken.None)).Status);
+        Assert.Equal(422, (await service.SubmitAsync("caller", "plan", Prompt, "16:9", CancellationToken.None)).Status);
         Assert.Single(fake.Requests);
     }
 

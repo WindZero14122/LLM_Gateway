@@ -59,20 +59,26 @@ public static class ModelCapabilityEditorDefaults
         CapabilityProfile storedProfile,
         ModelType modelType,
         IReadOnlyDictionary<Capability, CapabilityState> editedStates,
-        bool visionEnabled)
+        bool? visionEnabled)
     {
         ArgumentNullException.ThrowIfNull(storedProfile);
         ArgumentNullException.ThrowIfNull(editedStates);
 
-        var states = new Dictionary<Capability, CapabilityState>(editedStates)
-        {
-            [Capability.TextGeneration] = modelType == ModelType.TextGeneration
-                ? CapabilityState.Supported
-                : storedProfile.GetState(Capability.TextGeneration),
-            [Capability.Vision] = visionEnabled ? CapabilityState.Supported : CapabilityState.Unsupported
-        };
+        var states = new Dictionary<Capability, CapabilityState>(storedProfile.States);
+        foreach (var (capability, state) in editedStates)
+            states[capability] = state;
+        if (modelType == ModelType.TextGeneration)
+            states[Capability.TextGeneration] = CapabilityState.Supported;
+        if (visionEnabled is { } vision)
+            states[Capability.Vision] = vision ? CapabilityState.Supported : CapabilityState.Unsupported;
         return new CapabilityProfile(states);
     }
+
+    /// <summary>Projects an audio/video binary switch without converting an unchanged unknown to unsupported.</summary>
+    public static CapabilityState? ResolveMediaToggleEdit(CapabilityState storedState, bool enabled)
+        => enabled == (storedState == CapabilityState.Supported)
+            ? null
+            : enabled ? CapabilityState.Supported : CapabilityState.Unsupported;
 
     /// <summary>
     /// Resolves reasoning tiers with the same explicit-value and default rules

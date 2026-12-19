@@ -9,7 +9,8 @@ internal sealed class BailianVideoJobs
     private readonly Lock _gate = new();
     private readonly Dictionary<string, Entry> _jobs = new(StringComparer.Ordinal);
 
-    internal sealed record Binding(string ProviderId, string? CredentialId, long Revision, string CredentialFingerprint);
+    internal sealed record Binding(string ProviderId, string? CredentialId, long Revision, string CredentialFingerprint,
+        string? ProviderModelId = null);
     internal sealed record Lookup(string UpstreamTaskId, Binding Binding);
     private sealed record Entry(string Owner, DateTimeOffset ExpiresAt, Binding Binding)
     {

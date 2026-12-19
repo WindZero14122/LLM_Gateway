@@ -177,6 +177,10 @@ public sealed class GatewayRuntimeConfiguration(
             .Where(model => nativeMediaProviderIds.Contains(model.ProviderId))
             .Select(static model => model.Id)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // A reserved ID under a wrong owner must be rejected, not treated as an absent legacy row.
+        var nativeReservedIds = runtimeProviders.Where(static provider => provider.Kind == ProviderKind.BailianTokenPlan)
+            .SelectMany(static provider => BailianNativeModelCatalog.Models.Select(model => model.GetProviderModelId(provider.Id)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var providerModels = new List<ProviderModel>();
         foreach (var model in stored.ProviderModels)
         {
@@ -286,7 +290,7 @@ public sealed class GatewayRuntimeConfiguration(
             quotaProtection: quotaProtection,
             searchQuotas: stored.SearchQuotas ?? Array.Empty<StoredSearchQuota>(),
             codexOAuth: _codexOAuthConfiguration.Prepare(settings),
-            nativeMediaModels: stored.ProviderModels.Where(model => nativeMediaModelIds.Contains(model.Id)));
+            nativeMediaModels: stored.ProviderModels.Where(model => nativeMediaModelIds.Contains(model.Id) || nativeReservedIds.Contains(model.Id)));
     }
 
     private static string? NormalizeSetting(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();

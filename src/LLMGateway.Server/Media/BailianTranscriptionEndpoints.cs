@@ -30,7 +30,7 @@ internal static class BailianTranscriptionEndpoints
                 return Error(400, "transcription_invalid_request", "Expected a JSON object.");
             var properties = new HashSet<string>(StringComparer.Ordinal);
             foreach (var p in body.EnumerateObject())
-                if (!properties.Add(p.Name) || p.Name is not ("provider_id" or "audio_wav_base64" or "allow_cloud_processing"))
+                if (!properties.Add(p.Name) || p.Name is not ("provider_id" or "provider_model_id" or "audio_wav_base64" or "allow_cloud_processing"))
                     return Error(400, "transcription_invalid_request", "An unsupported or duplicate property was supplied.");
             if (!body.TryGetProperty("allow_cloud_processing", out var consent) || consent.ValueKind != JsonValueKind.True)
                 return Error(422, "transcription_cloud_consent_required", "Explicit permission to send this audio to Bailian is required.");
@@ -40,9 +40,11 @@ internal static class BailianTranscriptionEndpoints
                 audio.GetString() is not { Length: > 0 and <= BailianWaveInput.MaximumBase64Length } base64)
                 return Error(400, "transcription_invalid_request", "A configured provider ID and base64 WAV are required.");
 
+            if (!BailianNativeModelResolver.TryReadOptionalProviderModelId(body, out var providerModelId))
+                return Error(400, "transcription_invalid_request", "provider_model_id must be a bounded non-empty string.");
             var wave = Convert.FromBase64String(base64);
             var duration = BailianWaveInput.ReadDurationMilliseconds(wave);
-            var result = await service.TranscribeAsync(providerId, wave, duration, context.RequestAborted).ConfigureAwait(false);
+            var result = await service.TranscribeAsync(providerId, wave, duration, context.RequestAborted, providerModelId).ConfigureAwait(false);
             if (result.Status == 499 && context.RequestAborted.IsCancellationRequested) return Results.Empty;
             return result.Status == 200
                 ? Results.Json(new

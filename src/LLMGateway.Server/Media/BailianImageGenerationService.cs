@@ -25,14 +25,16 @@ internal sealed class BailianImageGenerationService(
     internal readonly SemaphoreSlim Admission = new(2, 2);
 
     internal async Task<ImageGenerationResult> GenerateAsync(string providerId, string prompt, string size,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? providerModelId = null)
     {
         var snapshot = runtime.CurrentSnapshot;
-        if (!snapshot.Providers.TryGetValue(providerId, out var provider) || !provider.Enabled ||
-            provider.Kind != ProviderKind.BailianTokenPlan ||
-            !BailianMediaProvider.HasFixedEndpoint(provider.Kind, provider.BaseUrl) ||
-            provider.CredentialStrategy != ProviderCredentialStrategy.LegacySingle)
+        if (!snapshot.Providers.TryGetValue(providerId, out var provider) ||
+            !BailianNativeModelResolver.IsProviderAvailable(provider))
             return new(422, "bailian_token_plan_provider_required");
+
+        var native = BailianNativeModelCatalog.ImageGeneration;
+        if (!BailianNativeModelResolver.TryResolve(snapshot, provider, native, providerModelId, out var model))
+            return new(422, "bailian_image_generation_model_unavailable");
 
         ProviderCredentialSelection credential;
         try
@@ -51,11 +53,11 @@ internal sealed class BailianImageGenerationService(
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(provider.TimeoutSeconds ?? 120, 1, 600)));
         using var client = clients.CreateClient(HttpClientName);
         using var request = new HttpRequestMessage(HttpMethod.Post,
-            BailianMediaProvider.TokenPlanBaseUrl + BailianMediaProvider.ImageGenerationPath)
+            native.TokenPlanEndpoint)
         {
             Content = JsonContent.Create(new
             {
-                model = BailianMediaProvider.ImageGenerationModel,
+                model = native.UpstreamModelId,
                 input = new
                 {
                     messages = new[] { new { role = "user", content = new[] { new { text = prompt } } } }
@@ -103,11 +105,11 @@ internal sealed class BailianImageGenerationService(
             var elapsed = timer.ElapsedMilliseconds;
             try
             {
-                var attempt = new UsageAttempt(provider.Id, null, BailianMediaProvider.ImageGenerationModel, status,
+                var attempt = new UsageAttempt(provider.Id, (model?.Id)!, native.UpstreamModelId, status,
                     status == 200, status == 499, usage, null, elapsed,
                     FailureReason: result.Error, ProviderCredentialId: credential.CredentialId);
                 await ledger.RecordAsync(new UsageRecord(Guid.NewGuid().ToString("N"), started,
-                    BailianMediaProvider.ImageGenerationModel, false, status, elapsed, [attempt],
+                    native.UpstreamModelId, false, status, elapsed, [attempt],
                     status == 200 ? LogicalRequestStatus.Succeeded : status == 499
                         ? LogicalRequestStatus.Cancelled : LogicalRequestStatus.Failed,
                     DateTimeOffset.UtcNow), CancellationToken.None).ConfigureAwait(false);

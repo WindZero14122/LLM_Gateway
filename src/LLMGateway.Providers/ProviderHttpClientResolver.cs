@@ -7,7 +7,8 @@ public enum ProviderHttpPurpose
 {
     Catalog = 0,
     ModelTest = 1,
-    Inference = 2
+    Inference = 2,
+    SpecialTextInference = 3
 }
 
 public interface IProviderHttpClientResolver
@@ -130,6 +131,10 @@ public sealed class ProviderHttpClientResolver : IProviderHttpClientResolver, ID
             useProxy: options.Mode != ProviderProxyMode.Direct,
             proxy: proxy,
             policy: _transportPolicy);
+        // These explicit embedding/rerank requests carry only their own bearer credential.
+        // The pool may be reused but must never retain upstream cookies.
+        if (purpose == ProviderHttpPurpose.SpecialTextInference)
+            handler.UseCookies = false;
 
         HttpMessageHandler finalHandler;
         try
@@ -150,7 +155,7 @@ public sealed class ProviderHttpClientResolver : IProviderHttpClientResolver, ID
             {
                 ProviderHttpPurpose.Catalog => TimeSpan.FromSeconds(30),
                 ProviderHttpPurpose.ModelTest => TimeSpan.FromSeconds(120),
-                ProviderHttpPurpose.Inference => Timeout.InfiniteTimeSpan,
+                ProviderHttpPurpose.Inference or ProviderHttpPurpose.SpecialTextInference => Timeout.InfiniteTimeSpan,
                 _ => throw new ArgumentOutOfRangeException(nameof(purpose))
             }
         };
