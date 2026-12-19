@@ -1042,6 +1042,7 @@
                                 <SelectorBarItem Text="外观" Tag="appearance" AutomationProperties.AutomationId="SettingsAppearanceTab" />
                                 <SelectorBarItem Text="窗口与启动" Tag="window" AutomationProperties.AutomationId="SettingsWindowTab" />
                                 <SelectorBarItem Text="记忆与同步" Tag="memory-sync" AutomationProperties.AutomationId="SettingsMemorySyncTab" />
+                                <SelectorBarItem Text="侧边栏" Tag="sidebar" AutomationProperties.AutomationId="SettingsSidebarTab" />
                                 <SelectorBarItem Text="诊断" Tag="diagnostics" AutomationProperties.AutomationId="SettingsDiagnosticsTab" />
                             </SelectorBar>
                         </StackPanel>
@@ -1133,6 +1134,26 @@
                             </Border>
                             <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
                         </StackPanel>
+                        <StackPanel x:Name="SettingsSidebarPanel" Spacing="12" Visibility="Collapsed" Loaded="SettingsSidebarPanel_Loaded">
+                            <TextBlock Text="浮动侧边栏标签页" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <TextBlock Text="至少保留一个标签页。隐藏标签页不会结束终端任务或清除浏览器状态。重新开启后会回到原来的顺序。隐藏标签页期间可通过标签右键调整可见标签的顺序。"
+                                       TextWrapping="Wrap" />
+                            <StackPanel x:Name="SettingsSidebarTabChoices" Spacing="6" />
+                            <Button x:Name="SaveSidebarTabSettingsButton" Content="保存侧边栏设置" Click="SaveSidebarTabSettings_Click"
+                                    HorizontalAlignment="Left" IsEnabled="False" AutomationProperties.AutomationId="SaveSidebarTabSettingsButton" />
+                            <TextBlock x:Name="SidebarTabSettingsStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="8">
+                                    <ToggleSwitch x:Name="SettingsAgentProgressSwitch" Header="接收本机代理进度"
+                                                  AutomationProperties.AutomationId="SettingsAgentProgressSwitch"
+                                                  IsEnabled="False" Loaded="SettingsAgentProgressSwitch_Loaded"
+                                                  Toggled="SettingsAgentProgressSwitch_Toggled" />
+                                    <TextBlock Text="开启后，侧边栏「任务」可显示当前 Windows 用户上报的任务名和状态。不接收远程连接，也不会同步聊天内容。" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="SettingsAgentProgressStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+
                         <StackPanel x:Name="SettingsDiagnosticsPanel" Spacing="12" Visibility="Collapsed">
                             <controls:DiagnosticsPanel x:Name="DiagnosticsSettingsPanel" />
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">

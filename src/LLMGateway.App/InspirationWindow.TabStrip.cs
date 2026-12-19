@@ -14,6 +14,22 @@ namespace LLMGateway.App;
 
 public sealed partial class InspirationWindow
 {
+    private HashSet<SidebarTab> _hiddenSidebarTabs = [];
+    private bool _userChangedSidebarTabs;
+
+    internal void ApplySidebarTabVisibility(string? value, bool fromSettings)
+    {
+        if (_windowClosed) return;
+        _userChangedSidebarTabs |= fromSettings;
+        CancelTabDrag();
+        _hiddenSidebarTabs = SidebarTabStripLogic.ParseHidden(value);
+        foreach (var tab in _tabOrder)
+            GetTabButton(tab).Visibility = _hiddenSidebarTabs.Contains(tab) ? Visibility.Collapsed : Visibility.Visible;
+        var next = SidebarTabStripLogic.ResolveVisibleTab(_tabOrder, _hiddenSidebarTabs, _selectedTab);
+        if (next != _selectedTab) SelectTab(next);
+        else SyncTabCheckedStates();
+    }
+
     private SidebarTab[] _tabOrder = [.. SidebarTabStripLogic.DefaultOrder];
     private readonly SidebarTabDragStateMachine _tabDragState = new();
     private readonly SemaphoreSlim _tabOrderPersistenceLock = new(1, 1);
@@ -104,20 +120,13 @@ public sealed partial class InspirationWindow
         menu.Items.Add(moveRight);
         menu.Opening += (_, _) =>
         {
-            var index = Array.IndexOf(_tabOrder, tab);
-            moveLeft.IsEnabled = index > 0;
-            moveRight.IsEnabled = index >= 0 && index < _tabOrder.Length - 1;
+            moveLeft.IsEnabled = SidebarTabStripLogic.MoveVisibleAdjacent(_tabOrder, _hiddenSidebarTabs, tab, -1) is not null;
+            moveRight.IsEnabled = SidebarTabStripLogic.MoveVisibleAdjacent(_tabOrder, _hiddenSidebarTabs, tab, 1) is not null;
         };
-        moveLeft.Click += (_, _) => UiAsyncEventGuard.RunSafe(() =>
-        {
-            var index = Array.IndexOf(_tabOrder, tab);
-            if (index > 0) MoveTabByMenu(index, index - 1, button);
-        }, "InspirationWindow.TabMoveLeft");
-        moveRight.Click += (_, _) => UiAsyncEventGuard.RunSafe(() =>
-        {
-            var index = Array.IndexOf(_tabOrder, tab);
-            if (index >= 0 && index < _tabOrder.Length - 1) MoveTabByMenu(index, index + 1, button);
-        }, "InspirationWindow.TabMoveRight");
+        moveLeft.Click += (_, _) => UiAsyncEventGuard.RunSafe(
+            () => MoveTabByMenu(tab, -1, button), "InspirationWindow.TabMoveLeft");
+        moveRight.Click += (_, _) => UiAsyncEventGuard.RunSafe(
+            () => MoveTabByMenu(tab, 1, button), "InspirationWindow.TabMoveRight");
         if (tab == SidebarTab.Browser)
         {
             menu.Items.Add(new MenuFlyoutSeparator());
@@ -129,7 +138,7 @@ public sealed partial class InspirationWindow
                 {
                     DispatcherQueue.TryEnqueue(() =>
                     {
-                        if (_windowClosed) return;
+                        if (_windowClosed || _hiddenSidebarTabs.Contains(SidebarTab.Browser)) return;
                         if (_selectedTab != SidebarTab.Browser)
                             SelectTab(SidebarTab.Browser);
                         RevealBrowserToolbarFromFallback();
@@ -165,7 +174,7 @@ public sealed partial class InspirationWindow
                 {
                     DispatcherQueue.TryEnqueue(() =>
                     {
-                        if (_windowClosed) return;
+                        if (_windowClosed || _hiddenSidebarTabs.Contains(SidebarTab.Files)) return;
                         if (_selectedTab != SidebarTab.Files)
                             SelectTab(SidebarTab.Files);
                         RevealFilesToolbarFromFallback();
@@ -193,11 +202,12 @@ public sealed partial class InspirationWindow
         button.ContextFlyout = menu;
     }
 
-    private void MoveTabByMenu(int fromIndex, int toIndex, ToggleButton button)
+    private void MoveTabByMenu(SidebarTab tab, int offset, ToggleButton button)
     {
+        if (SidebarTabStripLogic.MoveVisibleAdjacent(_tabOrder, _hiddenSidebarTabs, tab, offset) is not { } next) return;
         CancelTabDrag();
         _userReorderedTabs = true;
-        ApplyTabOrder(SidebarTabStripLogic.Move(_tabOrder, fromIndex, toIndex), persist: true);
+        ApplyTabOrder(next, persist: true);
         button.Focus(FocusState.Keyboard);
         button.StartBringIntoView();
     }
@@ -239,7 +249,7 @@ public sealed partial class InspirationWindow
     private void OnTabButtonPointerPressed(SidebarTab tab, ToggleButton button, PointerRoutedEventArgs e)
         => UiAsyncEventGuard.RunSafe(() =>
         {
-            if (_windowClosed) return;
+            if (_windowClosed || _hiddenSidebarTabs.Count != 0) return;
             var headerPoint = e.GetCurrentPoint(TabHeader);
             if (e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !headerPoint.Properties.IsLeftButtonPressed)
                 return;

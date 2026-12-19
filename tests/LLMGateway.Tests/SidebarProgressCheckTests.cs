@@ -10,6 +10,25 @@ public sealed class SidebarProgressCheckTests
 {
     private const string ValidDotUrl = "https://chatgpt.com/dots/synthetic-dot-42?tab=active";
 
+    [Fact]
+    public void Dots_shortcut_uses_new_tab_without_treating_the_landing_page_as_a_progress_target()
+    {
+        const string landing = "https://chatgpt.com/dots";
+        Assert.False(SidebarProgressCheckRoutePolicy.TryParseStrictDotChatRoute(landing, out _, out _));
+        var root = FindRepositoryRoot();
+        var source = File.ReadAllText(Path.Combine(root, "src", "LLMGateway.App", "SidebarBrowserPage.ProgressChecks.cs"));
+        Assert.Contains("ProgressCheckOpenDots", source, StringComparison.Ordinal);
+        Assert.Contains("const string dotsPage = \"https://chatgpt.com/dots\";", source, StringComparison.Ordinal);
+        var handler = source.IndexOf("void OnOpenDots(", StringComparison.Ordinal);
+        var retry = source.IndexOf("async void OnRetry(", handler, StringComparison.Ordinal);
+        Assert.Contains("refreshLifetime.Cancel()", source[handler..retry], StringComparison.Ordinal);
+        Assert.Contains("dialog.Hide()", source[handler..retry], StringComparison.Ordinal);
+        var branch = source.IndexOf("if (openDotsRequested)", retry, StringComparison.Ordinal);
+        var secondary = source.IndexOf("if (result == ContentDialogResult.Secondary)", branch, StringComparison.Ordinal);
+        Assert.Contains("CreateTab(dotsPage, \"Dots\")", source[branch..secondary], StringComparison.Ordinal);
+        Assert.Contains("return;", source[branch..secondary], StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("https://chatgpt.com/dots/abc123", "https://chatgpt.com/dots/abc123", "abc123")]
     [InlineData("https://CHATGPT.COM/dots/room_01?view=main#frag", "https://chatgpt.com/dots/room_01?view=main", "room_01")]

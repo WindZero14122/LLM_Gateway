@@ -40,6 +40,27 @@ public sealed class AppearanceSettingsControl : UserControl
     };
     private readonly TextBlock _previewBadgeText = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
 
+    private readonly RadioButtons _themeSelector = new()
+    {
+        Header = MainWindowBackgroundPolicy.ThemeSelectorHeader,
+        MaxColumns = 3
+    };
+    private readonly RadioButton _lightThemeOption = new()
+    {
+        Content = MainWindowBackgroundPolicy.LightThemeLabel,
+        Tag = WindowThemeMode.Light
+    };
+    private readonly RadioButton _darkThemeOption = new()
+    {
+        Content = MainWindowBackgroundPolicy.DarkThemeLabel,
+        Tag = WindowThemeMode.Dark
+    };
+    private readonly RadioButton _systemThemeOption = new()
+    {
+        Content = MainWindowBackgroundPolicy.SystemThemeLabel,
+        Tag = WindowThemeMode.System
+    };
+
     private readonly RadioButtons _modeSelector = new()
     {
         Header = MainWindowBackgroundPolicy.ModeSelectorHeader,
@@ -126,6 +147,10 @@ public sealed class AppearanceSettingsControl : UserControl
 
     public AppearanceSettingsControl()
     {
+        _themeSelector.Items.Add(_lightThemeOption);
+        _themeSelector.Items.Add(_darkThemeOption);
+        _themeSelector.Items.Add(_systemThemeOption);
+
         _modeSelector.Items.Add(_defaultOption);
         _modeSelector.Items.Add(_liquidRainbowOption);
         _modeSelector.Items.Add(_localImageOption);
@@ -186,6 +211,7 @@ public sealed class AppearanceSettingsControl : UserControl
         var root = new StackPanel { Spacing = 12 };
 
         var options = new StackPanel { Spacing = 12, VerticalAlignment = VerticalAlignment.Center };
+        options.Children.Add(_themeSelector);
         options.Children.Add(_modeSelector);
         options.Children.Add(_materialSelector);
 
@@ -221,7 +247,8 @@ public sealed class AppearanceSettingsControl : UserControl
         foreach (var text in new[]
         {
             "选好后，主窗口和侧边栏会一起变化。外观设置和背景图片只保存在这台电脑上。",
-            "系统云母跟随 Windows 主题，毛玻璃会模糊背景，液态玻璃更通透，边缘带有高光。",
+            "主题可以固定为亮色或暗色，也可以跟随 Windows；不会改变系统设置。",
+            "系统云母、毛玻璃和液态玻璃可独立选择。毛玻璃会模糊背景，液态玻璃更通透，边缘带有高光。",
             "窗口隐藏或最小化时，液态彩虹会暂停。关闭系统动画后，彩虹会保持静止。",
             "本地图片会自动裁剪以铺满窗口。切换到其他背景不会删除已选图片。",
             MainWindowBackgroundPolicy.BoundedImageHint
@@ -285,6 +312,7 @@ public sealed class AppearanceSettingsControl : UserControl
 
     private void WireEvents()
     {
+        _themeSelector.SelectionChanged += ThemeSelector_SelectionChanged;
         _modeSelector.SelectionChanged += ModeSelector_SelectionChanged;
         _materialSelector.SelectionChanged += MaterialSelector_SelectionChanged;
         _chooseImageButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(ChooseImageAsync, "AppearanceSettings.ChooseImage");
@@ -333,6 +361,8 @@ public sealed class AppearanceSettingsControl : UserControl
 
         _imageButtons.Orientation = width < 250 ? Orientation.Vertical : Orientation.Horizontal;
         var columns = width >= threeColumnsWidth ? 3 : width >= 260 ? 2 : 1;
+        if (_themeSelector.MaxColumns != columns)
+            _themeSelector.MaxColumns = columns;
         if (_modeSelector.MaxColumns != columns)
             _modeSelector.MaxColumns = columns;
         if (_materialSelector.MaxColumns != columns)
@@ -343,6 +373,10 @@ public sealed class AppearanceSettingsControl : UserControl
     {
         AutomationProperties.SetAutomationId(_previewCardBorder, "MainWindowBackgroundPreview");
         AutomationProperties.SetName(_previewCardBorder, "窗口背景与材质预览");
+        AutomationProperties.SetAutomationId(_themeSelector, "AppearanceThemeSelector");
+        AutomationProperties.SetAutomationId(_lightThemeOption, "AppearanceThemeLight");
+        AutomationProperties.SetAutomationId(_darkThemeOption, "AppearanceThemeDark");
+        AutomationProperties.SetAutomationId(_systemThemeOption, "AppearanceThemeSystem");
         AutomationProperties.SetAutomationId(_modeSelector, "MainWindowBackgroundModeSelector");
         AutomationProperties.SetAutomationId(_defaultOption, "BackgroundModeDefaultOption");
         AutomationProperties.SetAutomationId(_liquidRainbowOption, "BackgroundModeLiquidRainbowOption");
@@ -411,6 +445,15 @@ public sealed class AppearanceSettingsControl : UserControl
         {
             DispatcherQueue.TryEnqueue(Render);
         }
+    }
+
+    private void ThemeSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_rendering || _pickingImage || _settings is not { IsLoaded: true, IsSaving: false } settings)
+            return;
+
+        if (_themeSelector.SelectedItem is RadioButton { Tag: WindowThemeMode theme })
+            _ = UiAsyncEventGuard.RunSafeAsync(() => settings.SetThemeAsync(theme), "AppearanceSettings.ChangeTheme");
     }
 
     private void ModeSelector_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -516,6 +559,13 @@ public sealed class AppearanceSettingsControl : UserControl
                 ? MainWindowBackgroundMode.LocalImage
                 : null);
 
+            _themeSelector.SelectedIndex = settings.Theme switch
+            {
+                WindowThemeMode.Light => 0,
+                WindowThemeMode.Dark => 1,
+                _ => 2
+            };
+
             _modeSelector.SelectedIndex = uiMode switch
             {
                 MainWindowBackgroundMode.LiquidRainbow => 1,
@@ -531,6 +581,7 @@ public sealed class AppearanceSettingsControl : UserControl
             };
 
             var controlsEnabled = settings.IsLoaded && !settings.IsSaving && !_pickingImage;
+            _themeSelector.IsEnabled = controlsEnabled;
             _modeSelector.IsEnabled = controlsEnabled;
             _materialSelector.IsEnabled = controlsEnabled;
             _chooseImageButton.IsEnabled = controlsEnabled;
