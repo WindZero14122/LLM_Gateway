@@ -42,6 +42,35 @@ public static class ProviderEditingSmokeNative {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr handle);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr handle, out uint processId);
+    [StructLayout(LayoutKind.Sequential)] public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+    public static bool ClickOwnedPoint(int x, int y, uint owner) {
+        // UIA uses physical screen coordinates. Resolve the target under the
+        // same DPI context before injecting a click into the hosted desktop.
+        var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
+        if (previous == IntPtr.Zero) return false;
+        try {
+            var point = new Point { X = x, Y = y };
+            var foregroundWindow = GetForegroundWindow();
+            var hitWindow = WindowFromPoint(point);
+            if (GetWindowThreadProcessId(foregroundWindow, out uint foreground) == 0 ||
+                foreground != owner ||
+                GetWindowThreadProcessId(hitWindow, out uint hit) == 0 ||
+                hit != owner ||
+                !SetCursorPos(x, y) ||
+                GetForegroundWindow() != foregroundWindow ||
+                WindowFromPoint(point) != hitWindow) return false;
+            mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+            mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+            return true;
+        } finally {
+            SetThreadDpiAwarenessContext(previous);
+        }
+    }
 }
 '@
 
@@ -106,6 +135,40 @@ public static class ProviderEditingSmokeNative {
             $focused = $raw.GetParent($focused)
         }
         return $false
+    }
+
+    function Click-OwnedProviderModelRow($item) {
+        if ($item.Current.ProcessId -ne $ProcessId -or $item.Current.IsOffscreen -or -not $item.Current.IsEnabled) {
+            throw 'Only the exact visible owned model row can receive a pointer click.'
+        }
+        [void][ProviderEditingSmokeNative]::SetForegroundWindow($WindowHandle)
+        $point = [System.Windows.Point]::new()
+        if (-not $item.TryGetClickablePoint([ref]$point)) {
+            $bounds = $item.Current.BoundingRectangle
+            if ($bounds.IsEmpty) { throw 'The synthetic model row has no clickable bounds.' }
+            $point = [System.Windows.Point]::new($bounds.X + $bounds.Width / 2, $bounds.Y + $bounds.Height / 2)
+        }
+        $x = [int][Math]::Round($point.X)
+        $y = [int][Math]::Round($point.Y)
+        $hit = $elementType::FromPoint([System.Windows.Point]::new($x, $y))
+        while ($hit -and $hit.Current.ProcessId -eq $ProcessId) {
+            if ($hit.Equals($item)) {
+                if (-not [ProviderEditingSmokeNative]::ClickOwnedPoint($x, $y, [uint32]$ProcessId)) {
+                    throw 'The Windows hit test or foreground check refused the model-row click.'
+                }
+                return
+            }
+            $hit = $raw.GetParent($hit)
+        }
+        throw 'The candidate click did not hit the exact intended model row in the hosted process.'
+    }
+
+    function Confirm-ProviderModelSelectionCount([int]$count, [string]$description) {
+        # The filter status announces total selections, including currently hidden rows.
+        [void](Wait-ProviderEditingSmoke {
+            $status = Find-OwnedProviderControl $root $byId 'ProviderModelImportFilterStatus' -Visible
+            $status -and $status.Current.Name -cmatch "(?<!\d)$count\D+$"
+        } $description)
     }
 
     function Set-OwnedProviderText([string]$id, [string]$value) {
@@ -248,15 +311,20 @@ SELECT COUNT(*) FROM providers WHERE Id='$providerId' AND Name='$renamedProvider
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'AddProviderModelButton')
         $list = Require-OwnedProviderControl 'ProviderModelImportList'
         $alpha = Wait-ProviderEditingSmoke {
-            Find-OwnedListItem $list $byName 'SmokeAlphaModel'
+            Find-OwnedListItem $list $byName 'SmokeAlphaModel' -Visible
         } 'initial model list from the loopback fixture'
-        $alpha.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).AddToSelection()
+        # Drive WinUI's ordinary selection interaction; the automation peer
+        # returned an HRESULT for AddToSelection in Multiple selection mode.
+        Click-OwnedProviderModelRow $alpha
+        Confirm-ProviderModelSelectionCount 1 'the real click selected Alpha'
         Set-OwnedProviderText 'ProviderModelImportSearchInput' 'BETA'
         $beta = Wait-ProviderEditingSmoke {
             $item = Find-OwnedListItem $list $byName 'SmokeBetaModel' -Visible
             if ($item -and -not (Find-OwnedListItem $list $byName 'SmokeAlphaModel' -Visible)) { $item }
         } 'case-insensitive live filter hid Alpha and retained Beta without Enter'
-        $beta.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).AddToSelection()
+        Confirm-ProviderModelSelectionCount 1 'the Alpha selection survived being filtered out'
+        Click-OwnedProviderModelRow $beta
+        Confirm-ProviderModelSelectionCount 2 'Beta selection was added without dropping the hidden Alpha'
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
         [void](Wait-ProviderEditingSmoke {
             (Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
