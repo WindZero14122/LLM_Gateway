@@ -46,17 +46,17 @@ internal static class BailianNativeMediaProtocol
         endpoints.MapGet(TaskRoute, PollAsync);
     }
 
-    internal static (BailianNativeModel Model, string Operation)? Select(string path, string? model)
+    internal static BailianNativeModel? Select(string path, string? model)
         => (path, model) switch
         {
             (BailianMediaProvider.TranscriptionPath, BailianMediaProvider.TranscriptionModel) =>
-                (BailianNativeModelCatalog.Transcription, SpecialApiModelGrants.Transcriptions),
+                BailianNativeModelCatalog.Transcription,
             (BailianMediaProvider.TranscriptionPath, BailianMediaProvider.ImageGenerationModel) =>
-                (BailianNativeModelCatalog.ImageGeneration, SpecialApiModelGrants.Images),
+                BailianNativeModelCatalog.ImageGeneration,
             (BailianMediaProvider.SynthesisPath, BailianMediaProvider.SynthesisModel) =>
-                (BailianNativeModelCatalog.Synthesis, SpecialApiModelGrants.Speech),
+                BailianNativeModelCatalog.Synthesis,
             (BailianMediaProvider.VideoGenerationPath, BailianMediaProvider.VideoGenerationModel) =>
-                (BailianNativeModelCatalog.VideoGeneration, SpecialApiModelGrants.Videos),
+                BailianNativeModelCatalog.VideoGeneration,
             _ => null
         };
 
@@ -92,12 +92,12 @@ internal static class BailianNativeMediaProtocol
                 !json.TryGetProperty("input", out var input) || input.ValueKind != JsonValueKind.Object)
                 return Error(400, "InvalidParameter", "Expected native DashScope input and model fields.");
             if (Select(path, ReadString(json, "model")) is not { } selected)
-                return Error(404, "ModelNotFound", "No granted native media model matches this path.");
-            if (selected.Model.ModelType != ModelType.SpeechRecognition && raw.Length > MaximumSmallRequest)
+                return Error(404, "ModelNotFound", "No supported native media model matches this path.");
+            if (selected.ModelType != ModelType.SpeechRecognition && raw.Length > MaximumSmallRequest)
                 return Error(413, "InvalidParameter", "The media request exceeds the supported size.");
-            if (!BailianNativeMediaSchema.Accepts(json, selected.Model.ModelType))
+            if (!BailianNativeMediaSchema.Accepts(json, selected.ModelType))
                 return Error(400, "InvalidParameter", "The native request is outside the Gateway supported media subset.");
-            return await dispatch.SubmitAsync(owner, selected.Model, selected.Operation, raw, ct).ConfigureAwait(false);
+            return await dispatch.SubmitAsync(owner, selected, raw, ct).ConfigureAwait(false);
         }
         catch (NativeMediaSizeException) { return Error(413, "InvalidParameter", "The media request exceeds the supported size."); }
         catch (BadHttpRequestException ex) when (ex.StatusCode == 413) { return Error(413, "InvalidParameter", "The media request exceeds the supported size."); }
@@ -175,24 +175,27 @@ internal static class BailianNativeMediaProtocol
 internal sealed class NativeMediaSizeException : Exception;
 
 internal sealed class BailianNativeMediaDispatcher(
-    GatewayRuntimeConfiguration runtime, IStoredGatewayConfigurationRepository repository, SpecialApiAccess access,
+    GatewayRuntimeConfiguration runtime, IStoredGatewayConfigurationRepository repository,
     IHttpClientFactory clients, IProviderCredentialDispatchValidator dispatchValidator, IUsageLedger ledger,
     BailianNativeVideoTasks tasks, ILogger<BailianNativeMediaDispatcher> logger)
 {
     internal readonly SemaphoreSlim Submissions = new(2, 2);
     internal readonly SemaphoreSlim Queries = new(4, 4);
     private sealed record Target(StoredProvider Provider, StoredProviderModel Model,
-        ProviderCredentialSelection Credential, SpecialApiModelGrant Grant)
+        ProviderCredentialSelection Credential)
     {
         internal BailianNativeVideoTasks.Binding Binding() => new(Provider.Id, Model.Id, Credential.CredentialId,
             Credential.CredentialRevision, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Credential.ApiKey))));
     }
 
     internal async Task<IResult> SubmitAsync(GatewayAuthenticationPartition owner, BailianNativeModel native,
-        string operation, ReadOnlyMemory<byte> body, CancellationToken ct)
+        ReadOnlyMemory<byte> body, CancellationToken ct)
     {
-        var target = await ResolveAsync(owner, native, operation, ct).ConfigureAwait(false);
-        if (target is null) return NotGranted();
+        var snapshot = runtime.CurrentSnapshot;
+        if (SpecialApiLocalAccess.FindEnabledKey(snapshot.LocalApiKeys, owner) is not { } key)
+            return BailianNativeMediaProtocol.Error(401, "InvalidApiKey", "A valid Gateway Local API Key is required.");
+        var target = Resolve(snapshot, native);
+        if (target is null) return NotAvailable(taskId: null);
         var video = native.ModelType == ModelType.VideoGeneration;
         var reservation = video ? tasks.TryReserve() : null;
         if (video && reservation is null)
@@ -203,12 +206,15 @@ internal sealed class BailianNativeMediaDispatcher(
             request.Content = new ReadOnlyMemoryContent(body);
             request.Content.Headers.ContentType = new("application/json");
             if (video) request.Headers.Add(BailianNativeMediaProtocol.AsyncHeader, "enable");
-            return await SendAsync(target, request, owner, native, reservation, taskId: null, ct).ConfigureAwait(false);
+            return await SendAsync(target, request, owner, key, native, reservation, taskId: null, ct).ConfigureAwait(false);
         }
     }
 
     internal async Task<IResult> PollAsync(GatewayAuthenticationPartition owner, string taskId, CancellationToken ct)
     {
+        var snapshot = runtime.CurrentSnapshot;
+        if (SpecialApiLocalAccess.FindEnabledKey(snapshot.LocalApiKeys, owner) is not { } key)
+            return NotAvailable(taskId);
         var (status, binding) = tasks.BeginPoll(taskId, owner.Key);
         if (binding is null) return status == 429
             ? BailianNativeMediaProtocol.Error(429, "Throttling", "Poll this task less frequently.")
@@ -217,43 +223,78 @@ internal sealed class BailianNativeMediaDispatcher(
         try
         {
             var native = BailianNativeModelCatalog.VideoGeneration;
-            var target = await ResolveAsync(owner, native, SpecialApiModelGrants.Videos, ct).ConfigureAwait(false);
-            if (target is null || target.Binding() != binding)
-                return BailianNativeMediaProtocol.Error(404, "TaskNotFound", "The task is unavailable.");
+            // Existing tasks are pinned to their upstream provider and credential; a new matching
+            // provider neither authorizes another key nor moves an existing job.
+            var target = Resolve(snapshot, native, binding);
+            if (target is null || target.Binding() != binding) return NotAvailable(taskId);
             accepted = true;
             using var request = new HttpRequestMessage(HttpMethod.Get,
                 BailianMediaProvider.TokenPlanBaseUrl + BailianMediaProvider.VideoTaskPath + taskId);
-            return await SendAsync(target, request, owner, native, reservation: null, taskId, ct).ConfigureAwait(false);
+            return await SendAsync(target, request, owner, key, native, reservation: null, taskId, ct).ConfigureAwait(false);
         }
         finally { tasks.EndPoll(taskId, accepted); }
     }
 
-    private async Task<Target?> ResolveAsync(GatewayAuthenticationPartition owner, BailianNativeModel native,
-        string operation, CancellationToken ct)
+    private Target? Resolve(GatewayRuntimeSnapshot snapshot, BailianNativeModel native,
+        BailianNativeVideoTasks.Binding? binding = null)
     {
-        var grant = await access.ResolveModelGrantAsync(owner, operation, native.UpstreamModelId, ct).ConfigureAwait(false);
-        if (grant is null || !string.Equals(grant.PublicModelId, native.UpstreamModelId, StringComparison.Ordinal)) return null;
-        var snapshot = runtime.CurrentSnapshot;
-        if (!snapshot.Providers.TryGetValue(grant.ProviderId, out var provider) ||
-            !BailianNativeModelResolver.TryResolve(snapshot, provider, native, grant.ProviderModelId, out var model) ||
-            model is null || !string.Equals(model.Id, grant.ProviderModelId, StringComparison.Ordinal))
-            return null;
+        var routes = ConfiguredRoutes(snapshot.Providers.Values,
+            id => snapshot.NativeMediaModels.GetValueOrDefault(id), native, binding?.Provider).Take(2).ToArray();
+        if (routes.Length != 1) return null;
+        var (provider, model) = routes[0];
+        if (binding is not null && model.Id != binding.Model) return null;
         try
         {
-            var credential = runtime.SelectProviderCredential(provider.Id);
+            var credential = runtime.SelectProviderCredential(provider.Id, binding?.Credential);
             if (BailianMediaProvider.HasFixedEndpoint(provider.Kind, credential.EndpointBinding) &&
                 BailianMediaProvider.AcceptsApiKey(provider.Kind, credential.ApiKey))
-                return new(provider, model, credential, grant);
+                return new(provider, model, credential);
         }
         catch (Exception e) when (e is CryptographicException or ProviderCredentialUnavailableException or FormatException or ArgumentException)
         {
-            // Preserve the single no-membership response; never include credential information.
+            // Invalid credentials never become a fallback to another provider or another billing path.
         }
         return null;
     }
 
+    private static IEnumerable<(StoredProvider Provider, StoredProviderModel Model)> ConfiguredRoutes(
+        IEnumerable<StoredProvider> providers, Func<string, StoredProviderModel?> findModel,
+        BailianNativeModel native, string? pinnedProvider)
+    {
+        foreach (var provider in providers)
+        {
+            if ((pinnedProvider is not null && provider.Id != pinnedProvider) ||
+                !BailianNativeModelResolver.IsProviderAvailable(provider) ||
+                string.IsNullOrWhiteSpace(provider.ProtectedApiKey) || !SpecialApiLocalAccess.IsCanonicalId(provider.Id))
+                continue;
+            var id = native.GetProviderModelId(provider.Id);
+            // Unlike /v1/media, these paths must never use an implicit legacy model.
+            if (SpecialApiLocalAccess.IsCanonicalId(id) && findModel(id) is { } model && model.Id == id &&
+                BailianNativeModelResolver.MatchesExplicitModel(model, provider, native))
+                yield return (provider, model);
+        }
+    }
+
+    private static bool MatchesStoredRoute(StoredGatewaySnapshot current, Target target, BailianNativeModel native, bool polling)
+    {
+        var models = current.ProviderModels.ToLookup(static model => model.Id, StringComparer.OrdinalIgnoreCase);
+        var routes = ConfiguredRoutes(current.Providers, id =>
+        {
+            var rows = models[id].Take(2).ToArray();
+            return rows.Length == 1 ? rows[0] : null;
+        }, native, polling ? target.Provider.Id : null).Take(2).ToArray();
+        if (routes.Length != 1) return false;
+        var (provider, model) = routes[0];
+        return provider.Id == target.Provider.Id && model.Id == target.Model.Id &&
+            provider.Kind == target.Provider.Kind && provider.Protocol == target.Provider.Protocol &&
+            provider.BaseUrl == target.Provider.BaseUrl &&
+            provider.CredentialRevision == target.Credential.CredentialRevision &&
+            provider.PrimaryCredentialId == target.Credential.CredentialId &&
+            provider.ProtectedApiKey == target.Provider.ProtectedApiKey;
+    }
+
     private async Task<IResult> SendAsync(Target target, HttpRequestMessage request,
-        GatewayAuthenticationPartition owner, BailianNativeModel native, BailianNativeVideoTasks.Reservation? reservation,
+        GatewayAuthenticationPartition owner, StoredLocalApiKey key, BailianNativeModel native, BailianNativeVideoTasks.Reservation? reservation,
         string? taskId, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -272,17 +313,12 @@ internal sealed class BailianNativeMediaDispatcher(
                 credential.CredentialRevision, token).ConfigureAwait(false);
             if (invalid is not null)
                 return BailianNativeMediaProtocol.Error(503, "ServiceUnavailable", "The configured upstream credential is not available.");
-            // Request snapshots may be pinned during reload. Check live grant and stored native model before sending.
-            var current = await repository.LoadRuntimeSnapshotAsync([SpecialApiModelGrants.SettingKey], token).ConfigureAwait(false);
-            if (!SpecialApiModelGrants.TryRead(current.AppSettings?.GetValueOrDefault(SpecialApiModelGrants.SettingKey), out var grants) ||
-                !grants.Contains(target.Grant) || GatewayAuthenticationPartition.ForLocalApiKey(target.Grant.LocalKeyId) != owner ||
-                !current.LocalApiKeys.Any(key => key.Enabled && string.Equals(key.Id, target.Grant.LocalKeyId, StringComparison.Ordinal)) ||
-                !current.ProviderModels.Any(model => model.Enabled && model.Id == target.Model.Id &&
-                    model.ProviderId == target.Provider.Id && model.PrimaryModelType == native.ModelType &&
-                    model.UpstreamModelId == native.UpstreamModelId &&
-                    (native.ModelType != ModelType.SpeechRecognition ||
-                     GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson).GetState(Capability.Audio) != CapabilityState.Unsupported)))
-                return NotGranted();
+            // The request snapshot can be pinned across a concurrent change. Recheck the key, explicit
+            // model and exact provider/credential, including submission ambiguity, at the send boundary.
+            var current = await repository.LoadRuntimeSnapshotAsync([], token).ConfigureAwait(false);
+            if (!SpecialApiLocalAccess.IsSameEnabledKey(current.LocalApiKeys, owner, key) ||
+                !MatchesStoredRoute(current, target, native, polling: taskId is not null))
+                return NotAvailable(taskId);
             token.ThrowIfCancellationRequested();
             using var client = clients.CreateClient(BailianNativeMediaProtocol.HttpClientName);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential.ApiKey);
@@ -407,8 +443,9 @@ internal sealed class BailianNativeMediaDispatcher(
     private static IResult UpstreamFailure() =>
         BailianNativeMediaProtocol.Error(502, "ServiceUnavailable", "The configured upstream did not return a supported native response.");
 
-    private static IResult NotGranted() =>
-        BailianNativeMediaProtocol.Error(404, "ModelNotFound", "The requested native model is not configured or is not granted to this key.");
+    private static IResult NotAvailable(string? taskId) => taskId is null
+        ? BailianNativeMediaProtocol.Error(404, "ModelNotFound", "The requested native model is not uniquely configured or is unavailable.")
+        : BailianNativeMediaProtocol.Error(404, "TaskNotFound", "The task is unavailable.");
 
     private sealed record NativeMediaReply(int Status, byte[] Body) : IResult
     {

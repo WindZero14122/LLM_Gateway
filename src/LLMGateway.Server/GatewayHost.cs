@@ -242,7 +242,6 @@ public static class GatewayHost
         builder.Services.AddHostedService<LocalApiKeyUsageTelemetryService>(services =>
             services.GetRequiredService<LocalApiKeyUsageTelemetryService>());
         builder.Services.AddSingleton<ProviderCredentialSelector>();
-        builder.Services.AddSingleton<SpecialApiAccess>();
         builder.Services.AddSingleton<BailianSpecialTextService>();
         builder.Services.AddBailianNativeMediaProtocol();
         builder.Services.AddSingleton<SystemOneDecisionService>();

@@ -20,16 +20,17 @@ internal static class BailianNativeModelResolver
         if (requestedId is not null && !MatchesId(requestedId, canonicalId)) return false;
         if (!snapshot.NativeMediaModels.TryGetValue(canonicalId, out var stored))
             return requestedId is null && native.AllowsImplicitLegacy;
-        if (!stored.Enabled || !MatchesId(stored.ProviderId, provider.Id) || stored.PrimaryModelType != native.ModelType ||
-            !string.Equals(stored.UpstreamModelId, native.UpstreamModelId, StringComparison.Ordinal))
-            return false;
-        if (native.ModelType == ModelType.SpeechRecognition &&
-            GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson).GetState(Capability.Audio) == CapabilityState.Unsupported)
-            return false;
+        if (!MatchesExplicitModel(stored, provider, native)) return false;
 
         model = stored;
         return true;
     }
+
+    internal static bool MatchesExplicitModel(StoredProviderModel stored, StoredProvider provider, BailianNativeModel native)
+        => stored.Enabled && MatchesId(stored.ProviderId, provider.Id) && stored.PrimaryModelType == native.ModelType &&
+           string.Equals(stored.UpstreamModelId, native.UpstreamModelId, StringComparison.Ordinal) &&
+           (native.ModelType != ModelType.SpeechRecognition ||
+            GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson).GetState(Capability.Audio) != CapabilityState.Unsupported);
 
     internal static bool MatchesId(string? first, string? second)
         => string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
