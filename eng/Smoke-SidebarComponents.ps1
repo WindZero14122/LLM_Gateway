@@ -419,20 +419,27 @@ function Assert-SmokeSidebarComponents {
     [void](Wait-SmokeSidebarCondition 'the synthetic marker title in the inline Tasks page' {
         Find-SmokeSidebarElement $ProcessId $label -ByName
     })
-    $childLabel = 'Sidebar CI child marker'
+    $childLabel = 'Sidebar CI child 6.2'
     Invoke-SmokeSidebarHelper $HelperPath $Variables @{
         Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); ParentId=$id; Sequence=1
             Category='Gateway'; Role='Frontend'; Stage='Working'; Label=$childLabel }
     } 0 'Applied' -Phase ChildStart
-    [void](Wait-SmokeSidebarCondition 'separate vertically stacked parent and child task rows' {
-        $parentRow = Find-SmokeSidebarElement $ProcessId $label -ByName
-        $childRow = Find-SmokeSidebarElement $ProcessId $childLabel -ByName
-        if (-not $parentRow -or -not $childRow) { return $false }
-        $parentBounds = $parentRow.Current.BoundingRectangle
-        $childBounds = $childRow.Current.BoundingRectangle
-        return ($parentBounds.Height -gt 0 -and $childBounds.Height -gt 0 -and
-            $parentBounds.Bottom -lt $childBounds.Top -and $parentBounds.Left -lt $childBounds.Left)
-    })
+    # Switch only the fixture's app theme, preserving the runner's system choice.
+    foreach ($choice in @(@{ Id='AppearanceThemeLight'; Value='light' }, @{ Id='AppearanceThemeDark'; Value='dark' })) {
+        Select-SmokeSidebarItem $ProcessId 'SettingsAppearanceTab'
+        Select-SmokeSidebarItem $ProcessId $choice.Id
+        Assert-SmokeSidebarSetting $DatabasePath 'Appearance.Theme' $choice.Value
+        Select-SmokeSidebarTasksTab $ProcessId
+        [void](Wait-SmokeSidebarCondition "separate visible parent and child task rows in $($choice.Value)" {
+            $parentRow = Find-SmokeSidebarElement $ProcessId $label -ByName
+            $childRow = Find-SmokeSidebarElement $ProcessId $childLabel -ByName
+            if (-not $parentRow -or -not $childRow) { return $false }
+            $parentBounds = $parentRow.Current.BoundingRectangle
+            $childBounds = $childRow.Current.BoundingRectangle
+            return ($parentBounds.Height -gt 0 -and $childBounds.Height -gt 0 -and
+                $parentBounds.Bottom -lt $childBounds.Top -and $parentBounds.Left -lt $childBounds.Left)
+        })
+    }
     Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied' -Phase Update
     [void](Wait-SmokeSidebarCondition 'updated synthetic marker stage in Tasks' {
         # Local clock display varies; match only the fixed text preceding it.

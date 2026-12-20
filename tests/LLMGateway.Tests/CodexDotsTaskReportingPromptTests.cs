@@ -52,6 +52,8 @@ public sealed class CodexDotsTaskReportingPromptTests
             card.Parent!.ElementsBeforeSelf());
         Assert.DoesNotContain(card.Ancestors(), e => e.Name == w + "Expander");
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "功能介绍");
+        Assert.Contains(card.Descendants(w + "TextBlock"), e =>
+            ((string?)e.Attribute("Text"))?.Contains("未提供或无法登记的项显示为「未记录」", StringComparison.Ordinal) == true);
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "发给 Dots 的提示词");
         var prompt = Named("CodexDotsTaskReportingPromptText");
         Assert.Contains(card, prompt.Ancestors());

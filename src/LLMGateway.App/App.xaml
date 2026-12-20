@@ -35,6 +35,13 @@
                 <Setter Property="VerticalAlignment" Value="Top" />
                 <Setter Property="AutomationProperties.HeadingLevel" Value="Level1" />
             </Style>
+            <Style x:Key="SidebarAgentProgressTaskCardStyle" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="7" />
+                <Setter Property="Padding" Value="9,7" />
+            </Style>
             <Style x:Key="GatewayContentDialogStyle"
                    TargetType="ContentDialog"
                    BasedOn="{StaticResource DefaultContentDialogStyle}">

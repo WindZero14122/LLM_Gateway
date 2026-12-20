@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -143,11 +144,12 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
 
             await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Dark, token);
             await CheckHeadingAndKeyRowAsync("wide expanded", page, nav, 28, 28, ElementTheme.Dark, token);
-            await CheckSidebarTabChoicesAsync(page, nav, token);
+            await CheckSidebarTabChoicesAsync(window, page, nav, token);
             await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, narrowHeight, true, 16, 20, ElementTheme.Light, token);
             await CheckHeadingAndKeyRowAsync("narrow expanded", page, nav, 16, 20, ElementTheme.Light, token);
             await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
             await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Light, token);
+            await CheckSidebarTaskCardReadabilityAsync(window, token);
             Finish(null);
         }
         catch (Exception error)
@@ -379,7 +381,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             "The provider viewport did not return after checking headings.", token);
     }
 
-    private async Task CheckSidebarTabChoicesAsync(MainPage page, NavigationView nav, CancellationToken token)
+    private async Task CheckSidebarTabChoicesAsync(Window window, MainPage page, NavigationView nav, CancellationToken token)
     {
         _stage = "Settings sidebar tab choices wrap in the production page";
         nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
@@ -401,25 +403,99 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             "The Settings choices did not use two non-overlapping columns in the real wide panel.");
         var wideWidth = choices.ActualWidth;
 
-        // The disposable fixture narrows only this panel to simulate a smaller
-        // content viewport without changing the runner's screen or text settings.
-        choices.MaxWidth = 319;
-        await WaitFor(() => choices.ActualWidth <= 319.1 &&
+        const int narrowClient = 540;
+        var scale = page.XamlRoot.RasterizationScale;
+        window.AppWindow.ResizeClient(new SizeInt32((int)Math.Round(narrowClient * scale),
+            (int)Math.Round(page.ActualHeight * scale)));
+        page.RequestedTheme = ElementTheme.Light;
+        await WaitFor(() => Near(page.ActualWidth, narrowClient, 2) && page.ActualTheme == ElementTheme.Light &&
+            nav.IsPaneOpen && choices.ActualWidth is > 0 and < 360 &&
             Bounds(toggles[1], choices).Top > Bounds(toggles[0], choices).Bottom,
-            "The actual controls did not wrap to one column at a narrow width.", token);
+            "The real Settings page did not wrap to one column after narrowing the complete window.", token);
         var rows = toggles.Select(toggle => Bounds(toggle, choices)).ToArray();
         Require(rows.All(row => Near(row.Left, rows[0].Left) && row.Right <= choices.ActualWidth + 1) &&
             rows.Zip(rows.Skip(1)).All(pair => pair.First.Bottom < pair.Second.Top),
             "Narrow Settings controls overlap, overflow or change visual order.");
         _measurements.Add(FormattableString.Invariant(
-            $"Settings sidebar choices: wide {wideWidth:F1} DIP, two top-row bounds={Shape(firstWide)}/{Shape(secondWide)}; narrow {choices.ActualWidth:F1} DIP, {rows.Length} distinct rows"));
-        choices.MaxWidth = double.PositiveInfinity;
+            $"Settings sidebar choices: wide content {wideWidth:F1} DIP, two top-row bounds={Shape(firstWide)}/{Shape(secondWide)}; real narrow client {page.ActualWidth:F1} DIP and content {choices.ActualWidth:F1} DIP, {rows.Length} distinct rows"));
 
         nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
             .Single(item => AutomationProperties.GetAutomationId(item) == "NavItemProviders");
         await WaitFor(() => Find<ListView>(page, "ProviderList") is { IsLoaded: true } provider &&
             Find<ScrollViewer>(provider, "ScrollViewer") is { ScrollableHeight: > 200 },
             "The provider viewport did not return after checking Settings.", token);
+    }
+
+    private async Task CheckSidebarTaskCardReadabilityAsync(Window window, CancellationToken token)
+    {
+        _stage = "synthetic task card palette on both native themes";
+        // Use the actual app style on a neutral WinUI background in the fixture only.
+        // This does not inspect live sidebar data or simulate the user's custom material.
+        var surface = (StackPanel)XamlReader.Load("""
+            <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                        Padding="12" Spacing="4" />
+            """);
+        var style = (Style)Resources["SidebarAgentProgressTaskCardStyle"];
+        var cards = new List<(Border Card, TextBlock Title, TextBlock Detail)>();
+        foreach (var sample in new[] { ("Task 6.2", 0), ("Child 6.2", 12) })
+        {
+            var title = new TextBlock { Text = sample.Item1, TextWrapping = TextWrapping.Wrap };
+            var detail = new TextBlock { Text = "派单信息", FontSize = 12, Opacity = 0.78, TextWrapping = TextWrapping.Wrap };
+            var contents = new StackPanel { Spacing = 4 };
+            contents.Children.Add(title);
+            contents.Children.Add(detail);
+            var card = new Border { Style = style, Margin = new Thickness(sample.Item2, 0, 0, 0), Child = contents };
+            cards.Add((card, title, detail));
+            surface.Children.Add(card);
+        }
+        window.Content = surface;
+
+        foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
+        {
+            surface.RequestedTheme = theme;
+            await WaitFor(() => surface.ActualTheme == theme && cards.All(item => item.Card.ActualTheme == theme &&
+                item.Title.ActualWidth > 0 && item.Card.Background is SolidColorBrush && item.Detail.Foreground is SolidColorBrush),
+                "Task card theme resources or layout did not resolve.", token);
+            var backdrop = ((SolidColorBrush)surface.Background).Color;
+            foreach (var (card, title, detail) in cards)
+            {
+                var fill = (SolidColorBrush)card.Background;
+                var stroke = (SolidColorBrush)card.BorderBrush;
+                Require(fill.Color.A > 0 && stroke.Color.A > 0 && Near(card.BorderThickness.Left, 1),
+                    "Each synthetic task must resolve a visible native fill and stroke.");
+                var baseRgb = (backdrop.R / 255d, backdrop.G / 255d, backdrop.B / 255d);
+                var cardRgb = Composite(baseRgb, fill);
+                var titleRatio = Contrast(cardRgb, Composite(cardRgb, (SolidColorBrush)title.Foreground, title.Opacity));
+                var detailRatio = Contrast(cardRgb, Composite(cardRgb, (SolidColorBrush)detail.Foreground, detail.Opacity));
+                Require(titleRatio >= 4.5 && detailRatio >= 4.5,
+                    "Task title or subdued detail fell below 4.5:1 on the native theme sample.");
+                _measurements.Add(FormattableString.Invariant(
+                    $"Task card {theme}: title {titleRatio:F2}:1 and detail {detailRatio:F2}:1, fill alpha {fill.Color.A}, stroke alpha {stroke.Color.A}"));
+            }
+            var parent = Bounds(cards[0].Card, surface);
+            var child = Bounds(cards[1].Card, surface);
+            Require(child.Top > parent.Bottom && Near(child.Left - parent.Left, 12) && Near(child.Right, parent.Right),
+                "The two styled task cards must be separate, with hierarchy indentation outside the child card.");
+        }
+
+        static (double R, double G, double B) Composite((double R, double G, double B) under, SolidColorBrush brush, double opacity = 1)
+        {
+            var color = brush.Color;
+            var alpha = opacity * brush.Opacity * color.A / 255d;
+            return (under.R * (1 - alpha) + color.R / 255d * alpha,
+                under.G * (1 - alpha) + color.G / 255d * alpha,
+                under.B * (1 - alpha) + color.B / 255d * alpha);
+        }
+
+        static double Contrast((double R, double G, double B) first, (double R, double G, double B) second)
+        {
+            static double Linear(double part) => part <= 0.04045 ? part / 12.92 : Math.Pow((part + 0.055) / 1.055, 2.4);
+            static double Luminance((double R, double G, double B) c) => 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+            var a = Luminance(first);
+            var b = Luminance(second);
+            return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+        }
     }
 
     private static Border? GetCard(ListView list, ProviderCard item)

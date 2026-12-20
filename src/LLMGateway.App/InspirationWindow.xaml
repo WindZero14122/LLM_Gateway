@@ -13,13 +13,6 @@
           HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
         <Grid.Resources>
             <Thickness x:Key="SidebarHeaderInsets">6,0,6,0</Thickness>
-            <Style x:Key="SidebarAgentProgressTaskCardStyle" TargetType="Border">
-                <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
-                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
-                <Setter Property="BorderThickness" Value="1" />
-                <Setter Property="CornerRadius" Value="7" />
-                <Setter Property="Padding" Value="9,7" />
-            </Style>
         </Grid.Resources>
         <controls:MainWindowBackgroundSurface
             x:Name="BackgroundSurface"

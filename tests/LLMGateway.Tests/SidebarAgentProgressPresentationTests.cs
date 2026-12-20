@@ -101,8 +101,9 @@ public sealed class SidebarAgentProgressPresentationTests
         Assert.Null(content.Attribute("BorderBrush"));
         Assert.Null(content.Attribute("Padding"));
 
-        var w = xaml.Root!.Name.Namespace;
-        var taskStyle = Assert.Single(xaml.Descendants(w + "Style"),
+        var appXaml = XDocument.Load(Path.Combine(app, "App.xaml"));
+        var w = appXaml.Root!.Name.Namespace;
+        var taskStyle = Assert.Single(appXaml.Descendants(w + "Style"),
             node => (string?)node.Attribute(names + "Key") == "SidebarAgentProgressTaskCardStyle");
         var setters = taskStyle.Elements(w + "Setter").ToDictionary(node => (string)node.Attribute("Property")!,
             node => (string)node.Attribute("Value")!);
@@ -118,7 +119,7 @@ public sealed class SidebarAgentProgressPresentationTests
 
         var refresh = File.ReadAllText(Path.Combine(app, "InspirationWindow.AgentProgress.cs"));
         Assert.Contains("_agentProgressHostVisible && !_hiddenSidebarTabs.Contains(SidebarTab.Tasks)", refresh);
-        Assert.Contains("Style = (Style)WindowRoot.Resources[\"SidebarAgentProgressTaskCardStyle\"]", refresh);
+        Assert.Contains("Style = (Style)Application.Current.Resources[\"SidebarAgentProgressTaskCardStyle\"]", refresh);
         Assert.Contains("Margin = new Thickness(row.Depth * 12, 0, 0, 0),", refresh);
         Assert.DoesNotContain("Spacing = 4, Margin", refresh);
         Assert.DoesNotContain("MaterialSurface.Apply(AgentProgressPanel", refresh);

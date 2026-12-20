@@ -115,7 +115,7 @@ public sealed partial class InspirationWindow
             panel.Children.Add(detail);
             var card = new Border
             {
-                Style = (Style)WindowRoot.Resources["SidebarAgentProgressTaskCardStyle"],
+                Style = (Style)Application.Current.Resources["SidebarAgentProgressTaskCardStyle"],
                 Margin = new Thickness(row.Depth * 12, 0, 0, 0),
                 Child = panel,
             };

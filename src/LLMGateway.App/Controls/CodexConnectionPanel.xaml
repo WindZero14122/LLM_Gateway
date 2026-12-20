@@ -203,7 +203,7 @@
                         <TextBlock Text="Dots 任务上报" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
                                    AutomationProperties.HeadingLevel="Level2" />
                         <TextBlock Text="功能介绍" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                        <TextBlock Text="开启设置 → 侧边栏 → 接收本机代理进度后，浮动侧栏的任务页能看到 Dots 主动登记的任务名称、进度以及派单时指定的模型和思考档位。它不会自动发现所有子代理，也不同步聊天内容。"
+                        <TextBlock Text="开启设置 → 侧边栏 → 接收本机代理进度后，浮动侧栏的任务页能看到 Dots 主动登记的任务名称、进度，以及派单时指定且受支持的模型和思考档位；未提供或无法登记的项显示为「未记录」。它不会自动发现所有子代理，也不同步聊天内容。"
                                    TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                     <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
