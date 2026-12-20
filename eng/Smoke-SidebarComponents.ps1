@@ -1,6 +1,7 @@
 # This is called only by the disposable hosted Windows Smoke-PublishedApp lane.
-if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckSidebarComponents) {
-    throw 'Sidebar acceptance is only for the disposable hosted Windows startup smoke.'
+if ($env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEMP -or -not $CheckSidebarComponents -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
+    throw 'Sidebar acceptance is only for the disposable GitHub-hosted Windows startup smoke.'
 }
 
 Add-Type -AssemblyName UIAutomationClient
