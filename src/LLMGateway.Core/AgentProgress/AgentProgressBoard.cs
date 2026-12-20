@@ -194,6 +194,14 @@ public sealed class AgentProgressBoard(TimeProvider? timeProvider = null)
     {
         if (label is null) return true;
         if (label.Length is < 1 or > 64 || label != label.Trim()) return false;
+
+        // Allow a decimal version separator, but not a series of dotted components.
+        int dot = label.IndexOf('.');
+        if (dot >= 0 &&
+            (dot == 0 || dot == label.Length - 1 || dot != label.LastIndexOf('.') ||
+             !char.IsAsciiDigit(label[dot - 1]) || !char.IsAsciiDigit(label[dot + 1])))
+            return false;
+
         int count = 0;
         bool word = false;
         foreach (var rune in label.EnumerateRunes())
@@ -202,7 +210,7 @@ public sealed class AgentProgressBoard(TimeProvider? timeProvider = null)
             if (Rune.IsLetterOrDigit(rune)) { word = true; continue; }
             if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark)
                 continue;
-            if (rune.Value is not (' ' or '-' or '_' or '(' or ')' or '（' or '）' or '·' or '#'))
+            if (rune.Value is not (' ' or '-' or '_' or '(' or ')' or '（' or '）' or '·' or '#' or '.'))
                 return false;
         }
         return word;
