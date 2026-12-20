@@ -409,8 +409,16 @@ SELECT COUNT(*) FROM providers WHERE Id='$providerId' AND Name='$renamedProvider
         if (Find-OwnedProviderControl $root $byId 'ProviderModelImportManualInput') {
             throw 'The old second model input is still present.'
         }
+        # The partial search term demonstrates filtering only. Enter stages full IDs.
+        Set-OwnedProviderText 'ProviderModelImportSearchInput' 'SMOKEBETAMODEL'
         Send-OwnedProviderKey (Require-OwnedProviderControl 'ProviderModelImportSearchInput' -Visible) '{ENTER}'
         Confirm-ProviderModelSelectionCount 2 'Enter staged the exact original Beta ID and kept the hidden Alpha'
+        [void](Wait-ProviderEditingSmoke {
+            $known = Find-OwnedListItem $list $byName 'SmokeBetaModel' -Visible
+            $known -and
+                $known.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected -and
+                -not (Find-OwnedListItem $list $byName 'BETA' -Visible)
+        } 'the canonical discovery row is selected and no partial-filter alias was added')
         Set-OwnedProviderText 'ProviderModelImportSearchInput' ' SmokeManualModel, SmokeManualModel, smokebetamodel '
         $entryField = Require-OwnedProviderControl 'ProviderModelImportSearchInput' -Visible
         Send-OwnedProviderKey $entryField '{ENTER}'
