@@ -11,7 +11,9 @@ Add-Type -AssemblyName UIAutomationTypes
 # Drive normal keyboard activation only when the exact owned fixture pane has focus.
 Add-Type -TypeDefinition @"
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 public static class SidebarTabFixtureKeyboard
 {
     [DllImport("user32.dll")]
@@ -27,8 +29,29 @@ public static class SidebarTabFixtureKeyboard
     public static bool Activate(IntPtr pane, uint expectedPid)
     {
         if (!Owned(pane, expectedPid)) return false;
-        if (GetForegroundWindow() != pane) SetForegroundWindow(pane);
-        return GetForegroundWindow() == pane;
+        if (GetForegroundWindow() == pane) return true;
+
+        // Activation can be queued on the pane's UI thread. Request it once and
+        // observe the exact pane, without forcing foreground or sending input.
+        SetForegroundWindow(pane);
+        var wait = Stopwatch.StartNew();
+        while (wait.ElapsedMilliseconds < 3000)
+        {
+            if (!Owned(pane, expectedPid)) return false;
+            if (GetForegroundWindow() == pane) return true;
+            Thread.Sleep(50);
+        }
+        return false;
+    }
+    public static string DescribeForeground(IntPtr pane, uint expectedPid)
+    {
+        if (!Owned(pane, expectedPid)) return "pane-not-owned";
+        var foreground = GetForegroundWindow();
+        if (foreground == pane) return "exact-pane";
+        if (foreground == IntPtr.Zero ||
+            GetWindowThreadProcessId(foreground, out var foregroundPid) == 0)
+            return "foreground-unavailable";
+        return foregroundPid == expectedPid ? "different-window-in-fixture-process" : "different-process";
     }
     public static bool Space(IntPtr pane, uint expectedPid)
     {
@@ -204,7 +227,8 @@ function Select-SmokeSidebarTasksTab {
     }
     $pane = [IntPtr]::new($windows[0].Current.NativeWindowHandle)
     if (-not [SidebarTabFixtureKeyboard]::Activate($pane, [uint32]$OwnerPid)) {
-        throw 'The Tasks fixture pane could not acquire the foreground.'
+        $foregroundRelation = [SidebarTabFixtureKeyboard]::DescribeForeground($pane, [uint32]$OwnerPid)
+        throw "The Tasks fixture pane could not acquire the foreground ($foregroundRelation)."
     }
     $target.SetFocus()
     [void](Wait-SmokeSidebarCondition 'keyboard focus on the exact Tasks tab' {
