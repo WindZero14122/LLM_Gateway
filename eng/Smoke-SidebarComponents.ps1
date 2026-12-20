@@ -426,10 +426,27 @@ function Assert-SmokeSidebarComponents {
     } 0 'Applied' -Phase ChildStart
     # Switch only the fixture's app theme, preserving the runner's system choice.
     foreach ($choice in @(@{ Id='AppearanceThemeLight'; Value='light' }, @{ Id='AppearanceThemeDark'; Value='dark' })) {
+        # The preceding opt-in may have scrolled the independent main Settings
+        # window. Return its selector to view without re-toggling the Tasks tab.
+        $appearanceTab = Find-SmokeSidebarElement $ProcessId 'SettingsAppearanceTab' -IncludeOffscreen
+        if ($appearanceTab -and $appearanceTab.Current.IsOffscreen) {
+            $anchor = $appearanceTab
+            $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+            for ($depth = 0; $anchor -and $depth -lt 24; $depth++) {
+                if ($anchor.Current.ProcessId -ne $ProcessId) { break }
+                $pattern = $null
+                if ($anchor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+                    $pattern.Current.VerticallyScrollable) {
+                    $pattern.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, 0.0)
+                    break
+                }
+                $anchor = $walker.GetParent($anchor)
+            }
+        }
+        [void](Wait-SmokeSidebarSettingsControl $ProcessId 'SettingsAppearanceTab')
         Select-SmokeSidebarItem $ProcessId 'SettingsAppearanceTab'
         Select-SmokeSidebarItem $ProcessId $choice.Id
         Assert-SmokeSidebarSetting $DatabasePath 'Appearance.Theme' $choice.Value
-        Select-SmokeSidebarTasksTab $ProcessId
         [void](Wait-SmokeSidebarCondition "separate visible parent and child task rows in $($choice.Value)" {
             $parentRow = Find-SmokeSidebarElement $ProcessId $label -ByName
             $childRow = Find-SmokeSidebarElement $ProcessId $childLabel -ByName
@@ -440,6 +457,8 @@ function Assert-SmokeSidebarComponents {
                 $parentBounds.Bottom -lt $childBounds.Top -and $parentBounds.Left -lt $childBounds.Left)
         })
     }
+    [void](Wait-SmokeSidebarSettingsControl $ProcessId 'SettingsSidebarTab')
+    Select-SmokeSidebarItem $ProcessId 'SettingsSidebarTab'
     Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied' -Phase Update
     [void](Wait-SmokeSidebarCondition 'updated synthetic marker stage in Tasks' {
         # Local clock display varies; match only the fixed text preceding it.
