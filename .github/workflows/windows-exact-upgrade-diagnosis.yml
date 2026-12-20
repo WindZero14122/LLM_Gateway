@@ -1,0 +1,61 @@
+name: Windows exact 1.12.1 to 1.12.2 upgrade diagnosis
+
+on:
+  pull_request:
+    branches: [main]
+    paths: ['.github/workflows/windows-exact-upgrade-diagnosis.yml']
+
+permissions: {}
+
+jobs:
+  exact-release-upgrade:
+    if: github.repository == 'WindZero14122/LLM_Gateway' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Compare the previously released installers on a disposable Windows host
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('gw-exact-upgrade-' + [Guid]::NewGuid().ToString('N'))
+          $target = Join-Path $root 'LLM Gateway'
+          New-Item -ItemType Directory -Path $root | Out-Null
+          $hashes = [ordered]@{
+            '1.12.1' = '50295CE51783A500CC7F6B0C6E96B7905DC0A19C65CB42D98272FE55E1773848'
+            '1.12.2' = 'CEB753C336CD1841098988FADE35E30CA71C5952EBA7201D9932CE772C75BCE9'
+          }
+          foreach ($version in $hashes.Keys) {
+            $name = "LLMGateway-Setup-$version-x64.exe"
+            $exe = Join-Path $root $name
+            Invoke-WebRequest -Uri "https://github.com/WindZero14122/LLM_Gateway/releases/download/v$version/$name" -OutFile $exe
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -cne $hashes[$version]) {
+              throw "Official release digest mismatch: $version"
+            }
+          }
+          function Install-Exact([string]$version) {
+            $exe = Join-Path $root "LLMGateway-Setup-$version-x64.exe"
+            $log = Join-Path $root "$version.log"
+            $args = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', ('/DIR="' + $target + '"'), ('/LOG="' + $log + '"'))
+            $process = Start-Process -FilePath $exe -ArgumentList $args -PassThru -Wait -WindowStyle Hidden
+            $logged = Test-Path -LiteralPath $log -PathType Leaf
+            $success = $logged -and (Select-String -LiteralPath $log -SimpleMatch 'Installation process succeeded.' -Quiet)
+            $rollback = $logged -and (Select-String -LiteralPath $log -SimpleMatch 'Rolling back changes.' -Quiet)
+            if ($process.ExitCode -ne 0 -or -not $success -or $rollback) {
+              throw "INSTALL_FAILED version=$version exit=$($process.ExitCode) log=$logged rollback=$rollback"
+            }
+            $app = Get-Item -LiteralPath (Join-Path $target 'LLMGateway.exe')
+            if ($app.VersionInfo.FileVersion -cne "$version.0") { throw "Installed version mismatch: $version" }
+            if (-not (Test-Path -LiteralPath (Join-Path $target 'unins000.exe') -PathType Leaf)) { throw 'Missing uninstaller' }
+            Write-Host "INSTALL_PASS version=$version"
+          }
+          Install-Exact '1.12.1'
+          $data = Join-Path $target 'data'
+          New-Item -ItemType Directory -Path $data -Force | Out-Null
+          $db = Join-Path $data 'gateway.db'
+          if (Test-Path -LiteralPath $db) { throw 'Unexpected preexisting fixture' }
+          python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('create table diagnostic (marker text not null)'); c.execute('insert into diagnostic values (?)',('synthetic-preservation-fixture',)); c.commit(); c.close()" $db
+          if ($LASTEXITCODE) { throw 'Synthetic SQLite fixture failed' }
+          $before = (Get-FileHash -LiteralPath $db -Algorithm SHA256).Hash
+          Install-Exact '1.12.2'
+          if ((Get-FileHash -LiteralPath $db -Algorithm SHA256).Hash -cne $before) { throw 'Synthetic database bytes changed' }
+          Write-Host 'EXACT_RELEASE_PAIR_PASS database_bytes_unchanged=true'
