@@ -1,4 +1,18 @@
+using LLMGateway.Core;
+using LLMGateway.Providers;
+
 namespace LLMGateway.App;
+
+internal sealed record OAuthModelOption(
+    string Id,
+    string DisplayName,
+    IReadOnlyList<ReasoningEffort>? ReasoningEfforts = null,
+    CommandCodeModelCatalogEntry? CommandCodeEntry = null)
+{
+    // Import metadata follows the exact row, including while a new discovery is in flight.
+    internal static OAuthModelOption FromCommandCode(CommandCodeModelCatalogEntry entry)
+        => new(entry.Id, string.IsNullOrWhiteSpace(entry.Name) ? entry.Id : $"{entry.Name} ({entry.Id})", CommandCodeEntry: entry);
+}
 
 /// <summary>Tracks picked IDs separately from the visible, filtered catalog.</summary>
 internal sealed class ModelImportCatalog<T> where T : class

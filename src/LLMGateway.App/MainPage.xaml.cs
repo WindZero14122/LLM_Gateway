@@ -219,7 +219,6 @@ public sealed partial class MainPage : Page
         bool HasClientSecret,
         bool ClientSecretUsable);
 
-    private sealed record OAuthModelOption(string Id, string DisplayName, IReadOnlyList<ReasoningEffort>? ReasoningEfforts = null);
 
     private sealed record RacePoolPickerResult(IReadOnlyList<StoredProviderModel>? Selected, string? ImportProviderId);
     private enum ModelImportCloseReason
@@ -10389,7 +10388,6 @@ private void UpdateGatewayStatus()
             statusText.Text = "请先导入并保存 API Key 后再获取模型列表；也可在下方输入模型 ID 后按回车添加。";
         }
 
-        var commandCodeEntries = new Dictionary<string, CommandCodeModelCatalogEntry>(StringComparer.OrdinalIgnoreCase);
         var pendingRecoveryAction = OAuthModelCatalogRecoveryAction.None;
         // Serializes the initial auto-fetch with manual refreshes; saves are guarded separately below.
         var fetchGate = new SemaphoreSlim(1, 1);
@@ -10492,7 +10490,6 @@ private void UpdateGatewayStatus()
             var selectedCredentialAlias = catalogCredentials.FirstOrDefault(credential => credential.Id == selectedCredentialId)?.Alias;
             statusText.Text = $"正在获取“{provider.Name}”的模型列表" + (selectedCredentialAlias is null ? "…" : $"（{selectedCredentialAlias}）…");
             catalog.ReplaceSnapshot(Array.Empty<OAuthModelOption>());
-            commandCodeEntries.Clear();
             RenderCatalog();
             try
             {
@@ -10516,15 +10513,7 @@ private void UpdateGatewayStatus()
                     var apiKey = _secretProtector.Unprotect(provider.ProtectedApiKey);
                     var entries = await CommandCodeModelCatalogClient
                         .FetchCatalogAsync(new Uri(provider.BaseUrl), apiKey, networkOptions: await ReadProviderNetworkOptionsAsync(provider));
-                    commandCodeEntries.Clear();
-                    foreach (var entry in entries)
-                    {
-                        commandCodeEntries[entry.Id] = entry;
-                    }
-
-                    models = entries
-                        .Select(static entry => new OAuthModelOption(entry.Id, string.IsNullOrWhiteSpace(entry.Name) ? entry.Id : $"{entry.Name} ({entry.Id})"))
-                        .ToArray();
+                    models = entries.Select(OAuthModelOption.FromCommandCode).ToArray();
                 }
                 else
                 {
@@ -10655,7 +10644,6 @@ private void UpdateGatewayStatus()
             try
             {
                 var selectedModels = catalog.SelectedModels().ToList();
-                var catalogEntriesAtSave = new Dictionary<string, CommandCodeModelCatalogEntry>(commandCodeEntries, StringComparer.OrdinalIgnoreCase);
                 if (selectedModels.Count == 0)
                 {
                     args.Cancel = true;
@@ -10706,7 +10694,7 @@ private void UpdateGatewayStatus()
                             ?? model.ReasoningEfforts;
                         var displayName = model.DisplayName;
 
-                        if (catalogEntriesAtSave.TryGetValue(model.Id, out var catalogEntry))
+                        if (model.CommandCodeEntry is { } catalogEntry)
                         {
                             displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;
                             contextTokens = catalogEntry.ContextLength;

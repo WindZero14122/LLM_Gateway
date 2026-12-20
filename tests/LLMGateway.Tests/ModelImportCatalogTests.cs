@@ -1,4 +1,5 @@
 using LLMGateway.App;
+using LLMGateway.Providers;
 
 namespace LLMGateway.Tests;
 
@@ -95,6 +96,34 @@ public sealed class ModelImportCatalogTests
         Assert.Equal(2, recovered.Count);
         recovered.SetSelected("entered", false);
         Assert.Equal("existing", Assert.Single(recovered.SelectedModels()).Id);
+    }
+
+    [Fact]
+    public void Entered_commandcode_model_retains_its_import_name_endpoints_and_context_during_refresh()
+    {
+        var entry = new CommandCodeModelCatalogEntry("gpt-test", "Plain Name", ["/v1/responses"], 96_000);
+        var model = OAuthModelOption.FromCommandCode(entry);
+        var catalog = new ModelImportCatalog<OAuthModelOption>(
+            static item => item.Id, static item => item.DisplayName, []);
+        catalog.ReplaceSnapshot([model]);
+        catalog.StageIds("GPT-TEST, manual", id => new OAuthModelOption(id, id));
+
+        catalog.ReplaceSnapshot([]);
+        var recovered = new ModelImportCatalog<OAuthModelOption>(
+            static item => item.Id, static item => item.DisplayName, catalog.CaptureSelection(), catalog.CaptureEntered());
+        recovered.ReplaceSnapshot([OAuthModelOption.FromCommandCode(new("other", "Other", ["/v1/messages"], 32_000))]);
+        var entered = Assert.Single(recovered.SelectedModels(), item => item.Id == entry.Id);
+        Assert.Equal("Plain Name (gpt-test)", entered.DisplayName);
+        var imported = Assert.IsType<CommandCodeModelCatalogEntry>(entered.CommandCodeEntry);
+        Assert.Same(entry, imported);
+        Assert.Equal("Plain Name", imported.Name);
+        Assert.Equal("/v1/responses", Assert.Single(imported.SupportedEndpoints));
+        Assert.Equal(96_000, imported.ContextLength);
+        Assert.Null(Assert.Single(recovered.SelectedModels(), static item => item.Id == "manual").CommandCodeEntry);
+
+        var newer = new CommandCodeModelCatalogEntry(entry.Id, "New Name", ["/v1/chat/completions"], 128_000);
+        recovered.ReplaceSnapshot([OAuthModelOption.FromCommandCode(newer)]);
+        Assert.Same(newer, Assert.Single(recovered.SelectedModels(), item => item.Id == entry.Id).CommandCodeEntry);
     }
 
     [Fact]

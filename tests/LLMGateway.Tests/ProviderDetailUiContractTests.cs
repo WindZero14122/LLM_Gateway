@@ -627,6 +627,12 @@ public sealed class ProviderDetailUiContractTests
 
         var save = import[import.IndexOf("dialog.PrimaryButtonClick", StringComparison.Ordinal)..];
         Assert.Contains("catalog.SelectedModels().ToList()", save, StringComparison.Ordinal);
+        Assert.Contains("entries.Select(OAuthModelOption.FromCommandCode)", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("commandCodeEntries", import, StringComparison.Ordinal);
+        Assert.Contains("model.CommandCodeEntry is { } catalogEntry", save, StringComparison.Ordinal);
+        Assert.Contains("displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;", save, StringComparison.Ordinal);
+        Assert.Contains("contextTokens = catalogEntry.ContextLength;", save, StringComparison.Ordinal);
+        Assert.Contains("ResolveCommandCodeProtocol(catalogEntry, provider.Protocol)", save, StringComparison.Ordinal);
         Assert.DoesNotContain("searchBox.Text", save, StringComparison.Ordinal);
         Assert.Contains("Content = contentGrid", import, StringComparison.Ordinal);
         Assert.DoesNotContain("MaxHeight = 300", import, StringComparison.Ordinal);
