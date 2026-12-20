@@ -213,6 +213,43 @@ jobs:
           path: ${{ runner.temp }}/gateway-native-startup.json
           if-no-files-found: ignore
           retention-days: 7
+      - name: Refuse a blocked in-place upgrade before touching the old app
+        if: matrix.architecture == 'x64' && matrix.smoke == 'clean'
+        shell: pwsh
+        env:
+          CANDIDATE_PATH: ${{ steps.candidate.outputs.installer }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP ('gateway-preflight-' + [Guid]::NewGuid().ToString('N'))
+          $target = Join-Path $root 'existing'
+          New-Item -ItemType Directory -Path $target | Out-Null
+          $app = Join-Path $target 'LLMGateway.exe'
+          $source = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install\LLMGateway.exe'
+          Copy-Item -LiteralPath $source -Destination $app
+          $before = (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash
+          $original = Get-Acl -LiteralPath $target
+          $denied = Get-Acl -LiteralPath $target
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+          $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid, 'CreateFiles', 'None', 'None', 'Deny')
+          $denied.AddAccessRule($rule)
+          $log = Join-Path $root 'preflight.log'
+          try {
+            Set-Acl -LiteralPath $target -AclObject $denied
+            $installer = (Get-Item -LiteralPath $env:CANDIDATE_PATH).FullName
+            $arg = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',('/DIR="' + $target + '"'),('/LOG="' + $log + '"'))
+            $attempt = Start-Process -FilePath $installer -ArgumentList $arg -Wait -PassThru -WindowStyle Hidden
+          } finally {
+            Set-Acl -LiteralPath $target -AclObject $original
+          }
+          if ($attempt.ExitCode -eq 0 -or -not (Select-String -LiteralPath $log -SimpleMatch 'GW_UPGRADE_WRITE_PREFLIGHT_CREATE_FAILED win32=5' -Quiet)) {
+            throw 'Expected the upgrade directory preflight to detect access denied.'
+          }
+          if ((Select-String -LiteralPath $log -SimpleMatch 'Starting the installation process.' -Quiet) -or
+              (Get-FileHash -LiteralPath $app -Algorithm SHA256).Hash -cne $before) {
+            throw 'The installer touched the old installation before refusing.'
+          }
+          Write-Host 'Denied target safely rejected before installation.'
+
       - name: Start and upgrade pinned 0.97.6 with its real SQLite schema
         if: matrix.smoke == 'upgrade'
         shell: pwsh
