@@ -30,58 +30,7 @@ function Get-BrowserToolbarUncoveredPoint {
     }
     throw 'No uncovered WebView point outside the measured live toolbar and trigger.'
 }
-function Assert-SmokeBrowserToolbarInput {
-    param(
-        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
-        [Parameter(Mandatory)][string]$SmokeRoot,
-        [Parameter(Mandatory)][string]$DataDirectory,
-        [Parameter(Mandatory)][string]$ExpectedExecutable,
-        [Parameter(Mandatory)][hashtable]$ChildVariables,
-        [switch]$BackOnly
-    )
-    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-        $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP -or -not [Environment]::UserInteractive) {
-        throw 'Native browser toolbar input requires a disposable interactive GitHub-hosted Windows runner.'
-    }
-    foreach ($path in @($SmokeRoot, $DataDirectory, $ExpectedExecutable)) {
-        if (-not [IO.Path]::IsPathFullyQualified($path) -or
-            -not ([IO.Path]::GetFullPath($path) -ceq $path)) {
-            throw 'Browser fixture paths must already be canonical absolute paths.'
-        }
-    }
-    if ($DataDirectory -cne (Join-Path $SmokeRoot 'gateway-data') -or
-        $ExpectedExecutable -cne (Join-Path $SmokeRoot 'publish\LLMGateway.exe') -or
-        $ChildVariables['LLMGATEWAY_DATA_DIRECTORY'] -cne $DataDirectory -or
-        $ChildVariables['WEBVIEW2_USER_DATA_FOLDER'] -cne (Join-Path $SmokeRoot 'webview-fixture') -or
-        $ChildVariables['HTTP_PROXY'] -cne '' -or $ChildVariables['HTTPS_PROXY'] -cne '' -or
-        $ChildVariables['ALL_PROXY'] -cne '' -or $ChildVariables['NO_PROXY'] -cne '127.0.0.1,localhost') {
-        throw 'Browser fixture requires the copied app, generated profile, and direct loopback child configuration.'
-    }
-    $webViewArgs = [string]$ChildVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']
-    foreach ($flag in @('--no-proxy-server', '--disable-background-networking', '--disable-component-update',
-            '--disable-sync', '--no-first-run', '--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"')) {
-        if (-not $webViewArgs.Contains($flag, [StringComparison]::Ordinal)) {
-            throw 'Browser fixture child is missing its fixed WebView test configuration.'
-        }
-    }
-    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted browser fixture root'
-    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted browser fixture profile'
-    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted browser fixture EXE'
-    if ([IO.Path]::GetFileName($SmokeRoot) -notmatch '^startup-\d+-[0-9a-f]{32}$') {
-        throw 'The browser fixture needs the generated startup smoke directory.'
-    }
-    Assert-DirectoryWithoutReparsePoint $SmokeRoot
-    Assert-DirectoryWithoutReparsePoint $DataDirectory
-    Assert-DirectoryWithoutReparsePoint (Split-Path -Parent $ExpectedExecutable)
-    $Process.Refresh()
-    if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable,
-            [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Refusing browser input for anything but the copied fixture executable.'
-    }
-    $fixturePid = [uint32]$Process.Id
-
-    Add-Type -AssemblyName UIAutomationClient
-    Add-Type -AssemblyName UIAutomationTypes
+function Initialize-BrowserToolbarFixtureTypes {
     if (-not ('BrowserToolbarSmokeInput' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
@@ -266,6 +215,138 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
 }
 '@
     }
+}
+
+function Get-BrowserToolbarFixtureBookmarks {
+    param([ValidateRange(1,65535)][int]$Port)
+    @('first','second','third') | ForEach-Object {
+        [ordered]@{ Title = "Toolbar setup $_"; Url = "http://127.0.0.1:$Port/$_"; Scope = 'global' }
+    }
+}
+
+function Test-BrowserToolbarBookmarkSetupTarget {
+    param([string]$ExpectedTitle, [string]$ActualTitle, [bool]$Owned, [bool]$Button,
+          [bool]$Enabled, [bool]$Visible)
+    $ExpectedTitle -cin @('Toolbar setup first','Toolbar setup second','Toolbar setup third') -and
+        $ActualTitle -ceq $ExpectedTitle -and $Owned -and $Button -and $Enabled -and $Visible
+}
+
+function New-SmokeBrowserToolbarBookmarkSite {
+    param([Parameter(Mandatory)][string]$SmokeRoot, [Parameter(Mandatory)][string]$DataDirectory,
+          [Parameter(Mandatory)][string]$DatabasePath)
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP -or -not [Environment]::UserInteractive) {
+        throw 'Browser bookmark seeding requires the disposable interactive GitHub-hosted Windows runner.'
+    }
+    foreach ($path in @($SmokeRoot, $DataDirectory, $DatabasePath)) {
+        if (-not [IO.Path]::IsPathFullyQualified($path) -or
+            -not ([IO.Path]::GetFullPath($path) -ceq $path)) {
+            throw 'Browser bookmark fixture paths must be canonical and absolute.'
+        }
+    }
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted browser bookmark root'
+    if ([IO.Path]::GetFileName($SmokeRoot) -notmatch '^startup-\d+-[0-9a-f]{32}$' -or
+        $DataDirectory -cne (Join-Path $SmokeRoot 'gateway-data') -or
+        $DatabasePath -cne (Join-Path $DataDirectory 'gateway.db')) {
+        throw 'Browser bookmark seeding requires the generated temporary app database.'
+    }
+    Assert-DirectoryWithoutReparsePoint $startupSmokeRoot
+    Assert-DirectoryWithoutReparsePoint $SmokeRoot
+    Assert-DirectoryWithoutReparsePoint $DataDirectory
+    $db = Get-Item -LiteralPath $DatabasePath
+    if ($db.PSIsContainer -or ($db.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Browser bookmark seeding refused a non-fixture database.'
+    }
+    Assert-ProfileMutexAvailable -Name (Get-ProfileMutexName -DataDirectory $DataDirectory)
+    $empty = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
+SELECT (SELECT COUNT(*) FROM providers)
+     + (SELECT COUNT(*) FROM app_settings WHERE "Key" = 'Inspiration.BrowserSettings'
+         OR ("Key" = 'Sync.WebDav.AutoSyncEnabled' AND lower("Value") = 'true'));
+'@
+    if ($empty -cne '0') { throw 'Browser bookmark seeding requires a clean profile without providers or sync.' }
+
+    Initialize-BrowserToolbarFixtureTypes
+    $site = [BrowserToolbarSmokeSite]::new()
+    try {
+        $settings = [ordered]@{
+            StartupMode = 'quickStart'
+            ToolbarPinnedByDefault = $false
+            Bookmarks = @(Get-BrowserToolbarFixtureBookmarks $site.Port)
+        }
+        $jsonLiteral = ($settings | ConvertTo-Json -Compress -Depth 4).Replace("'", "''")
+        try {
+            $insert = 'INSERT INTO app_settings ("Key","Value","UpdatedAtUtc") VALUES (''Inspiration.BrowserSettings'',''{0}'',datetime(''now''));' -f $jsonLiteral
+            $verify = 'SELECT COUNT(*) FROM app_settings WHERE "Key" = ''Inspiration.BrowserSettings'' AND "Value" = ''{0}'';' -f $jsonLiteral
+            [void](Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query $insert 2>$null)
+            if ((Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query $verify 2>$null) -cne '1') {
+                throw 'New browser settings did not read back exactly.'
+            }
+        } catch {
+            # The SQL helper may include the full query on error. Keep even the
+            # fixture URLs and SQLite data out of the diagnostic log.
+            throw 'Could not seed and verify the isolated browser bookmark settings.'
+        }
+        return $site
+    } catch {
+        $site.Dispose()
+        throw
+    }
+}
+
+function Assert-SmokeBrowserToolbarInput {
+    param(
+        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory)][string]$SmokeRoot,
+        [Parameter(Mandatory)][string]$DataDirectory,
+        [Parameter(Mandatory)][string]$ExpectedExecutable,
+        [Parameter(Mandatory)][hashtable]$ChildVariables,
+        [Parameter(Mandatory)]$Site,
+        [switch]$BackOnly
+    )
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:RUNNER_OS -cne 'Windows' -or -not $env:RUNNER_TEMP -or -not [Environment]::UserInteractive) {
+        throw 'Native browser toolbar input requires a disposable interactive GitHub-hosted Windows runner.'
+    }
+    foreach ($path in @($SmokeRoot, $DataDirectory, $ExpectedExecutable)) {
+        if (-not [IO.Path]::IsPathFullyQualified($path) -or
+            -not ([IO.Path]::GetFullPath($path) -ceq $path)) {
+            throw 'Browser fixture paths must already be canonical absolute paths.'
+        }
+    }
+    if ($DataDirectory -cne (Join-Path $SmokeRoot 'gateway-data') -or
+        $ExpectedExecutable -cne (Join-Path $SmokeRoot 'publish\LLMGateway.exe') -or
+        $ChildVariables['LLMGATEWAY_DATA_DIRECTORY'] -cne $DataDirectory -or
+        $ChildVariables['WEBVIEW2_USER_DATA_FOLDER'] -cne (Join-Path $SmokeRoot 'webview-fixture') -or
+        $ChildVariables['HTTP_PROXY'] -cne '' -or $ChildVariables['HTTPS_PROXY'] -cne '' -or
+        $ChildVariables['ALL_PROXY'] -cne '' -or $ChildVariables['NO_PROXY'] -cne '127.0.0.1,localhost') {
+        throw 'Browser fixture requires the copied app, generated profile, and direct loopback child configuration.'
+    }
+    $webViewArgs = [string]$ChildVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']
+    foreach ($flag in @('--no-proxy-server', '--disable-background-networking', '--disable-component-update',
+            '--disable-sync', '--no-first-run', '--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"')) {
+        if (-not $webViewArgs.Contains($flag, [StringComparison]::Ordinal)) {
+            throw 'Browser fixture child is missing its fixed WebView test configuration.'
+        }
+    }
+    Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted browser fixture root'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted browser fixture profile'
+    Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted browser fixture EXE'
+    if ([IO.Path]::GetFileName($SmokeRoot) -notmatch '^startup-\d+-[0-9a-f]{32}$') {
+        throw 'The browser fixture needs the generated startup smoke directory.'
+    }
+    Assert-DirectoryWithoutReparsePoint $SmokeRoot
+    Assert-DirectoryWithoutReparsePoint $DataDirectory
+    Assert-DirectoryWithoutReparsePoint (Split-Path -Parent $ExpectedExecutable)
+    $Process.Refresh()
+    if ($Process.HasExited -or -not [string]::Equals($Process.MainModule.FileName, $ExpectedExecutable,
+            [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Refusing browser input for anything but the copied fixture executable.'
+    }
+    $fixturePid = [uint32]$Process.Id
+
+    Add-Type -AssemblyName UIAutomationClient
+    Add-Type -AssemblyName UIAutomationTypes
+    if ($Site -isnot [BrowserToolbarSmokeSite]) { throw 'Missing the previously seeded loopback fixture.' }
 
     function Wait-BrowserFixture($stage, [scriptblock]$probe, [int]$seconds = 15) {
         $until = [DateTime]::UtcNow.AddSeconds($seconds)
@@ -375,109 +456,114 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
         [bool](Find-BrowserFixture 'SidebarBrowserBackButton')
     }
 
-    $site = [BrowserToolbarSmokeSite]::new()
-    try {
-        $open = Wait-BrowserFixture 'open-sidebar fixture button' { Find-BrowserFixture 'OpenExternalSidebarButton' }
-        $open.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        $sidebar = Wait-BrowserFixture 'owned sidebar window' {
-            foreach ($window in $ae::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $owned)) {
-                if ($window.Current.NativeWindowHandle -and (Find-BrowserFixture 'SidebarBrowserTabButton' -Within $window)) {
-                    return $window
-                }
+    $open = Wait-BrowserFixture 'open-sidebar fixture button' { Find-BrowserFixture 'OpenExternalSidebarButton' }
+    $open.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $sidebar = Wait-BrowserFixture 'owned sidebar window' {
+        foreach ($window in $ae::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, $owned)) {
+            if ($window.Current.NativeWindowHandle -and (Find-BrowserFixture 'SidebarBrowserTabButton' -Within $window)) {
+                return $window
             }
         }
-        $paneHandle = [IntPtr]$sidebar.Current.NativeWindowHandle
-        if (-not [BrowserToolbarSmokeInput]::Activate($paneHandle, $fixturePid)) {
-            throw 'Refusing browser activation: the sidebar HWND is not owned or could not be made foreground.'
-        }
-        $tab = Find-BrowserFixture 'SidebarBrowserTabButton' -Within $sidebar
-        Move-BrowserFixture $tab -Click
-        $trigger = Wait-BrowserFixture 'browser header trigger' { Find-BrowserFixture '显示或隐藏浏览器工具栏' -ByName -Within $sidebar }
-        function Open-BrowserFixturePage([ValidateSet('first','second','third')][string]$page, [switch]$Settle) {
-            # Mouse setup only. An earlier Ctrl+L animation/focus defect must not
-            # prevent the released baseline from reaching the physical Back repro.
+    }
+    $paneHandle = [IntPtr]$sidebar.Current.NativeWindowHandle
+    if (-not [BrowserToolbarSmokeInput]::Activate($paneHandle, $fixturePid)) {
+        throw 'Refusing browser activation: the sidebar HWND is not owned or could not be made foreground.'
+    }
+    $tab = Find-BrowserFixture 'SidebarBrowserTabButton' -Within $sidebar
+    Move-BrowserFixture $tab -Click
+    $trigger = Wait-BrowserFixture 'browser header trigger' { Find-BrowserFixture '显示或隐藏浏览器工具栏' -ByName -Within $sidebar }
+    function Open-BrowserFixtureBookmark {
+        param([ValidateSet('first','second','third')][string]$Page, [switch]$ReturnToQuickStart, [switch]$Settle)
+        if ($ReturnToQuickStart) {
             Move-BrowserFixture $trigger
-            $address = Wait-BrowserFixture 'address field from header hover' { Find-BrowserFixture 'SidebarBrowserAddressBox' } 5
-            Start-Sleep -Milliseconds 250
-            $address = Find-BrowserFixture 'SidebarBrowserAddressBox'
-            if (-not $address) { throw 'Address editor unavailable after the hover entrance.' }
-            $phase = 'setup-' + $page
-            Write-BrowserFixtureAddressDiagnostic -Stage 'before-address-click' -Phase $phase
-            Move-BrowserFixture $address -Click
-            $value = Wait-BrowserFixture 'focused address editor after physical click' { Get-BrowserFixtureAddress } 5
-            Write-BrowserFixtureAddressDiagnostic -Stage 'editor-focus-observed' -Phase $phase
-            $before = $site.Seen($page)
-            $value.SetValue("http://127.0.0.1:$($site.Port)/$page")
-            Write-BrowserFixtureAddressDiagnostic -Stage 'before-enter' -Phase $phase
-            Send-BrowserFixtureKey -Key 0x0D -Phase $phase
-            [void](Wait-BrowserFixture "$page loopback document activated" { $site.Seen($page) -gt $before } 30)
-            if ($Settle) {
-                if (Test-BrowserFixtureToolbarOpen) {
-                    Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint)
-                }
-                [void](Wait-BrowserFixture 'navigation setup toolbar settles closed' { -not (Test-BrowserFixtureToolbarOpen) } 5)
+            $home = Wait-BrowserFixture 'app-owned Home setup button' {
+                $node = Find-BrowserFixture 'SidebarBrowserHomeButton'
+                if ($node -and $node.Current.IsEnabled -and
+                    $node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { $node }
+            } 5
+            # Quick Start Home clears only the displayed URL; it does not create
+            # a tab, recreate the WebView or put an entry in its native history.
+            $home.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        }
+        $title = "Toolbar setup $Page"
+        $bookmark = Wait-BrowserFixture "app-owned synthetic $Page bookmark" {
+            $node = Find-BrowserFixture $title -ByName -Within $sidebar
+            if (-not $node) { return }
+            $isOwned = $node.Current.ProcessId -eq $fixturePid
+            $isButton = $node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button
+            if (Test-BrowserToolbarBookmarkSetupTarget $title $node.Current.Name $isOwned $isButton $node.Current.IsEnabled (-not $node.Current.IsOffscreen)) {
+                $node
             }
+        } 10
+        $before = $Site.Seen($Page)
+        $bookmark.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        [void](Wait-BrowserFixture "$Page loopback document activated" { $Site.Seen($Page) -gt $before } 30)
+        if ($Settle) {
+            if (Test-BrowserFixtureToolbarOpen) {
+                Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint)
+            }
+            [void](Wait-BrowserFixture 'navigation setup toolbar settles closed' { -not (Test-BrowserFixtureToolbarOpen) } 5)
         }
+    }
 
-        Open-BrowserFixturePage 'first'
-        Open-BrowserFixturePage 'second'
-        Open-BrowserFixturePage 'third' -Settle
+    Open-BrowserFixtureBookmark 'first'
+    Open-BrowserFixtureBookmark 'second' -ReturnToQuickStart
+    Open-BrowserFixtureBookmark 'third' -ReturnToQuickStart -Settle
 
-        # No focus assignment, UIA invoke, extra click, or Escape is allowed in
-        # the repro. Three distinct entries matter: Back stays enabled on second.
-        Move-BrowserFixture $trigger
-        [void](Wait-BrowserFixture 'hover-open Back with three native history entries' {
-            $button = Find-BrowserFixture 'SidebarBrowserBackButton'
-            $button -and $button.Current.IsEnabled
-        } 5)
-        Start-Sleep -Milliseconds 250
-        $back = Find-BrowserFixture 'SidebarBrowserBackButton'
-        if (-not $back -or -not $back.Current.IsEnabled) { throw 'Back lost its real history before click.' }
-        $leavePoint = Get-BrowserFixtureLeavePoint
-        $secondBefore = $site.Seen('second')
-        Move-BrowserFixture $back -Click
-        Send-BrowserFixtureMouseOnlyLeave $leavePoint
-        [void](Wait-BrowserFixture 'physical Back activated the middle document' { $site.Seen('second') -gt $secondBefore } 15)
-        Write-Host 'Physical Back reached the middle loopback document with only a subsequent mouse move.'
-        [void](Wait-BrowserFixture 'toolbar collapses after Back and mouse-only leave' { -not (Test-BrowserFixtureToolbarOpen) } 3)
-        Start-Sleep -Milliseconds 450
-        if (Test-BrowserFixtureToolbarOpen) { throw 'Toolbar reopened after the Back leave without input.' }
+    # No focus assignment, UIA invoke, extra click, or Escape is allowed in
+    # the repro. Three distinct entries matter: Back stays enabled on second.
+    Move-BrowserFixture $trigger
+    [void](Wait-BrowserFixture 'hover-open Back with three native history entries' {
+        $button = Find-BrowserFixture 'SidebarBrowserBackButton'
+        $button -and $button.Current.IsEnabled
+    } 5)
+    Start-Sleep -Milliseconds 250
+    $back = Find-BrowserFixture 'SidebarBrowserBackButton'
+    if (-not $back -or -not $back.Current.IsEnabled) { throw 'Back lost its real history before click.' }
+    $leavePoint = Get-BrowserFixtureLeavePoint
+    $secondBefore = $Site.Seen('second')
+    Move-BrowserFixture $back -Click
+    Send-BrowserFixtureMouseOnlyLeave $leavePoint
+    [void](Wait-BrowserFixture 'physical Back activated the middle document' { $Site.Seen('second') -gt $secondBefore } 15)
+    Write-Host 'Physical Back reached the middle loopback document with only a subsequent mouse move.'
+    [void](Wait-BrowserFixture 'toolbar collapses after Back and mouse-only leave' { -not (Test-BrowserFixtureToolbarOpen) } 3)
+    Start-Sleep -Milliseconds 450
+    if (Test-BrowserFixtureToolbarOpen) { throw 'Toolbar reopened after the Back leave without input.' }
 
-        Move-BrowserFixture $trigger
-        [void](Wait-BrowserFixture 'reopened Back still enabled on the middle history entry' {
-            $button = Find-BrowserFixture 'SidebarBrowserBackButton'
-            $button -and $button.Current.IsEnabled
-        } 5)
-        Write-Host 'Verified physical Back then mouse-only WebView leave; toolbar closed while Back remained available.'
-        if ($BackOnly) { return }
+    Move-BrowserFixture $trigger
+    [void](Wait-BrowserFixture 'reopened Back still enabled on the middle history entry' {
+        $button = Find-BrowserFixture 'SidebarBrowserBackButton'
+        $button -and $button.Current.IsEnabled
+    } 5)
+    Write-Host 'Verified physical Back then mouse-only WebView leave; toolbar closed while Back remained available.'
+    if ($BackOnly) { return }
 
-        [void](Wait-BrowserFixture 'hover-open Refresh' {
-            $button = Find-BrowserFixture 'SidebarBrowserReloadButton'
-            $button -and $button.Current.IsEnabled -and $button.Current.Name -ceq '刷新网页'
-        } 5)
-        Start-Sleep -Milliseconds 250
-        $refresh = Find-BrowserFixture 'SidebarBrowserReloadButton'
-        if (-not $refresh -or -not $refresh.Current.IsEnabled -or $refresh.Current.Name -cne '刷新网页') {
-            throw 'Idle Refresh became unavailable before click; Stop does not count.'
-        }
-        $leavePoint = Get-BrowserFixtureLeavePoint
-        $secondBefore = $site.Seen('second')
-        Move-BrowserFixture $refresh -Click
-        Send-BrowserFixtureMouseOnlyLeave $leavePoint
-        [void](Wait-BrowserFixture 'physical Refresh reactivated the middle document' { $site.Seen('second') -gt $secondBefore } 15)
-        [void](Wait-BrowserFixture 'toolbar collapses after Refresh and mouse-only leave' { -not (Test-BrowserFixtureToolbarOpen) } 3)
+    [void](Wait-BrowserFixture 'hover-open Refresh' {
+        $button = Find-BrowserFixture 'SidebarBrowserReloadButton'
+        $button -and $button.Current.IsEnabled -and $button.Current.Name -ceq '刷新网页'
+    } 5)
+    Start-Sleep -Milliseconds 250
+    $refresh = Find-BrowserFixture 'SidebarBrowserReloadButton'
+    if (-not $refresh -or -not $refresh.Current.IsEnabled -or $refresh.Current.Name -cne '刷新网页') {
+        throw 'Idle Refresh became unavailable before click; Stop does not count.'
+    }
+    $leavePoint = Get-BrowserFixtureLeavePoint
+    $secondBefore = $Site.Seen('second')
+    Move-BrowserFixture $refresh -Click
+    Send-BrowserFixtureMouseOnlyLeave $leavePoint
+    [void](Wait-BrowserFixture 'physical Refresh reactivated the middle document' { $Site.Seen('second') -gt $secondBefore } 15)
+    [void](Wait-BrowserFixture 'toolbar collapses after Refresh and mouse-only leave' { -not (Test-BrowserFixtureToolbarOpen) } 3)
 
-        # A separate navigation follows the actual regression assertions. In the
-        # normal navigation path the WebView now receives focus (not a test
-        # focus assignment), and real Ctrl+L must reach the address box.
-        Open-BrowserFixturePage 'third' -Settle
-        Send-BrowserFixtureKey -Key 0x4C -Phase 'keyboard-ctrl-l' -Control
-        [void](Wait-BrowserFixture 'Ctrl+L focused the address after animated reveal' { Get-BrowserFixtureAddress } 5)
-        Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint $leavePoint)
-        Start-Sleep -Milliseconds 850
-        if (-not (Get-BrowserFixtureAddress) -or -not (Test-BrowserFixtureToolbarOpen)) {
-            throw 'Keyboard address focus did not keep the toolbar open.'
-        }
-        Write-Host 'Verified physical Refresh and an independent keyboard/address retention case.'
-    } finally { $site.Dispose() }
+    # A separate navigation follows the actual regression assertions. In the
+    # normal navigation path the WebView now receives focus (not a test
+    # focus assignment), and real Ctrl+L must reach the address box.
+    Open-BrowserFixtureBookmark 'third' -ReturnToQuickStart -Settle
+    Send-BrowserFixtureKey -Key 0x4C -Phase 'keyboard-ctrl-l' -Control
+    [void](Wait-BrowserFixture 'Ctrl+L focused the address after animated reveal' { Get-BrowserFixtureAddress } 5)
+    Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint $leavePoint)
+    Start-Sleep -Milliseconds 850
+    if (-not (Get-BrowserFixtureAddress) -or -not (Test-BrowserFixtureToolbarOpen)) {
+        throw 'Keyboard address focus did not keep the toolbar open.'
+    }
+    Write-Host 'Verified physical Refresh and an independent keyboard/address retention case.'
 }

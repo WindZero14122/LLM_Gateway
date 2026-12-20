@@ -461,6 +461,7 @@ $tempDirectory = Join-Path $smokeDirectory 'temp'
 $process = $null
 $smokeDirectoryCreated = $false
 $smokeProcessStopped = $true
+$browserToolbarSite = $null
 
 try {
     New-Item -ItemType Directory -Path $smokeDirectory | Out-Null
@@ -591,6 +592,11 @@ try {
         Add-SmokeProviderEditingFixture -DatabasePath $databasePath
     }
 
+    if ($CheckBrowserToolbarInput) {
+        . (Join-Path $PSScriptRoot 'Smoke-BrowserToolbarInput.ps1')
+        $browserToolbarSite = New-SmokeBrowserToolbarBookmarkSite -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -DatabasePath $databasePath
+    }
+
     Assert-ProfileMutexAvailable -Name $profileMutexName
     if (-not (Test-LoopbackPortAvailable -Port $GatewayPort)) {
         throw "Loopback gateway port $GatewayPort became occupied before startup acceptance."
@@ -669,10 +675,9 @@ try {
     }
 
     if ($CheckBrowserToolbarInput) {
-        . (Join-Path $PSScriptRoot 'Smoke-BrowserToolbarInput.ps1')
         $observedBackRegression = $false
         try {
-            Assert-SmokeBrowserToolbarInput -Process $process -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedExecutable $smokeExecutable -ChildVariables $childVariables -BackOnly:$ExpectBrowserToolbarBackRegression
+            Assert-SmokeBrowserToolbarInput -Process $process -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedExecutable $smokeExecutable -ChildVariables $childVariables -Site $browserToolbarSite -BackOnly:$ExpectBrowserToolbarBackRegression
         } catch {
             # This exact timeout is only raised after the fixture has physically
             # sent Back, moved into the uncovered WebView, and received the
@@ -717,6 +722,11 @@ try {
         } finally {
             $process.Dispose()
         }
+    }
+
+    if ($null -ne $browserToolbarSite) {
+        $browserToolbarSite.Dispose()
+        $browserToolbarSite = $null
     }
 
     if (-not $smokeProcessStopped -and $smokeDirectoryCreated -and (Test-Path -LiteralPath $smokeDirectory)) {
