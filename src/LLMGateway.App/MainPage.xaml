@@ -586,7 +586,7 @@
                                            AutomationProperties.HeadingLevel="Level2" />
                                 <TextBlock Text="Key 填「Key 管理」中任意已启用的 Local API Key，不要填写上游供应商密钥。示例中的尖括号内容是占位符，发送前请替换。"
                                            TextWrapping="Wrap" />
-                                <TextBlock Text="选择已添加、已启用且对下游开放的模型，以及该模型支持的协议。聊天、决策、向量和重排使用网关公开的调用 ID，不是模型显示名。"
+                                <TextBlock Text="聊天、决策、向量和重排须使用已启用并对下游开放的模型，填写网关公开的调用 ID，而不是模型显示名。媒体接口按下方各自的规则选择供应商或模型。"
                                            TextWrapping="Wrap" />
 
                                 <StackPanel Spacing="8">

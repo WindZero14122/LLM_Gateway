@@ -55,8 +55,8 @@ internal static class KeySpecialModelHelp
             将原百炼请求的地址换成上面的网关地址，使用网关生成的 Local API Key，保留以下明确支持的百炼接口和报文格式。这些不是 /v1/media 包装接口，不做协议转换。
             Authorization: Bearer <LOCAL_API_KEY>
             Content-Type: application/json
-            任意已启用的 Local API Key 都可用于已添加、开启且对下游开放的模型，无需按 Key 单独配置。
-            文本向量、重排填网关显式暴露的模型 ID；百炼媒体填供应商配置中已开启的百炼原生模型 ID。不要用模型显示名称；示例不代表已开通。
+            可用任意已启用的 Local API Key，无需按 Key 单独配置。
+            文本向量和重排使用已在网关启用并显式暴露的模型 ID；原协议媒体填写供应商下已添加并启用的百炼原生模型 ID。不要用模型显示名称；示例不代表已开通。
 
             OpenAI 兼容文本向量（已配置对应兼容模型）：POST /v1/embeddings
             {"model":"<EXACT_MODEL_ID>","input":["文本示例"]}
@@ -96,7 +96,8 @@ internal static class KeySpecialModelHelp
         Authorization: Bearer <LOCAL_API_KEY>
         Content-Type: application/json
         以下路径相对于 Base URL；请勿再拼接 /v1。
-        将 <PROVIDER_ID> 替换为已配置并启用的百炼 Token Plan 供应商 ID；不要用显示名称。allow_cloud_processing 表示同意发送素材给供应商，调用可能产生费用。
+        将 <PROVIDER_ID> 替换为已配置并启用的百炼 Token Plan 供应商 ID；不要用显示名称。转写需要已启用的转写模型。语音合成、图像和视频未添加对应模型时，仍可用该供应商的内置默认模型；已有对应配置时按其状态处理。
+        allow_cloud_processing 表示同意发送素材给供应商，调用可能产生费用。
 
         ASR 转写：POST /media/transcriptions
         {"provider_id":"<PROVIDER_ID>","audio_wav_base64":"<WAV_BASE64>","allow_cloud_processing":true}
