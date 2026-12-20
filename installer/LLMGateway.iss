@@ -56,6 +56,9 @@ function CreateFile(Name: String; Access, Share: LongWord; Security: LongWord;
   Disposition, Flags: LongWord; Template: THandle): THandle;
   external 'CreateFileW@kernel32.dll stdcall';
 
+function GetTempFileName(Path, Prefix: String; Unique: LongWord; Buffer: String): LongWord;
+  external 'GetTempFileNameW@kernel32.dll stdcall';
+
 function RmStartSession(var Session: LongWord; Flags: LongWord; Key: String): LongWord;
   external 'RmStartSession@Rstrtmgr.dll stdcall';
 function RmEndSession(Session: LongWord): LongWord;
@@ -174,6 +177,33 @@ begin
   Result := '';
 end;
 
+function CanCreateUpgradeTemporaryFile(const Directory: String): Boolean;
+var
+  TempName: String;
+  ZeroAt: Integer;
+  ErrorCode: LongWord;
+begin
+  Result := False;
+  TempName := StringOfChar(#0, 260);
+  { With Unique = 0, Windows atomically chooses and creates a blank file in the
+    target directory under the current installer process. No existing file is changed. }
+  if GetTempFileName(Directory, 'lgw', 0, TempName) = 0 then
+  begin
+    ErrorCode := LastWin32Error();
+    Log(Format('GW_UPGRADE_WRITE_PREFLIGHT_CREATE_FAILED win32=%d', [ErrorCode]));
+    Exit;
+  end;
+  ZeroAt := Pos(#0, TempName);
+  if ZeroAt > 0 then SetLength(TempName, ZeroAt - 1);
+  if not DeleteFile(TempName) then
+  begin
+    Log('GW_UPGRADE_WRITE_PREFLIGHT_CLEANUP_FAILED');
+    Exit;
+  end;
+  Log('GW_UPGRADE_WRITE_PREFLIGHT_OK');
+  Result := True;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   ExitEvent, InstanceMutex: THandle;
@@ -181,6 +211,14 @@ var
   UpdatePid, UpdateStart: String;
 begin
   Result := '';
+  { An existing installation should stay open and untouched if this installer cannot
+    allocate a temporary replacement beside its files. New installs are unaffected. }
+  if FileExists(ExpandConstant('{app}\LLMGateway.exe')) then
+    if not CanCreateUpgradeTemporaryFile(ExpandConstant('{app}')) then
+    begin
+      Result := '安装程序无法在原安装目录创建或清理临时文件。已停止覆盖，未请求关闭网关。请查看安装日志，确认拒绝访问的来源后再重试。';
+      Exit;
+    end;
   UpdatePid := ExpandConstant('{param:UPDATEPID|}');
   UpdateStart := ExpandConstant('{param:UPDATESTART|}');
   if (UpdatePid <> '') or (UpdateStart <> '') then
