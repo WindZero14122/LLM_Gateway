@@ -178,14 +178,14 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         async Task<string> View()
             => Assert.Single(SidebarAgentProgressPresentation.Project(board.Snapshot(), await catalog.VerifyAsync(Current)).Rows).Request;
 
-        async Task<HttpStatusCode> Fetch()
+        async Task<HttpStatusCode> Fetch(bool sendNonce = true, CodexCatalogScopeWitness? registrar = null)
         {
             var started = Assert.IsType<AgentProgressOAuthGeneration>(await Current(provider));
             using var lease = Assert.IsType<AgentProgressOAuthCatalog.Fetch>(catalog.BeginFetch(provider, started));
-            using var witness = Assert.IsType<CodexCatalogScopeWitness.Observation>(witnessRegistry.Register(provider, started.Scope));
+            using var witness = Assert.IsType<CodexCatalogScopeWitness.Observation>((registrar ?? witnessRegistry).Register(provider, started.Scope));
             using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/oauth/codex/models?providerId=" + provider);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
-            request.Headers.Add(CodexCatalogScopeWitness.RequestHeader, witness.RequestId);
+            if (sendNonce) request.Headers.Add(CodexCatalogScopeWitness.RequestHeader, witness.RequestId);
             using var response = await _client.SendAsync(request);
             var json = await response.Content.ReadAsStringAsync();
             // The correlation and scope are not included in the Gateway API response or sent upstream.
@@ -268,10 +268,21 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, await Fetch());
         Assert.StartsWith("Name B", await View());
 
+        // Without a correlated request, importing models can still succeed, but
+        // a missing nonce or one from another host's registry cannot name tasks.
+        Assert.Equal(HttpStatusCode.OK, await Fetch(sendNonce: false));
+        Assert.DoesNotContain("Name B", await View());
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+        Assert.Equal(HttpStatusCode.OK, await Fetch(registrar: new CodexCatalogScopeWitness()));
+        Assert.DoesNotContain("Name B", await View());
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+
         await accounts.DeleteAsync(provider);
         Assert.Null(await Current(provider));
         Assert.DoesNotContain("Name B", await View());
-        Assert.Equal(9, upstreamCalls);
+        Assert.Equal(13, upstreamCalls);
     }
 
     private sealed class PaceTransport : HttpMessageHandler

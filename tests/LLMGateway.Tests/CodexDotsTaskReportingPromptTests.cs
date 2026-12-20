@@ -22,7 +22,9 @@ public sealed class CodexDotsTaskReportingPromptTests
             var json = example.Replace("<reporter>", reporter.ToString(), StringComparison.Ordinal)
                 .Replace("<id>", id.ToString(), StringComparison.Ordinal)
                 .Replace("<child-id>", child.ToString(), StringComparison.Ordinal)
-                .Replace("<child-capability>", capability.ToString(), StringComparison.Ordinal);
+                .Replace("<child-capability>", capability.ToString(), StringComparison.Ordinal)
+                .Replace("<model-id>", "gpt-6.2-astra", StringComparison.Ordinal)
+                .Replace("<effort>", "High", StringComparison.Ordinal);
             await using var input = new MemoryStream(Encoding.UTF8.GetBytes(json));
 #pragma warning disable CA1416 // The memory-stream decoder does not use the class's Windows-only named pipe.
             var envelope = await AgentProgressPipeProtocol.ReadCliInputAsync(input, CancellationToken.None);
@@ -32,6 +34,14 @@ public sealed class CodexDotsTaskReportingPromptTests
         Assert.Equal(new[] { AgentProgressAction.Start, AgentProgressAction.Update, AgentProgressAction.Finish },
             decoded.Take(3).Select(e => e.Command!.Action).ToArray());
         Assert.All(decoded.Take(3), e => Assert.Equal(reporter, e.Reporter));
+        var start = decoded[0].Command!;
+        Assert.Equal("gpt-6.2-astra", start.RequestedModelId);
+        Assert.Null(start.RequestedModel);
+        Assert.Equal(AgentProgressEffort.High, start.RequestedEffort);
+        var board = new AgentProgressBoard();
+        board.SetEnabled(true);
+        Assert.Equal(AgentProgressResult.Applied, board.Apply(reporter, start));
+        Assert.Equal(start.RequestedModelId, Assert.Single(board.Snapshot().Items).RequestedModelId);
         Assert.Equal(child, decoded[3].ChildFinish!.Id);
         Assert.Equal(capability, decoded[3].ChildFinish!.Capability);
         Assert.Equal(Guid.Empty, decoded[3].Reporter);
@@ -53,7 +63,8 @@ public sealed class CodexDotsTaskReportingPromptTests
         Assert.DoesNotContain(card.Ancestors(), e => e.Name == w + "Expander");
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "功能介绍");
         Assert.Contains(card.Descendants(w + "TextBlock"), e =>
-            ((string?)e.Attribute("Text"))?.Contains("未提供或无法登记的项显示为「未记录」", StringComparison.Ordinal) == true);
+            ((string?)e.Attribute("Text"))?.Contains("未登记的项显示为「未记录」", StringComparison.Ordinal) == true &&
+            ((string?)e.Attribute("Text"))?.Contains("不会自动刷新目录、识别实际运行模型", StringComparison.Ordinal) == true);
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "发给 Dots 的提示词");
         var prompt = Named("CodexDotsTaskReportingPromptText");
         Assert.Contains(card, prompt.Ancestors());
