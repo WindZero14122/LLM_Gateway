@@ -422,7 +422,8 @@ function Assert-SmokeSidebarComponents {
     $childLabel = 'Sidebar CI child 6.2'
     Invoke-SmokeSidebarHelper $HelperPath $Variables @{
         Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); ParentId=$id; Sequence=1
-            Category='Gateway'; Role='Frontend'; Stage='Working'; Label=$childLabel }
+            Category='Gateway'; Role='Frontend'; Stage='Working'; Label=$childLabel
+            RequestedModelId='gpt-6.2-astra'; RequestedEffort='High' }
     } 0 'Applied' -Phase ChildStart
     # Switch only the fixture's app theme, preserving the runner's system choice.
     foreach ($choice in @(@{ Id='AppearanceThemeLight'; Value='light' }, @{ Id='AppearanceThemeDark'; Value='dark' })) {
@@ -450,7 +451,10 @@ function Assert-SmokeSidebarComponents {
         [void](Wait-SmokeSidebarCondition "separate visible parent and child task rows in $($choice.Value)" {
             $parentRow = Find-SmokeSidebarElement $ProcessId $label -ByName
             $childRow = Find-SmokeSidebarElement $ProcessId $childLabel -ByName
-            if (-not $parentRow -or -not $childRow) { return $false }
+            # This profile has no OAuth provider. An exact dispatch ID is visible
+            # only with its unverified qualifier, never as an observed model.
+            $dispatch = Find-SmokeSidebarElement $ProcessId 'gpt-6.2-astra（派单 ID，未核对目录） · High（派单）' -ByName
+            if (-not $parentRow -or -not $childRow -or -not $dispatch) { return $false }
             $parentBounds = $parentRow.Current.BoundingRectangle
             $childBounds = $childRow.Current.BoundingRectangle
             return ($parentBounds.Height -gt 0 -and $childBounds.Height -gt 0 -and
