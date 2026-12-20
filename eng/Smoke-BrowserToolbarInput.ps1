@@ -100,6 +100,7 @@ public static class BrowserToolbarSmokeInput
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint command);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
@@ -141,9 +142,37 @@ public static class BrowserToolbarSmokeInput
         finally { SetThreadDpiAwarenessContext(previous); }
     }
 
-    public static bool Key(IntPtr pane, uint pid, byte key, bool control)
+    public static string ForegroundRelation(IntPtr pane, uint pid) =>
+        ClassifyForeground(pane, pid, GetForegroundWindow());
+
+    private static string ClassifyForeground(IntPtr pane, uint pid, IntPtr foreground)
     {
-        if (GetForegroundWindow() != pane || !Owned(pane, pid)) return false;
+        if (!Owned(pane, pid) || foreground == IntPtr.Zero ||
+            GetWindowThreadProcessId(foreground, out uint foregroundPid) == 0) return "missing";
+        if (foreground == pane) return "same-handle";
+        if (foregroundPid != pid) return "other";
+        var current = foreground;
+        for (int depth = 0; depth < 8; depth++)
+        {
+            IntPtr owner = GetWindow(current, 4); // GW_OWNER, not arbitrary parent or same PID.
+            if (owner == current || !Owned(owner, pid)) break;
+            if (owner == pane) return "same-process-proven-owner";
+            current = owner;
+        }
+        return "unrelated-same-process";
+    }
+
+    public static bool Key(IntPtr pane, uint pid, byte key, bool control, out string refusalRelation)
+    {
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground != pane || !Owned(pane, pid))
+        {
+            // Classify the exact HWND observed by the unchanged guard, not a
+            // fresh foreground sample that may have changed by the time we log.
+            refusalRelation = ClassifyForeground(pane, pid, foreground);
+            return false;
+        }
+        refusalRelation = null;
         if (control) keybd_event(0x11, 0, 0, UIntPtr.Zero);
         keybd_event(key, 0, 0, UIntPtr.Zero);
         keybd_event(key, 0, 2, UIntPtr.Zero);
@@ -302,8 +331,30 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
         $toolbar = Get-BrowserFixtureLiveToolbar
         Get-BrowserToolbarUncoveredPoint $content.Current.BoundingRectangle $toolbar.Current.BoundingRectangle $trigger.Current.BoundingRectangle $PreviousPoint
     }
-    function Send-BrowserFixtureKey([byte]$key, [switch]$Control) {
-        if (-not [BrowserToolbarSmokeInput]::Key($paneHandle, $fixturePid, $key, $Control.IsPresent)) {
+    function Write-BrowserFixtureAddressDiagnostic {
+        param(
+            [ValidateSet('before-address-click','editor-focus-observed','before-enter','key-refused')][string]$Stage,
+            [ValidateSet('setup-first','setup-second','setup-third','keyboard-ctrl-l')][string]$Phase,
+            [ValidateSet('same-handle','same-process-proven-owner','unrelated-same-process','other','missing')][string]$Foreground
+        )
+        if (-not $Foreground) {
+            $Foreground = [BrowserToolbarSmokeInput]::ForegroundRelation($paneHandle, $fixturePid)
+        }
+        $focused = 'no'
+        try {
+            # Only report whether the existing matching UIA address editor was
+            # focused. Do not expose peer names, IDs, window handles or values.
+            if (Get-BrowserFixtureAddress) { $focused = 'yes' }
+        } catch {}
+        Write-Host ("Browser fixture input: stage={0}; phase={1}; foreground={2}; focused-address={3}." -f $Stage,$Phase,$Foreground,$focused)
+    }
+    function Send-BrowserFixtureKey {
+        param([byte]$Key,
+              [ValidateSet('setup-first','setup-second','setup-third','keyboard-ctrl-l')][string]$Phase,
+              [switch]$Control)
+        $relation = $null
+        if (-not [BrowserToolbarSmokeInput]::Key($paneHandle, $fixturePid, $Key, $Control.IsPresent, [ref]$relation)) {
+            Write-BrowserFixtureAddressDiagnostic -Stage 'key-refused' -Phase $Phase -Foreground $relation
             throw 'Browser fixture refused a key outside its foreground pane.'
         }
     }
@@ -350,11 +401,15 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
             Start-Sleep -Milliseconds 250
             $address = Find-BrowserFixture 'SidebarBrowserAddressBox'
             if (-not $address) { throw 'Address editor unavailable after the hover entrance.' }
+            $phase = 'setup-' + $page
+            Write-BrowserFixtureAddressDiagnostic -Stage 'before-address-click' -Phase $phase
             Move-BrowserFixture $address -Click
             $value = Wait-BrowserFixture 'focused address editor after physical click' { Get-BrowserFixtureAddress } 5
+            Write-BrowserFixtureAddressDiagnostic -Stage 'editor-focus-observed' -Phase $phase
             $before = $site.Seen($page)
             $value.SetValue("http://127.0.0.1:$($site.Port)/$page")
-            Send-BrowserFixtureKey 0x0D
+            Write-BrowserFixtureAddressDiagnostic -Stage 'before-enter' -Phase $phase
+            Send-BrowserFixtureKey -Key 0x0D -Phase $phase
             [void](Wait-BrowserFixture "$page loopback document activated" { $site.Seen($page) -gt $before } 30)
             if ($Settle) {
                 if (Test-BrowserFixtureToolbarOpen) {
@@ -416,7 +471,7 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
         # normal navigation path the WebView now receives focus (not a test
         # focus assignment), and real Ctrl+L must reach the address box.
         Open-BrowserFixturePage 'third' -Settle
-        Send-BrowserFixtureKey 0x4C -Control
+        Send-BrowserFixtureKey -Key 0x4C -Phase 'keyboard-ctrl-l' -Control
         [void](Wait-BrowserFixture 'Ctrl+L focused the address after animated reveal' { Get-BrowserFixtureAddress } 5)
         Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint $leavePoint)
         Start-Sleep -Milliseconds 850
