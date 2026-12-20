@@ -595,7 +595,8 @@
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="模型列表、文本生成与决策" Style="{ThemeResource BodyStrongTextBlockStyle}"
                                                TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
-                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}"
+                                            local:ContentCard.IsSurface="True" local:ContentCard.IsLiquidGlassOnly="True">
                                         <TextBlock x:Name="KeyTextExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
                                                    AutomationProperties.AutomationId="KeyTextExampleDocument" />
                                     </Border>
@@ -607,7 +608,8 @@
                                 <StackPanel Spacing="8">
                                     <TextBlock Text="搜索与用量查询" Style="{ThemeResource BodyStrongTextBlockStyle}"
                                                TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
-                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}"
+                                            local:ContentCard.IsSurface="True" local:ContentCard.IsLiquidGlassOnly="True">
                                         <TextBlock x:Name="KeySearchExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
                                                    AutomationProperties.AutomationId="KeySearchExampleDocument" />
                                     </Border>
@@ -618,7 +620,8 @@
                                                TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
                                     <TextBlock Text="使用已配置的百炼 Token Plan 供应商 ID。生成或上传素材前需明确同意云端处理，调用可能产生供应商费用。"
                                                TextWrapping="Wrap" />
-                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}"
+                                            local:ContentCard.IsSurface="True" local:ContentCard.IsLiquidGlassOnly="True">
                                         <TextBlock x:Name="KeyMediaExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
                                                    AutomationProperties.AutomationId="KeyMediaExampleDocument" />
                                     </Border>
@@ -632,7 +635,8 @@
                                                TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
                                     <TextBlock Text="百炼原协议保留原报文格式，只替换为网关地址和 Local API Key。原协议媒体示例须使用供应商下已配置且启用的百炼原生模型 ID。"
                                                TextWrapping="Wrap" />
-                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}"
+                                            local:ContentCard.IsSurface="True" local:ContentCard.IsLiquidGlassOnly="True">
                                         <TextBlock x:Name="KeyBailianExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
                                                    AutomationProperties.AutomationId="KeyBailianExampleDocument" />
                                     </Border>
