@@ -53,6 +53,7 @@ public static class BrowserToolbarSmokeInput
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
     [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
     [DllImport("user32.dll")] private static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
 
@@ -89,6 +90,16 @@ public static class BrowserToolbarSmokeInput
             return true;
         }
         finally { SetThreadDpiAwarenessContext(previous); }
+    }
+
+    public static bool ReadCursorForDiagnostics(IntPtr pane, uint pid, out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        if (!Owned(pane, pid) || !GetCursorPos(out Point point)) return false;
+        x = point.X;
+        y = point.Y;
+        return true;
     }
 
     public static string ForegroundRelation(IntPtr pane, uint pid) =>
@@ -185,8 +196,11 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
             if (path == "/first" || path == "/second" || path == "/third")
             {
                 code = 200;
+                string next = path == "/first" ? "second" : path == "/second" ? "third" : "";
+                string anchor = next.Length == 0 ? "" :
+                    "<p style='margin-top:140px'><a href='/" + next + "'>Toolbar fixture next to " + next + "</a></p>";
                 body = "<!doctype html><meta charset=utf-8><title>Toolbar fixture " + path +
-                    "</title><body>Toolbar fixture " + path +
+                    "</title><body>Toolbar fixture " + path + anchor +
                     "<script>addEventListener('pageshow',()=>{fetch('/seen" + path +
                     "',{cache:'no-store'}).catch(()=>{});});</script>";
             }
@@ -219,15 +233,13 @@ public sealed class BrowserToolbarSmokeSite : IDisposable
 
 function Get-BrowserToolbarFixtureBookmarks {
     param([ValidateRange(1,65535)][int]$Port)
-    @('first','second','third') | ForEach-Object {
-        [ordered]@{ Title = "Toolbar setup $_"; Url = "http://127.0.0.1:$Port/$_"; Scope = 'global' }
-    }
+    [ordered]@{ Title = 'Toolbar setup first'; Url = "http://127.0.0.1:$Port/first"; Scope = 'global' }
 }
 
 function Test-BrowserToolbarBookmarkSetupTarget {
     param([string]$ExpectedTitle, [string]$ActualTitle, [bool]$Owned, [bool]$Button,
           [bool]$Enabled, [bool]$Visible)
-    $ExpectedTitle -cin @('Toolbar setup first','Toolbar setup second','Toolbar setup third') -and
+    $ExpectedTitle -ceq 'Toolbar setup first' -and
         $ActualTitle -ceq $ExpectedTitle -and $Owned -and $Button -and $Enabled -and $Visible
 }
 
@@ -472,54 +484,106 @@ function Assert-SmokeBrowserToolbarInput {
     $tab = Find-BrowserFixture 'SidebarBrowserTabButton' -Within $sidebar
     Move-BrowserFixture $tab -Click
     $trigger = Wait-BrowserFixture 'browser header trigger' { Find-BrowserFixture '显示或隐藏浏览器工具栏' -ByName -Within $sidebar }
-    function Open-BrowserFixtureBookmark {
-        param([ValidateSet('first','second','third')][string]$Page, [switch]$ReturnToQuickStart, [switch]$Settle)
-        if ($ReturnToQuickStart) {
-            Move-BrowserFixture $trigger
-            $home = Wait-BrowserFixture 'app-owned Home setup button' {
-                $node = Find-BrowserFixture 'SidebarBrowserHomeButton'
-                if ($node -and $node.Current.IsEnabled -and
-                    $node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button) { $node }
-            } 5
-            # Quick Start Home clears only the displayed URL; it does not create
-            # a tab, recreate the WebView or put an entry in its native history.
-            $home.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    function Get-ExactFixtureWebView {
+        $node = Find-BrowserFixture '网页内容' -ByName -Within $sidebar
+        if ($node -and $node.Current.AutomationId -clike 'SidebarBrowserWebView_*') { $node }
+    }
+    function Open-BrowserFixtureNextLink([string]$From, [string]$To) {
+        if (("$From/$To") -cnotin @('first/second','second/third')) {
+            throw 'The browser fixture refused a link outside its fixed same-origin route.'
         }
-        $title = "Toolbar setup $Page"
-        $bookmark = Wait-BrowserFixture "app-owned synthetic $Page bookmark" {
-            $node = Find-BrowserFixture $title -ByName -Within $sidebar
-            if (-not $node) { return }
-            $isOwned = $node.Current.ProcessId -eq $fixturePid
-            $isButton = $node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button
-            if (Test-BrowserToolbarBookmarkSetupTarget $title $node.Current.Name $isOwned $isButton $node.Current.IsEnabled (-not $node.Current.IsOffscreen)) {
-                $node
+        $title = "Toolbar fixture /$From"
+        $label = "Toolbar fixture next to $To"
+        $documentMatch = [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, $title),
+            [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Document))
+        $linkMatch = [System.Windows.Automation.AndCondition]::new(
+            [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, $label),
+            [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink))
+        $tree = [System.Windows.Automation.TreeScope]::Descendants
+        $invoke = Wait-BrowserFixture "unique synthetic $From-to-$To hyperlink inside the same app-owned WebView" {
+            $webView = Get-ExactFixtureWebView
+            if (-not $webView -or -not [System.Windows.Automation.Automation]::Compare($initialWebView,$webView)) { return }
+            $documents = $webView.FindAll($tree,$documentMatch)
+            if ($documents.Count -ne 1 -or $documents[0].Current.IsOffscreen) { return }
+            $links = $documents[0].FindAll($tree,$linkMatch)
+            if ($links.Count -ne 1) { return }
+            $link = $links[0]
+            $bounds = $link.Current.BoundingRectangle
+            $pattern = $null
+            if ($link.Current.IsEnabled -and -not $link.Current.IsOffscreen -and -not $bounds.IsEmpty -and
+                $webView.Current.BoundingRectangle.Contains($bounds) -and
+                $link.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                return $pattern
             }
-        } 10
-        $before = $Site.Seen($Page)
-        $bookmark.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        [void](Wait-BrowserFixture "$Page loopback document activated" { $Site.Seen($Page) -gt $before } 30)
-        if ($Settle) {
-            if (Test-BrowserFixtureToolbarOpen) {
-                Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint)
-            }
-            [void](Wait-BrowserFixture 'navigation setup toolbar settles closed' { -not (Test-BrowserFixtureToolbarOpen) } 5)
+        } 12
+        $before = $Site.Seen($To)
+        $invoke.Invoke()
+        [void](Wait-BrowserFixture "$To loopback document activated via its fixed setup link" { $Site.Seen($To) -gt $before } 30)
+    }
+    function Wait-BrowserFixtureSetupCollapsed {
+        if (Test-BrowserFixtureToolbarOpen) {
+            Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint)
         }
+        [void](Wait-BrowserFixture 'navigation setup toolbar settles closed' { -not (Test-BrowserFixtureToolbarOpen) } 5)
+    }
+    function Write-BrowserFixtureNativeHoverSnapshot {
+        $where = 'unknown'
+        try {
+            $x = 0; $y = 0
+            if ([BrowserToolbarSmokeInput]::ReadCursorForDiagnostics($paneHandle,$fixturePid,[ref]$x,[ref]$y)) {
+                $hit = $ae::FromPoint([Windows.Point]::new($x,$y))
+                $where = 'other'
+                $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+                for ($depth=0; $hit -and $depth -lt 16 -and $hit.Current.ProcessId -eq $fixturePid; $depth++) {
+                    if ([System.Windows.Automation.Automation]::Compare($hit,$trigger)) { $where = 'header'; break }
+                    $hit = $walker.GetParent($hit)
+                }
+            }
+        } catch { $where = 'unknown' }
+        $toolbar = $false; $backSeen = $false; $backEnabled = $false; $backInvoke = $false
+        try {
+            $toolbar = [bool](Find-BrowserFixture 'SidebarBrowserToolbar')
+            $back = Find-BrowserFixture 'SidebarBrowserBackButton'
+            if ($back) {
+                $backSeen = $true
+                $backEnabled = $back.Current.IsEnabled
+                $pattern = $null
+                $backInvoke = $back.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)
+            }
+        } catch {}
+        Write-Host ("Browser fixture measured hover: hit={0}; toolbar-visible={1}; back-visible={2}; back-enabled={3}; back-invoke-pattern={4}." -f $where,$toolbar,$backSeen,$backEnabled,$backInvoke)
     }
 
-    Open-BrowserFixtureBookmark 'first'
-    Open-BrowserFixtureBookmark 'second' -ReturnToQuickStart
-    Open-BrowserFixtureBookmark 'third' -ReturnToQuickStart -Settle
+    $firstTitle = 'Toolbar setup first'
+    $firstBookmark = Wait-BrowserFixture 'app-owned synthetic first bookmark' {
+        $node = Find-BrowserFixture $firstTitle -ByName -Within $sidebar
+        if (-not $node) { return }
+        $isOwned = $node.Current.ProcessId -eq $fixturePid
+        $isButton = $node.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button
+        if (Test-BrowserToolbarBookmarkSetupTarget $firstTitle $node.Current.Name $isOwned $isButton $node.Current.IsEnabled (-not $node.Current.IsOffscreen)) {
+            $node
+        }
+    } 10
+    $firstBookmark.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    [void](Wait-BrowserFixture 'first loopback document activated via the app bookmark' { $Site.Seen('first') -ge 1 } 30)
+    $initialWebView = Wait-BrowserFixture 'visible app-owned tagged WebView for the fixture document' { Get-ExactFixtureWebView } 10
+    Open-BrowserFixtureNextLink 'first' 'second'
+    Open-BrowserFixtureNextLink 'second' 'third'
+    Wait-BrowserFixtureSetupCollapsed
 
     # No focus assignment, UIA invoke, extra click, or Escape is allowed in
     # the repro. Three distinct entries matter: Back stays enabled on second.
-    Move-BrowserFixture $trigger
-    [void](Wait-BrowserFixture 'hover-open Back with three native history entries' {
-        $button = Find-BrowserFixture 'SidebarBrowserBackButton'
-        $button -and $button.Current.IsEnabled
-    } 5)
-    Start-Sleep -Milliseconds 250
-    $back = Find-BrowserFixture 'SidebarBrowserBackButton'
-    if (-not $back -or -not $back.Current.IsEnabled) { throw 'Back lost its real history before click.' }
+    try {
+        Move-BrowserFixture $trigger
+        [void](Wait-BrowserFixture 'hover-open Back with three native history entries' {
+            $button = Find-BrowserFixture 'SidebarBrowserBackButton'
+            $button -and $button.Current.IsEnabled
+        } 5)
+        Start-Sleep -Milliseconds 250
+        $back = Find-BrowserFixture 'SidebarBrowserBackButton'
+        if (-not $back -or -not $back.Current.IsEnabled) { throw 'Back lost its real history before click.' }
+    } finally { Write-BrowserFixtureNativeHoverSnapshot }
     $leavePoint = Get-BrowserFixtureLeavePoint
     $secondBefore = $Site.Seen('second')
     Move-BrowserFixture $back -Click
@@ -554,10 +618,10 @@ function Assert-SmokeBrowserToolbarInput {
     [void](Wait-BrowserFixture 'physical Refresh reactivated the middle document' { $Site.Seen('second') -gt $secondBefore } 15)
     [void](Wait-BrowserFixture 'toolbar collapses after Refresh and mouse-only leave' { -not (Test-BrowserFixtureToolbarOpen) } 3)
 
-    # A separate navigation follows the actual regression assertions. In the
-    # normal navigation path the WebView now receives focus (not a test
-    # focus assignment), and real Ctrl+L must reach the address box.
-    Open-BrowserFixtureBookmark 'third' -ReturnToQuickStart -Settle
+    # A separate navigation follows the actual regression assertions. Real
+    # Ctrl+L still uses its original owned-pane guard; no focus is reassigned.
+    Open-BrowserFixtureNextLink 'second' 'third'
+    Wait-BrowserFixtureSetupCollapsed
     Send-BrowserFixtureKey -Key 0x4C -Phase 'keyboard-ctrl-l' -Control
     [void](Wait-BrowserFixture 'Ctrl+L focused the address after animated reveal' { Get-BrowserFixtureAddress } 5)
     Send-BrowserFixtureMouseOnlyLeave (Get-BrowserFixtureLeavePoint $leavePoint)
