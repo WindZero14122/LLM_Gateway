@@ -24,7 +24,9 @@ public sealed class CodexDotsTaskReportingPromptTests
                 .Replace("<child-id>", child.ToString(), StringComparison.Ordinal)
                 .Replace("<child-capability>", capability.ToString(), StringComparison.Ordinal);
             await using var input = new MemoryStream(Encoding.UTF8.GetBytes(json));
+#pragma warning disable CA1416 // The memory-stream decoder does not use the class's Windows-only named pipe.
             var envelope = await AgentProgressPipeProtocol.ReadCliInputAsync(input, CancellationToken.None);
+#pragma warning restore CA1416
             decoded.Add(Assert.IsType<AgentProgressEnvelope>(envelope));
         }
         Assert.Equal(new[] { AgentProgressAction.Start, AgentProgressAction.Update, AgentProgressAction.Finish },
