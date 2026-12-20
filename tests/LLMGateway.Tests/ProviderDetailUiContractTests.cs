@@ -604,20 +604,35 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
-    public void Model_import_gives_only_the_list_a_flexible_row_and_keeps_search_and_manual_entry_above_commands()
+    public void Model_import_uses_one_input_for_filtering_and_enter_and_only_primary_action_saves()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var import = ExtractMethod(source, "private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(", "private void ProviderModelCard_Tapped(");
         Assert.Contains("GridUnitType.Star", import, StringComparison.Ordinal);
         Assert.Contains("Grid.SetRow(modelList, 1);", import, StringComparison.Ordinal);
         Assert.Contains("Grid.SetRow(footer, 2);", import, StringComparison.Ordinal);
-        Assert.Contains("Children = { searchBox, filterStatus, manualPanel }", import, StringComparison.Ordinal);
+        Assert.Contains("Children = { searchBox, entryHint, filterStatus, entryFeedback }", import, StringComparison.Ordinal);
         Assert.Contains("searchBox.TextChanged += (_, _) => RenderCatalog();", import, StringComparison.Ordinal);
         Assert.Contains("DefaultButton = ContentDialogButton.None", import, StringComparison.Ordinal);
-        Assert.Contains("catalog.SelectedFromSnapshot().ToList()", import, StringComparison.Ordinal);
-        Assert.Contains("Content = manualBox", import, StringComparison.Ordinal);
-        Assert.Contains("searchBox.Text,", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("ProviderModelImportManualInput", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.TextCompositionStarted", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.TextCompositionEnded", import, StringComparison.Ordinal);
+        Assert.Contains("searchBox.LostFocus", import, StringComparison.Ordinal);
+
+        var stage = ExtractMethod(import, "searchBox.PreviewKeyUp +=", "modelList.SelectionChanged +=");
+        Assert.Contains("enterGesture.Release(physicalEnter)", stage, StringComparison.Ordinal);
+        Assert.Contains("catalog.StageIds(searchBox.Text,", stage, StringComparison.Ordinal);
+        Assert.Contains("searchBox.Focus(FocusState.Keyboard)", stage, StringComparison.Ordinal);
+        Assert.DoesNotContain("_repository", stage, StringComparison.Ordinal);
+
         var save = import[import.IndexOf("dialog.PrimaryButtonClick", StringComparison.Ordinal)..];
+        Assert.Contains("catalog.SelectedModels().ToList()", save, StringComparison.Ordinal);
+        Assert.Contains("entries.Select(OAuthModelOption.FromCommandCode)", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("commandCodeEntries", import, StringComparison.Ordinal);
+        Assert.Contains("model.CommandCodeEntry is { } catalogEntry", save, StringComparison.Ordinal);
+        Assert.Contains("displayName = string.IsNullOrWhiteSpace(catalogEntry.Name) ? model.Id : catalogEntry.Name;", save, StringComparison.Ordinal);
+        Assert.Contains("contextTokens = catalogEntry.ContextLength;", save, StringComparison.Ordinal);
+        Assert.Contains("ResolveCommandCodeProtocol(catalogEntry, provider.Protocol)", save, StringComparison.Ordinal);
         Assert.DoesNotContain("searchBox.Text", save, StringComparison.Ordinal);
         Assert.Contains("Content = contentGrid", import, StringComparison.Ordinal);
         Assert.DoesNotContain("MaxHeight = 300", import, StringComparison.Ordinal);

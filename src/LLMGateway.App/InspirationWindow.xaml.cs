@@ -450,7 +450,8 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.ApplyAppearanceState(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
-        if (_agentProgressPanelOpen) MaterialSurface.Apply(AgentProgressPanel, state);
+        if (_selectedTab == SidebarTab.Tasks)
+            MaterialSurface.Apply(AgentProgressPanel, state, floating: false);
         UpdateHeaderCorners();
         foreach (var card in _projectCardSurfaces)
             MaterialSurface.Apply(card, state, floating: false);
@@ -490,6 +491,7 @@ public sealed partial class InspirationWindow : Window
     private void CostTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Cost);
     private void BrowserTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Browser);
     private void TerminalTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Terminal);
+    private void AgentProgressTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Tasks);
 
     private void SelectTab(SidebarTab tab)
     {
@@ -508,6 +510,7 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
         BrowserPageContent.Visibility = tab == SidebarTab.Browser ? Visibility.Visible : Visibility.Collapsed;
         TerminalPageContent.Visibility = tab == SidebarTab.Terminal ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAgentProgressPage(tab == SidebarTab.Tasks);
         if (previousTab != tab) SlideToPage(previousTab, tab);
         _navigationPage = tab switch
         {

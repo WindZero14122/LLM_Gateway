@@ -192,7 +192,25 @@ public static class BailianSmokeInputOwner
 
     Assert-SmokeBailianFixture -DatabasePath $DatabasePath
     Select-B75Item (Wait-B75Node 'NavItemKeys')
+    $keyAction = 'Bailian UI fixture key 的特殊模型权限'
+    $managementTab = Wait-B75Node 'KeyManagementTab' -Scroll
+    if (-not $managementTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
+        throw 'Key management should be selected by default.'
+    }
+    [void](Wait-B75Node 'GenerateLocalApiKeyButton' -Scroll)
+    [void](Wait-B75Node $keyAction -ByName -Control Button -Scroll)
+    if ((Find-B75Node 'KeySpecialModelHelp') -or (Find-B75Node 'KeyApiEndpointText')) {
+        throw 'The access guide is visible on the Key management tab.'
+    }
+
+    Select-B75Item (Wait-B75Node 'KeyAccessTab' -Scroll)
+    [void](Wait-B75Node 'CopyApiBaseUrlButton' -Scroll)
+    [void](Wait-B75Node 'ChangeGatewayPortButton' -Scroll)
     $guide = Wait-B75Node 'KeySpecialModelHelp' -Scroll
+    if ((Find-B75Node 'GenerateLocalApiKeyButton') -or (Find-B75Node 'ApiKeyList') -or
+        (Find-B75Node $keyAction -ByName -Control Button)) {
+        throw 'A Key management control is visible on the access tab.'
+    }
     if (Find-B75Node 'KeyTextExamplesCopy') { throw 'The Key guide must begin collapsed.' }
     $expand = $null
     if ($guide.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
@@ -209,12 +227,14 @@ public static class BailianSmokeInputOwner
     } finally {
         Set-Clipboard -Value 'b75-hosted-fixture-finished'
     }
-    if ($expand) { $expand.Collapse() } else {
-        Invoke-B75Button (Wait-B75Node '下游接入：协议与请求示例' -ByName -Control Button -Scroll)
-    }
-    Write-Host 'Bailian smoke: expandable Key guide and three real synthetic copy actions verified.'
+    Select-B75Item (Wait-B75Node 'KeyManagementTab' -Scroll)
+    [void](Wait-B75Node $keyAction -ByName -Control Button -Scroll)
+    if (Find-B75Node 'KeySpecialModelHelp') { throw 'Switching tabs did not hide the guide.' }
+    Select-B75Item (Wait-B75Node 'KeyAccessTab' -Scroll)
+    [void](Wait-B75Node 'KeyTextExamplesCopy' -Scroll)
+    Write-Host 'Bailian smoke: exclusive Key tabs and preserved expanded guide verified with three synthetic copy actions.'
 
-    $keyAction = 'Bailian UI fixture key 的特殊模型权限'
+    Select-B75Item (Wait-B75Node 'KeyManagementTab' -Scroll)
     Invoke-B75Button (Wait-B75Node $keyAction -ByName -Control Button -Scroll)
     Set-B75Expanded (Wait-B75Node 'KeySpecialGrantChoice') $true
     $grantChoice = '授权 · b75-public-vector · 文本向量 · Bailian UI fixture provider'

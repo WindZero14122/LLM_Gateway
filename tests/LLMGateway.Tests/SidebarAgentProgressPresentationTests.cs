@@ -71,30 +71,40 @@ public sealed class SidebarAgentProgressPresentationTests
         Assert.Equal("\u7ee7\u627f\u6a21\u578b \u00b7 \u5f3a\u5ea6\u672a\u8bb0\u5f55\uff08\u6d3e\u5355\uff09", row.Request);
     }
 
-    [Theory]
-    [InlineData(352, 320)]
-    [InlineData(600, 420)]
-    [InlineData(160, 128)]
-    [InlineData(0, 300)]
-    public void Panel_width_is_bounded_in_narrow_and_wide_sidebars(double width, double expected) =>
-        Assert.Equal(expected, SidebarAgentProgressPresentation.PanelWidth(width));
-
     [Fact]
-    public void Task_badge_is_outside_reorderable_tabs_and_has_theme_and_keyboard_flyout_structure()
+    public void Task_tab_is_in_the_strip_and_uses_a_full_height_inline_scroll_page()
     {
-        var file = FindRoot();
-        var xaml = XDocument.Load(Path.Combine(file, "src", "LLMGateway.App", "InspirationWindow.xaml"));
+        var root = FindRoot();
+        var app = Path.Combine(root, "src", "LLMGateway.App");
+        var xaml = XDocument.Load(Path.Combine(app, "InspirationWindow.xaml"));
         XNamespace names = "http://schemas.microsoft.com/winfx/2006/xaml";
         XElement Named(string id) => Assert.Single(xaml.Descendants(), x => (string?)x.Attribute(names + "Name") == id);
-        var button = Named("AgentProgressButton");
-        Assert.Equal("Button", button.Name.LocalName);
-        Assert.NotEqual(Named("TabStripPanel"), button.Parent);
-        Assert.Contains(Named("AgentProgressFlyout"), button.Descendants());
+        var button = Named("AgentProgressTabButton");
+        Assert.Equal("ToggleButton", button.Name.LocalName);
+        Assert.Equal(Named("TabStripPanel"), button.Parent);
+        Assert.DoesNotContain(button.Descendants(), x => x.Name.LocalName.Contains("Flyout", StringComparison.Ordinal));
+        Assert.Contains(Named("AgentProgressBadge"), button.Descendants());
+
+        var scroll = Named("AgentProgressScroll");
+        Assert.Equal(Named("PageSlideHost"), scroll.Parent);
+        Assert.Equal("Collapsed", (string?)scroll.Attribute("Visibility"));
+        Assert.Equal("Stretch", (string?)scroll.Attribute("HorizontalContentAlignment"));
+        Assert.Equal("Disabled", (string?)scroll.Attribute("HorizontalScrollMode"));
+        Assert.Equal("Auto", (string?)scroll.Attribute("VerticalScrollBarVisibility"));
+        Assert.Null(scroll.Attribute("MaxHeight"));
         Assert.Contains("ThemeResource", (string)Named("AgentProgressPanel").Attribute("Background")!);
-        Assert.Equal("Disabled", (string?)Named("AgentProgressScroll").Attribute("HorizontalScrollMode"));
-        var host = File.ReadAllText(Path.Combine(file, "src", "LLMGateway.App", "InspirationWindow.xaml.cs"));
+
+        var host = File.ReadAllText(Path.Combine(app, "InspirationWindow.xaml.cs"));
         Assert.Contains("UpdateAgentProgressHost(isVisible && !isMinimized && !isOffscreen)", host);
+        Assert.Contains("UpdateAgentProgressPage(tab == SidebarTab.Tasks)", host);
         Assert.Contains("CloseAgentProgress();", host);
+
+        var refresh = File.ReadAllText(Path.Combine(app, "InspirationWindow.AgentProgress.cs"));
+        Assert.Contains("_agentProgressHostVisible && !_hiddenSidebarTabs.Contains(SidebarTab.Tasks)", refresh);
+        var updateBadgeAt = refresh.IndexOf("AgentProgressBadge.Text = view.Count", StringComparison.Ordinal);
+        var selectionGateAt = refresh.IndexOf("if (_selectedTab != SidebarTab.Tasks", StringComparison.Ordinal);
+        Assert.True(updateBadgeAt >= 0 && selectionGateAt > updateBadgeAt,
+            "The badge must update before page rendering is gated by selection.");
     }
 
     private static AgentProgressItem Item(Guid id, Guid? parent) =>

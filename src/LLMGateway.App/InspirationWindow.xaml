@@ -21,7 +21,7 @@
         <TitleBar x:Name="WindowTitleBar" Title="侧边栏-未绑定" />
         <Border x:Name="TabHeaderSurface" Grid.Row="1" Margin="{StaticResource SidebarHeaderInsets}" CornerRadius="8"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-          <Grid x:Name="TabHeader" ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4"
+          <Grid x:Name="TabHeader" ColumnDefinitions="*,Auto" ColumnSpacing="4"
                 Padding="6,0" Background="Transparent">
             <ScrollViewer x:Name="TabStripScrollViewer" Grid.Column="0" Margin="0"
                           HorizontalAlignment="Stretch" VerticalAlignment="Center"
@@ -29,6 +29,7 @@
                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                           IsHorizontalRailEnabled="True" BringIntoViewOnFocusChange="True"
                           PointerWheelChanged="TabStripScrollViewer_PointerWheelChanged"
+                          AutomationProperties.AutomationId="SidebarTabStripScrollViewer"
                           AutomationProperties.Name="侧边栏标签页">
                 <Grid x:Name="TabStripHost" HorizontalAlignment="Left" VerticalAlignment="Center">
                     <StackPanel x:Name="TabStripPanel" Orientation="Horizontal" Spacing="4"
@@ -73,6 +74,22 @@
                                       ToolTipService.ToolTip="终端（长按拖动可调整顺序）"
                                       AutomationProperties.AutomationId="SidebarTerminalTabButton"
                                       AutomationProperties.Name="终端" />
+                        <ToggleButton x:Name="AgentProgressTabButton" IsChecked="False"
+                                      Click="AgentProgressTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="任务（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarAgentProgressTabButton"
+                                      AutomationProperties.Name="任务">
+                            <StackPanel Orientation="Horizontal" Spacing="3">
+                                <TextBlock Text="任务" VerticalAlignment="Center" />
+                                <TextBlock x:Name="AgentProgressBadge" Visibility="Collapsed" VerticalAlignment="Center"
+                                           FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                           AutomationProperties.AccessibilityView="Raw" />
+                            </StackPanel>
+                        </ToggleButton>
                     </StackPanel>
                     <Border x:Name="TabDropIndicator" Width="2" Height="24"
                             HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="1"
@@ -80,49 +97,7 @@
                             IsHitTestVisible="False" Visibility="Collapsed" />
                 </Grid>
             </ScrollViewer>
-            <Button x:Name="AgentProgressButton" Grid.Column="1"
-                    Height="32" Padding="8,0" VerticalAlignment="Center"
-                    ToolTipService.ToolTip="查看助手任务"
-                    AutomationProperties.AutomationId="SidebarAgentProgressButton"
-                    AutomationProperties.Name="任务">
-                <StackPanel Orientation="Horizontal" Spacing="4">
-                    <TextBlock Text="任务" VerticalAlignment="Center" />
-                    <TextBlock x:Name="AgentProgressBadge" Visibility="Collapsed" VerticalAlignment="Center"
-                               FontWeight="SemiBold" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                               AutomationProperties.AccessibilityView="Raw" />
-                </StackPanel>
-                <Button.Flyout>
-                    <Flyout x:Name="AgentProgressFlyout" Placement="BottomEdgeAlignedRight">
-                        <Flyout.FlyoutPresenterStyle>
-                            <Style TargetType="FlyoutPresenter">
-                                <Setter Property="Padding" Value="2" />
-                                <Setter Property="Background" Value="Transparent" />
-                                <Setter Property="BorderThickness" Value="0" />
-                            </Style>
-                        </Flyout.FlyoutPresenterStyle>
-                        <Border x:Name="AgentProgressPanel" Padding="12" CornerRadius="9"
-                                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
-                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                AutomationProperties.AutomationId="SidebarAgentProgressPanel">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="任务" FontSize="16" FontWeight="SemiBold"
-                                           AutomationProperties.HeadingLevel="Level1" />
-                                <TextBlock x:Name="AgentProgressLastUpdate" FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <TextBlock x:Name="AgentProgressHint" FontSize="12" TextWrapping="Wrap"
-                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                                <ScrollViewer x:Name="AgentProgressScroll" MaxHeight="330"
-                                              HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
-                                              VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="AgentProgressTaskList" Spacing="4"
-                                                AutomationProperties.Name="任务状态" />
-                                </ScrollViewer>
-                            </StackPanel>
-                        </Border>
-                    </Flyout>
-                </Button.Flyout>
-            </Button>
-            <Button x:Name="PageNavigationButton" Grid.Column="2"
+            <Button x:Name="PageNavigationButton" Grid.Column="1"
                     Click="PageNavigationButton_Click"
                     PointerEntered="ProjectMenuButton_PointerEntered"
                     PointerMoved="PageNavigationButton_PointerMoved"
@@ -145,6 +120,26 @@
                 <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
                 <local:SidebarBrowserPage x:Name="BrowserPageContent" Visibility="Collapsed" />
                 <local:SidebarTerminalPage x:Name="TerminalPageContent" Visibility="Collapsed" />
+                <ScrollViewer x:Name="AgentProgressScroll" Visibility="Collapsed"
+                              HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                              AutomationProperties.AutomationId="SidebarAgentProgressPanel"
+                              AutomationProperties.Name="任务进度">
+                    <Border x:Name="AgentProgressPanel" Padding="12" Margin="12,12,12,20" CornerRadius="8"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="任务" FontSize="16" FontWeight="SemiBold"
+                                       AutomationProperties.HeadingLevel="Level1" />
+                            <TextBlock x:Name="AgentProgressLastUpdate" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                            <TextBlock x:Name="AgentProgressHint" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                            <StackPanel x:Name="AgentProgressTaskList" Spacing="4"
+                                        AutomationProperties.Name="任务状态" />
+                        </StackPanel>
+                    </Border>
+                </ScrollViewer>
             </Grid>
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">
                 <Border x:Name="ProjectPickerBorder" MaxHeight="520"

@@ -595,12 +595,13 @@ public sealed class SidebarWindowLayoutTests
         Assert.Single(actions.Elements());
         var keySection = Assert.Single(markup.Descendants(ui + "StackPanel"),
             element => (string?)element.Attribute(x + "Name") == "KeysSection");
-        var endpointCard = Assert.Single(keySection.Elements(ui + "Border"),
+        var access = Assert.Single(keySection.Elements(ui + "StackPanel"),
+            element => (string?)element.Attribute(x + "Name") == "KeyAccessPanel");
+        var endpointCard = Assert.Single(access.Elements(ui + "Border"),
             element => (string?)element.Attribute(x + "Name") == "KeyApiEndpointCard");
         Assert.Equal("MaterialCard_Loaded", (string?)endpointCard.Attribute("Loaded"));
         Assert.Equal("MaterialCard_Unloaded", (string?)endpointCard.Attribute("Unloaded"));
-        var keyList = Assert.Single(keySection.Elements(ui + "ListView"));
-        Assert.True(XNode.DocumentOrderComparer.Compare(endpointCard, keyList) < 0);
+        Assert.Empty(access.Descendants(ui + "ListView"));
         Assert.Equal(new[] { "CopyApiBaseUrlButton_Click", "ChangeGatewayPortButton_Click" },
             endpointCard.Descendants(ui + "Button").Select(button => (string?)button.Attribute("Click")).ToArray());
         var homeSection = Assert.Single(markup.Descendants(ui + "Grid"),

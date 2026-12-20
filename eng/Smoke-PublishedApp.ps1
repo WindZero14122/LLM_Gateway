@@ -16,6 +16,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($CheckSidebarComponents -and ($env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEMP -or
+    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+    $KeepSmokeFiles -or $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or
+    $CheckBailianKeyGuide -or $CheckProviderEditing)) {
+    throw 'Sidebar components requires an exclusive GitHub-hosted Windows UI session without a retained profile.'
+}
 if ($CheckBailianKeyGuide -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
     $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents -or $CheckProviderEditing)) {
     throw 'The Bailian guide requires an exclusive GitHub-hosted Windows UI session.'
@@ -24,8 +30,9 @@ if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailian
     throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
 if ($CheckProviderEditing -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents)) {
-    throw 'Provider editing needs its own empty isolated profile; do not combine hosted fixture checks.'
+    $KeepSmokeFiles -or $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or
+    $CheckBailianKeyGuide -or $CheckSidebarComponents)) {
+    throw 'Provider editing needs its own empty isolated profile; do not combine hosted fixture checks or retain the profile.'
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')

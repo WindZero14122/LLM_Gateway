@@ -9,7 +9,7 @@ public sealed partial class InspirationWindow
 {
     private DispatcherQueueTimer? _agentProgressTimer;
     private SidebarAgentProgressView? _lastAgentProgressView;
-    private bool _agentProgressPanelOpen;
+    private bool _agentProgressHostVisible;
 
     private void InitializeAgentProgress()
     {
@@ -17,15 +17,18 @@ public sealed partial class InspirationWindow
         _agentProgressTimer.Interval = TimeSpan.FromSeconds(2);
         _agentProgressTimer.IsRepeating = true;
         _agentProgressTimer.Tick += AgentProgressTimer_Tick;
-        AgentProgressFlyout.Opening += AgentProgressFlyout_Opening;
-        AgentProgressFlyout.Closed += AgentProgressFlyout_Closed;
-        WindowRoot.SizeChanged += AgentProgressHost_SizeChanged;
     }
 
     private void UpdateAgentProgressHost(bool visible)
     {
+        _agentProgressHostVisible = visible;
+        UpdateAgentProgressPolling();
+    }
+
+    private void UpdateAgentProgressPolling()
+    {
         if (_agentProgressTimer is not { } timer) return;
-        if (visible)
+        if (_agentProgressHostVisible && !_hiddenSidebarTabs.Contains(SidebarTab.Tasks))
         {
             if (!timer.IsRunning)
             {
@@ -36,13 +39,11 @@ public sealed partial class InspirationWindow
         }
 
         timer.Stop();
-        _agentProgressPanelOpen = false;
-        AgentProgressFlyout.Hide();
         _lastAgentProgressView = null;
         AgentProgressTaskList.Children.Clear();
         AgentProgressBadge.Text = "";
         AgentProgressBadge.Visibility = Visibility.Collapsed;
-        AutomationProperties.SetName(AgentProgressButton, "\u4efb\u52a1");
+        AutomationProperties.SetName(AgentProgressTabButton, "\u4efb\u52a1");
     }
 
     private void CloseAgentProgress()
@@ -51,42 +52,25 @@ public sealed partial class InspirationWindow
         if (_agentProgressTimer is not { } timer) return;
         timer.Tick -= AgentProgressTimer_Tick;
         _agentProgressTimer = null;
-        AgentProgressFlyout.Opening -= AgentProgressFlyout_Opening;
-        AgentProgressFlyout.Closed -= AgentProgressFlyout_Closed;
-        WindowRoot.SizeChanged -= AgentProgressHost_SizeChanged;
     }
 
     private void AgentProgressTimer_Tick(DispatcherQueueTimer sender, object args) => RefreshAgentProgress();
 
-    private void AgentProgressFlyout_Opening(object? sender, object args)
+    private void UpdateAgentProgressPage(bool selected)
     {
-        HideProjectPickerImmediate();
-        BrowserPageContent.ClearHoverState();
-        FilesPageContent.ClearHoverState();
-        _agentProgressPanelOpen = true;
-        ResizeAgentProgressPanel();
-        MaterialSurface.Apply(AgentProgressPanel, BackgroundSurface.CurrentRenderState);
-        RefreshAgentProgress(forcePanel: true);
+        AgentProgressScroll.Visibility = selected ? Visibility.Visible : Visibility.Collapsed;
+        if (!selected)
+        {
+            AgentProgressTaskList.Children.Clear();
+            return;
+        }
+
+        MaterialSurface.Apply(AgentProgressPanel, BackgroundSurface.CurrentRenderState, floating: false);
+        if (_agentProgressHostVisible)
+            RefreshAgentProgress(forcePage: true);
     }
 
-    private void AgentProgressHost_SizeChanged(object sender, SizeChangedEventArgs args)
-    {
-        if (_agentProgressPanelOpen) ResizeAgentProgressPanel();
-    }
-
-    private void ResizeAgentProgressPanel()
-    {
-        AgentProgressPanel.Width = SidebarAgentProgressPresentation.PanelWidth(WindowRoot.ActualWidth);
-        AgentProgressScroll.MaxHeight = Math.Clamp(ContentHost.ActualHeight - 104, 72, 330);
-    }
-
-    private void AgentProgressFlyout_Closed(object? sender, object args)
-    {
-        _agentProgressPanelOpen = false;
-        AgentProgressTaskList.Children.Clear();
-    }
-
-    private void RefreshAgentProgress(bool forcePanel = false)
+    private void RefreshAgentProgress(bool forcePage = false)
     {
         if (_windowClosed) return;
         var snapshot = (Application.Current as App)?.AgentProgressBoard.Snapshot();
@@ -98,12 +82,12 @@ public sealed partial class InspirationWindow
         {
             AgentProgressBadge.Text = view.Count;
             AgentProgressBadge.Visibility = view.Count.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            AutomationProperties.SetName(AgentProgressButton, view.Count.Length == 0
+            AutomationProperties.SetName(AgentProgressTabButton, view.Count.Length == 0
                 ? "\u4efb\u52a1" : "\u4efb\u52a1\uff0c\u672a\u7ed3\u675f " + view.Count + " \u9879");
             _lastAgentProgressView = view;
         }
 
-        if (!_agentProgressPanelOpen || (!forcePanel && !changed))
+        if (_selectedTab != SidebarTab.Tasks || (!forcePage && !changed))
             return;
 
         AgentProgressHint.Text = view.Hint;
