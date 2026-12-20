@@ -47,8 +47,8 @@ public sealed class ProviderDetailUiContractTests
         var panel = Named("ProviderListPanel");
         var list = Named("ProviderList");
         var ui = xaml.Root!.Name.Namespace;
-        // The native scroll viewport reaches the edge and bottom. The original
-        // card/title insets now belong to the scrolling content, not the viewport.
+        // The native scroll viewport reaches the edge and bottom. The shared
+        // leading rail and unchanged trailing inset belong to the scrolling content.
         Assert.Same(Named("ProvidersSection"), panel.Parent);
         Assert.Equal("0,28,0,0", (string?)panel.Attribute("Margin"));
         Assert.Null(panel.Attribute("MaxWidth"));
@@ -56,7 +56,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.Null(list.Attribute("Grid.Row"));
         Assert.Same(panel, list.Parent);
         Assert.Equal("Stretch", (string?)list.Attribute("HorizontalAlignment"));
-        Assert.Equal("36,0,36,0", (string?)list.Attribute("Padding"));
+        Assert.Equal("28,0,36,0", (string?)list.Attribute("Padding"));
         Assert.Null(list.Element(ui + "ListView.Template"));
         Assert.Empty(list.Ancestors(ui + "ScrollViewer"));
 

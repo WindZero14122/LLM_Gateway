@@ -356,6 +356,15 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         await WaitFor(() => create.Visibility == Visibility.Collapsed &&
             Named<StackPanel>(page, "KeyAccessPanel").Visibility == Visibility.Visible,
             "Create Key action remained on the connection-guide tab.", token);
+        var document = Named<TextBlock>(page, "KeyTextExampleDocument");
+        var guideScroller = Named<ScrollViewer>(page, "MainScrollViewer");
+        await WaitFor(() => document.ActualWidth > 0 && guideScroller.ScrollableHeight > 100 &&
+            document.Text.Contains("POST /responses", StringComparison.Ordinal),
+            "The Key protocol reference must render immediately and stay vertically scrollable.", token);
+        Require(document.IsTextSelectionEnabled && document.TextWrapping == TextWrapping.Wrap &&
+            Near(Bounds(document, page).Left - Bounds(row, page).Left, 12) &&
+            Bounds(document, page).Right <= Bounds(row, page).Right,
+            "Selectable protocol examples must wrap inside the content rail.");
         tabs.SelectedItem = tabs.Items[0];
         await WaitFor(() => create.Visibility == Visibility.Visible,
             "Create Key did not return on management.", token);
