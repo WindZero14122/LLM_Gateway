@@ -133,6 +133,7 @@ public enum SidebarTab
     Files = 1,
     Cost = 2,
     Browser = 3,
-    Terminal = 4
+    Terminal = 4,
+    Tasks = 5
 }
 

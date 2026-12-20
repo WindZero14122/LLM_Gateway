@@ -14,7 +14,7 @@ public sealed class SidebarTabStripTests
     {
         Assert.Empty(SidebarTabStripLogic.ParseHidden(null));
         Assert.Empty(SidebarTabStripLogic.ParseHidden("unknown"));
-        Assert.Empty(SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal"));
+        Assert.Empty(SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal,tasks"));
         var order = new[] { SidebarTab.Terminal, SidebarTab.Browser, SidebarTab.Inspiration, SidebarTab.Files, SidebarTab.Cost };
         var hidden = SidebarTabStripLogic.ParseHidden("browser, terminal,unknown");
         Assert.Equal(2, hidden.Count);
@@ -23,7 +23,7 @@ public sealed class SidebarTabStripTests
         Assert.Equal(SidebarTab.Terminal, SidebarTabStripLogic.ResolveVisibleTab(order, new HashSet<SidebarTab>(), SidebarTab.Terminal));
         Assert.Equal(SidebarTab.Terminal, order[0]);
         var moved = SidebarTabStripLogic.MoveVisibleAdjacent(order, SidebarTabStripLogic.ParseHidden("browser"), SidebarTab.Terminal, 1);
-        Assert.Equal(new[] { SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Terminal, SidebarTab.Files, SidebarTab.Cost }, moved);
+        Assert.Equal(new[] { SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Terminal, SidebarTab.Files, SidebarTab.Cost, SidebarTab.Tasks }, moved);
         Assert.Null(SidebarTabStripLogic.MoveVisibleAdjacent(order, hidden, SidebarTab.Browser, 1));
     }
 
@@ -55,12 +55,39 @@ public sealed class SidebarTabStripTests
         var resolved = SidebarTabStripLogic.ParseOrder(" terminal | legacy-tab | COST | terminal | files ");
 
         Assert.Equal(
-            [SidebarTab.Terminal, SidebarTab.Cost, SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Browser],
+            [SidebarTab.Terminal, SidebarTab.Cost, SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Tasks],
             resolved);
 
         var serialized = SidebarTabStripLogic.SerializeOrder(resolved);
-        Assert.Equal("terminal|cost|files|inspiration|browser", serialized);
+        Assert.Equal("terminal|cost|files|inspiration|browser|tasks", serialized);
         Assert.Equal(resolved, SidebarTabStripLogic.ParseOrder(serialized));
+    }
+
+    [Fact]
+    public void Legacy_order_appends_tasks_without_reordering_existing_tabs()
+    {
+        var order = SidebarTabStripLogic.ParseOrder("terminal|cost|browser|files|inspiration");
+        Assert.Equal([SidebarTab.Terminal, SidebarTab.Cost, SidebarTab.Browser,
+            SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Tasks], order);
+        Assert.DoesNotContain(SidebarTab.Tasks, SidebarTabStripLogic.ParseHidden("terminal,cost"));
+    }
+
+    [Fact]
+    public void Hiding_selected_tasks_falls_back_and_settings_allow_tasks_as_the_only_tab()
+    {
+        var order = SidebarTabStripLogic.ParseOrder("tasks|browser|inspiration|files|cost|terminal");
+        var hiddenTasks = SidebarTabStripLogic.ParseHidden("tasks,browser");
+        Assert.Equal(SidebarTab.Inspiration,
+            SidebarTabStripLogic.ResolveVisibleTab(order, hiddenTasks, SidebarTab.Tasks));
+        var onlyTasks = SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal");
+        Assert.Equal(SidebarTab.Tasks,
+            SidebarTabStripLogic.ResolveVisibleTab(order, onlyTasks, SidebarTab.Inspiration));
+        Assert.Equal(SidebarTab.Tasks,
+            SidebarTabStripLogic.ResolveVisibleTab(order, onlyTasks, SidebarTab.Tasks));
+
+        var moved = SidebarTabStripLogic.MoveVisibleAdjacent(order, new HashSet<SidebarTab>(), SidebarTab.Tasks, 1);
+        Assert.NotNull(moved);
+        Assert.Equal("browser|tasks|inspiration|files|cost|terminal", SidebarTabStripLogic.SerializeOrder(moved));
     }
 
     [Fact]
@@ -79,6 +106,7 @@ public sealed class SidebarTabStripTests
                 SidebarTab.Terminal,
                 SidebarTab.Inspiration,
                 SidebarTab.Cost,
+                SidebarTab.Tasks,
                 SidebarTab.Files
             };
 
@@ -106,12 +134,13 @@ public sealed class SidebarTabStripTests
     [Fact]
     public void Fixed_width_strip_maintains_constant_width_and_enables_horizontal_scroll_at_narrow_widths()
     {
-        var stripWidth = SidebarTabStripLogic.ComputeStripWidth(5);
-        Assert.Equal(5 * SidebarTabStripLogic.FixedTabWidthDip + 4 * SidebarTabStripLogic.TabSpacingDip, stripWidth);
+        var count = SidebarTabStripLogic.DefaultOrder.Count;
+        var stripWidth = SidebarTabStripLogic.ComputeStripWidth(count);
+        Assert.Equal(6 * SidebarTabStripLogic.FixedTabWidthDip + 5 * SidebarTabStripLogic.TabSpacingDip, stripWidth);
 
-        Assert.True(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 272, tabCount: 5));
-        Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 472, tabCount: 5));
-        Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: stripWidth, tabCount: 5));
+        Assert.True(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 272, tabCount: count));
+        Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 472, tabCount: count));
+        Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: stripWidth, tabCount: count));
     }
 
     [Fact]
@@ -189,6 +218,20 @@ public sealed class SidebarTabStripTests
     }
 
     [Fact]
+    public void Dragging_tasks_from_the_end_reorders_without_activating_the_page()
+    {
+        var order = SidebarTabStripLogic.NormalizeOrder(null);
+        var state = new SidebarTabDragStateMachine();
+        Assert.True(state.OnPointerPressed(SidebarTab.Tasks, order.Length - 1, 22, 360, 16));
+        Assert.True(state.OnHoldElapsed());
+        Assert.Equal(SidebarTabMoveAction.UpdateDrag, state.OnPointerMoved(22, 2, 16, 2, order.Length));
+        var release = state.OnPointerReleased(22);
+        Assert.Equal(SidebarTabDragReleaseKind.CommitReorder, release.Kind);
+        Assert.Equal(SidebarTab.Tasks, SidebarTabStripLogic.Move(order, release.SourceIndex, release.TargetIndex)[0]);
+        Assert.True(state.TryConsumeSuppressedClick(SidebarTab.Tasks));
+    }
+
+    [Fact]
     public void InspirationWindow_xaml_uses_fixed_width_scrollable_tabs_and_pinned_hamburger()
     {
         var repoRoot = FindRepositoryRoot();
@@ -198,7 +241,7 @@ public sealed class SidebarTabStripTests
 
         var header = doc.Descendants(ns + "Grid")
             .Single(element => (string?)element.Attribute(x + "Name") == "TabHeader");
-        Assert.Equal("*,Auto,Auto", (string?)header.Attribute("ColumnDefinitions"));
+        Assert.Equal("*,Auto", (string?)header.Attribute("ColumnDefinitions"));
 
         var scroller = header.Elements(ns + "ScrollViewer").Single();
         Assert.Equal("TabStripScrollViewer", (string?)scroller.Attribute(x + "Name"));
@@ -210,7 +253,8 @@ public sealed class SidebarTabStripTests
         Assert.Equal("Horizontal", (string?)stripPanel.Attribute("Orientation"));
 
         var tabs = stripPanel.Elements(ns + "ToggleButton").ToList();
-        Assert.Equal(["灵感", "文件", "成本", "浏览器", "终端"], tabs.Select(t => (string?)t.Attribute("Content")));
+        Assert.Equal(["灵感", "文件", "成本", "浏览器", "终端", "任务"],
+            tabs.Select(t => (string?)t.Attribute("Content") ?? (string?)t.Attribute("AutomationProperties.Name")));
         foreach (var tab in tabs)
         {
             Assert.Equal("62", (string?)tab.Attribute("Width"));
@@ -223,11 +267,8 @@ public sealed class SidebarTabStripTests
 
         var hamburger = header.Elements(ns + "Button")
             .Single(button => (string?)button.Attribute(x + "Name") == "PageNavigationButton");
-        var progress = header.Elements(ns + "Button")
-            .Single(button => (string?)button.Attribute(x + "Name") == "AgentProgressButton");
         Assert.Equal("0", (string?)scroller.Attribute("Grid.Column"));
-        Assert.Equal("1", (string?)progress.Attribute("Grid.Column"));
-        Assert.Equal("2", (string?)hamburger.Attribute("Grid.Column"));
+        Assert.Equal("1", (string?)hamburger.Attribute("Grid.Column"));
         Assert.Equal("32", (string?)hamburger.Attribute("Width"));
     }
 

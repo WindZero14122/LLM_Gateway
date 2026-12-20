@@ -28,6 +28,7 @@ public sealed partial class InspirationWindow
         var next = SidebarTabStripLogic.ResolveVisibleTab(_tabOrder, _hiddenSidebarTabs, _selectedTab);
         if (next != _selectedTab) SelectTab(next);
         else SyncTabCheckedStates();
+        UpdateAgentProgressPolling();
     }
 
     private SidebarTab[] _tabOrder = [.. SidebarTabStripLogic.DefaultOrder];
@@ -219,6 +220,7 @@ public sealed partial class InspirationWindow
         SidebarTab.Cost => CostTabButton,
         SidebarTab.Browser => BrowserTabButton,
         SidebarTab.Terminal => TerminalTabButton,
+        SidebarTab.Tasks => AgentProgressTabButton,
         _ => throw new ArgumentOutOfRangeException(nameof(tab), tab, "Unknown sidebar tab.")
     };
 
@@ -229,6 +231,7 @@ public sealed partial class InspirationWindow
         CostTabButton.IsChecked = _selectedTab == SidebarTab.Cost;
         BrowserTabButton.IsChecked = _selectedTab == SidebarTab.Browser;
         TerminalTabButton.IsChecked = _selectedTab == SidebarTab.Terminal;
+        AgentProgressTabButton.IsChecked = _selectedTab == SidebarTab.Tasks;
     }
 
     private void HandleTabButtonClick(SidebarTab tab)

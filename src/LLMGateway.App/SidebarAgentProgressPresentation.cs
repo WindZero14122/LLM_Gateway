@@ -9,11 +9,6 @@ internal sealed record SidebarAgentProgressView(
 
 internal static class SidebarAgentProgressPresentation
 {
-    internal static double PanelWidth(double availableWidth) =>
-        !double.IsFinite(availableWidth) || availableWidth <= 0
-            ? 300
-            : Math.Clamp(availableWidth - 32, 96, 420);
-
     internal static SidebarAgentProgressView Project(AgentProgressSnapshot? snapshot)
     {
         if (snapshot is null)
