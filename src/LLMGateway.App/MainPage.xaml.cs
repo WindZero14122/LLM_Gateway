@@ -2194,6 +2194,9 @@ private void UpdateGatewayStatus()
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
             _snapshot = snapshot;
+            ((App)Application.Current).AgentProgressOAuthCatalog.RetainOnly(snapshot.Providers
+                .Where(static provider => provider is { Enabled: true, Kind: ProviderKind.CodexOAuth })
+                .Select(static provider => provider.Id));
             var namesByProviderId = snapshot.Providers.ToDictionary(
                 static provider => provider.Id,
                 static provider => provider.Name,
@@ -7461,6 +7464,7 @@ private void UpdateGatewayStatus()
                 await _repository.DeleteProviderAsync(providerId);
             }
 
+            ((App)Application.Current).AgentProgressOAuthCatalog.Forget(providerId);
             _oauthQuotaFreshnessByProvider.Remove(providerId);
             if (_currentProvider?.Id == providerId)
             {
@@ -9710,6 +9714,7 @@ private void UpdateGatewayStatus()
                 // ReloadAsync —— 在 Toggled 处理期间重建 ItemsSource 会销毁正在交互的
                 // ToggleSwitch 容器，WinUI 原生层访问违例闪退（0xc0000005，v0.7.1 实测）。
                 await _repository.UpsertProviderAsync(provider with { Enabled = enabled });
+                if (!enabled) ((App)Application.Current).AgentProgressOAuthCatalog.Forget(provider.Id);
                 if (_snapshot is not null)
                 {
                     _snapshot = _snapshot with
@@ -14098,6 +14103,9 @@ private void UpdateGatewayStatus()
         {
             url += "&codexClientVersion=" + Uri.EscapeDataString(localVersion);
         }
+        using var progressCatalogFetch = provider is { Enabled: true, Kind: ProviderKind.CodexOAuth }
+            ? app.AgentProgressOAuthCatalog.BeginFetch(provider.Id)
+            : null;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
         using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
@@ -14139,6 +14147,7 @@ private void UpdateGatewayStatus()
                 return [];
             }
 
+            progressCatalogFetch?.PublishFullResponse(models);
             return models.EnumerateArray()
                 .Where(static model => model.ValueKind == JsonValueKind.Object)
                 .Select(static model =>

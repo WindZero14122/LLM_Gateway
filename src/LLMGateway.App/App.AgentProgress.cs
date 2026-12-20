@@ -8,6 +8,7 @@ public partial class App
 {
     private AgentProgressDesktopLifetime? _agentProgressLifetime;
     private Task? _agentProgressInitialization;
+    internal AgentProgressOAuthCatalog AgentProgressOAuthCatalog { get; } = new();
 
     internal async Task<bool> GetAgentProgressEnabledAsync()
     {

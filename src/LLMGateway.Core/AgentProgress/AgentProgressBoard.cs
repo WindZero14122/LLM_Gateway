@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace LLMGateway.Core.AgentProgress;
 
@@ -16,12 +17,13 @@ public sealed record AgentProgressCommand(AgentProgressAction Action, Guid Id, i
     Guid? ParentId = null, AgentProgressCategory? Category = null, AgentProgressRole? Role = null,
     AgentProgressStage? Stage = null, string? Label = null,
     AgentProgressModel? RequestedModel = null, AgentProgressEffort? RequestedEffort = null,
-    Guid? ChildCloseCapability = null);
+    Guid? ChildCloseCapability = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RequestedModelId = null);
 
 public sealed record AgentProgressItem(Guid Id, Guid? ParentId, AgentProgressCategory Category,
     AgentProgressRole Role, AgentProgressStage Stage, DateTimeOffset StartedAtUtc,
     DateTimeOffset UpdatedAtUtc, bool IsStale, string? Label, AgentProgressModel RequestedModel,
-    AgentProgressEffort RequestedEffort);
+    AgentProgressEffort RequestedEffort, string? RequestedModelId = null);
 
 public sealed record AgentProgressSnapshot(bool Enabled, long Revision, DateTimeOffset CapturedAtUtc,
     IReadOnlyList<AgentProgressItem> Items);
@@ -115,7 +117,8 @@ public sealed class AgentProgressBoard(TimeProvider? timeProvider = null)
                     new(command.Id, command.ParentId, command.Category!.Value, command.Role!.Value,
                         command.Stage!.Value, now, now, false, command.Label,
                         command.RequestedModel ?? AgentProgressModel.Unknown,
-                        command.RequestedEffort ?? AgentProgressEffort.Unknown), stamp, command.ChildCloseCapability, CapabilityIssuedAt: stamp));
+                        command.RequestedEffort ?? AgentProgressEffort.Unknown,
+                        AgentProgressModelId.Normalize(command.RequestedModelId)), stamp, command.ChildCloseCapability, CapabilityIssuedAt: stamp));
             }
             _revision++;
             return AgentProgressResult.Applied;
@@ -178,6 +181,8 @@ public sealed class AgentProgressBoard(TimeProvider? timeProvider = null)
             AgentProgressAction.Start => c.Sequence == 1 && c.Category is { } category && Enum.IsDefined(category)
                 && c.Role is { } role && Enum.IsDefined(role) && c.Stage is not null
                 && IsSafeLabel(c.Label) && (c.RequestedModel is not { } model || Enum.IsDefined(model))
+                && (c.RequestedModelId is null || (c.RequestedModel is null or AgentProgressModel.Unknown)
+                    && AgentProgressModelId.Normalize(c.RequestedModelId) is not null)
                 && (c.RequestedEffort is not { } effort || Enum.IsDefined(effort))
                 && (c.ChildCloseCapability is null || c.ParentId is not null && c.ChildCloseCapability != Guid.Empty),
             AgentProgressAction.Update => c.ParentId is null && c.Category is null && c.Role is null && c.Stage is not null && NoDispatchDetails(c),
@@ -187,7 +192,7 @@ public sealed class AgentProgressBoard(TimeProvider? timeProvider = null)
 
     private static bool NoDispatchDetails(AgentProgressCommand command) =>
         command.Label is null && command.RequestedModel is null && command.RequestedEffort is null
-        && command.ChildCloseCapability is null;
+        && command.ChildCloseCapability is null && command.RequestedModelId is null;
 
     // Allow displayable words/short tags rather than path, command, URL, control or bidi syntax.
     private static bool IsSafeLabel(string? label)

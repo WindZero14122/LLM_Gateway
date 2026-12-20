@@ -72,8 +72,9 @@ public sealed partial class InspirationWindow
     private void RefreshAgentProgress(bool forcePage = false)
     {
         if (_windowClosed) return;
-        var snapshot = (Application.Current as App)?.AgentProgressBoard.Snapshot();
-        var view = SidebarAgentProgressPresentation.Project(snapshot);
+        var app = Application.Current as App;
+        var snapshot = app?.AgentProgressBoard.Snapshot();
+        var view = SidebarAgentProgressPresentation.Project(snapshot, app?.AgentProgressOAuthCatalog.Snapshot());
         var previous = _lastAgentProgressView;
         var changed = previous is null || previous.Count != view.Count || previous.Hint != view.Hint ||
             previous.LastUpdate != view.LastUpdate || !previous.Rows.SequenceEqual(view.Rows);
