@@ -265,7 +265,7 @@ function Assert-SmokeSidebarSetting {
 
 function Invoke-SmokeSidebarHelper {
     param([string]$HelperPath, [hashtable]$Variables, [hashtable]$Envelope, [int]$ExpectedCode, [string]$ExpectedReply,
-        [Parameter(Mandatory)] [ValidateSet('InitialOff', 'Start', 'Update', 'Finish', 'Disabled', 'RestartOff')]
+        [Parameter(Mandatory)] [ValidateSet('InitialOff', 'Start', 'ChildStart', 'Update', 'Finish', 'Disabled', 'RestartOff')]
         [string]$Phase)
     if ([IO.Path]::GetFileName($HelperPath) -cne 'lg-progress.exe' -or
         -not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) { throw 'The smoke helper is missing.' }

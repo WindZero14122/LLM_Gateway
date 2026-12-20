@@ -68,7 +68,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
                 passed = false,
                 stage = "before fixture window",
                 error = error.GetType().Name,
-                detail = $"HRESULT 0x{error.HResult:X8}"
+                detail = SafeExceptionDetail(error)
             }));
             Environment.ExitCode = 1;
         }
@@ -101,12 +101,19 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             // Do not use desktop registry, credentials, update, WebDAV or gateway startup paths.
             await repository.SetAppSettingAsync("AutoStart", "false", token);
             await repository.SetAppSettingAsync("Sync.WebDav.AutoSyncEnabled", "false", token);
+            await repository.SetAppSettingAsync(ElementMarkerSettings.SettingKey, "false", token);
             var syntheticKey = new WindowsDpapiSecretProtector().Protect("provider-geometry-fixture-key");
             for (var row = 1; row <= 40; row++)
             {
                 await repository.UpsertProviderAsync(new StoredProvider(
                     FixtureId(row), $"Scrollbar fixture {row:00}", "http://127.0.0.1:1/v1", syntheticKey, false, row), token);
             }
+
+            _stage = "initializing isolated Settings preferences";
+            await InitializeGeometryFixtureSettingsAsync(directories, repository, token);
+            Require(MainWindowBackgroundPreferences.IsLoaded && ElementMarkerPreferences.IsLoaded &&
+                !ElementMarkerPreferences.IsEnabled,
+                "The fixture's scratch appearance and disabled marker preferences did not initialize.");
 
             // Same compiled MainPage.xaml, NavigationView, ListView, template and
             // resize handler as release, unaltered. The plain test window does not
@@ -383,16 +390,21 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
 
     private async Task CheckSidebarTabChoicesAsync(Window window, MainPage page, NavigationView nav, CancellationToken token)
     {
-        _stage = "Settings sidebar tab choices wrap in the production page";
+        _stage = "Settings: selecting the production destination";
         nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
             .Single(item => AutomationProperties.GetAutomationId(item) == "NavItemSettings");
         await WaitFor(() => Find<SelectorBar>(page, "SettingsTabs") is { IsLoaded: true, SelectedItem: not null },
             "Settings tabs did not load.", token);
+        _stage = "Settings: selecting the real Sidebar category";
         var tabs = Named<SelectorBar>(page, "SettingsTabs");
-        tabs.SelectedItem = tabs.Items.Single(item => AutomationProperties.GetAutomationId(item) == "SettingsSidebarTab");
-        await WaitFor(() => Find<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices") is { IsLoaded: true, ActualWidth: > 360 } value &&
+        tabs.SelectedItem = tabs.Items.Single(item => item is not null &&
+            AutomationProperties.GetAutomationId(item) == "SettingsSidebarTab");
+        _stage = "Settings: waiting for six real controls at the wide viewport";
+        await WaitFor(() => tabs.SelectedItem?.Tag is "sidebar" &&
+            Find<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices") is { IsLoaded: true, ActualWidth: > 360 } value &&
             value.Children.Count == SidebarTabStripLogic.DefaultOrder.Count,
             "The real Settings sidebar preferences did not load at the wide width.", token);
+        _stage = "Settings: measuring the wide toggle rows";
         var choices = Named<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices");
         var toggles = choices.Children.OfType<ToggleSwitch>().ToArray();
         Require(toggles.Select(x => x.Tag).SequenceEqual(SidebarTabStripLogic.DefaultOrder.Cast<object>()),
@@ -403,15 +415,28 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             "The Settings choices did not use two non-overlapping columns in the real wide panel.");
         var wideWidth = choices.ActualWidth;
 
+        _stage = "Settings: resizing the whole client to 540 DIP and selecting Light";
         const int narrowClient = 540;
         var scale = page.XamlRoot.RasterizationScale;
         window.AppWindow.ResizeClient(new SizeInt32((int)Math.Round(narrowClient * scale),
             (int)Math.Round(page.ActualHeight * scale)));
         page.RequestedTheme = ElementTheme.Light;
-        await WaitFor(() => Near(page.ActualWidth, narrowClient, 2) && page.ActualTheme == ElementTheme.Light &&
-            nav.IsPaneOpen && choices.ActualWidth is > 0 and < 360 &&
-            Bounds(toggles[1], choices).Top > Bounds(toggles[0], choices).Bottom,
-            "The real Settings page did not wrap to one column after narrowing the complete window.", token);
+        _stage = "Settings: waiting for the real narrow viewport and one column";
+        try
+        {
+            await WaitFor(() => Near(page.ActualWidth, narrowClient, 2) && page.ActualTheme == ElementTheme.Light &&
+                nav.IsPaneOpen && choices.ActualWidth is > 0 and < 360 &&
+                Bounds(toggles[1], choices).Top > Bounds(toggles[0], choices).Bottom,
+                "The real Settings page did not wrap to one column after narrowing the complete window.", token);
+        }
+        catch (FixtureFailure)
+        {
+            _measurements.Add(FormattableString.Invariant(
+                $"Settings narrow wait: target {narrowClient} DIP, client {page.ActualWidth:F1} DIP, content {choices.ActualWidth:F1} DIP, pane open={nav.IsPaneOpen}, theme={page.ActualTheme}"));
+            throw;
+        }
+
+        _stage = "Settings: measuring narrow toggle rows";
         var rows = toggles.Select(toggle => Bounds(toggle, choices)).ToArray();
         Require(rows.All(row => Near(row.Left, rows[0].Left) && row.Right <= choices.ActualWidth + 1) &&
             rows.Zip(rows.Skip(1)).All(pair => pair.First.Bottom < pair.Second.Top),
@@ -453,6 +478,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
 
         foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
         {
+            _stage = $"synthetic task card palette: {theme}";
             surface.RequestedTheme = theme;
             await WaitFor(() => surface.ActualTheme == theme && cards.All(item => item.Card.ActualTheme == theme &&
                 item.Title.ActualWidth > 0 && item.Card.Background is SolidColorBrush && item.Detail.Foreground is SolidColorBrush),
@@ -569,13 +595,42 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             passed = error is null,
             stage = error is null ? "complete" : _stage,
             error = error?.GetType().Name,
-            detail = error is FixtureFailure ? error.Message :
-                error is null ? null : $"HRESULT 0x{error.HResult:X8}",
+            detail = error is null ? null : SafeExceptionDetail(error),
             measurements = _measurements
         }));
         _fixtureWindow?.Close();
         Environment.Exit(error is null ? 0 : 1);
     }
 
+    private static string SafeExceptionDetail(Exception error)
+    {
+        if (error is FixtureFailure) return error.Message;
+        var hresult = $"HRESULT 0x{error.HResult:X8}";
+        return error is ArgumentException { ParamName: "settings" or "imageStore" or "element" or "node" or "target" or "relative" or "source" or "value" } argument
+            ? $"{hresult}; parameter {argument.ParamName}"
+            : hresult;
+    }
+
     private sealed class FixtureFailure(string message) : Exception(message);
+}
+
+// This partial is compiled only in the native geometry fixture. The real Settings
+// XAML expects these two preference services before entering the page. Use the
+// existing fixture-only repository; do not call App.OnLaunched or start any broker.
+public partial class App
+{
+    internal async Task InitializeGeometryFixtureSettingsAsync(IDataDirectoryProvider directories,
+        SqliteGatewayConfigurationRepository repository, CancellationToken token)
+    {
+        ElementMarkerPreferences = new ElementMarkerSettings(
+            key => repository.GetAppSettingAsync(key, token),
+            (key, value) => repository.SetAppSettingAsync(key, value, token));
+        MainWindowBackgroundImageStore = new MainWindowBackgroundImageStore(directories);
+        MainWindowBackgroundPreferences = new MainWindowBackgroundSettings(
+            keys => repository.GetAppSettingsAsync(keys, token),
+            values => repository.SetAppSettingsAsync(values, token),
+            MainWindowBackgroundImageStore);
+        await ElementMarkerPreferences.LoadAsync();
+        await MainWindowBackgroundPreferences.LoadAsync();
+    }
 }
