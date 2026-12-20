@@ -83,10 +83,8 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);", viewport);
         Assert.Contains("ResolveContentInset(list.ActualWidth, contentMargin.Right);", viewport);
         Assert.Contains("var padding = new Thickness(leading, 0, trailing, 0);", viewport);
-        var container = Assert.Single(list.Elements(ui + "ListView.ItemContainerStyle"));
-        Assert.Contains(container.Descendants(ui + "Setter"), setter =>
-            (string?)setter.Attribute("Property") == "Padding" &&
-            (string?)setter.Attribute("Value") == "0,0,12,0");
+        Assert.Equal("{StaticResource PageCardListItemStyle}", (string?)list.Attribute("ItemContainerStyle"));
+        Assert.Null(card.Attribute("Margin"));
         Assert.Contains("list.Padding = padding;", viewport);
     }
 

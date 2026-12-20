@@ -259,13 +259,14 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var expectedTrailingInset = expectedInset == 28 ? 36 : 16;
         Require(Near(heading.Left - viewport.Left, expectedInset) &&
             Near(viewport.Right - heading.Right, expectedTrailingInset) &&
-            Near(firstRowBounds.Left, heading.Left) && Near(firstRowBounds.Right, heading.Right) &&
+            Near(firstRowBounds.Left, heading.Left) && Near(heading.Right - firstRowBounds.Right, 12) &&
             Near(titleBounds.Left, heading.Left) && Near(titleBounds.Top, heading.Top) &&
-            Near(title.FontSize, 28, 0.01) &&
-            Near(firstCard.Left, titleBounds.Left) && Near(firstRow.Padding.Left, 0) &&
-            Near(firstRowBounds.Right - firstCard.Right, firstRow.Padding.Right) &&
-            Near(firstRow.Padding.Right, 12) && Near(fixtureButton.Right, heading.Right),
-            "The heading and actual card must share the leading rail; keep the header action, card trailing pad and scrollbar in place.");
+            Near(title.FontSize, 28, 0.01) && Near(fixtureButton.Right, heading.Right),
+            "The heading and actual card must share the leading rail while preserving the header action, exterior gap and scrollbar.");
+        Require(firstRow.Padding.Equals(new Thickness(0)) && Near(firstCard.Left, firstRowBounds.Left) &&
+            Near(firstCard.Right, firstRowBounds.Right) && Near(firstCard.Top, firstRowBounds.Top) &&
+            Near(firstCard.Bottom, firstRowBounds.Bottom) && Near(firstRow.Margin.Bottom, 8),
+            "The selectable row and its visible card surface must share all four edges; card spacing belongs outside the item.");
 
         _stage = mode + ": native scrolling";
         Require(scroll.ChangeView(null, Math.Min(300, scroll.ScrollableHeight / 2), null, disableAnimation: true),

@@ -59,6 +59,35 @@ public sealed class MainPageHeaderAndCardLayoutTests
         Assert.Contains("var leading = ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);", code);
     }
 
+    [Fact]
+    public void First_level_card_lists_keep_spacing_outside_the_item_and_fill_its_surface()
+    {
+        var main = XDocument.Load(Path.Combine(AppDirectory(), "MainPage.xaml"));
+        var cardStyle = Assert.Single(main.Descendants(Ui + "Style"),
+            node => (string?)node.Attribute(Xaml + "Key") == "PageCardListItemStyle");
+        var shortStyle = Assert.Single(main.Descendants(Ui + "Style"),
+            node => (string?)node.Attribute(Xaml + "Key") == "PageShortGapCardListItemStyle");
+        string? Setter(XElement node, string key) => (string?)Assert.Single(node.Elements(Ui + "Setter"),
+            setter => (string?)setter.Attribute("Property") == key).Attribute("Value");
+
+        Assert.Equal("0", Setter(cardStyle, "Padding"));
+        Assert.Equal("0,0,12,8", Setter(cardStyle, "Margin"));
+        Assert.Equal("Stretch", Setter(cardStyle, "VerticalContentAlignment"));
+        Assert.Equal("{StaticResource PageCardListItemStyle}", (string?)shortStyle.Attribute("BasedOn"));
+        Assert.Equal("0,0,12,6", Setter(shortStyle, "Margin"));
+        foreach (var name in new[] { "ProviderList", "ApiKeyList", "LogList" })
+        {
+            var list = Assert.Single(main.Descendants(Ui + "ListView"),
+                node => (string?)node.Attribute(Xaml + "Name") == name);
+            Assert.Equal(name == "LogList" ? "{StaticResource PageShortGapCardListItemStyle}" :
+                "{StaticResource PageCardListItemStyle}", (string?)list.Attribute("ItemContainerStyle"));
+            var template = Assert.Single(list.Elements(Ui + "ListView.ItemTemplate"));
+            var surface = Assert.Single(Assert.Single(template.Elements(Ui + "DataTemplate")).Elements(Ui + "Border"));
+            Assert.Null(surface.Attribute("Margin"));
+            Assert.NotNull(surface.Attribute("Padding"));
+        }
+    }
+
     private static void CheckTitle(XDocument page, string name)
     {
         var node = Assert.Single(page.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute(Xaml + "Name") == name);
