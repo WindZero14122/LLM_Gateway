@@ -140,6 +140,24 @@ public static class BailianSmokeInputOwner
         })
     }
 
+    function Reset-B75OwnedVerticalScroll($node) {
+        if (-not $node -or $node.Current.ProcessId -ne $ProcessId) {
+            throw 'Refusing to scroll from an unowned Key guide peer.'
+        }
+        $anchor = $walker.GetParent($node)
+        for ($level = 0; $anchor -and $level -lt 24; $level++) {
+            if ($anchor.Current.ProcessId -ne $ProcessId) { break }
+            $pattern = $null
+            if ($anchor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+                $pattern.Current.VerticallyScrollable) {
+                $pattern.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, 0.0)
+                return
+            }
+            $anchor = $walker.GetParent($anchor)
+        }
+        throw 'The expanded Key reference has no owned vertically scrollable ancestor.'
+    }
+
     function Invoke-B75Button($node) {
         if ($node.Current.ProcessId -ne $ProcessId -or $node.Current.IsOffscreen -or -not $node.Current.IsEnabled) {
             throw 'Refusing to invoke an unavailable or unowned UI action.'
@@ -239,18 +257,20 @@ public static class BailianSmokeInputOwner
                 throw "The visible reference $Id did not contain $marker."
             }
         }
+        return $document
     }
 
     # No copy or disclosure interaction before checking rendered requests.
-    Assert-B75VisibleDocument 'KeyTextExampleDocument' @('GET /models', 'GET /models/codex', 'POST /chat/completions',
-        'POST /responses', 'POST /messages/count_tokens', 'POST /systemone', 'Authorization: Bearer <LOCAL_API_KEY>', '{"model":"<MODEL_ID>"')
-    Assert-B75VisibleDocument 'KeySearchExampleDocument' @('GET /search?q=', 'POST /search/messages', 'GET /usage/summary',
-        'GET /usage/groups?groupBy=day', '{"query":"WinUI layout"')
-    Assert-B75VisibleDocument 'KeyMediaExampleDocument' @('POST /media/transcriptions', 'POST /media/videos/status',
-        '{"provider_id":"<PROVIDER_ID>"', '"allow_cloud_processing":true', '"job_id":"<JOB_ID_FROM_SUBMIT>"')
-    Assert-B75VisibleDocument 'KeyBailianExampleDocument' @('POST /v1/embeddings', 'POST /compatible-mode/v1/embeddings',
+    [void](Assert-B75VisibleDocument 'KeyTextExampleDocument' @('GET /models', 'GET /models/codex', 'POST /chat/completions',
+        'POST /responses', 'POST /messages/count_tokens', 'POST /systemone', 'Authorization: Bearer <LOCAL_API_KEY>', '{"model":"<MODEL_ID>"'))
+    [void](Assert-B75VisibleDocument 'KeySearchExampleDocument' @('GET /search?q=', 'POST /search/messages', 'GET /usage/summary',
+        'GET /usage/groups?groupBy=day', '{"query":"WinUI layout"'))
+    [void](Assert-B75VisibleDocument 'KeyMediaExampleDocument' @('POST /media/transcriptions', 'POST /media/videos/status',
+        '{"provider_id":"<PROVIDER_ID>"', '"allow_cloud_processing":true', '"job_id":"<JOB_ID_FROM_SUBMIT>"'))
+    $bottomDocument = Assert-B75VisibleDocument 'KeyBailianExampleDocument' @('POST /v1/embeddings', 'POST /compatible-mode/v1/embeddings',
         'POST /compatible-api/v1/reranks', 'GET /api/v1/tasks/<TASK_ID_FROM_SUBMIT>',
         'X-LLMGateway-Allow-Cloud-Processing: true', 'X-DashScope-Async: enable', '"input":')
+    Reset-B75OwnedVerticalScroll $bottomDocument
 
     try {
         Assert-B75CopiedExample 'KeyTextExamplesCopy' @('POST /responses', 'POST /messages', '<MODEL_ID>', '任意已启用的 Local API Key')
@@ -260,6 +280,7 @@ public static class BailianSmokeInputOwner
     } finally {
         Set-Clipboard -Value 'b75-hosted-fixture-finished'
     }
+    Reset-B75OwnedVerticalScroll (Wait-B75Node 'KeyBailianExamplesCopy' -Scroll)
     Select-B75Item (Wait-B75Node 'KeyManagementTab' -Scroll)
     [void](Wait-B75Node 'GenerateLocalApiKeyButton' -Scroll)
     if (Find-B75Node 'KeySpecialModelHelp') { throw 'Switching tabs did not hide the guide.' }
