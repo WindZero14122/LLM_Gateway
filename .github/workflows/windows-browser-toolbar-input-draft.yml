@@ -1,0 +1,106 @@
+name: Windows Browser Toolbar Native Input (draft validation)
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - '.github/workflows/windows-browser-toolbar-input-draft.yml'
+      - 'eng/Smoke-PublishedApp.ps1'
+      - 'eng/Smoke-BrowserToolbarInput.ps1'
+      - 'src/LLMGateway.App/SidebarBrowser*'
+      - 'tests/LLMGateway.Tests/SidebarBrowserLogicTests.cs'
+
+permissions:
+  contents: read
+
+jobs:
+  browser-toolbar:
+    if: >-
+      github.repository == 'WindZero14122/LLM_Gateway' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'dot/gateway-browser-toolbar-111-native' &&
+      github.event.pull_request.base.ref == 'main'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        source: [baseline, candidate]
+    env:
+      TOOLBAR_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      TOOLBAR_PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      FIXTURE_SIDE: ${{ matrix.source }}
+      TOOLBAR_COMPARE_BASE: 1eb744d4d428f5bcc31525aed748961b28f07d00
+      TOOLBAR_HELPER_SHA256: EF12EBF9077BA0895D9308D6775E66032874B1DDB954D1CF0A5C82F79E9DE130
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          global-json-file: global.json
+      - name: Verify reviewed helper and exact baseline
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows') {
+            throw 'Do not use this physical-input fixture on self-hosted Windows.'
+          }
+          if ($env:TOOLBAR_PR_BASE_SHA -cne $env:TOOLBAR_COMPARE_BASE -or
+              (git rev-parse HEAD) -cne $env:TOOLBAR_PR_HEAD_SHA) {
+            throw 'This disposable comparison requires the exact recorded PR head and installed baseline as its main base.'
+          }
+          $file = Get-Item -LiteralPath 'eng/Smoke-BrowserToolbarInput.ps1'
+          $contents = [IO.File]::ReadAllText($file.FullName, [Text.UTF8Encoding]::new($false, $true))
+          $bytes = [Text.Encoding]::UTF8.GetBytes($contents.Replace([string][char]13 + [char]10, [string][char]10))
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
+          if ($hash -cne $env:TOOLBAR_HELPER_SHA256) {
+            throw 'Browser toolbar helper differs from its independently reviewed LF bytes.'
+          }
+          $tree = git show -s --format=%T $env:TOOLBAR_COMPARE_BASE
+          if ($LASTEXITCODE -ne 0 -or $tree -cne '7145c36f80a006b1e24f3f0f188dbb4ccbd025c7') {
+            throw 'Unable to verify the pinned installed baseline.'
+          }
+          git merge-base --is-ancestor $env:TOOLBAR_COMPARE_BASE HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'The candidate must descend from the exact comparison baseline.' }
+          $expected = @{
+            'src/LLMGateway.App/SidebarBrowserPage.xaml.cs' = 'e0ad5f5952291341a5331659f85331fe23b00cb3'
+            'src/LLMGateway.App/SidebarBrowserTabPickerState.cs' = '08e906ae9508c391f40096ec8c11ec7ceb1a6c37'
+            'src/LLMGateway.App/SidebarBrowserToolbarState.cs' = '91c9d124bbd00d2a4d9ffa54d977907c42e0dce5'
+            'tests/LLMGateway.Tests/SidebarBrowserLogicTests.cs' = '3422a231f62da8ffe522a8d242d838fa5c408306'
+          }
+          $expectedPaths = @($expected.Keys) + @('eng/Smoke-PublishedApp.ps1', 'eng/Smoke-BrowserToolbarInput.ps1',
+            '.github/workflows/windows-browser-toolbar-input-draft.yml')
+          $changedPaths = @(git diff --name-only $env:TOOLBAR_COMPARE_BASE HEAD)
+          if ($LASTEXITCODE -ne 0 -or (Compare-Object -ReferenceObject $expectedPaths -DifferenceObject $changedPaths -CaseSensitive)) {
+            throw 'The candidate has unrelated tracked changes or is missing the reviewed toolbar scope.'
+          }
+          foreach ($file in $expected.Keys) {
+            $actual = git rev-parse ('HEAD:' + $file)
+            if ($LASTEXITCODE -ne 0 -or $actual -cne $expected[$file]) { throw "Unreviewed toolbar source: $file" }
+          }
+      - name: Publish exact comparison side to disposable x64 output
+        shell: pwsh
+        run: |
+          $source = $env:GITHUB_WORKSPACE
+          if ($env:FIXTURE_SIDE -ceq 'baseline') {
+            $source = Join-Path $env:RUNNER_TEMP 'gateway-toolbar-baseline-src'
+            if (Test-Path -LiteralPath $source) { throw 'Baseline checkout is not fresh.' }
+            git worktree add --detach -- $source $env:TOOLBAR_COMPARE_BASE
+            if ($LASTEXITCODE -ne 0 -or (git -C $source rev-parse HEAD) -cne $env:TOOLBAR_COMPARE_BASE) {
+              throw 'Exact baseline checkout failed.'
+            }
+          } elseif ($env:FIXTURE_SIDE -cne 'candidate') {
+            throw 'Unrecognized toolbar compare side.'
+          }
+          $project = Join-Path $source 'src/LLMGateway.App/LLMGateway.App.csproj'
+          dotnet publish $project -c Release -r win-x64 -o artifacts/browser-toolbar-input-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true -p:PublishTrimmed=false -p:EnableMsixTooling=false
+          if ($LASTEXITCODE -ne 0) { throw "Toolbar comparison publish failed ($LASTEXITCODE)." }
+      - name: Drive physical input in the owned synthetic WinUI profile
+        shell: pwsh
+        run: |
+          $expectRepro = $env:FIXTURE_SIDE -ceq 'baseline'
+          & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/browser-toolbar-input-publish -CheckBrowserToolbarInput -ExpectBrowserToolbarBackRegression:$expectRepro

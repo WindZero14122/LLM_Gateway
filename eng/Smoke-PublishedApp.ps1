@@ -12,20 +12,31 @@ param(
     [switch]$CheckProviderScrollbarEdge,
     [switch]$CheckBailianKeyGuide,
     [switch]$CheckSidebarComponents,
-    [switch]$CheckProviderEditing
+    [switch]$CheckProviderEditing,
+    [switch]$CheckBrowserToolbarInput,
+    [switch]$ExpectBrowserToolbarBackRegression
 )
 
 $ErrorActionPreference = 'Stop'
 if ($CheckBailianKeyGuide -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents -or $CheckProviderEditing)) {
+    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckSidebarComponents -or $CheckProviderEditing -or $CheckBrowserToolbarInput)) {
     throw 'The Bailian guide requires an exclusive GitHub-hosted Windows UI session.'
 }
-if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
+if (($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing -or $CheckBrowserToolbarInput) -and ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP)) {
     throw 'UI acceptance is only for the disposable GitHub Actions Windows runner.'
 }
 if ($CheckProviderEditing -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
-    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents)) {
+    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckBrowserToolbarInput)) {
     throw 'Provider editing needs its own empty isolated profile; do not combine hosted fixture checks.'
+}
+
+if ($ExpectBrowserToolbarBackRegression -and -not $CheckBrowserToolbarInput) {
+    throw 'Expected Back regression is valid only for the exclusive browser input lane.'
+}
+if ($CheckBrowserToolbarInput -and ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+    $CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or
+    $CheckProviderEditing -or $KeepSmokeFiles)) {
+    throw 'Browser input requires the exclusive disposable hosted Windows profile without retained smoke files.'
 }
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path.TrimEnd('\')
@@ -131,7 +142,7 @@ function Write-HostedStartupFailureSummary {
     # Never inspect an installed Gateway, another process, or a profile outside the
     # disposable UI runner's existing copy. Only project safe values, not raw logs.
     if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or
-        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing)) { return }
+        -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing -or $CheckBrowserToolbarInput)) { return }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted diagnostic root'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $DataDirectory -Description 'Hosted diagnostic profile'
     Assert-PathIsChildOf -Root $SmokeRoot -Candidate $ExpectedExecutable -Description 'Hosted diagnostic EXE'
@@ -282,7 +293,7 @@ function Stop-HostedSmokeProcessCleanly {
     )
     # Only this workflow's fresh copied app can be signaled. The production
     # installer exit command uses the same unique, child-only data-root mutex.
-    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing)) {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or -not $env:RUNNER_TEMP -or -not ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing -or $CheckBrowserToolbarInput)) {
         throw 'Graceful smoke shutdown is only for the hosted synthetic profile.'
     }
     Assert-PathIsChildOf -Root $startupSmokeRoot -Candidate $SmokeRoot -Description 'Hosted smoke root'
@@ -405,7 +416,7 @@ if ([string]::IsNullOrWhiteSpace($SqliteCli)) {
     $sqliteCommand = Get-Command 'sqlite3.exe' -ErrorAction SilentlyContinue
     if ($sqliteCommand) {
         $script:sqliteCliPath = $sqliteCommand.Source
-    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing) {
+    } elseif ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing -or $CheckBrowserToolbarInput) {
         $script:sqlitePythonPath = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         & $script:sqlitePythonPath -I -c 'import sqlite3'
         if ($LASTEXITCODE -ne 0) { throw 'Hosted acceptance smoke requires Python sqlite3 when sqlite3.exe is not on PATH.' }
@@ -488,6 +499,16 @@ try {
         $childVariables['ALL_PROXY'] = ''
         $childVariables['NO_PROXY'] = '127.0.0.1,localhost'
     }
+    if ($CheckBrowserToolbarInput) {
+        # Only the copied child uses direct loopback and its generated WebView
+        # profile. Chromium DNS flags are not a hard network isolation boundary.
+        $childVariables['HTTP_PROXY'] = ''
+        $childVariables['HTTPS_PROXY'] = ''
+        $childVariables['ALL_PROXY'] = ''
+        $childVariables['NO_PROXY'] = '127.0.0.1,localhost'
+        $childVariables['WEBVIEW2_USER_DATA_FOLDER'] = Join-Path $smokeDirectory 'webview-fixture'
+        $childVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = '--no-proxy-server --disable-background-networking --disable-component-update --disable-sync --no-first-run --host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"'
+    }
     $databasePath = Join-Path $dataDirectory 'gateway.db'
 
     # The first launch only runs EF migrations in this unique data root. It may
@@ -523,7 +544,7 @@ try {
     if ($appliedMigrationCount -ne $expectedMigrationCount) {
         throw "Temporary SQLite migration count was $appliedMigrationCount; expected $expectedMigrationCount before port seeding."
     }
-    if ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing) {
+    if ($CheckRequestServiceTiers -or $CheckProviderScrollbarEdge -or $CheckBailianKeyGuide -or $CheckSidebarComponents -or $CheckProviderEditing -or $CheckBrowserToolbarInput) {
         # Seeing all migration history rows does not prove EF has released its
         # SQLite lock row. Killing the bootstrap in that gap can leave the next
         # launch waiting indefinitely. Never clear that lock to make CI pass.
@@ -647,6 +668,32 @@ try {
         Assert-SmokeProviderEditing -WindowHandle $windowHandle -ProcessId $process.Id -DatabasePath $databasePath -SmokeRoot $smokeDirectory
     }
 
+    if ($CheckBrowserToolbarInput) {
+        . (Join-Path $PSScriptRoot 'Smoke-BrowserToolbarInput.ps1')
+        $observedBackRegression = $false
+        try {
+            Assert-SmokeBrowserToolbarInput -Process $process -SmokeRoot $smokeDirectory -DataDirectory $dataDirectory -ExpectedExecutable $smokeExecutable -ChildVariables $childVariables -BackOnly:$ExpectBrowserToolbarBackRegression
+        } catch {
+            # This exact timeout is only raised after the fixture has physically
+            # sent Back, moved into the uncovered WebView, and received the
+            # middle page's activation. All setup/geometry or input failures
+            # must still fail the baseline job rather than masquerade as repro.
+            if (-not $ExpectBrowserToolbarBackRegression -or
+                $_.Exception.Message -cne 'Browser toolbar fixture stopped at: toolbar collapses after Back and mouse-only leave.') {
+                throw
+            }
+            $observedBackRegression = $true
+        }
+        if ($ExpectBrowserToolbarBackRegression -and -not $observedBackRegression) {
+            throw 'The exact released baseline did not reproduce the post-Back toolbar hold.'
+        }
+        if ($observedBackRegression) { Write-Host 'Baseline reproduced the exact post-navigation Back toolbar hold.' }
+        Stop-HostedSmokeProcessCleanly -Process $process -ExpectedExecutable $smokeExecutable -SmokeRoot $smokeDirectory -Variables $childVariables
+        $process.Dispose()
+        $process = $null
+        return
+    }
+
     $databaseInfo = Get-Item -LiteralPath $databasePath
     Write-Host "Startup smoke passed: PID $($process.Id), main window '$($process.MainWindowTitle)', isolated gateway port $GatewayPort, temporary database $databasePath ($($databaseInfo.Length) bytes)."
 } finally {
@@ -654,6 +701,9 @@ try {
         try {
             $process.Refresh()
             if (-not $process.HasExited) {
+                if ($CheckBrowserToolbarInput -and -not [string]::Equals($process.MainModule.FileName, $smokeExecutable, [StringComparison]::OrdinalIgnoreCase)) {
+                    throw 'Browser startup cleanup refused a process outside the copied fixture.'
+                }
                 $smokePid = $process.Id
                 $process.Kill()
                 if (-not $process.WaitForExit(10000)) {
