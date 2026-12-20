@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using LLMGateway.App.Controls;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Windowing;
@@ -142,6 +143,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
 
             await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Dark, token);
             await CheckHeadingAndKeyRowAsync("wide expanded", page, nav, 28, 28, ElementTheme.Dark, token);
+            await CheckSidebarTabChoicesAsync(page, nav, token);
             await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, narrowHeight, true, 16, 20, ElementTheme.Light, token);
             await CheckHeadingAndKeyRowAsync("narrow expanded", page, nav, 16, 20, ElementTheme.Light, token);
             await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
@@ -375,6 +377,49 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         await WaitFor(() => Find<ListView>(page, "ProviderList") is { IsLoaded: true } provider &&
             Find<ScrollViewer>(provider, "ScrollViewer") is { ScrollableHeight: > 200 },
             "The provider viewport did not return after checking headings.", token);
+    }
+
+    private async Task CheckSidebarTabChoicesAsync(MainPage page, NavigationView nav, CancellationToken token)
+    {
+        _stage = "Settings sidebar tab choices wrap in the production page";
+        nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == "NavItemSettings");
+        await WaitFor(() => Find<SelectorBar>(page, "SettingsTabs") is { IsLoaded: true, SelectedItem: not null },
+            "Settings tabs did not load.", token);
+        var tabs = Named<SelectorBar>(page, "SettingsTabs");
+        tabs.SelectedItem = tabs.Items.Single(item => AutomationProperties.GetAutomationId(item) == "SettingsSidebarTab");
+        await WaitFor(() => Find<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices") is { IsLoaded: true, ActualWidth: > 360 } value &&
+            value.Children.Count == SidebarTabStripLogic.DefaultOrder.Count,
+            "The real Settings sidebar preferences did not load at the wide width.", token);
+        var choices = Named<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices");
+        var toggles = choices.Children.OfType<ToggleSwitch>().ToArray();
+        Require(toggles.Select(x => x.Tag).SequenceEqual(SidebarTabStripLogic.DefaultOrder.Cast<object>()),
+            "Adaptive placement changed the Settings toggle order.");
+        var firstWide = Bounds(toggles[0], choices);
+        var secondWide = Bounds(toggles[1], choices);
+        Require(Near(firstWide.Top, secondWide.Top) && secondWide.Left >= firstWide.Right - 1,
+            "The Settings choices did not use two non-overlapping columns in the real wide panel.");
+        var wideWidth = choices.ActualWidth;
+
+        // The disposable fixture narrows only this panel to simulate a smaller
+        // content viewport without changing the runner's screen or text settings.
+        choices.MaxWidth = 319;
+        await WaitFor(() => choices.ActualWidth <= 319.1 &&
+            Bounds(toggles[1], choices).Top > Bounds(toggles[0], choices).Bottom,
+            "The actual controls did not wrap to one column at a narrow width.", token);
+        var rows = toggles.Select(toggle => Bounds(toggle, choices)).ToArray();
+        Require(rows.All(row => Near(row.Left, rows[0].Left) && row.Right <= choices.ActualWidth + 1) &&
+            rows.Zip(rows.Skip(1)).All(pair => pair.First.Bottom < pair.Second.Top),
+            "Narrow Settings controls overlap, overflow or change visual order.");
+        _measurements.Add(FormattableString.Invariant(
+            $"Settings sidebar choices: wide {wideWidth:F1} DIP, two top-row bounds={Shape(firstWide)}/{Shape(secondWide)}; narrow {choices.ActualWidth:F1} DIP, {rows.Length} distinct rows"));
+        choices.MaxWidth = double.PositiveInfinity;
+
+        nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == "NavItemProviders");
+        await WaitFor(() => Find<ListView>(page, "ProviderList") is { IsLoaded: true } provider &&
+            Find<ScrollViewer>(provider, "ScrollViewer") is { ScrollableHeight: > 200 },
+            "The provider viewport did not return after checking Settings.", token);
     }
 
     private static Border? GetCard(ListView list, ProviderCard item)

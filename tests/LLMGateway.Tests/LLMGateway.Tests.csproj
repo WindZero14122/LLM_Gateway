@@ -70,6 +70,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowGeometryGuard.cs" Link="Sidebar\SidebarWindowGeometryGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPageContracts.cs" Link="Sidebar\SidebarPageContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTabStripLogic.cs" Link="Sidebar\SidebarTabStripLogic.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\Controls\SidebarTabChoiceLayout.cs" Link="Sidebar\SidebarTabChoiceLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectCatalogEditorState.cs" Link="Sidebar\ProjectCatalogEditorState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTerminalLogic.cs" Link="Sidebar\SidebarTerminalLogic.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
