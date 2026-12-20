@@ -92,7 +92,24 @@ public sealed class SidebarAgentProgressPresentationTests
         Assert.Equal("Disabled", (string?)scroll.Attribute("HorizontalScrollMode"));
         Assert.Equal("Auto", (string?)scroll.Attribute("VerticalScrollBarVisibility"));
         Assert.Null(scroll.Attribute("MaxHeight"));
-        Assert.Contains("ThemeResource", (string)Named("AgentProgressPanel").Attribute("Background")!);
+        Assert.Equal("SidebarAgentProgressPanel", (string?)scroll.Attribute("AutomationProperties.AutomationId"));
+        var content = Named("AgentProgressPanel");
+        Assert.Equal("StackPanel", content.Name.LocalName);
+        Assert.Same(scroll, content.Parent);
+        Assert.Equal("12,12,12,20", (string?)content.Attribute("Margin"));
+        Assert.Null(content.Attribute("Background"));
+        Assert.Null(content.Attribute("BorderBrush"));
+        Assert.Null(content.Attribute("Padding"));
+
+        var w = xaml.Root!.Name.Namespace;
+        var taskStyle = Assert.Single(xaml.Descendants(w + "Style"),
+            node => (string?)node.Attribute(names + "Key") == "SidebarAgentProgressTaskCardStyle");
+        var setters = taskStyle.Elements(w + "Setter").ToDictionary(node => (string)node.Attribute("Property")!,
+            node => (string)node.Attribute("Value")!);
+        Assert.Equal("{ThemeResource ControlFillColorSecondaryBrush}", setters["Background"]);
+        Assert.Equal("{ThemeResource CardStrokeColorDefaultBrush}", setters["BorderBrush"]);
+        Assert.Equal("1", setters["BorderThickness"]);
+        Assert.Equal("9,7", setters["Padding"]);
 
         var host = File.ReadAllText(Path.Combine(app, "InspirationWindow.xaml.cs"));
         Assert.Contains("UpdateAgentProgressHost(isVisible && !isMinimized && !isOffscreen)", host);
@@ -101,6 +118,11 @@ public sealed class SidebarAgentProgressPresentationTests
 
         var refresh = File.ReadAllText(Path.Combine(app, "InspirationWindow.AgentProgress.cs"));
         Assert.Contains("_agentProgressHostVisible && !_hiddenSidebarTabs.Contains(SidebarTab.Tasks)", refresh);
+        Assert.Contains("Style = (Style)WindowRoot.Resources[\"SidebarAgentProgressTaskCardStyle\"]", refresh);
+        Assert.Contains("Margin = new Thickness(row.Depth * 12, 0, 0, 0),", refresh);
+        Assert.DoesNotContain("Spacing = 4, Margin", refresh);
+        Assert.DoesNotContain("MaterialSurface.Apply(AgentProgressPanel", refresh);
+        Assert.DoesNotContain("MaterialSurface.Apply(AgentProgressPanel", host);
         var updateBadgeAt = refresh.IndexOf("AgentProgressBadge.Text = view.Count", StringComparison.Ordinal);
         var selectionGateAt = refresh.IndexOf("if (_selectedTab != SidebarTab.Tasks", StringComparison.Ordinal);
         Assert.True(updateBadgeAt >= 0 && selectionGateAt > updateBadgeAt,

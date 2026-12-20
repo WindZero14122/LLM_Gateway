@@ -450,8 +450,6 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.ApplyAppearanceState(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
-        if (_selectedTab == SidebarTab.Tasks)
-            MaterialSurface.Apply(AgentProgressPanel, state, floating: false);
         UpdateHeaderCorners();
         foreach (var card in _projectCardSurfaces)
             MaterialSurface.Apply(card, state, floating: false);

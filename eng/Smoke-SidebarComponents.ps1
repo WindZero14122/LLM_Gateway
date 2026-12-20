@@ -419,6 +419,20 @@ function Assert-SmokeSidebarComponents {
     [void](Wait-SmokeSidebarCondition 'the synthetic marker title in the inline Tasks page' {
         Find-SmokeSidebarElement $ProcessId $label -ByName
     })
+    $childLabel = 'Sidebar CI child marker'
+    Invoke-SmokeSidebarHelper $HelperPath $Variables @{
+        Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); ParentId=$id; Sequence=1
+            Category='Gateway'; Role='Frontend'; Stage='Working'; Label=$childLabel }
+    } 0 'Applied' -Phase ChildStart
+    [void](Wait-SmokeSidebarCondition 'separate vertically stacked parent and child task rows' {
+        $parentRow = Find-SmokeSidebarElement $ProcessId $label -ByName
+        $childRow = Find-SmokeSidebarElement $ProcessId $childLabel -ByName
+        if (-not $parentRow -or -not $childRow) { return $false }
+        $parentBounds = $parentRow.Current.BoundingRectangle
+        $childBounds = $childRow.Current.BoundingRectangle
+        return ($parentBounds.Height -gt 0 -and $childBounds.Height -gt 0 -and
+            $parentBounds.Bottom -lt $childBounds.Top -and $parentBounds.Left -lt $childBounds.Left)
+    })
     Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied' -Phase Update
     [void](Wait-SmokeSidebarCondition 'updated synthetic marker stage in Tasks' {
         # Local clock display varies; match only the fixed text preceding it.
@@ -436,7 +450,8 @@ function Assert-SmokeSidebarComponents {
     [void](Wait-SmokeSidebarCondition 'finished marker absent from page and badge' {
         $button = Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressTabButton' -IncludeOffscreen
         $button -and $button.Current.Name -ceq '任务' -and
-        -not (Find-SmokeSidebarElement $ProcessId $label -ByName)
+        -not (Find-SmokeSidebarElement $ProcessId $label -ByName) -and
+        -not (Find-SmokeSidebarElement $ProcessId $childLabel -ByName)
     })
     (Get-SmokeSidebarToggle $ProcessId $reportingId).Toggle()
     Assert-SmokeSidebarSetting $DatabasePath 'AgentProgress.LocalReportingEnabled' 'false'

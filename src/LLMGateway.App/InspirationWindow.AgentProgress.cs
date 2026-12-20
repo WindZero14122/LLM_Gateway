@@ -65,7 +65,6 @@ public sealed partial class InspirationWindow
             return;
         }
 
-        MaterialSurface.Apply(AgentProgressPanel, BackgroundSurface.CurrentRenderState, floating: false);
         if (_agentProgressHostVisible)
             RefreshAgentProgress(forcePage: true);
     }
@@ -97,7 +96,7 @@ public sealed partial class InspirationWindow
         AgentProgressTaskList.Children.Clear();
         foreach (var row in view.Rows)
         {
-            var panel = new StackPanel { Spacing = 4, Margin = new Thickness(row.Depth * 12, 0, 0, 0) };
+            var panel = new StackPanel { Spacing = 4 };
             panel.Children.Add(new TextBlock { Text = row.Title, TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(new TextBlock
             {
@@ -116,8 +115,8 @@ public sealed partial class InspirationWindow
             panel.Children.Add(detail);
             var card = new Border
             {
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(9, 7, 9, 7),
+                Style = (Style)WindowRoot.Resources["SidebarAgentProgressTaskCardStyle"],
+                Margin = new Thickness(row.Depth * 12, 0, 0, 0),
                 Child = panel,
             };
 
