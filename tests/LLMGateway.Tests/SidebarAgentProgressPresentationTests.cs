@@ -122,6 +122,12 @@ public sealed class SidebarAgentProgressPresentationTests
         Assert.Contains("Style = (Style)Application.Current.Resources[\"SidebarAgentProgressTaskCardStyle\"]", refresh);
         Assert.Contains("Margin = new Thickness(row.Depth * 12, 0, 0, 0),", refresh);
         Assert.DoesNotContain("Spacing = 4, Margin", refresh);
+        Assert.Contains("card.Loaded += AgentProgressCard_Loaded", refresh);
+        Assert.Contains("card.ActualThemeChanged += AgentProgressCard_ActualThemeChanged", refresh);
+        Assert.Contains("card.Unloaded += AgentProgressCard_Unloaded", refresh);
+        Assert.Contains("AgentProgressTaskList.Children.OfType<Border>()", refresh);
+        Assert.Contains("MaterialSurface.Apply(card, state, floating: false, liquidGlassOnly: true)", refresh);
+        Assert.Contains("ApplyAgentProgressCardMaterials(state);", host);
         Assert.DoesNotContain("MaterialSurface.Apply(AgentProgressPanel", refresh);
         Assert.DoesNotContain("MaterialSurface.Apply(AgentProgressPanel", host);
         var updateBadgeAt = refresh.IndexOf("AgentProgressBadge.Text = view.Count", StringComparison.Ordinal);

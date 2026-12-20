@@ -12745,7 +12745,8 @@ private void UpdateGatewayStatus()
     {
         var floating = ContentCard.GetIsFloatingSurface(card);
         MaterialSurface.Apply(card, state, floating: floating,
-            preserveBoundBorder: card.Name == "ProviderModelCardSurface");
+            preserveBoundBorder: card.Name == "ProviderModelCardSurface",
+            liquidGlassOnly: ContentCard.GetIsLiquidGlassOnly(card));
         if (floating) LiquidGlassSurface.SetLensSource(card, _lensSource);
     }
 

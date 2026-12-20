@@ -152,7 +152,31 @@ public sealed partial class InspirationWindow
                 Child = panel,
             };
 
+            card.Loaded += AgentProgressCard_Loaded;
+            card.ActualThemeChanged += AgentProgressCard_ActualThemeChanged;
+            card.Unloaded += AgentProgressCard_Unloaded;
             AgentProgressTaskList.Children.Add(card);
         }
     }
+
+    private void ApplyAgentProgressCardMaterials(MainWindowBackgroundRenderState state)
+    {
+        foreach (var card in AgentProgressTaskList.Children.OfType<Border>())
+            ApplyAgentProgressCardMaterial(card, state);
+    }
+
+    private void ApplyAgentProgressCardMaterial(Border card, MainWindowBackgroundRenderState state)
+    {
+        if (!_windowClosed && card.IsLoaded)
+            MaterialSurface.Apply(card, state, floating: false, liquidGlassOnly: true);
+    }
+
+    private void AgentProgressCard_Loaded(object sender, RoutedEventArgs args) =>
+        ApplyAgentProgressCardMaterial((Border)sender, BackgroundSurface.CurrentRenderState);
+
+    private void AgentProgressCard_ActualThemeChanged(FrameworkElement sender, object args) =>
+        ApplyAgentProgressCardMaterial((Border)sender, BackgroundSurface.CurrentRenderState);
+
+    private static void AgentProgressCard_Unloaded(object sender, RoutedEventArgs args) =>
+        MaterialSurface.Restore((Border)sender);
 }

@@ -57,22 +57,26 @@ internal static class LiquidGlassLighting
 internal static class MaterialSurface
 {
     // Keep the original resource with the control, without rooting recycled items.
-    private sealed record Original(Brush? Background, Brush? BorderBrush, Thickness BorderThickness, bool ManagesBorder);
+    private sealed record Original(Brush? Background, Brush? BorderBrush, Thickness BorderThickness,
+        bool ManagesBorder, bool RestoreStyledBackground, bool RestoreStyledBorderBrush, bool RestoreStyledBorderThickness);
     private static readonly ConditionalWeakTable<Border, Original> Originals = new();
 
-    internal static void Apply(Border? border, MainWindowBackgroundRenderState state, bool floating = true, bool drawCardEdge = true, bool topLeftEdgeOnly = false, bool preserveBoundBorder = false)
+    internal static void Apply(Border? border, MainWindowBackgroundRenderState state, bool floating = true, bool drawCardEdge = true,
+        bool topLeftEdgeOnly = false, bool preserveBoundBorder = false, bool liquidGlassOnly = false)
     {
         if (border is null) return;
 
         var style = state.EffectiveMaterialStyle;
-        if (style == WindowMaterialStyle.Mica)
+        if (style == WindowMaterialStyle.Mica || (liquidGlassOnly && style != WindowMaterialStyle.LiquidGlass))
         {
             Restore(border);
             return;
         }
 
         var liquid = style == WindowMaterialStyle.LiquidGlass;
-        var original = Originals.GetValue(border, b => new Original(b.Background, b.BorderBrush, b.BorderThickness, !preserveBoundBorder));
+        var original = Originals.GetValue(border, b => new Original(b.Background, b.BorderBrush, b.BorderThickness,
+            !preserveBoundBorder, PreserveStyle(b, Border.BackgroundProperty), PreserveStyle(b, Border.BorderBrushProperty),
+            PreserveStyle(b, Border.BorderThicknessProperty)));
         var light = border.ActualTheme == ElementTheme.Light;
         border.Background = floating
             ? liquid
@@ -97,16 +101,29 @@ internal static class MaterialSurface
                 : original.BorderThickness;
         }
         if (floating) LiquidGlassSurface.Apply(border, liquid && drawCardEdge && !topLeftEdgeOnly);
+
+        bool PreserveStyle(Border b, DependencyProperty property) =>
+            liquidGlassOnly && b.ReadLocalValue(property) == DependencyProperty.UnsetValue;
     }
 
     internal static void Restore(Border border)
     {
         if (!Originals.TryGetValue(border, out var original)) return;
-        border.Background = original.Background;
+        // Returning to the style keeps its ThemeResource live across Light/Dark changes.
+        if (original.RestoreStyledBackground)
+            border.ClearValue(Border.BackgroundProperty);
+        else
+            border.Background = original.Background;
         if (original.ManagesBorder)
         {
-            border.BorderBrush = original.BorderBrush;
-            border.BorderThickness = original.BorderThickness;
+            if (original.RestoreStyledBorderBrush)
+                border.ClearValue(Border.BorderBrushProperty);
+            else
+                border.BorderBrush = original.BorderBrush;
+            if (original.RestoreStyledBorderThickness)
+                border.ClearValue(Border.BorderThicknessProperty);
+            else
+                border.BorderThickness = original.BorderThickness;
         }
         Originals.Remove(border);
         LiquidGlassSurface.Apply(border, false);

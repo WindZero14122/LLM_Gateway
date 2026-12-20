@@ -87,6 +87,184 @@ public partial class App
         }
     }
 
+    private async Task CheckKeyCardMaterialAsync(Grid root)
+    {
+        // Use the same Secondary Control theme resource as the guide plus a
+        // control to verify that leaving Liquid Glass restores theme lookup.
+        var fixture = (StackPanel)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
+            <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        Spacing="12" HorizontalAlignment="Left">
+                <StackPanel.Resources>
+                    <Style x:Key="Original" TargetType="Border">
+                        <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
+                        <Setter Property="CornerRadius" Value="8" />
+                        <Setter Property="Padding" Value="12" />
+                    </Style>
+                </StackPanel.Resources>
+                <Border Style="{StaticResource Original}">
+                    <TextBlock Text="Authorization: Bearer &lt;LOCAL_API_KEY&gt;" FontFamily="Consolas"
+                               TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                </Border>
+                <Border Style="{StaticResource Original}" />
+                <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                        CornerRadius="10" Padding="14">
+                    <TextBlock Text="Synthetic key fingerprint" />
+                </Border>
+            </StackPanel>
+            """);
+        var guide = (Border)fixture.Children[0];
+        var fallback = (Border)fixture.Children[1];
+        var key = (Border)fixture.Children[2];
+        var text = (TextBlock)guide.Child;
+        ContentCard.SetIsSurface(guide, true);
+        ContentCard.SetIsLiquidGlassOnly(guide, true);
+        ContentCard.SetIsSurface(key, true);
+        var active = new HashSet<Border>();
+        var state = default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass };
+        void Apply(Border card) => MaterialSurface.Apply(card, state, floating: false,
+            liquidGlassOnly: ContentCard.GetIsLiquidGlassOnly(card));
+        ContentCard.RegisterHost(root.XamlRoot, (card, enabled) =>
+        {
+            if (enabled && active.Add(card)) Apply(card);
+            if (!enabled && active.Remove(card)) MaterialSurface.Restore(card);
+        });
+        try
+        {
+            fixture.Width = 260;
+            fixture.RequestedTheme = ElementTheme.Dark;
+            root.Children.Add(fixture);
+            await UntilAsync(() => active.Count == 2 && guide.ActualWidth != 0, "Late Key cards join the active materials");
+            CheckGlass(60, "initial Dark Liquid Glass");
+            foreach (var (theme, alpha) in new[] { (ElementTheme.Dark, 60), (ElementTheme.Light, 64) })
+            {
+                fixture.RequestedTheme = theme;
+                await UntilAsync(() => guide.ActualTheme == theme && key.ActualTheme == theme, $"Key fixture theme {theme}");
+                foreach (var width in new[] { 260, 580 })
+                {
+                    fixture.Width = width;
+                    root.UpdateLayout();
+                    foreach (var style in new[] { WindowMaterialStyle.FrostedGlass, WindowMaterialStyle.Mica, WindowMaterialStyle.LiquidGlass })
+                    {
+                        state = state with { EffectiveMaterialStyle = style };
+                        foreach (var card in active) Apply(card);
+                        root.UpdateLayout();
+                        if (style == WindowMaterialStyle.LiquidGlass)
+                            CheckGlass(alpha, $"{theme}/{width}");
+                        else
+                            Check(guide.ReadLocalValue(Border.BackgroundProperty) == DependencyProperty.UnsetValue &&
+                                  guide.Background is SolidColorBrush guideFill && fallback.Background is SolidColorBrush fallbackFill &&
+                                  guideFill.Color == fallbackFill.Color && guide.BorderBrush is null && guide.BorderThickness == default,
+                                $"Key guide restores the stock resource in {theme}/{width}/{style}");
+                        Check(fixture.ActualWidth == width && guide.ActualWidth == width && key.ActualWidth == width &&
+                              guide.Padding == new Thickness(12) && guide.Margin == default &&
+                              ReferenceEquals(guide.Child, text) && text.IsTextSelectionEnabled && text.TextWrapping == TextWrapping.Wrap,
+                            $"Key cards retain content and layout in {theme}/{width}/{style}");
+                    }
+                }
+            }
+            fixture.Children.Remove(guide);
+            await UntilAsync(() => !active.Contains(guide), "Unloaded Key guide panel leaves the active material set");
+            Check(guide.ReadLocalValue(Border.BackgroundProperty) == DependencyProperty.UnsetValue && guide.BorderBrush is null,
+                "Unloaded Key guide panel restores its original styled background");
+        }
+        finally
+        {
+            root.Children.Remove(fixture);
+            ContentCard.RemoveHost(root.XamlRoot);
+        }
+
+        void CheckGlass(int alpha, string context)
+        {
+            Check(new[] { key, guide }.All(card =>
+                    card.Background is SolidColorBrush fill && fill.Color.A == alpha && card.Opacity == 1 &&
+                    card.BorderBrush is RadialGradientBrush edge && edge.Center == default && edge.GradientOrigin == default &&
+                    edge.GradientStops[0].Color.A > edge.GradientStops[^1].Color.A && card.BorderThickness == new Thickness(1)),
+                $"Key guide matches the key row's translucent fill and upper-left rim in {context}");
+        }
+    }
+
+    private async Task CheckSidebarTaskCardMaterialAsync(Grid root)
+    {
+        var list = (StackPanel)Microsoft.UI.Xaml.Markup.XamlReader.Load("""
+            <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                        Width="326" Spacing="4" HorizontalAlignment="Left" RequestedTheme="Dark">
+                <StackPanel.Resources>
+                    <Style x:Key="SidebarTask" TargetType="Border">
+                        <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
+                        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                        <Setter Property="BorderThickness" Value="1" />
+                        <Setter Property="CornerRadius" Value="7" />
+                        <Setter Property="Padding" Value="9,7" />
+                    </Style>
+                </StackPanel.Resources>
+                <Border Style="{StaticResource SidebarTask}"><TextBlock Text="Synthetic parent" /></Border>
+                <Border Style="{StaticResource SidebarTask}" Margin="12,0,0,0"><TextBlock Text="Synthetic child" /></Border>
+                <Border Style="{StaticResource SidebarTask}"><TextBlock Text="Standard style control" /></Border>
+            </StackPanel>
+            """);
+        var parent = (Border)list.Children[0];
+        var child = (Border)list.Children[1];
+        var stock = (Border)list.Children[2];
+        Border[] tasks = [parent, child];
+        var state = default(MainWindowBackgroundRenderState) with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass };
+        void Apply(Border card) => MaterialSurface.Apply(card, state, floating: false, liquidGlassOnly: true);
+        foreach (var card in tasks)
+        {
+            card.Loaded += (_, _) => Apply(card);
+            card.ActualThemeChanged += (_, _) => Apply(card);
+            card.Unloaded += (_, _) => MaterialSurface.Restore(card);
+        }
+        root.Children.Add(list);
+
+        try
+        {
+            await UntilAsync(() => tasks.All(card => card.BorderBrush is RadialGradientBrush),
+                "Each late-rendered sidebar task gets its own edge");
+            foreach (var (theme, alpha) in new[] { (ElementTheme.Dark, 60), (ElementTheme.Light, 64) })
+            {
+                list.RequestedTheme = theme;
+                await UntilAsync(() => tasks.All(card => card.ActualTheme == theme &&
+                    card.Background is SolidColorBrush fill && fill.Color.A == alpha), $"Sidebar task theme: {theme}");
+                Check(tasks.All(card => card.BorderBrush is RadialGradientBrush && card.BorderThickness == new Thickness(1) &&
+                      card.Padding == new Thickness(9, 7, 9, 7) && card.CornerRadius == new CornerRadius(7)) &&
+                      parent.ActualWidth == 326 && child.ActualWidth == 314 && child.Margin.Left == 12 && list.Background is null,
+                    $"Sidebar {theme} keeps separate task cards, density and child indentation");
+                foreach (var style in new[] { WindowMaterialStyle.Mica, WindowMaterialStyle.FrostedGlass })
+                {
+                    state = state with { EffectiveMaterialStyle = style };
+                    foreach (var card in tasks) Apply(card);
+                    Check(tasks.All(card =>
+                        card.ReadLocalValue(Border.BackgroundProperty) == DependencyProperty.UnsetValue &&
+                        card.ReadLocalValue(Border.BorderBrushProperty) == DependencyProperty.UnsetValue &&
+                        card.ReadLocalValue(Border.BorderThicknessProperty) == DependencyProperty.UnsetValue &&
+                        card.Background is SolidColorBrush fill && stock.Background is SolidColorBrush stockFill &&
+                        fill.Color == stockFill.Color &&
+                        card.BorderBrush is SolidColorBrush edge && stock.BorderBrush is SolidColorBrush stockEdge &&
+                        edge.Color == stockEdge.Color && card.BorderThickness == stock.BorderThickness),
+                        $"Sidebar {theme}/{style} retains standard task fill and stroke");
+                }
+                state = state with { EffectiveMaterialStyle = WindowMaterialStyle.LiquidGlass };
+                foreach (var card in tasks) Apply(card);
+                Check(tasks.All(card => card.Background is SolidColorBrush fill && fill.Color.A == alpha &&
+                                  card.BorderBrush is RadialGradientBrush), $"Sidebar {theme} restores individual glass cards");
+            }
+
+            list.Children.Remove(child);
+            await UntilAsync(() => child.ReadLocalValue(Border.BackgroundProperty) == DependencyProperty.UnsetValue,
+                "Removed task restores its stock style");
+            list.Children.Insert(1, child);
+            await UntilAsync(() => child.ActualTheme == ElementTheme.Light && child.BorderBrush is RadialGradientBrush &&
+                child.Background is SolidColorBrush fill && fill.Color.A == 64,
+                "Sidebar redraw picks up current appearance for a new task visual");
+        }
+        finally
+        {
+            root.Children.Remove(list);
+        }
+    }
+
     private async Task CheckMaterialSurfaceAsync(Grid root)
     {
         await CheckContentCardLifecycleAsync(root);

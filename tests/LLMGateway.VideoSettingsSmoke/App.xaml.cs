@@ -39,6 +39,36 @@ public partial class App : Application
             ? Path.GetFullPath(arguments[reportIndex + 1]) : Path.Combine(AppContext.BaseDirectory, "last-result.json");
         try
         {
+            if (arguments.Contains("--key-card-glass", StringComparer.Ordinal))
+            {
+                var keyRoot = new Grid();
+                _window = new Window { Title = "LLM Gateway Key cards acceptance (isolated)", Content = keyRoot };
+                _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(1440, 760));
+                _window.Activate();
+                await UntilAsync(() => keyRoot.XamlRoot is not null, "Key card fixture window loaded");
+                var surface = new MainWindowBackgroundSurface
+                {
+                    AnimationsEnabledOverride = () => false,
+                    HighContrastOverride = () => false
+                };
+                var imageStore = new MainWindowBackgroundImageStore(Path.Combine(_root, "key-appearance"));
+                var settings = new MainWindowBackgroundSettings(
+                    _ => Task.FromResult<IReadOnlyDictionary<string, string?>>(new Dictionary<string, string?>()),
+                    _ => Task.CompletedTask, imageStore);
+                await settings.LoadAsync();
+                await settings.SetModeAsync(MainWindowBackgroundMode.LiquidRainbow);
+                await settings.SetMaterialStyleAsync(WindowMaterialStyle.LiquidGlass);
+                keyRoot.Children.Add(surface);
+                surface.Attach(settings, imageStore, isPreviewMode: false);
+                await UntilAsync(() => surface.CurrentRenderState is
+                    { ShowLiquidRainbow: true, EffectiveMaterialStyle: WindowMaterialStyle.LiquidGlass },
+                    "Isolated Liquid Rainbow backdrop loaded");
+                await CheckKeyCardMaterialAsync(keyRoot);
+                await CheckSidebarTaskCardMaterialAsync(keyRoot);
+                await CheckGlassRimPixelsAsync(keyRoot);
+                Finish(null);
+                return;
+            }
             if (arguments.Contains("--frosted-backdrop", StringComparer.Ordinal))
             {
                 var commitIndex = Array.IndexOf(arguments, "--tested-commit");

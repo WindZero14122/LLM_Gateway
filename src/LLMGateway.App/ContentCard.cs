@@ -24,6 +24,13 @@ public sealed class ContentCard : DependencyObject
     public static bool GetIsSurface(DependencyObject target) => (bool)target.GetValue(IsSurfaceProperty);
     public static void SetIsSurface(DependencyObject target, bool value) => target.SetValue(IsSurfaceProperty, value);
 
+    // Nested code panels keep their standard theme resource outside Liquid Glass.
+    public static readonly DependencyProperty IsLiquidGlassOnlyProperty = DependencyProperty.RegisterAttached(
+        "IsLiquidGlassOnly", typeof(bool), typeof(ContentCard), new PropertyMetadata(false));
+
+    public static bool GetIsLiquidGlassOnly(DependencyObject target) => (bool)target.GetValue(IsLiquidGlassOnlyProperty);
+    public static void SetIsLiquidGlassOnly(DependencyObject target, bool value) => target.SetValue(IsLiquidGlassOnlyProperty, value);
+
     // Floating structural surfaces use the same backdrop and lens as shell toasts.
     public static readonly DependencyProperty IsFloatingSurfaceProperty = DependencyProperty.RegisterAttached(
         "IsFloatingSurface", typeof(bool), typeof(ContentCard), new PropertyMetadata(false));

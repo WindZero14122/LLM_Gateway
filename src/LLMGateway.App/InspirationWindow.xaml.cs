@@ -448,6 +448,7 @@ public sealed partial class InspirationWindow : Window
         TerminalPageContent.ApplyAppearanceState(state);
         PageContent.ApplyAppearanceState(state);
         CostPageContent.ApplyAppearanceState(state);
+        ApplyAgentProgressCardMaterials(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
         UpdateHeaderCorners();
