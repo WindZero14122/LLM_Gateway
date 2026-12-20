@@ -482,101 +482,110 @@
 
                     <!-- ============ API Key ============ -->
                     <StackPanel x:Name="KeysSection" Spacing="12" x:Load="{x:Bind KeysSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind KeysSectionState.SectionVisibility, Mode=OneWay}">
-                        <Grid>
-                            <TextBlock Text="Local API Key" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="8">
-                                <Button Content="生成新 Key" Style="{StaticResource AccentButtonStyle}" Click="GenerateLocalApiKeyButton_Click" />
-                            </StackPanel>
-                        </Grid>
-                        <Border x:Name="KeyApiEndpointCard" Padding="14" CornerRadius="10"
-                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded"
-                                AutomationProperties.AutomationId="KeyApiEndpointCard">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="本地 API 地址" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                <TextBlock x:Name="KeyApiEndpointText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
-                                           AutomationProperties.AutomationId="KeyApiEndpointText" />
-                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button x:Name="CopyApiBaseUrlButton" Content="复制地址" Click="CopyApiBaseUrlButton_Click"
-                                            AutomationProperties.AutomationId="CopyApiBaseUrlButton" />
-                                    <Button x:Name="ChangeGatewayPortButton" Content="修改端口" Click="ChangeGatewayPortButton_Click"
-                                            ToolTipService.ToolTip="修改网关端口"
-                                            AutomationProperties.AutomationId="ChangeGatewayPortButton" />
-                                </StackPanel>
-                            </StackPanel>
-                        </Border>
-                        <Expander Header="下游接入：协议与请求示例" IsExpanded="False"
-                                  HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                  AutomationProperties.AutomationId="KeySpecialModelHelp">
-                            <StackPanel Spacing="8">
-                                <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例为请求格式，不包含你的 Key；请在下游填入此页生成的 Local API Key，不要填上游供应商密钥。"
-                                           TextWrapping="Wrap" />
-                                <TextBlock Text="请选择与已添加模型匹配的协议。普通聊天和决策模型可从供应商卡片「复制ID」；向量、重排和百炼原协议媒体请在对应 Key 的「特殊模型权限」复制已授权的调用 ID。"
-                                           TextWrapping="Wrap" />
-                                <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
-                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
-                                <TextBlock Text="这些是独立于聊天接口的网关媒体接口。阿里云百炼媒体接口使用已配置的 Token Plan 供应商 ID；上传前请确认允许将素材发送给供应商。"
-                                           TextWrapping="Wrap" />
-                                <Button Content="复制网关媒体请求示例" Click="CopyKeySpecialMediaExamples_Click"
-                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
-                                <TextBlock Text="百炼原协议：发送原格式请求，改用网关地址与 Local API Key。只可调用已添加、开启并授权给该 Key 的模型。"
-                                           TextWrapping="Wrap" />
-                                <Button Content="复制百炼原协议请求示例" Click="CopyKeyBailianExamples_Click"
-                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
-                                <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
-                        </Expander>
-                        <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" />
-                        <ListView x:Name="ApiKeyList" ItemsSource="{x:Bind LocalApiKeys}" SelectionMode="None" MinHeight="60">
-                            <ListView.ItemTemplate>
-                                <DataTemplate x:DataType="local:LocalApiKeyCard">
-                                    <Border Padding="14" Margin="0,0,0,8" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
-                                        <Grid x:Name="ApiKeyCardGrid" ColumnSpacing="12" SizeChanged="ApiKeyCard_SizeChanged">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <Grid.RowDefinitions>
-                                                <RowDefinition Height="Auto" />
-                                                <RowDefinition Height="Auto" />
-                                            </Grid.RowDefinitions>
-                                            <StackPanel x:Name="ApiKeyCardDetails" Grid.Row="0" Grid.Column="0" Spacing="4" MinWidth="0">
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
-                                                    <TextBlock Text="{x:Bind KeyHashPrefix}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" />
+                        <TextBlock Text="Local API Key" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                        <SelectorBar x:Name="KeyTabs" Loaded="KeyTabs_Loaded" SelectionChanged="KeyTabs_SelectionChanged"
+                                     AutomationProperties.AutomationId="KeyTabs" AutomationProperties.Name="Key 分组">
+                            <SelectorBarItem Text="Key 管理" Tag="manage" AutomationProperties.AutomationId="KeyManagementTab" />
+                            <SelectorBarItem Text="接入说明" Tag="access" AutomationProperties.AutomationId="KeyAccessTab" />
+                        </SelectorBar>
+
+                        <StackPanel x:Name="KeyManagementPanel" Spacing="12">
+                            <Button Content="生成新 Key" Style="{StaticResource AccentButtonStyle}"
+                                    HorizontalAlignment="Right" Click="GenerateLocalApiKeyButton_Click"
+                                    AutomationProperties.AutomationId="GenerateLocalApiKeyButton" />
+                            <ListView x:Name="ApiKeyList" ItemsSource="{x:Bind LocalApiKeys}" SelectionMode="None" MinHeight="60"
+                                      AutomationProperties.AutomationId="ApiKeyList">
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:LocalApiKeyCard">
+                                        <Border Padding="14" Margin="0,0,0,8" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                            <Grid x:Name="ApiKeyCardGrid" ColumnSpacing="12" SizeChanged="ApiKeyCard_SizeChanged">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto" />
+                                                    <RowDefinition Height="Auto" />
+                                                </Grid.RowDefinitions>
+                                                <StackPanel x:Name="ApiKeyCardDetails" Grid.Row="0" Grid.Column="0" Spacing="4" MinWidth="0">
+                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                        <TextBlock Text="{x:Bind Name}" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                                        <TextBlock Text="{x:Bind KeyHashPrefix}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.7" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{x:Bind DetailText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                    <Grid x:Name="ApiKeyActionButtonsGrid" ColumnSpacing="8" RowSpacing="6" Margin="0,6,0,0" HorizontalAlignment="Left">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+                                                        <Button x:Name="ApiKeyShowButton" Grid.Row="0" Grid.Column="0" Content="显示" Tag="{x:Bind Source}" Click="ApiKeyShow_Click" Padding="8,4" FontSize="12" />
+                                                        <Button x:Name="ApiKeyCopyButton" Grid.Row="0" Grid.Column="1" Content="复制" Tag="{x:Bind Source}" Click="ApiKeyCopy_Click" Padding="8,4" FontSize="12" />
+                                                        <Button x:Name="ApiKeyEnvironmentButton" Grid.Row="0" Grid.Column="2" Content="保存到环境变量" Tag="{x:Bind Source}" Click="ApiKeyEnvironment_Click" Padding="8,4" FontSize="12" AutomationProperties.AutomationId="ApiKeyEnvironmentButton" />
+                                                        <Button x:Name="ApiKeyRenameButton" Grid.Row="0" Grid.Column="3" Content="改名" Tag="{x:Bind Source}" Click="ApiKeyRename_Click" Padding="8,4" FontSize="12" />
+                                                        <Button x:Name="ApiKeyDeleteButton" Grid.Row="0" Grid.Column="4" Content="删除" Tag="{x:Bind Source}" Click="ApiKeyDelete_Click" Padding="8,4" FontSize="12" />
+                                                    </Grid>
+                                                    <Button HorizontalAlignment="Left"
+                                                        Content="特殊模型权限" Tag="{x:Bind Source}"
+                                                        AutomationProperties.Name="{x:Bind SpecialGrantAccessibleName, Mode=OneWay}"
+                                                        Click="EditSpecialApiGrants_Click"
+                                                        AutomationProperties.AutomationId="KeySpecialModelAccess" />
                                                 </StackPanel>
-                                                <TextBlock Text="{x:Bind DetailText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                <Grid x:Name="ApiKeyActionButtonsGrid" ColumnSpacing="8" RowSpacing="6" Margin="0,6,0,0" HorizontalAlignment="Left">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="Auto" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Grid.RowDefinitions>
-                                                        <RowDefinition Height="Auto" />
-                                                        <RowDefinition Height="Auto" />
-                                                    </Grid.RowDefinitions>
-                                                    <Button x:Name="ApiKeyShowButton" Grid.Row="0" Grid.Column="0" Content="显示" Tag="{x:Bind Source}" Click="ApiKeyShow_Click" Padding="8,4" FontSize="12" />
-                                                    <Button x:Name="ApiKeyCopyButton" Grid.Row="0" Grid.Column="1" Content="复制" Tag="{x:Bind Source}" Click="ApiKeyCopy_Click" Padding="8,4" FontSize="12" />
-                                                    <Button x:Name="ApiKeyEnvironmentButton" Grid.Row="0" Grid.Column="2" Content="保存到环境变量" Tag="{x:Bind Source}" Click="ApiKeyEnvironment_Click" Padding="8,4" FontSize="12" AutomationProperties.AutomationId="ApiKeyEnvironmentButton" />
-                                                    <Button x:Name="ApiKeyRenameButton" Grid.Row="0" Grid.Column="3" Content="改名" Tag="{x:Bind Source}" Click="ApiKeyRename_Click" Padding="8,4" FontSize="12" />
-                                                    <Button x:Name="ApiKeyDeleteButton" Grid.Row="0" Grid.Column="4" Content="删除" Tag="{x:Bind Source}" Click="ApiKeyDelete_Click" Padding="8,4" FontSize="12" />
-                                                </Grid>
-                                                <Button HorizontalAlignment="Left"
-                                                    Content="特殊模型权限" Tag="{x:Bind Source}"
-                                                    AutomationProperties.Name="{x:Bind SpecialGrantAccessibleName, Mode=OneWay}"
-                                                    Click="EditSpecialApiGrants_Click"
-                                                    AutomationProperties.AutomationId="KeySpecialModelAccess" />
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="ApiKeyToggleSwitch" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="ApiKeyToggle_Toggled" MinWidth="0" />
-                                        </Grid>
-                                    </Border>
-                                </DataTemplate>
-                            </ListView.ItemTemplate>
-                        </ListView>
+                                                <ToggleSwitch x:Name="ApiKeyToggleSwitch" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="ApiKeyToggle_Toggled" MinWidth="0" />
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </StackPanel>
+                        <StackPanel x:Name="KeyAccessPanel" Spacing="12" Visibility="Collapsed">
+                            <Border x:Name="KeyApiEndpointCard" Padding="14" CornerRadius="10"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded"
+                                    AutomationProperties.AutomationId="KeyApiEndpointCard">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="本地 API 地址" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock x:Name="KeyApiEndpointText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                               AutomationProperties.AutomationId="KeyApiEndpointText" />
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="CopyApiBaseUrlButton" Content="复制地址" Click="CopyApiBaseUrlButton_Click"
+                                                AutomationProperties.AutomationId="CopyApiBaseUrlButton" />
+                                        <Button x:Name="ChangeGatewayPortButton" Content="修改端口" Click="ChangeGatewayPortButton_Click"
+                                                ToolTipService.ToolTip="修改网关端口"
+                                                AutomationProperties.AutomationId="ChangeGatewayPortButton" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Expander Header="下游接入：协议与请求示例" IsExpanded="False"
+                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                      AutomationProperties.AutomationId="KeySpecialModelHelp">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例为请求格式，不包含你的 Key；请在下游填入「Key 管理」生成的 Local API Key，不要填上游供应商密钥。"
+                                               TextWrapping="Wrap" />
+                                    <TextBlock Text="请选择与已添加模型匹配的协议。普通聊天和决策模型可从供应商卡片「复制ID」；向量、重排和百炼原协议媒体请在对应 Key 的「特殊模型权限」复制已授权的调用 ID。"
+                                               TextWrapping="Wrap" />
+                                    <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
+                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
+                                    <TextBlock Text="这些是独立于聊天接口的网关媒体接口。阿里云百炼媒体接口使用已配置的 Token Plan 供应商 ID；上传前请确认允许将素材发送给供应商。"
+                                               TextWrapping="Wrap" />
+                                    <Button Content="复制网关媒体请求示例" Click="CopyKeySpecialMediaExamples_Click"
+                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
+                                    <TextBlock Text="百炼原协议：发送原格式请求，改用网关地址与 Local API Key。只可调用已添加、开启并授权给该 Key 的模型。"
+                                               TextWrapping="Wrap" />
+                                    <Button Content="复制百炼原协议请求示例" Click="CopyKeyBailianExamples_Click"
+                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
+                                    <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Expander>
+                            <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" />
+                        </StackPanel>
                     </StackPanel>
 
                     <!-- ============ 搜索中转 ============ -->
