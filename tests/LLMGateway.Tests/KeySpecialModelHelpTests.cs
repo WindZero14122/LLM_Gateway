@@ -126,7 +126,14 @@ public sealed class KeySpecialModelHelpTests
         XNamespace w = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var keys = Assert.Single(xml.Descendants(w + "StackPanel"), e => (string?)e.Attribute(x + "Name") == "KeysSection");
-        var tabs = Assert.Single(keys.Elements(w + "SelectorBar"));
+        var row = Assert.Single(keys.Elements(w + "Grid"), e => (string?)e.Attribute(x + "Name") == "KeyTabsRow");
+        Assert.Equal("*,Auto", (string?)row.Attribute("ColumnDefinitions"));
+        var tabs = Assert.Single(row.Elements(w + "SelectorBar"));
+        var create = Assert.Single(row.Elements(w + "Button"));
+        Assert.Equal("1", (string?)create.Attribute("Grid.Column"));
+        Assert.Equal("Right", (string?)create.Attribute("HorizontalAlignment"));
+        Assert.Equal("GenerateLocalApiKeyButton_Click", (string?)create.Attribute("Click"));
+        Assert.Equal("GenerateLocalApiKeyButton", (string?)create.Attribute("AutomationProperties.AutomationId"));
         Assert.Equal("KeyTabs_Loaded", (string?)tabs.Attribute("Loaded"));
         Assert.Equal("KeyTabs_SelectionChanged", (string?)tabs.Attribute("SelectionChanged"));
         Assert.Equal(new[] { "manage", "access" }, tabs.Elements(w + "SelectorBarItem").Select(e => (string?)e.Attribute("Tag")).ToArray());
@@ -138,7 +145,7 @@ public sealed class KeySpecialModelHelpTests
         Assert.Null(management.Attribute(x + "Load"));
         Assert.Null(access.Attribute(x + "Load"));
         Assert.Equal("{x:Bind LocalApiKeys}", (string?)Assert.Single(management.Elements(w + "ListView")).Attribute("ItemsSource"));
-        Assert.Contains(management.Elements(w + "Button"), e => (string?)e.Attribute("Click") == "GenerateLocalApiKeyButton_Click");
+        Assert.DoesNotContain(management.Elements(w + "Button"), e => (string?)e.Attribute("Click") == "GenerateLocalApiKeyButton_Click");
         Assert.DoesNotContain(access.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "GenerateLocalApiKeyButton_Click");
         Assert.Contains(management.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "EditSpecialApiGrants_Click");
         Assert.DoesNotContain(management.Descendants(w + "TextBlock"), e => (string?)e.Attribute(x + "Name") == "KeyApiEndpointText");
@@ -150,7 +157,9 @@ public sealed class KeySpecialModelHelpTests
         Assert.Contains(help.Descendants(w + "TextBlock"), e => ((string?)e.Attribute("Text"))?.Contains("「Key 管理」生成", StringComparison.Ordinal) == true);
         var handler = File.ReadAllText(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.KeyTabs.cs"));
         Assert.Contains("tabs.SelectedItem ??= tabs.Items[0]", handler, StringComparison.Ordinal);
-        Assert.Contains("KeyManagementPanel.Visibility = showAccess ? Visibility.Collapsed : Visibility.Visible", handler, StringComparison.Ordinal);
+        Assert.Contains("var managementVisibility = showAccess ? Visibility.Collapsed : Visibility.Visible", handler, StringComparison.Ordinal);
+        Assert.Contains("GenerateLocalApiKeyButton.Visibility = managementVisibility", handler, StringComparison.Ordinal);
+        Assert.Contains("KeyManagementPanel.Visibility = managementVisibility", handler, StringComparison.Ordinal);
         Assert.Contains("KeyAccessPanel.Visibility = showAccess ? Visibility.Visible : Visibility.Collapsed", handler, StringComparison.Ordinal);
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeySpecialMediaExamples_Click");
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyTextExamples_Click");

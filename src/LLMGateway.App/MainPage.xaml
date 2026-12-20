@@ -83,7 +83,7 @@
         </NavigationView.MenuItems>
 
         <NavigationView.Content>
-            <Grid x:Name="RootContentHost">
+            <Grid x:Name="RootContentHost" SizeChanged="RootContentHost_SizeChanged">
                 <!-- ============ 首页 ============ -->
                 <Grid x:Name="HomeSection" SizeChanged="HomeSection_SizeChanged">
                     <ScrollViewer x:Name="HomeScrollViewer"
@@ -93,12 +93,10 @@
                                   HorizontalScrollMode="Disabled">
                         <!-- Keep the scroll extent viewport-wide when the inline pane closes. -->
                         <Grid>
-                        <StackPanel x:Name="HomeContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,120" Spacing="12">
+                        <StackPanel x:Name="HomeContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="28,28,36,120" Spacing="12">
                             <Grid x:Name="HomeHeaderGrid">
                                 <TextBlock x:Name="HomeHeaderTitle" Text="LLM Gateway"
-                                           Style="{ThemeResource TitleTextBlockStyle}"
-                                           HorizontalAlignment="Left"
-                                           VerticalAlignment="Center" />
+                                           Style="{StaticResource GatewayPageTitleStyle}" />
                             </Grid>
                             <TextBlock Text="最近24小时" Style="{ThemeResource SubtitleTextBlockStyle}" />
                             <Grid ColumnSpacing="16" RowSpacing="16">
@@ -285,13 +283,14 @@
 
                 <ScrollViewer x:Name="MainScrollViewer">
                     <Grid>
-                    <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="36,28,36,48" Spacing="24">
+                    <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="28,28,36,48" Spacing="24">
 
                     <!-- ============ 模型选择器 ============ -->
                     <StackPanel x:Name="ModelSelectorSection" Spacing="12" x:Load="{x:Bind ModelSelectorSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ModelSelectorSectionState.SectionVisibility, Mode=OneWay}">
-                        <Grid>
-                            <TextBlock Text="模型选择器" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                            <TextBlock HorizontalAlignment="Right" VerticalAlignment="Center" Text="竞争池（Auto Fast Model）与各场景默认模型" Opacity="0.68" />
+                        <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
+                            <TextBlock x:Name="RoutesPageTitle" Text="模型选择器" Style="{StaticResource GatewayPageTitleStyle}" />
+                            <TextBlock Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" TextAlignment="Right"
+                                       Text="竞争池（Auto Fast Model）与各场景默认模型" TextWrapping="Wrap" Opacity="0.68" />
                         </Grid>
 
                         <!-- 视频分析设置 -->
@@ -482,17 +481,19 @@
 
                     <!-- ============ API Key ============ -->
                     <StackPanel x:Name="KeysSection" Spacing="12" x:Load="{x:Bind KeysSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind KeysSectionState.SectionVisibility, Mode=OneWay}">
-                        <TextBlock Text="Local API Key" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                        <SelectorBar x:Name="KeyTabs" Loaded="KeyTabs_Loaded" SelectionChanged="KeyTabs_SelectionChanged"
-                                     AutomationProperties.AutomationId="KeyTabs" AutomationProperties.Name="Key 分组">
-                            <SelectorBarItem Text="Key 管理" Tag="manage" AutomationProperties.AutomationId="KeyManagementTab" />
-                            <SelectorBarItem Text="接入说明" Tag="access" AutomationProperties.AutomationId="KeyAccessTab" />
-                        </SelectorBar>
+                        <TextBlock x:Name="KeysPageTitle" Text="Local API Key" Style="{StaticResource GatewayPageTitleStyle}" />
+                        <Grid x:Name="KeyTabsRow" ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <SelectorBar x:Name="KeyTabs" Loaded="KeyTabs_Loaded" SelectionChanged="KeyTabs_SelectionChanged"
+                                         VerticalAlignment="Center" AutomationProperties.AutomationId="KeyTabs" AutomationProperties.Name="Key 分组">
+                                <SelectorBarItem Text="Key 管理" Tag="manage" AutomationProperties.AutomationId="KeyManagementTab" />
+                                <SelectorBarItem Text="接入说明" Tag="access" AutomationProperties.AutomationId="KeyAccessTab" />
+                            </SelectorBar>
+                            <Button x:Name="GenerateLocalApiKeyButton" Grid.Column="1" Content="生成新 Key" Style="{StaticResource AccentButtonStyle}"
+                                    HorizontalAlignment="Right" VerticalAlignment="Center" Click="GenerateLocalApiKeyButton_Click"
+                                    AutomationProperties.AutomationId="GenerateLocalApiKeyButton" />
+                        </Grid>
 
                         <StackPanel x:Name="KeyManagementPanel" Spacing="12">
-                            <Button Content="生成新 Key" Style="{StaticResource AccentButtonStyle}"
-                                    HorizontalAlignment="Right" Click="GenerateLocalApiKeyButton_Click"
-                                    AutomationProperties.AutomationId="GenerateLocalApiKeyButton" />
                             <ListView x:Name="ApiKeyList" ItemsSource="{x:Bind LocalApiKeys}" SelectionMode="None" MinHeight="60"
                                       AutomationProperties.AutomationId="ApiKeyList">
                                 <ListView.ItemTemplate>
@@ -591,7 +592,7 @@
                     <!-- ============ 搜索中转 ============ -->
                     <StackPanel x:Name="SearchSection" Spacing="14" x:Load="{x:Bind SearchSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SearchSectionState.SectionVisibility, Mode=OneWay}">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <TextBlock Text="搜索" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <TextBlock x:Name="SearchPageTitle" Text="搜索" Style="{StaticResource GatewayPageTitleStyle}" />
                             <ToggleSwitch x:Name="SearchProxySwitch" Grid.Column="1" VerticalAlignment="Center"
                                           MinWidth="0" OnContent="已开启中转" OffContent="中转已关闭"
                                           AutomationProperties.AutomationId="SearchProxySwitch" AutomationProperties.Name="搜索中转"
@@ -725,7 +726,7 @@
                     <!-- ============ 连接 ============ -->
                     <StackPanel x:Name="ConnectionsSection" Spacing="12" x:Load="{x:Bind ConnectionsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ConnectionsSectionState.SectionVisibility, Mode=OneWay}">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="连接" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <TextBlock x:Name="ConnectionsPageTitle" Text="连接" Style="{StaticResource GatewayPageTitleStyle}" />
                             <SelectorBar x:Name="ConnectionsTabs"
                                          AutomationProperties.AutomationId="ConnectionsViewSelectorBar"
                                          AutomationProperties.Name="连接分组"
@@ -1069,7 +1070,7 @@
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" x:Load="{x:Bind SettingsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SettingsSectionState.SectionVisibility, Mode=OneWay}">
                         <StackPanel Spacing="8">
-                            <TextBlock Text="设置" Style="{ThemeResource TitleTextBlockStyle}" />
+                            <TextBlock x:Name="SettingsPageTitle" Text="设置" Style="{StaticResource GatewayPageTitleStyle}" />
                             <SelectorBar x:Name="SettingsTabs"
                                          AutomationProperties.AutomationId="SettingsCategorySelectorBar"
                                          AutomationProperties.Name="设置分类"
@@ -1211,7 +1212,7 @@
                                 AutomationProperties.AutomationId="AboutSection"
                                 x:Load="{x:Bind AboutSectionState.IsLoaded, Mode=OneWay}"
                                 Visibility="{x:Bind AboutSectionState.SectionVisibility, Mode=OneWay}">
-                        <TextBlock Text="关于" Style="{ThemeResource TitleTextBlockStyle}" />
+                        <TextBlock x:Name="AboutPageTitle" Text="关于" Style="{StaticResource GatewayPageTitleStyle}" />
                         <Border Padding="20" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="LLM Gateway" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -1289,7 +1290,7 @@
                             <ListView x:Name="ProviderList"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
-                                      Padding="36,0,36,0"
+                                      Padding="28,0,36,0"
                                       SizeChanged="ProviderList_SizeChanged"
                                       ItemsSource="{x:Bind Providers}"
                                       ContainerContentChanging="ProviderSort_ContainerContentChanging"
@@ -1301,11 +1302,17 @@
                                       SelectionMode="Single"
                                       MinHeight="120">
                                 <ListView.Header>
-                                    <Grid Margin="0,0,0,12">
-                                        <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                        <Button x:Name="AddProviderButton" HorizontalAlignment="Right" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
+                                    <Grid Margin="0,0,0,12" ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                        <TextBlock x:Name="ProvidersPageTitle" Text="供应商" Style="{StaticResource GatewayPageTitleStyle}" />
+                                        <Button x:Name="AddProviderButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
                                     </Grid>
                                 </ListView.Header>
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                                        <!-- Remove WinUI's extra leading card inset; retain its trailing padding. -->
+                                        <Setter Property="Padding" Value="0,0,12,0" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
                                 <ListView.Resources>
                                     <SolidColorBrush x:Key="ListViewItemBackgroundPointerOver" Color="Transparent" />
                                     <SolidColorBrush x:Key="ListViewItemBackgroundSelected" Color="Transparent" />
@@ -1346,10 +1353,10 @@
                                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"
                                         VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                                         HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-                           <StackPanel x:Name="ProviderDetailContent" GotFocus="ProviderDetailContent_GotFocus" MaxWidth="1120" Margin="36,28,36,12" Spacing="12">
-                            <Grid>
-                                <TextBlock Text="供应商" Style="{ThemeResource SubtitleTextBlockStyle}" />
-                                <Button x:Name="ProviderDetailBackTopButton" HorizontalAlignment="Right" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
+                           <StackPanel x:Name="ProviderDetailContent" GotFocus="ProviderDetailContent_GotFocus" MaxWidth="1120" Margin="28,28,36,12" Spacing="12">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                                <TextBlock x:Name="ProviderDetailPageTitle" Text="供应商" Style="{StaticResource GatewayPageTitleStyle}" />
+                                <Button x:Name="ProviderDetailBackTopButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
                             </Grid>
                             <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />
                             <Grid x:Name="ProviderDetailGrid" HorizontalAlignment="Stretch" ColumnSpacing="20" SizeChanged="ProviderDetailGrid_SizeChanged">
@@ -1884,7 +1891,7 @@
                 <Grid x:Name="StatisticsSection" SizeChanged="StatisticsSection_SizeChanged"
                       MaxWidth="1120"
                       HorizontalAlignment="Stretch"
-                      Margin="36,0,36,0"
+                      Margin="28,0,36,0"
                       x:Load="{x:Bind UsageSectionState.IsLoaded, Mode=OneWay}"
                       Visibility="{x:Bind UsageSectionState.SectionVisibility, Mode=OneWay}">
                     <!-- One native viewport: the shared header scrolls with each view, and only log rows are virtualized. -->
@@ -1898,7 +1905,7 @@
                                     <TextBlock x:Name="StatisticsTitleText"
                                                AutomationProperties.AutomationId="StatisticsHeaderTitle"
                                                Text="统计"
-                                               Style="{ThemeResource TitleTextBlockStyle}" />
+                                               Style="{StaticResource GatewayPageTitleStyle}" />
                                 </Border>
                                 <SelectorBar x:Name="StatisticsTabs"
                                              Margin="0,0,0,12"
@@ -1973,16 +1980,16 @@
 
                 <!-- ============ 项目记忆 ============ -->
                 <Grid x:Name="ProjectMemorySection"
-                      Padding="28,20,28,0"
+                      Padding="28,28,28,0"
                       HorizontalAlignment="Stretch"
                       VerticalAlignment="Stretch"
-                      SizeChanged="ProjectMemorySection_SizeChanged" x:Load="{x:Bind ProjectMemorySectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProjectMemorySectionState.SectionVisibility, Mode=OneWay}">
+                      x:Load="{x:Bind ProjectMemorySectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ProjectMemorySectionState.SectionVisibility, Mode=OneWay}">
                     <Frame x:Name="ProjectMemoryFrame" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" AutomationProperties.AutomationId="ProjectMemoryFrame" />
                 </Grid>
 
                 <!-- ============ Skills ============ -->
                 <Grid x:Name="SkillsSection"
-                      Padding="36,24,36,24"
+                      Padding="28,28,28,20"
                       HorizontalAlignment="Stretch"
                       VerticalAlignment="Stretch" x:Load="{x:Bind SkillsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SkillsSectionState.SectionVisibility, Mode=OneWay}">
                     <Frame x:Name="SkillsFrame" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />

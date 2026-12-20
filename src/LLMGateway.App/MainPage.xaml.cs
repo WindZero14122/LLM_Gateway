@@ -298,13 +298,6 @@ public sealed partial class MainPage : Page
         ApplyResponsiveLayout(e.NewSize.Width);
     }
 
-    private void ProjectMemorySection_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        ProjectMemorySection.Padding = e.NewSize.Width >= WidePageMarginThreshold
-            ? new Thickness(28, 20, 28, 0)
-            : new Thickness(16, 14, 16, 0);
-    }
-
     internal FrameworkElement? VisibleHomeActionBar
         => HomeSection?.Visibility == Visibility.Visible ? HomeFloatingActionBar : null;
 
@@ -332,9 +325,7 @@ public sealed partial class MainPage : Page
         var compact = HomeFloatingBarLayoutRules.ShouldUseCompactFloatingBar(availableWidth);
         var ultraCompact = availableWidth > 0 && availableWidth < 260.0;
 
-        var horizontalMargin = _responsiveWideMargin ? 36.0 : 16.0;
-        var topMargin = _responsiveWideMargin ? 28.0 : 20.0;
-        var baseBottomMargin = _responsiveWideMargin ? 48.0 : 32.0;
+        var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);
 
         var barLeftMargin = ultraCompact ? 8.0 : 12.0;
         var barRightMargin = ultraCompact ? 12.0 : compact ? 18.0 : 24.0;
@@ -364,10 +355,10 @@ public sealed partial class MainPage : Page
         }
 
         var clearanceBottom = HomeFloatingBarLayoutRules.ComputeBottomClearance(
-            baseBottomMargin,
+            contentMargin.Bottom,
             HomeFloatingActionBar.ActualHeight,
             barBottomMargin);
-        HomeContentStackPanel.Margin = new Thickness(horizontalMargin, topMargin, horizontalMargin, clearanceBottom);
+        HomeContentStackPanel.Margin = new Thickness(contentMargin.Left, contentMargin.Top, contentMargin.Right, clearanceBottom);
     }
 
     // When a keyboard jump crosses a long virtualized catalog, ItemsStackPanel can
@@ -420,9 +411,56 @@ public sealed partial class MainPage : Page
     private bool _responsiveAppliedWideMargin;
     private NavigationViewItem? _lastNavigationItem;
 
+    private const double MainContentMaximumWidth = 1120;
+    private bool _mainPageInsetsScheduled;
+
+    // Skills' existing leading rail (28/16) and Home's existing top rail (28/20).
+    // The trailing and bottom gutters keep their existing per-viewport behavior.
     private static Thickness MainContentMargin(bool wide) => wide
-        ? new Thickness(36, 28, 36, 48)
+        ? new Thickness(28, 28, 36, 48)
         : new Thickness(16, 20, 16, 32);
+
+    private static double ResolveMainContentLeadingInset(double viewportWidth, Thickness margin)
+        => margin.Left + Math.Max(0, (viewportWidth - margin.Left - margin.Right - MainContentMaximumWidth) / 2);
+
+    private void RootContentHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_mainPageInsetsScheduled)
+            _mainPageInsetsScheduled = DispatcherQueue.TryEnqueue(() =>
+            {
+                _mainPageInsetsScheduled = false;
+                ApplyMainPageContentInsets();
+            });
+    }
+
+    private void ApplyMainPageContentInsets()
+    {
+        if (MainContentStackPanel is not { } stack || RootContentHost is not { } host)
+            return;
+
+        var wide = ActualWidth >= WidePageMarginThreshold;
+        var margin = MainContentMargin(wide);
+        var leading = ResolveMainContentLeadingInset(host.ActualWidth, margin);
+        // Routes may still use the extra width to the right of the common rail.
+        var scrollMargin = _currentSectionTag == "racepools"
+            ? new Thickness(leading, margin.Top, margin.Right, margin.Bottom)
+            : margin;
+        if (!stack.Margin.Equals(scrollMargin))
+            stack.Margin = scrollMargin;
+
+        if (SkillsSectionState.IsLoaded && SkillsSection is { } skills)
+        {
+            var padding = new Thickness(leading, margin.Top, wide ? 28 : 16, wide ? 20 : 16);
+            if (!skills.Padding.Equals(padding))
+                skills.Padding = padding;
+        }
+        if (ProjectMemorySectionState.IsLoaded && ProjectMemorySection is { } projects)
+        {
+            var padding = new Thickness(leading, margin.Top, wide ? 28 : 16, 0);
+            if (!projects.Padding.Equals(padding))
+                projects.Padding = padding;
+        }
+    }
 
     // Resize events from the page and the native viewport can arrive in either
     // order. Read both actual widths after that layout pass, without using the
@@ -452,8 +490,9 @@ public sealed partial class MainPage : Page
 
             // The native ListView template applies Padding to ItemsPresenter, not
             // its ScrollViewer, so the native rail and thumb remain at the edge.
-            var inset = ProviderListViewportLayout.ResolveContentInset(list.ActualWidth, contentMargin.Left);
-            var padding = new Thickness(inset, 0, inset, 0);
+            var leading = ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);
+            var trailing = ProviderListViewportLayout.ResolveContentInset(list.ActualWidth, contentMargin.Right);
+            var padding = new Thickness(leading, 0, trailing, 0);
             if (!list.Padding.Equals(padding)) list.Padding = padding;
         });
     }
@@ -470,7 +509,7 @@ public sealed partial class MainPage : Page
 
         _responsiveNarrow = detailWidth < StackedLayoutThreshold;
         _responsiveCompact = detailWidth < CompactLayoutThreshold;
-        _responsiveWideMargin = width >= WidePageMarginThreshold;
+        _responsiveWideMargin = (ActualWidth > 0 ? ActualWidth : width) >= WidePageMarginThreshold;
 
         // 拖拽缩放会在一次布局遍历内高频触发 SizeChanged；此时直接改 Grid 的行列定义、
         // 并把子元素在行/列之间重新挂接，会让 Microsoft.UI.Xaml.dll 抛 0xc000027b
@@ -503,11 +542,11 @@ public sealed partial class MainPage : Page
             var narrow = _responsiveNarrow;
             var compact = _responsiveCompact;
 
-            MainContentStackPanel.Margin = MainContentMargin(_responsiveWideMargin);
+            ApplyMainPageContentInsets();
             UpdateHomeFloatingActionBarLayout();
             if (ProvidersSectionState.IsLoaded)
             {
-                var margin = MainContentStackPanel.Margin;
+                var margin = MainContentMargin(_responsiveWideMargin);
                 ScheduleProviderListViewportUpdate();
                 ProviderDetailContent.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 12);
                 ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
@@ -527,13 +566,6 @@ public sealed partial class MainPage : Page
                 ProviderModelsHeader.MinHeight = compact ? 0 : 44;
                 ProviderCredentialImportActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
                 ProviderCredentialBulkActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-            }
-
-            if (SkillsSectionState.IsLoaded)
-            {
-                SkillsSection.Padding = _responsiveWideMargin
-                    ? new Thickness(28, 20, 28, 20)
-                    : new Thickness(16, 14, 16, 16);
             }
 
             if (SettingsSectionState.IsLoaded)
@@ -1339,7 +1371,8 @@ private void UpdateGatewayStatus()
         var isProviders = selectedTag == "providers";
         if (!isProviders && _quotaLifetime is not null) StopQuotaPolling();
         var isStatistics = selectedTag == "usage";
-        MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
+        MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : MainContentMaximumWidth;
+        ApplyMainPageContentInsets();
         MainScrollViewer.Visibility = isHome || isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
         ProvidersSectionState.SetVisible(isProviders);
         HomeSection.Visibility = isHome ? Visibility.Visible : Visibility.Collapsed;
@@ -1694,15 +1727,14 @@ private void UpdateGatewayStatus()
                 UpdateLocalApiUsageHint();
                 break;
             case "skills":
-                SkillsSection.Padding = ActualWidth >= WidePageMarginThreshold
-                    ? new Thickness(28, 20, 28, 20)
-                    : new Thickness(16, 14, 16, 16);
+                ApplyMainPageContentInsets();
                 if (SkillsFrame.Content is not SkillsPage)
                     SkillsFrame.Navigate(typeof(SkillsPage));
                 else
                     _ = ((SkillsPage)SkillsFrame.Content).RefreshFromNavigationAsync();
                 break;
             case "project-memory":
+                ApplyMainPageContentInsets();
                 if (ProjectMemoryFrame.Content is not ProjectMemoryPage)
                     ProjectMemoryFrame.Navigate(typeof(ProjectMemoryPage));
                 else

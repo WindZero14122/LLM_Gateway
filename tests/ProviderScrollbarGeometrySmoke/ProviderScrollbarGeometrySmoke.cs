@@ -140,10 +140,12 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             Require(wide >= 920 && height >= 500, "The actual work area cannot host the required wide provider layout.");
             var narrowHeight = Math.Min(580, height);
 
-            await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Dark, token);
+            await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Dark, token);
+            await CheckHeadingAndKeyRowAsync("wide expanded", page, nav, 28, 28, ElementTheme.Dark, token);
             await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, narrowHeight, true, 16, 20, ElementTheme.Light, token);
+            await CheckHeadingAndKeyRowAsync("narrow expanded", page, nav, 16, 20, ElementTheme.Light, token);
             await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
-            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Light, token);
+            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Light, token);
             Finish(null);
         }
         catch (Exception error)
@@ -226,6 +228,8 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var thumbAtTop = Bounds(thumb, page);
         var glyphAtTop = Bounds(thumbVisual, page);
         var heading = Bounds(header, page);
+        var title = Named<TextBlock>(header, "ProvidersPageTitle");
+        var titleBounds = Bounds(title, page);
         var firstRow = (ListViewItem)list.ContainerFromItem(first);
         var firstRowBounds = Bounds(firstRow, page);
         var firstCard = Bounds(GetCard(list, first)!, page);
@@ -252,13 +256,16 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         Require(Near(viewport.Top - content.Top, expectedTop) && Near(viewport.Bottom, content.Bottom) &&
             Near(viewport.Bottom, pageBounds.Bottom),
             "The intended top inset must not introduce a bottom strip.");
-        Require(Near(heading.Left - viewport.Left, expectedInset) && Near(viewport.Right - heading.Right, expectedInset) &&
+        var expectedTrailingInset = expectedInset == 28 ? 36 : 16;
+        Require(Near(heading.Left - viewport.Left, expectedInset) &&
+            Near(viewport.Right - heading.Right, expectedTrailingInset) &&
             Near(firstRowBounds.Left, heading.Left) && Near(firstRowBounds.Right, heading.Right) &&
-            // The stock item presenter additionally applies its own item padding.
-            Near(firstCard.Left - firstRowBounds.Left, firstRow.Padding.Left) &&
+            Near(titleBounds.Left, heading.Left) && Near(titleBounds.Top, heading.Top) &&
+            Near(title.FontSize, 28, 0.01) &&
+            Near(firstCard.Left, titleBounds.Left) && Near(firstRow.Padding.Left, 0) &&
             Near(firstRowBounds.Right - firstCard.Right, firstRow.Padding.Right) &&
-            Near(fixtureButton.Right, heading.Right),
-            "The responsive inset must remain on the header/add button and actual card, not on the scrollbar.");
+            Near(firstRow.Padding.Right, 12) && Near(fixtureButton.Right, heading.Right),
+            "The heading and actual card must share the leading rail; keep the header action, card trailing pad and scrollbar in place.");
 
         _stage = mode + ": native scrolling";
         Require(scroll.ChangeView(null, Math.Min(300, scroll.ScrollableHeight / 2), null, disableAnimation: true),
@@ -292,6 +299,72 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             viewport.Bottom - lastCard.Bottom <= 14 &&
             Near(lastCard.Left, firstCard.Left) && Near(lastCard.Right, firstCard.Right),
             "The final real card must be visible at the bottom with only its normal row spacing.");
+    }
+
+    private async Task CheckHeadingAndKeyRowAsync(
+        string mode, MainPage page, NavigationView nav, double expectedInset, double expectedTop,
+        ElementTheme theme, CancellationToken token)
+    {
+        var host = Named<FrameworkElement>(nav, "RootContentHost");
+        void SelectPage(string id) => nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == id);
+        async Task<TextBlock> HeaderAsync(string navId, string name)
+        {
+            SelectPage(navId);
+            await WaitFor(() => Find<TextBlock>(page, name) is { IsLoaded: true, ActualWidth: > 0 } title &&
+                Near(Bounds(title, page).Top - Bounds(host, page).Top, expectedTop),
+                "The requested title did not settle at the intended top inset.", token);
+            return Named<TextBlock>(page, name);
+        }
+
+        _stage = mode + ": Home and Key heading/card geometry";
+        var home = await HeaderAsync("NavItemHome", "HomeHeaderTitle");
+        var homeBounds = Bounds(home, page);
+        var metric = Descendants(page).OfType<Border>()
+            .Single(element => AutomationProperties.GetAutomationId(element) == "HomeTodayTotalCard");
+        var metricBounds = Bounds(metric, page);
+        Require(Near(homeBounds.Left - Bounds(host, page).Left, expectedInset) &&
+            Near(homeBounds.Left, metricBounds.Left) && Near(home.FontSize, 28, 0.01) &&
+            home.Foreground is SolidColorBrush,
+            "Home's title and first metric card did not align to the reference rail.");
+        var homeFontSize = home.FontSize;
+        var homeFontWeight = home.FontWeight.Weight;
+        var homeLineHeight = home.LineHeight;
+        var homeForeground = ((SolidColorBrush)home.Foreground).Color;
+
+        var key = await HeaderAsync("NavItemKeys", "KeysPageTitle");
+        var keyBounds = Bounds(key, page);
+        Require(Near(keyBounds.Left, homeBounds.Left) && Near(keyBounds.Top, homeBounds.Top) &&
+            Near(key.FontSize, homeFontSize, 0.01) && key.FontWeight.Weight == homeFontWeight &&
+            key.LineHeight.Equals(homeLineHeight) && key.Foreground is SolidColorBrush keyBrush &&
+            keyBrush.Color.Equals(homeForeground),
+            "Key and Home must share position, typography and the active theme foreground.");
+
+        var tabs = Named<SelectorBar>(page, "KeyTabs");
+        var create = Named<Button>(page, "GenerateLocalApiKeyButton");
+        await WaitFor(() => tabs.SelectedItem?.Tag is "manage" && create.Visibility == Visibility.Visible &&
+            tabs.ActualWidth > 0 && create.ActualWidth > 0, "Key management did not settle by default.", token);
+        var row = Named<Grid>(page, "KeyTabsRow");
+        var tabBounds = Bounds(tabs, page);
+        var createBounds = Bounds(create, page);
+        Require(tabBounds.Right <= createBounds.Left + 1 &&
+            Near((tabBounds.Top + tabBounds.Bottom) / 2, (createBounds.Top + createBounds.Bottom) / 2) &&
+            Near(createBounds.Right, Bounds(row, page).Right),
+            "Create Key must stay on the tab row, centered and flush right without overlap.");
+        tabs.SelectedItem = tabs.Items[1];
+        await WaitFor(() => create.Visibility == Visibility.Collapsed &&
+            Named<StackPanel>(page, "KeyAccessPanel").Visibility == Visibility.Visible,
+            "Create Key action remained on the connection-guide tab.", token);
+        tabs.SelectedItem = tabs.Items[0];
+        await WaitFor(() => create.Visibility == Visibility.Visible,
+            "Create Key did not return on management.", token);
+        _measurements.Add(FormattableString.Invariant(
+            $"{mode} {theme}: Home title={Shape(homeBounds)} first metric={Shape(metricBounds)} Key title={Shape(keyBounds)} Key tabs={Shape(tabBounds)} new key={Shape(createBounds)}"));
+
+        SelectPage("NavItemProviders");
+        await WaitFor(() => Find<ListView>(page, "ProviderList") is { IsLoaded: true } provider &&
+            Find<ScrollViewer>(provider, "ScrollViewer") is { ScrollableHeight: > 200 },
+            "The provider viewport did not return after checking headings.", token);
     }
 
     private static Border? GetCard(ListView list, ProviderCard item)

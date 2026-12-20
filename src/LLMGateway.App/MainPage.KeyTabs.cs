@@ -27,7 +27,9 @@ public sealed partial class MainPage
     private void ApplyKeyTabVisibility(SelectorBar tabs)
     {
         var showAccess = tabs.SelectedItem?.Tag is "access";
-        KeyManagementPanel.Visibility = showAccess ? Visibility.Collapsed : Visibility.Visible;
+        var managementVisibility = showAccess ? Visibility.Collapsed : Visibility.Visible;
+        GenerateLocalApiKeyButton.Visibility = managementVisibility;
+        KeyManagementPanel.Visibility = managementVisibility;
         KeyAccessPanel.Visibility = showAccess ? Visibility.Visible : Visibility.Collapsed;
     }
 }
