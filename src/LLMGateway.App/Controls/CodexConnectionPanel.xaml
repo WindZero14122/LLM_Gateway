@@ -193,14 +193,20 @@
         </Border>
 
         <StackPanel Spacing="8">
-            <Expander Header="OpenAI 额度保护" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionExpander">
-                <StackPanel Spacing="12" Margin="0,8,0,0">
+            <Border x:Name="CodexQuotaProtectionCard" Padding="16" CornerRadius="8"
+                    local:ContentCard.IsSurface="True"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    AutomationProperties.AutomationId="CodexQuotaProtectionCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="OpenAI 额度保护" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                               AutomationProperties.HeadingLevel="Level2" />
                     <ToggleSwitch x:Name="CodexQuotaProtectionSwitch" x:FieldModifier="public" Header="启用额度保护" MinWidth="0" OnContent="" OffContent="" AutomationProperties.AutomationId="CodexQuotaProtectionSwitch" />
                     <NumberBox x:Name="CodexQuotaProtectionFiveHourThresholdBox" x:FieldModifier="public" Header="5 小时剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionFiveHourThresholdBox" />
                     <NumberBox x:Name="CodexQuotaProtectionWeeklyThresholdBox" x:FieldModifier="public" Header="周剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionWeeklyThresholdBox" />
                     <TextBlock Text="任一周期的剩余额度低于阈值时拦截请求（等于时不拦截）；设为 0 表示关闭。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                 </StackPanel>
-            </Expander>
+            </Border>
             <Expander Header="写入机制与密钥说明" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexIntegrationHelpExpander">
                 <StackPanel Spacing="8" Margin="0,8,0,0">
                     <TextBlock Text="Local API Key 使用本机 DPAPI 加密存储，不会写入 Codex 配置文件或系统环境变量。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
