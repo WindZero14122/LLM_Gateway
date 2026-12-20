@@ -35,6 +35,7 @@
     <Compile Include="..\..\src\LLMGateway.App\KeySpecialModelHelp.cs" Link="App\KeySpecialModelHelp.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalApiKeyEnvironment.cs" Link="App\LocalApiKeyEnvironment.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\Controls\CodexDotsTaskReportingPrompt.cs" Link="Codex\CodexDotsTaskReportingPrompt.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ModelTestPayloadFormatter.cs" Link="App\ModelTestPayloadFormatter.cs" />
     <Compile Include="..\..\src\LLMGateway.App\GatewayUpdateClient.cs" Link="App\GatewayUpdateClient.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AutoStartManager.cs" Link="App\AutoStartManager.cs" />
@@ -54,6 +55,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SkillLibraryMigration.cs" Link="Skills\SkillLibraryMigration.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SkillPagePresentation.cs" Link="Skills\SkillPagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarHeaderState.cs" Link="Sidebar\SidebarHeaderState.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\AgentProgressOAuthCatalog.cs" Link="Sidebar\AgentProgressOAuthCatalog.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarAgentProgressPresentation.cs" Link="Sidebar\SidebarAgentProgressPresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarBrowserAddress.cs" Link="Sidebar\SidebarBrowserAddress.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ToolbarGaussianBlur.cs" Link="Sidebar\ToolbarGaussianBlur.cs" />
@@ -70,6 +72,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarWindowGeometryGuard.cs" Link="Sidebar\SidebarWindowGeometryGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarPageContracts.cs" Link="Sidebar\SidebarPageContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTabStripLogic.cs" Link="Sidebar\SidebarTabStripLogic.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\Controls\SidebarTabChoiceLayout.cs" Link="Sidebar\SidebarTabChoiceLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectCatalogEditorState.cs" Link="Sidebar\ProjectCatalogEditorState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTerminalLogic.cs" Link="Sidebar\SidebarTerminalLogic.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />

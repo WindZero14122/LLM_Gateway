@@ -17,16 +17,16 @@ internal static class BailianSpecialTextEndpoints
     internal static IEndpointRouteBuilder MapBailianSpecialTextEndpoints(this IEndpointRouteBuilder endpoints)
     {
         endpoints.MapPost(GenericEmbeddingsRoute, static (HttpContext context, GatewayAuthenticator auth, BailianSpecialTextService service)
-            => ExecuteAsync(context, auth, service, ModelType.Embedding, SpecialApiModelGrants.Embeddings, bailianWire: false));
+            => ExecuteAsync(context, auth, service, ModelType.Embedding, bailianWire: false));
         endpoints.MapPost(BailianEmbeddingsRoute, static (HttpContext context, GatewayAuthenticator auth, BailianSpecialTextService service)
-            => ExecuteAsync(context, auth, service, ModelType.Embedding, SpecialApiModelGrants.Embeddings, bailianWire: true));
+            => ExecuteAsync(context, auth, service, ModelType.Embedding, bailianWire: true));
         endpoints.MapPost(BailianReranksRoute, static (HttpContext context, GatewayAuthenticator auth, BailianSpecialTextService service)
-            => ExecuteAsync(context, auth, service, ModelType.Rerank, SpecialApiModelGrants.Rerank, bailianWire: true));
+            => ExecuteAsync(context, auth, service, ModelType.Rerank, bailianWire: true));
         return endpoints;
     }
 
     private static async Task<IResult> ExecuteAsync(HttpContext context, GatewayAuthenticator auth,
-        BailianSpecialTextService service, ModelType type, string operation, bool bailianWire)
+        BailianSpecialTextService service, ModelType type, bool bailianWire)
     {
         context.Response.Headers.CacheControl = "no-store";
         try
@@ -42,7 +42,7 @@ internal static class BailianSpecialTextEndpoints
                 return Error(400, "special_api_invalid_request", type == ModelType.Embedding
                     ? "Send a model and nonempty text input or text array; encoding_format may be float or base64."
                     : "Send a model, query and nonempty array of document strings, with optional top_n.");
-            var response = await service.ExecuteAsync(request, operation, bailianWire, GatewayAuthenticationPartitionAccessor.Get(context),
+            var response = await service.ExecuteAsync(request, bailianWire, GatewayAuthenticationPartitionAccessor.Get(context),
                 context.RequestAborted).ConfigureAwait(false);
             if (response.Status == 499 && context.RequestAborted.IsCancellationRequested) return Results.Empty;
             return response.Status == 200 ? Results.Bytes(response.Body!, "application/json")

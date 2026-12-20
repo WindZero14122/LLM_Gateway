@@ -265,7 +265,7 @@ function Assert-SmokeSidebarSetting {
 
 function Invoke-SmokeSidebarHelper {
     param([string]$HelperPath, [hashtable]$Variables, [hashtable]$Envelope, [int]$ExpectedCode, [string]$ExpectedReply,
-        [Parameter(Mandatory)] [ValidateSet('InitialOff', 'Start', 'Update', 'Finish', 'Disabled', 'RestartOff')]
+        [Parameter(Mandatory)] [ValidateSet('InitialOff', 'Start', 'ChildStart', 'Update', 'Finish', 'Disabled', 'RestartOff')]
         [string]$Phase)
     if ([IO.Path]::GetFileName($HelperPath) -cne 'lg-progress.exe' -or
         -not (Test-Path -LiteralPath $HelperPath -PathType Leaf)) { throw 'The smoke helper is missing.' }
@@ -419,6 +419,50 @@ function Assert-SmokeSidebarComponents {
     [void](Wait-SmokeSidebarCondition 'the synthetic marker title in the inline Tasks page' {
         Find-SmokeSidebarElement $ProcessId $label -ByName
     })
+    $childLabel = 'Sidebar CI child 6.2'
+    Invoke-SmokeSidebarHelper $HelperPath $Variables @{
+        Reporter=$reporter; Command=@{ Action='Start'; Id=[Guid]::NewGuid(); ParentId=$id; Sequence=1
+            Category='Gateway'; Role='Frontend'; Stage='Working'; Label=$childLabel
+            RequestedModelId='gpt-6.2-astra'; RequestedEffort='High' }
+    } 0 'Applied' -Phase ChildStart
+    # Switch only the fixture's app theme, preserving the runner's system choice.
+    foreach ($choice in @(@{ Id='AppearanceThemeLight'; Value='light' }, @{ Id='AppearanceThemeDark'; Value='dark' })) {
+        # The preceding opt-in may have scrolled the independent main Settings
+        # window. Return its selector to view without re-toggling the Tasks tab.
+        $appearanceTab = Find-SmokeSidebarElement $ProcessId 'SettingsAppearanceTab' -IncludeOffscreen
+        if ($appearanceTab -and $appearanceTab.Current.IsOffscreen) {
+            $anchor = $appearanceTab
+            $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+            for ($depth = 0; $anchor -and $depth -lt 24; $depth++) {
+                if ($anchor.Current.ProcessId -ne $ProcessId) { break }
+                $pattern = $null
+                if ($anchor.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$pattern) -and
+                    $pattern.Current.VerticallyScrollable) {
+                    $pattern.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, 0.0)
+                    break
+                }
+                $anchor = $walker.GetParent($anchor)
+            }
+        }
+        [void](Wait-SmokeSidebarSettingsControl $ProcessId 'SettingsAppearanceTab')
+        Select-SmokeSidebarItem $ProcessId 'SettingsAppearanceTab'
+        Select-SmokeSidebarItem $ProcessId $choice.Id
+        Assert-SmokeSidebarSetting $DatabasePath 'Appearance.Theme' $choice.Value
+        [void](Wait-SmokeSidebarCondition "separate visible parent and child task rows in $($choice.Value)" {
+            $parentRow = Find-SmokeSidebarElement $ProcessId $label -ByName
+            $childRow = Find-SmokeSidebarElement $ProcessId $childLabel -ByName
+            # This profile has no OAuth provider. An exact dispatch ID is visible
+            # only with its unverified qualifier, never as an observed model.
+            $dispatch = Find-SmokeSidebarElement $ProcessId 'gpt-6.2-astra（派单 ID，未核对目录） · High（派单）' -ByName
+            if (-not $parentRow -or -not $childRow -or -not $dispatch) { return $false }
+            $parentBounds = $parentRow.Current.BoundingRectangle
+            $childBounds = $childRow.Current.BoundingRectangle
+            return ($parentBounds.Height -gt 0 -and $childBounds.Height -gt 0 -and
+                $parentBounds.Bottom -lt $childBounds.Top -and $parentBounds.Left -lt $childBounds.Left)
+        })
+    }
+    [void](Wait-SmokeSidebarSettingsControl $ProcessId 'SettingsSidebarTab')
+    Select-SmokeSidebarItem $ProcessId 'SettingsSidebarTab'
     Invoke-SmokeSidebarHelper $HelperPath $Variables @{ Reporter=$reporter; Command=@{ Action='Update'; Id=$id; Sequence=2; Stage='Checking' } } 0 'Applied' -Phase Update
     [void](Wait-SmokeSidebarCondition 'updated synthetic marker stage in Tasks' {
         # Local clock display varies; match only the fixed text preceding it.
@@ -436,7 +480,8 @@ function Assert-SmokeSidebarComponents {
     [void](Wait-SmokeSidebarCondition 'finished marker absent from page and badge' {
         $button = Find-SmokeSidebarElement $ProcessId 'SidebarAgentProgressTabButton' -IncludeOffscreen
         $button -and $button.Current.Name -ceq '任务' -and
-        -not (Find-SmokeSidebarElement $ProcessId $label -ByName)
+        -not (Find-SmokeSidebarElement $ProcessId $label -ByName) -and
+        -not (Find-SmokeSidebarElement $ProcessId $childLabel -ByName)
     })
     (Get-SmokeSidebarToggle $ProcessId $reportingId).Toggle()
     Assert-SmokeSidebarSetting $DatabasePath 'AgentProgress.LocalReportingEnabled' 'false'

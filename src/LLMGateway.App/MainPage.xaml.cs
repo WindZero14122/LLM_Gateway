@@ -298,13 +298,6 @@ public sealed partial class MainPage : Page
         ApplyResponsiveLayout(e.NewSize.Width);
     }
 
-    private void ProjectMemorySection_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        ProjectMemorySection.Padding = e.NewSize.Width >= WidePageMarginThreshold
-            ? new Thickness(28, 20, 28, 0)
-            : new Thickness(16, 14, 16, 0);
-    }
-
     internal FrameworkElement? VisibleHomeActionBar
         => HomeSection?.Visibility == Visibility.Visible ? HomeFloatingActionBar : null;
 
@@ -332,9 +325,7 @@ public sealed partial class MainPage : Page
         var compact = HomeFloatingBarLayoutRules.ShouldUseCompactFloatingBar(availableWidth);
         var ultraCompact = availableWidth > 0 && availableWidth < 260.0;
 
-        var horizontalMargin = _responsiveWideMargin ? 36.0 : 16.0;
-        var topMargin = _responsiveWideMargin ? 28.0 : 20.0;
-        var baseBottomMargin = _responsiveWideMargin ? 48.0 : 32.0;
+        var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);
 
         var barLeftMargin = ultraCompact ? 8.0 : 12.0;
         var barRightMargin = ultraCompact ? 12.0 : compact ? 18.0 : 24.0;
@@ -364,10 +355,10 @@ public sealed partial class MainPage : Page
         }
 
         var clearanceBottom = HomeFloatingBarLayoutRules.ComputeBottomClearance(
-            baseBottomMargin,
+            contentMargin.Bottom,
             HomeFloatingActionBar.ActualHeight,
             barBottomMargin);
-        HomeContentStackPanel.Margin = new Thickness(horizontalMargin, topMargin, horizontalMargin, clearanceBottom);
+        HomeContentStackPanel.Margin = new Thickness(contentMargin.Left, contentMargin.Top, contentMargin.Right, clearanceBottom);
     }
 
     // When a keyboard jump crosses a long virtualized catalog, ItemsStackPanel can
@@ -420,9 +411,56 @@ public sealed partial class MainPage : Page
     private bool _responsiveAppliedWideMargin;
     private NavigationViewItem? _lastNavigationItem;
 
+    private const double MainContentMaximumWidth = 1120;
+    private bool _mainPageInsetsScheduled;
+
+    // Skills' existing leading rail (28/16) and Home's existing top rail (28/20).
+    // The trailing and bottom gutters keep their existing per-viewport behavior.
     private static Thickness MainContentMargin(bool wide) => wide
-        ? new Thickness(36, 28, 36, 48)
+        ? new Thickness(28, 28, 36, 48)
         : new Thickness(16, 20, 16, 32);
+
+    private static double ResolveMainContentLeadingInset(double viewportWidth, Thickness margin)
+        => margin.Left + Math.Max(0, (viewportWidth - margin.Left - margin.Right - MainContentMaximumWidth) / 2);
+
+    private void RootContentHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_mainPageInsetsScheduled)
+            _mainPageInsetsScheduled = DispatcherQueue.TryEnqueue(() =>
+            {
+                _mainPageInsetsScheduled = false;
+                ApplyMainPageContentInsets();
+            });
+    }
+
+    private void ApplyMainPageContentInsets()
+    {
+        if (MainContentStackPanel is not { } stack || RootContentHost is not { } host)
+            return;
+
+        var wide = ActualWidth >= WidePageMarginThreshold;
+        var margin = MainContentMargin(wide);
+        var leading = ResolveMainContentLeadingInset(host.ActualWidth, margin);
+        // Routes may still use the extra width to the right of the common rail.
+        var scrollMargin = _currentSectionTag == "racepools"
+            ? new Thickness(leading, margin.Top, margin.Right, margin.Bottom)
+            : margin;
+        if (!stack.Margin.Equals(scrollMargin))
+            stack.Margin = scrollMargin;
+
+        if (SkillsSectionState.IsLoaded && SkillsSection is { } skills)
+        {
+            var padding = new Thickness(leading, margin.Top, wide ? 28 : 16, wide ? 20 : 16);
+            if (!skills.Padding.Equals(padding))
+                skills.Padding = padding;
+        }
+        if (ProjectMemorySectionState.IsLoaded && ProjectMemorySection is { } projects)
+        {
+            var padding = new Thickness(leading, margin.Top, wide ? 28 : 16, 0);
+            if (!projects.Padding.Equals(padding))
+                projects.Padding = padding;
+        }
+    }
 
     // Resize events from the page and the native viewport can arrive in either
     // order. Read both actual widths after that layout pass, without using the
@@ -452,8 +490,9 @@ public sealed partial class MainPage : Page
 
             // The native ListView template applies Padding to ItemsPresenter, not
             // its ScrollViewer, so the native rail and thumb remain at the edge.
-            var inset = ProviderListViewportLayout.ResolveContentInset(list.ActualWidth, contentMargin.Left);
-            var padding = new Thickness(inset, 0, inset, 0);
+            var leading = ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);
+            var trailing = ProviderListViewportLayout.ResolveContentInset(list.ActualWidth, contentMargin.Right);
+            var padding = new Thickness(leading, 0, trailing, 0);
             if (!list.Padding.Equals(padding)) list.Padding = padding;
         });
     }
@@ -470,7 +509,7 @@ public sealed partial class MainPage : Page
 
         _responsiveNarrow = detailWidth < StackedLayoutThreshold;
         _responsiveCompact = detailWidth < CompactLayoutThreshold;
-        _responsiveWideMargin = width >= WidePageMarginThreshold;
+        _responsiveWideMargin = (ActualWidth > 0 ? ActualWidth : width) >= WidePageMarginThreshold;
 
         // 拖拽缩放会在一次布局遍历内高频触发 SizeChanged；此时直接改 Grid 的行列定义、
         // 并把子元素在行/列之间重新挂接，会让 Microsoft.UI.Xaml.dll 抛 0xc000027b
@@ -503,11 +542,11 @@ public sealed partial class MainPage : Page
             var narrow = _responsiveNarrow;
             var compact = _responsiveCompact;
 
-            MainContentStackPanel.Margin = MainContentMargin(_responsiveWideMargin);
+            ApplyMainPageContentInsets();
             UpdateHomeFloatingActionBarLayout();
             if (ProvidersSectionState.IsLoaded)
             {
-                var margin = MainContentStackPanel.Margin;
+                var margin = MainContentMargin(_responsiveWideMargin);
                 ScheduleProviderListViewportUpdate();
                 ProviderDetailContent.Margin = new Thickness(margin.Left, margin.Top, margin.Right, 12);
                 ProviderDetailGrid.ColumnSpacing = narrow ? 0 : 20;
@@ -527,13 +566,6 @@ public sealed partial class MainPage : Page
                 ProviderModelsHeader.MinHeight = compact ? 0 : 44;
                 ProviderCredentialImportActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
                 ProviderCredentialBulkActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-            }
-
-            if (SkillsSectionState.IsLoaded)
-            {
-                SkillsSection.Padding = _responsiveWideMargin
-                    ? new Thickness(28, 20, 28, 20)
-                    : new Thickness(16, 14, 16, 16);
             }
 
             if (SettingsSectionState.IsLoaded)
@@ -1037,6 +1069,7 @@ private void UpdateGatewayStatus()
     {
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(((App)Application.Current).GatewayPort);
         if (KeyApiEndpointText is { } endpoint) endpoint.Text = apiBaseUrl;
+        RefreshKeyProtocolExampleDocuments(apiBaseUrl);
         if (LocalApiUsageHint is { } hint) hint.Text = "客户端填写上方地址和「Key 管理」中任意已启用的 Key。Key 已加密保存在本机。";
     }
 
@@ -1339,7 +1372,8 @@ private void UpdateGatewayStatus()
         var isProviders = selectedTag == "providers";
         if (!isProviders && _quotaLifetime is not null) StopQuotaPolling();
         var isStatistics = selectedTag == "usage";
-        MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : 1120;
+        MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : MainContentMaximumWidth;
+        ApplyMainPageContentInsets();
         MainScrollViewer.Visibility = isHome || isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
         ProvidersSectionState.SetVisible(isProviders);
         HomeSection.Visibility = isHome ? Visibility.Visible : Visibility.Collapsed;
@@ -1694,15 +1728,14 @@ private void UpdateGatewayStatus()
                 UpdateLocalApiUsageHint();
                 break;
             case "skills":
-                SkillsSection.Padding = ActualWidth >= WidePageMarginThreshold
-                    ? new Thickness(28, 20, 28, 20)
-                    : new Thickness(16, 14, 16, 16);
+                ApplyMainPageContentInsets();
                 if (SkillsFrame.Content is not SkillsPage)
                     SkillsFrame.Navigate(typeof(SkillsPage));
                 else
                     _ = ((SkillsPage)SkillsFrame.Content).RefreshFromNavigationAsync();
                 break;
             case "project-memory":
+                ApplyMainPageContentInsets();
                 if (ProjectMemoryFrame.Content is not ProjectMemoryPage)
                     ProjectMemoryFrame.Navigate(typeof(ProjectMemoryPage));
                 else
@@ -2161,6 +2194,9 @@ private void UpdateGatewayStatus()
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
             _snapshot = snapshot;
+            ((App)Application.Current).AgentProgressOAuthCatalog.RetainOnly(snapshot.Providers
+                .Where(static provider => provider is { Enabled: true, Kind: ProviderKind.CodexOAuth })
+                .Select(static provider => provider.Id));
             var namesByProviderId = snapshot.Providers.ToDictionary(
                 static provider => provider.Id,
                 static provider => provider.Name,
@@ -4606,6 +4642,7 @@ private void UpdateGatewayStatus()
 
             if (result.Status == "succeeded")
             {
+                if (provider.Kind == ProviderKind.CodexOAuth) app.AgentProgressOAuthCatalog.Forget(provider.Id);
                 await ReloadAsync();
                 await RefreshProviderOAuthActionButtonsAsync(provider);
             }
@@ -4824,6 +4861,7 @@ private void UpdateGatewayStatus()
 
             if (result.Status == "succeeded")
             {
+                if (provider.Kind == ProviderKind.CodexOAuth) app.AgentProgressOAuthCatalog.Forget(provider.Id);
                 await ReloadAsync();
                 await RefreshProviderOAuthActionButtonsAsync(provider);
                 return;
@@ -7428,6 +7466,7 @@ private void UpdateGatewayStatus()
                 await _repository.DeleteProviderAsync(providerId);
             }
 
+            ((App)Application.Current).AgentProgressOAuthCatalog.Forget(providerId);
             _oauthQuotaFreshnessByProvider.Remove(providerId);
             if (_currentProvider?.Id == providerId)
             {
@@ -9677,6 +9716,7 @@ private void UpdateGatewayStatus()
                 // ReloadAsync —— 在 Toggled 处理期间重建 ItemsSource 会销毁正在交互的
                 // ToggleSwitch 容器，WinUI 原生层访问违例闪退（0xc0000005，v0.7.1 实测）。
                 await _repository.UpsertProviderAsync(provider with { Enabled = enabled });
+                if (!enabled) ((App)Application.Current).AgentProgressOAuthCatalog.Forget(provider.Id);
                 if (_snapshot is not null)
                 {
                     _snapshot = _snapshot with
@@ -14065,10 +14105,23 @@ private void UpdateGatewayStatus()
         {
             url += "&codexClientVersion=" + Uri.EscapeDataString(localVersion);
         }
+        var providerSupportsProgress = provider is { Enabled: true, Kind: ProviderKind.CodexOAuth };
+        var generation = providerSupportsProgress
+            ? await app.ReadAgentProgressOAuthGenerationAsync(provider.Id).ConfigureAwait(false)
+            : null;
+        using var progressCatalogFetch = generation is not null
+            ? app.AgentProgressOAuthCatalog.BeginFetch(provider.Id, generation)
+            : null;
+        using var accountWitness = progressCatalogFetch is not null && generation is not null
+            ? app.RegisterAgentProgressCatalogFetch(provider.Id, generation.Scope)
+            : null;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (accountWitness is not null)
+            request.Headers.Add(CodexCatalogScopeWitness.RequestHeader, accountWitness.RequestId);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
         using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        progressCatalogFetch?.ObserveFailure(accountWitness);
         if (!response.IsSuccessStatusCode)
         {
             var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
@@ -14106,6 +14159,13 @@ private void UpdateGatewayStatus()
                 return [];
             }
 
+            if (progressCatalogFetch is not null)
+            {
+                var current = accountWitness?.Confirmed == true
+                    ? await app.ReadAgentProgressOAuthGenerationAsync(provider.Id).ConfigureAwait(false)
+                    : null;
+                progressCatalogFetch.CompleteSuccessfulResponse(models, accountWitness, current);
+            }
             return models.EnumerateArray()
                 .Where(static model => model.ValueKind == JsonValueKind.Object)
                 .Select(static model =>
@@ -14757,7 +14817,6 @@ public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChang
     public string Name => _source.Name;
     public bool IsEnabled => _source.Enabled;
     public string KeyHashPrefix => "sk-local-" + (_source.KeyHash.Length > 12 ? _source.KeyHash[..12] : _source.KeyHash);
-    public string SpecialGrantAccessibleName => $"{Name} 的特殊模型权限";
     public string DetailText => "创建 " + _source.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") +
                                 (_source.LastUsedAtUtc is { } last ? " · 最近使用 " + last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : " · 未使用") +
                                 " · " + (_source.Enabled ? "已启用" : "已停用");

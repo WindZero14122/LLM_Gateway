@@ -193,14 +193,50 @@
         </Border>
 
         <StackPanel Spacing="8">
-            <Expander Header="OpenAI 额度保护" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionExpander">
-                <StackPanel Spacing="12" Margin="0,8,0,0">
+            <Border x:Name="CodexDotsTaskReportingCard" Padding="16" CornerRadius="8"
+                    local:ContentCard.IsSurface="True"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    AutomationProperties.AutomationId="CodexDotsTaskReportingCard">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Dots 任务上报" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock Text="功能介绍" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="开启设置 → 侧边栏 → 接收本机代理进度后，浮动侧栏的任务页能看到 Dots 主动登记的任务名称、进度、派单模型和思考档位。已加载且属于当前 OpenAI OAuth 账号的目录可补齐模型名称；未核对的 GPT 版本 ID 会标明状态，未登记的项显示为「未记录」。它不会自动刷新目录、识别实际运行模型或同步聊天内容。"
+                                   TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="发给 Dots 的提示词" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                                       VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3" />
+                            <Button Grid.Column="1" Content="复制提示词" Click="CopyDotsTaskReportingPrompt_Click"
+                                    AutomationProperties.AutomationId="CopyDotsTaskReportingPromptButton" />
+                        </Grid>
+                        <Border Background="{ThemeResource ControlFillColorSecondaryBrush}" Padding="12" CornerRadius="8">
+                            <TextBlock x:Name="CodexDotsTaskReportingPromptText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.AutomationId="CodexDotsTaskReportingPromptText" />
+                        </Border>
+                        <TextBlock x:Name="CodexDotsTaskReportingCopyStatus" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Border x:Name="CodexQuotaProtectionCard" Padding="16" CornerRadius="8"
+                    local:ContentCard.IsSurface="True"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    AutomationProperties.AutomationId="CodexQuotaProtectionCard">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="OpenAI 额度保护" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                               AutomationProperties.HeadingLevel="Level2" />
                     <ToggleSwitch x:Name="CodexQuotaProtectionSwitch" x:FieldModifier="public" Header="启用额度保护" MinWidth="0" OnContent="" OffContent="" AutomationProperties.AutomationId="CodexQuotaProtectionSwitch" />
                     <NumberBox x:Name="CodexQuotaProtectionFiveHourThresholdBox" x:FieldModifier="public" Header="5 小时剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionFiveHourThresholdBox" />
                     <NumberBox x:Name="CodexQuotaProtectionWeeklyThresholdBox" x:FieldModifier="public" Header="周剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionWeeklyThresholdBox" />
                     <TextBlock Text="任一周期的剩余额度低于阈值时拦截请求（等于时不拦截）；设为 0 表示关闭。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                 </StackPanel>
-            </Expander>
+            </Border>
             <Expander Header="写入机制与密钥说明" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexIntegrationHelpExpander">
                 <StackPanel Spacing="8" Margin="0,8,0,0">
                     <TextBlock Text="Local API Key 使用本机 DPAPI 加密存储，不会写入 Codex 配置文件或系统环境变量。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

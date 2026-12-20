@@ -22,6 +22,7 @@ public sealed class BailianSpecialTextEndpointsTests
     private const string RerankReply = """
         { "object":"list","results":[{"index":1,"document":{"text":"b"},"relevance_score":0.88}],"model":"qwen3-rerank","id":"native-fixture","usage":{"total_tokens":8} }
         """;
+    private const string LegacyGrantSetting = "SpecialApi.AllowedModelGrants";
     private const string EmbeddingBody = """{"model":"embed","input":"text fixture","encoding_format":"float"}""";
     private const string RerankBody = """{"model":"rerank","query":"question","documents":["a","b"],"top_n":1,"return_documents":true,"instruct":"Prefer direct answers."}""";
 
@@ -29,7 +30,6 @@ public sealed class BailianSpecialTextEndpointsTests
     public async Task Bailian_compatible_SDK_base_urls_preserve_wire_and_never_cross_into_generic()
     {
         await using var fixture = await OpenAsync();
-        await fixture.GrantAsync(fixture.EmbedGrant, fixture.RerankGrant);
         var embargo = await fixture.PostAsync("/v1/embeddings", EmbeddingBody);
         Assert.Equal(HttpStatusCode.UnprocessableEntity, embargo.StatusCode);
         using var SDK = new HttpClient
@@ -69,7 +69,6 @@ public sealed class BailianSpecialTextEndpointsTests
     public async Task Generic_embeddings_require_separate_configured_path_and_keep_base64_unmodified()
     {
         await using var fixture = await OpenAsync();
-        await fixture.GrantAsync(fixture.GenericGrant);
         using var wrongWire = await fixture.PostAsync("/compatible-mode/v1/embeddings",
             """{"model":"generic","input":"hello"}""");
         Assert.Equal(HttpStatusCode.UnprocessableEntity, wrongWire.StatusCode);
@@ -85,24 +84,45 @@ public sealed class BailianSpecialTextEndpointsTests
     }
 
     [Fact]
-    public async Task Absent_or_invalid_grants_and_ordinary_key_never_dispatch_and_exact_model_is_required()
+    public async Task Both_enabled_local_keys_use_eligible_models_without_grants_and_legacy_json_is_untouched()
     {
         await using var fixture = await OpenAsync();
-        using var noAuth = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody, token: null);
-        Assert.Equal(HttpStatusCode.Unauthorized, noAuth.StatusCode);
-        using var missingGrant = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody);
-        Assert.Equal(HttpStatusCode.Forbidden, missingGrant.StatusCode);
-        await fixture.Store.SetAppSettingAsync(SpecialApiModelGrants.SettingKey, "{invalid");
-        using var malformed = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody);
-        Assert.Equal(HttpStatusCode.Forbidden, malformed.StatusCode);
-        await fixture.GrantAsync(fixture.EmbedGrant with { ProviderModelId = "some-other-model" });
-        using var wrongModel = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody);
-        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrongModel.StatusCode);
-        await fixture.GrantAsync(fixture.EmbedGrant);
-        using var otherKey = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody, "ordinary-synthetic-key");
-        Assert.Equal(HttpStatusCode.Forbidden, otherKey.StatusCode);
-        using var wrongOperation = await fixture.PostAsync("/compatible-api/v1/reranks", RerankBody);
-        Assert.Equal(HttpStatusCode.Forbidden, wrongOperation.StatusCode);
+        const string route = "/compatible-mode/v1/embeddings";
+        Assert.Null(await fixture.Store.GetAppSettingAsync(LegacyGrantSetting));
+        using var first = await fixture.PostAsync(route, EmbeddingBody);
+        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+
+        await fixture.Store.SetAppSettingAsync(LegacyGrantSetting, "{invalid");
+        using var second = await fixture.PostAsync(route, EmbeddingBody.Replace("embed", "EMBED"), "ordinary-synthetic-key");
+        Assert.Equal(HttpStatusCode.OK, second.StatusCode);
+        Assert.Equal("{invalid", await fixture.Store.GetAppSettingAsync(LegacyGrantSetting));
+        Assert.Equal(2, fixture.Upstream.Requests.Count);
+        Assert.All(fixture.Upstream.Requests, x => Assert.Equal("sk-workspace-fixture", x.Key));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("fixture-disabled-key")]
+    [InlineData("sk-workspace-fixture")]
+    [InlineData("not-an-issued-local-key")]
+    public async Task Only_an_enabled_issued_bearer_key_can_use_an_eligible_text_model(string? token)
+    {
+        await using var fixture = await OpenAsync();
+        using var request = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody, token);
+        Assert.Equal(HttpStatusCode.Unauthorized, request.StatusCode);
+        Assert.Empty(fixture.Upstream.Requests);
+    }
+
+    [Fact]
+    public async Task Unknown_implicit_and_wrong_operation_models_are_not_routed_with_a_valid_key()
+    {
+        await using var fixture = await OpenAsync();
+        using var unknown = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody.Replace("embed", "unknown"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unknown.StatusCode);
+        using var implicitId = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody.Replace("embed", "text-embedding-v4"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, implicitId.StatusCode);
+        using var wrongOperation = await fixture.PostAsync("/compatible-api/v1/reranks", RerankBody.Replace("rerank", "embed"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrongOperation.StatusCode);
         Assert.Empty(fixture.Upstream.Requests);
     }
 
@@ -110,7 +130,6 @@ public sealed class BailianSpecialTextEndpointsTests
     public async Task Rejected_body_redirect_and_bad_index_are_never_retried_or_leaked()
     {
         await using var fixture = await OpenAsync();
-        await fixture.GrantAsync(fixture.EmbedGrant);
         const string route = "/compatible-mode/v1/embeddings";
         using var unsupported = await fixture.PostAsync(route, """{"model":"embed","input":[7,8]}""");
         Assert.Equal(HttpStatusCode.BadRequest, unsupported.StatusCode);
@@ -146,7 +165,6 @@ public sealed class BailianSpecialTextEndpointsTests
     public async Task Ambiguous_undocumented_or_credential_echo_responses_are_not_forwarded(string invalid)
     {
         await using var fixture = await OpenAsync();
-        await fixture.GrantAsync(fixture.EmbedGrant);
         fixture.Upstream.Reply = invalid;
         using var result = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody);
         Assert.Equal(HttpStatusCode.BadGateway, result.StatusCode);
@@ -164,7 +182,6 @@ public sealed class BailianSpecialTextEndpointsTests
     public async Task Binary_vector_cannot_echo_provider_bearer()
     {
         await using var fixture = await OpenAsync();
-        await fixture.GrantAsync(fixture.EmbedGrant);
         var response = new
         {
             @object = "list",
@@ -189,7 +206,6 @@ public sealed class BailianSpecialTextEndpointsTests
     public async Task Rerank_documents_must_be_the_original_requested_text_and_strict_shape(string document)
     {
         await using var fixture = await OpenAsync();
-        await fixture.GrantAsync(fixture.RerankGrant);
         fixture.Upstream.Reply = """
             {"object":"list","model":"qwen3-rerank","results":[{"index":1,"relevance_score":0.88,"document":
             """ + document + "}]}";
@@ -199,20 +215,67 @@ public sealed class BailianSpecialTextEndpointsTests
         Assert.Single(fixture.Upstream.Requests);
     }
 
-    [Fact]
-    public async Task Grant_removed_after_provider_credential_validation_aborts_before_send()
+    [Theory]
+    [InlineData("deleted")]
+    [InlineData("disabled")]
+    [InlineData("rotated")]
+    public async Task Key_changed_during_provider_credential_validation_aborts_before_send(string change)
     {
         Fixture? opened = null;
         var validator = new CallbackValidator(async () =>
-            await opened!.Store.SetAppSettingAsync(SpecialApiModelGrants.SettingKey, "[]"));
+        {
+            var store = opened!.Store;
+            var key = Assert.Single((await store.LoadAsync()).LocalApiKeys, row => row.Id == "granted");
+            if (change == "deleted") await store.DeleteLocalApiKeyAsync(key.Id);
+            if (change == "disabled") await store.UpsertLocalApiKeyAsync(key with { Enabled = false });
+            if (change == "rotated") await store.UpsertLocalApiKeyAsync(key with { KeyHash = LocalApiKey.ComputeSecretHash("rotated-synthetic-key") });
+        });
         await using var fixture = await OpenAsync(services =>
             services.AddSingleton<IProviderCredentialDispatchValidator>(validator));
         opened = fixture;
-        await fixture.GrantAsync(fixture.EmbedGrant);
         using var result = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody);
         Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
         Assert.Empty(fixture.Upstream.Requests);
         Assert.Empty(await fixture.Ledger.GetRecentAsync());
+    }
+
+    [Theory]
+    [InlineData("provider")]
+    [InlineData("model")]
+    [InlineData("provider-credential")]
+    [InlineData("alias")]
+    [InlineData("duplicate")]
+    [InlineData("different-binding")]
+    public async Task Disabled_unexposed_ambiguous_or_rebound_route_is_denied_even_before_runtime_reload(string change)
+    {
+        Fixture? opened = null;
+        var validator = new CallbackValidator(async () =>
+        {
+            var store = opened!.Store;
+            var snapshot = await store.LoadAsync();
+            var exposed = Assert.Single(snapshot.ExposedModels, row => row.PublicModelId == "embed");
+            var provider = Assert.Single(snapshot.Providers, row => row.Id == "embed-p");
+            var model = Assert.Single(snapshot.ProviderModels, row => row.Id == "embed-m");
+            if (change == "alias") await store.DeleteExposedModelAsync(exposed.Id);
+            if (change == "provider") await store.UpsertProviderAsync(provider with { Enabled = false });
+            if (change == "model") await store.UpsertProviderModelAsync(model with { Enabled = false });
+            if (change == "provider-credential")
+                await store.UpsertProviderAsync(provider with { ProtectedApiKey = opened.Protector.Protect("sk-rotated-fixture-key") });
+            if (change == "duplicate") await store.UpsertExposedModelAsync(exposed with { Id = "exposed-ambiguous", PublicModelId = "EMBED" });
+            if (change == "different-binding")
+            {
+                // Same vendor, URL, protocol and upstream model; different configured provider/model identity.
+                await store.UpsertProviderAsync(provider with { Id = "alternate-p", Name = "Alternate" });
+                await store.UpsertProviderModelAsync(model with { Id = "alternate-m", ProviderId = "alternate-p" });
+                await store.UpsertExposedModelAsync(exposed with { DirectProviderModelId = "alternate-m" });
+            }
+        });
+        await using var fixture = await OpenAsync(services =>
+            services.AddSingleton<IProviderCredentialDispatchValidator>(validator));
+        opened = fixture;
+        using var result = await fixture.PostAsync("/compatible-mode/v1/embeddings", EmbeddingBody);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, result.StatusCode);
+        Assert.Empty(fixture.Upstream.Requests);
     }
 
     [Fact]
@@ -294,6 +357,8 @@ public sealed class BailianSpecialTextEndpointsTests
             true, DateTime.UtcNow, null));
         await store.UpsertLocalApiKeyAsync(new("ordinary", "Ordinary", LocalApiKey.ComputeSecretHash("ordinary-synthetic-key"),
             true, DateTime.UtcNow, null));
+        await store.UpsertLocalApiKeyAsync(new("disabled", "Disabled", LocalApiKey.ComputeSecretHash("fixture-disabled-key"),
+            false, DateTime.UtcNow, null));
         async Task AddAsync(string provider, string model, string alias, string url, string key, string upstreamId, ModelType type)
         {
             await store.UpsertProviderAsync(new(provider, provider, url, protector.Protect(key), true, 0));
@@ -328,15 +393,13 @@ public sealed class BailianSpecialTextEndpointsTests
     {
         internal IStoredGatewayConfigurationRepository Store { get; } = store;
         internal GatewayRuntimeConfiguration Runtime { get; } = app.Services.GetRequiredService<GatewayRuntimeConfiguration>();
+        internal IReversibleSecretProtector Protector { get; } = app.Services.GetRequiredService<IReversibleSecretProtector>();
         internal IUsageLedger Ledger { get; } = app.Services.GetRequiredService<IUsageLedger>();
         internal FakeUpstream Upstream { get; } = upstream;
         internal HttpClient Client { get; } = client;
         internal SpecialApiModelGrant EmbedGrant { get; } = new("granted", "embed", "embed-p", "embed-m", SpecialApiModelGrants.Embeddings);
         internal SpecialApiModelGrant RerankGrant { get; } = new("granted", "rerank", "rerank-p", "rerank-m", SpecialApiModelGrants.Rerank);
         internal SpecialApiModelGrant GenericGrant { get; } = new("granted", "generic", "generic-p", "generic-m", SpecialApiModelGrants.Embeddings);
-
-        internal Task GrantAsync(params SpecialApiModelGrant[] grants)
-            => Store.SetAppSettingAsync(SpecialApiModelGrants.SettingKey, SpecialApiModelGrants.Serialize(grants));
 
         internal async Task<HttpResponseMessage> PostAsync(string route, string body, string? token = "granted-synthetic-key")
         {

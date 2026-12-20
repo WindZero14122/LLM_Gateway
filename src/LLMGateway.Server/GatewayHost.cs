@@ -157,6 +157,7 @@ public static class GatewayHost
         builder.Services.AddSingleton<IOAuthProvider>(static services => services.GetRequiredService<AntigravityOAuthProvider>());
         builder.Services.AddSingleton<IOAuthTokenCoordinator, OAuthTokenCoordinator>();
         builder.Services.AddSingleton<CodexAccountModelCatalogService>();
+        builder.Services.AddSingleton<CodexCatalogScopeWitness>();
         builder.Services.AddSingleton<CodexResponsesExecutor>(services => new CodexResponsesExecutor(
             services.GetRequiredService<IOAuthTokenCoordinator>(),
             services.GetRequiredService<CodexResponsesClient>(),
@@ -242,7 +243,6 @@ public static class GatewayHost
         builder.Services.AddHostedService<LocalApiKeyUsageTelemetryService>(services =>
             services.GetRequiredService<LocalApiKeyUsageTelemetryService>());
         builder.Services.AddSingleton<ProviderCredentialSelector>();
-        builder.Services.AddSingleton<SpecialApiAccess>();
         builder.Services.AddSingleton<BailianSpecialTextService>();
         builder.Services.AddBailianNativeMediaProtocol();
         builder.Services.AddSingleton<SystemOneDecisionService>();

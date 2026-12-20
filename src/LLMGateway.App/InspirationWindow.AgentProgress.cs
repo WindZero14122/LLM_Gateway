@@ -10,6 +10,8 @@ public sealed partial class InspirationWindow
     private DispatcherQueueTimer? _agentProgressTimer;
     private SidebarAgentProgressView? _lastAgentProgressView;
     private bool _agentProgressHostVisible;
+    private bool _agentProgressRefreshing;
+    private bool _agentProgressRefreshAgain;
 
     private void InitializeAgentProgress()
     {
@@ -65,16 +67,45 @@ public sealed partial class InspirationWindow
             return;
         }
 
-        MaterialSurface.Apply(AgentProgressPanel, BackgroundSurface.CurrentRenderState, floating: false);
         if (_agentProgressHostVisible)
             RefreshAgentProgress(forcePage: true);
     }
 
-    private void RefreshAgentProgress(bool forcePage = false)
+    private async void RefreshAgentProgress(bool forcePage = false)
     {
-        if (_windowClosed) return;
-        var snapshot = (Application.Current as App)?.AgentProgressBoard.Snapshot();
-        var view = SidebarAgentProgressPresentation.Project(snapshot);
+        if (_windowClosed || !_agentProgressHostVisible || _hiddenSidebarTabs.Contains(SidebarTab.Tasks)) return;
+        if (_agentProgressRefreshing)
+        {
+            _agentProgressRefreshAgain |= forcePage;
+            return;
+        }
+
+        _agentProgressRefreshing = true;
+        try
+        {
+            var app = Application.Current as App;
+            var snapshot = app?.AgentProgressBoard.Snapshot();
+            var catalog = app is not null && snapshot is { Enabled: true } &&
+                snapshot.Items.Any(item => item.RequestedModelId is not null)
+                ? await app.AgentProgressOAuthCatalog.VerifyAsync(app.ReadAgentProgressOAuthGenerationAsync)
+                : null;
+            if (_windowClosed || !_agentProgressHostVisible || _hiddenSidebarTabs.Contains(SidebarTab.Tasks)) return;
+            if (catalog is not null && app?.AgentProgressOAuthCatalog.IsCurrent(catalog) != true) catalog = null;
+            RenderAgentProgress(SidebarAgentProgressPresentation.Project(app?.AgentProgressBoard.Snapshot(), catalog), forcePage);
+        }
+        finally
+        {
+            _agentProgressRefreshing = false;
+            if (_agentProgressRefreshAgain)
+            {
+                _agentProgressRefreshAgain = false;
+                RefreshAgentProgress(forcePage: true);
+            }
+        }
+    }
+
+    private void RenderAgentProgress(SidebarAgentProgressView view, bool forcePage)
+    {
         var previous = _lastAgentProgressView;
         var changed = previous is null || previous.Count != view.Count || previous.Hint != view.Hint ||
             previous.LastUpdate != view.LastUpdate || !previous.Rows.SequenceEqual(view.Rows);
@@ -97,7 +128,7 @@ public sealed partial class InspirationWindow
         AgentProgressTaskList.Children.Clear();
         foreach (var row in view.Rows)
         {
-            var panel = new StackPanel { Spacing = 4, Margin = new Thickness(row.Depth * 12, 0, 0, 0) };
+            var panel = new StackPanel { Spacing = 4 };
             panel.Children.Add(new TextBlock { Text = row.Title, TextWrapping = TextWrapping.Wrap });
             panel.Children.Add(new TextBlock
             {
@@ -116,8 +147,8 @@ public sealed partial class InspirationWindow
             panel.Children.Add(detail);
             var card = new Border
             {
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(9, 7, 9, 7),
+                Style = (Style)Application.Current.Resources["SidebarAgentProgressTaskCardStyle"],
+                Margin = new Thickness(row.Depth * 12, 0, 0, 0),
                 Child = panel,
             };
 

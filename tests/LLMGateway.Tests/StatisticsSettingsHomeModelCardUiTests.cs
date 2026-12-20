@@ -110,7 +110,9 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
         var ui = doc.Root!.Name.Namespace;
         var stats = Assert.Single(doc.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "StatisticsSection");
-        Assert.Equal("36,0,36,0", (string?)stats.Attribute("Margin"));
+        // The initial wide layout adopts Skills' leading inset, without moving the trailing rail.
+        Assert.Equal("28,0,36,0", (string?)stats.Attribute("Margin"));
+        Assert.Equal("1120", (string?)stats.Attribute("MaxWidth"));
         Assert.Equal("StatisticsSection_SizeChanged", (string?)stats.Attribute("SizeChanged"));
         var list = Assert.Single(stats.Elements(ui + "ListView"));
         Assert.Equal("LogList", (string?)list.Attribute(Xaml + "Name"));
@@ -124,12 +126,20 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         var content = Assert.Single(header.Elements(ui + "StackPanel"));
         Assert.Equal(["StatisticsTitleHost", "StatisticsTabs", "UsageFrame", "LogsSection"],
             content.Elements().Select(x => (string?)x.Attribute(Xaml + "Name")));
+        Assert.All(content.Elements().Prepend(content),
+            node => Assert.Equal("0", ((string?)node.Attribute("Margin") ?? "0").Split(',')[0].Trim()));
+        Assert.Equal("Stretch", (string?)content.Attribute("HorizontalAlignment"));
 
         var mainCode = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
         var scrollCode = File.ReadAllText(Path.Combine(app, "MainPage.StatisticsScroll.cs"));
         Assert.DoesNotContain("LogList.ScrollIntoView", mainCode, StringComparison.Ordinal);
         Assert.DoesNotContain("StatisticsTitleHost.Visibility", scrollCode, StringComparison.Ordinal);
+        Assert.Contains("WidePageMarginThreshold = 900;", mainCode, StringComparison.Ordinal);
+        Assert.Matches(@"MainContentMargin\(bool wide\)\s*=>\s*wide\s*\?\s*new Thickness\(28, 28, 36, 48\)\s*:\s*new Thickness\(16, 20, 16, 32\);", mainCode);
+        Assert.Contains("var margin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);", scrollCode, StringComparison.Ordinal);
+        Assert.Contains("var gutter = Math.Min(margin.Right, 20);", scrollCode, StringComparison.Ordinal);
         Assert.Contains("new Thickness(margin.Left, 0, margin.Right, 0)", scrollCode, StringComparison.Ordinal);
+        Assert.Contains("new Thickness(0, 0, -gutter, 0)", scrollCode, StringComparison.Ordinal);
         Assert.Contains("new Thickness(0, margin.Top, gutter, margin.Bottom)", scrollCode, StringComparison.Ordinal);
         Assert.Contains("DetachStatisticsScrollViewers();", mainCode, StringComparison.Ordinal);
         Assert.Contains("SaveCurrentStatisticsTabScrollOffset(_statisticsSubview);", mainCode, StringComparison.Ordinal);

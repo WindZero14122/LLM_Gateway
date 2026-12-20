@@ -66,6 +66,8 @@ public sealed partial class MainPage
                 var toggle = new ToggleSwitch
                 {
                     Header = SidebarTabStripLogic.GetLabel(tab),
+                    HeaderTemplate = (DataTemplate)Resources["SidebarTabChoiceHeaderTemplate"],
+                    MinWidth = 0,
                     IsOn = !hidden.Contains(tab),
                     Tag = tab
                 };

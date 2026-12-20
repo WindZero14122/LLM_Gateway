@@ -1,5 +1,8 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Text.Json;
+using LLMGateway.App;
+using LLMGateway.Core.AgentProgress;
 using LLMGateway.Core;
 using LLMGateway.Core.OAuth;
 using LLMGateway.Core.Usage;
@@ -139,12 +142,157 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         Assert.Equal(rejectFirst ? 1 : 0, _paceTokens.Invalidations);
     }
 
+
+    [Fact]
+    public async Task Desktop_catalog_never_reuses_account_A_after_relogin_on_same_provider()
+    {
+        const string provider = "codex-switch-catalog";
+        const string model = "gpt-6.2-astra";
+        var now = DateTimeOffset.UtcNow;
+        var providerConfig = new StoredProvider(provider, "OpenAI fixture", "", "", true, 0, Kind: ProviderKind.CodexOAuth);
+        await _repository.UpsertProviderAsync(providerConfig);
+        var accounts = new SqliteOAuthCredentialRepository(_directories);
+        var catalog = new AgentProgressOAuthCatalog();
+        var witnessRegistry = _app.Services.GetRequiredService<CodexCatalogScopeWitness>();
+        var board = new AgentProgressBoard();
+        board.SetEnabled(true);
+        var marker = Guid.NewGuid();
+        board.Apply(Guid.NewGuid(), new(AgentProgressAction.Start, marker, 1,
+            Category: AgentProgressCategory.Gateway, Role: AgentProgressRole.Test,
+            Stage: AgentProgressStage.Working, RequestedModelId: model));
+
+        async Task Login(string name, DateTimeOffset timestamp)
+        {
+            var localAccount = "account-" + name;
+            var localSubject = "subject-" + name;
+            await accounts.SaveAsync(new(provider, provider, OAuthProviderKind.Codex, "Fixture", null, localSubject, true,
+                OAuthAccountState.Ready, now.AddHours(1), null, timestamp, null, null, null,
+                JsonSerializer.Serialize(new { chatgptAccountId = localAccount })),
+                new OAuthCredential(provider, "dpapi:v1:AA==", null, null, "Bearer", now.AddHours(1), null, 1));
+            _paceTokens.Lease = new(provider, "fixture-token", now.AddHours(1), localAccount, AccountSubjectId: localSubject);
+        }
+
+        async Task<AgentProgressOAuthGeneration?> Current(string id)
+            => AgentProgressOAuthGeneration.FromAccount(await accounts.FindAccountAsync(id), id);
+
+        async Task<string> View()
+            => Assert.Single(SidebarAgentProgressPresentation.Project(board.Snapshot(), await catalog.VerifyAsync(Current)).Rows).Request;
+
+        async Task<HttpStatusCode> Fetch(bool sendNonce = true, CodexCatalogScopeWitness? registrar = null)
+        {
+            var started = Assert.IsType<AgentProgressOAuthGeneration>(await Current(provider));
+            using var lease = Assert.IsType<AgentProgressOAuthCatalog.Fetch>(catalog.BeginFetch(provider, started));
+            using var witness = Assert.IsType<CodexCatalogScopeWitness.Observation>((registrar ?? witnessRegistry).Register(provider, started.Scope));
+            using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/oauth/codex/models?providerId=" + provider);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
+            if (sendNonce) request.Headers.Add(CodexCatalogScopeWitness.RequestHeader, witness.RequestId);
+            using var response = await _client.SendAsync(request);
+            var json = await response.Content.ReadAsStringAsync();
+            // The correlation and scope are not included in the Gateway API response or sent upstream.
+            Assert.DoesNotContain(started.Scope, json);
+            Assert.DoesNotContain(witness.RequestId, json);
+            Assert.False(response.Headers.Contains(CodexCatalogScopeWitness.RequestHeader));
+            lease.ObserveFailure(witness);
+            if (response.IsSuccessStatusCode)
+            {
+                using var document = JsonDocument.Parse(json);
+                lease.CompleteSuccessfulResponse(document.RootElement.GetProperty("models"), witness, await Current(provider));
+            }
+            return response.StatusCode;
+        }
+
+        var upstreamCalls = 0;
+        var mode = HttpStatusCode.OK;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unblock = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _paceTransport.RespondAsync = async (request, cancellationToken) =>
+        {
+            Assert.False(request.Headers.Contains(CodexCatalogScopeWitness.RequestHeader));
+            var upstreamAccount = Assert.Single(request.Headers.GetValues("ChatGPT-Account-Id"));
+            var number = Interlocked.Increment(ref upstreamCalls);
+            if (number == 2)
+            {
+                Assert.Equal("account-A", upstreamAccount);
+                entered.TrySetResult();
+                await unblock.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken);
+            }
+            return new HttpResponseMessage(mode)
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new
+                {
+                    models = new[] { new { slug = model, display_name = "Name " + upstreamAccount[^1], visibility = "list" } }
+                })
+            };
+        };
+
+        await Login("A", now);
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name A", await View());
+        Assert.Equal(1, upstreamCalls); // Status rendering alone performs no provider fetch.
+        var lateA = Fetch();
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Login("B", now.AddSeconds(1));
+            Assert.DoesNotContain("Name A", await View());
+            Assert.Equal(2, upstreamCalls);
+            Assert.Equal(HttpStatusCode.OK, await Fetch());
+            Assert.StartsWith("Name B", await View());
+        }
+        finally { unblock.TrySetResult(); }
+        Assert.Equal(HttpStatusCode.OK, await lateA);
+        Assert.StartsWith("Name B", await View());
+
+        mode = HttpStatusCode.BadGateway;
+        Assert.Equal(HttpStatusCode.BadRequest, await Fetch());
+        Assert.StartsWith("Name B", await View()); // Same generation transient failure preserves the last good.
+        mode = HttpStatusCode.Unauthorized;
+        Assert.Equal(HttpStatusCode.BadRequest, await Fetch());
+        Assert.DoesNotContain("Name B", await View()); // Auth failure invalidates the still-enabled generation.
+        mode = HttpStatusCode.OK;
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+        await _repository.UpsertProviderAsync(providerConfig with { Enabled = false });
+        Assert.Equal(HttpStatusCode.NotFound, await Fetch());
+        Assert.DoesNotContain("Name B", await View());
+        await _repository.UpsertProviderAsync(providerConfig);
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+        // The authenticated transport actually used a different account from the row being observed.
+        var leaseB = _paceTokens.Lease!;
+        _paceTokens.Lease = leaseB with { ChatGptAccountId = "account-A", AccountSubjectId = "subject-A" };
+        Assert.Equal(HttpStatusCode.OK, await Fetch()); // Import behavior remains unchanged.
+        Assert.DoesNotContain("Name A", await View());
+        Assert.DoesNotContain("Name B", await View());
+        _paceTokens.Lease = leaseB;
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+
+        // Without a correlated request, importing models can still succeed, but
+        // a missing nonce or one from another host's registry cannot name tasks.
+        Assert.Equal(HttpStatusCode.OK, await Fetch(sendNonce: false));
+        Assert.DoesNotContain("Name B", await View());
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+        Assert.Equal(HttpStatusCode.OK, await Fetch(registrar: new CodexCatalogScopeWitness()));
+        Assert.DoesNotContain("Name B", await View());
+        Assert.Equal(HttpStatusCode.OK, await Fetch());
+        Assert.StartsWith("Name B", await View());
+
+        await accounts.DeleteAsync(provider);
+        Assert.Null(await Current(provider));
+        Assert.DoesNotContain("Name B", await View());
+        Assert.Equal(13, upstreamCalls);
+    }
+
     private sealed class PaceTransport : HttpMessageHandler
     {
         public Func<HttpRequestMessage, HttpResponseMessage>? Respond { get; set; }
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>>? RespondAsync { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult((Respond ?? throw new InvalidOperationException("Unexpected live quota request."))(request));
+            => RespondAsync?.Invoke(request, cancellationToken)
+                ?? Task.FromResult((Respond ?? throw new InvalidOperationException("Unexpected live quota request."))(request));
     }
 
     private sealed class PaceTokens : IOAuthTokenCoordinator

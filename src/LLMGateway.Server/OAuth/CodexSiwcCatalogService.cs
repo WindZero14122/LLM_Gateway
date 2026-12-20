@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Providers.Codex;
 using LLMGateway.Providers.OAuth;
 
@@ -49,7 +50,8 @@ public sealed class CodexSiwcCatalogService(
         }
         if (!account.IsUsable(_timeProvider.GetUtcNow()))
         {
-            throw new OAuthTokenException("oauth_account_disabled", "The OpenAI OAuth account is disabled or unavailable.");
+            throw new OAuthTokenException(account is { Enabled: true, State: OAuthAccountState.TemporarilyUnavailable }
+                ? "oauth_account_unavailable" : "oauth_account_disabled", "The OpenAI OAuth account is disabled or unavailable.");
         }
 
         CodexSiwcCatalogCredential? savedCatalogCredential;
@@ -125,7 +127,11 @@ public sealed class CodexSiwcCatalogService(
 
     public async Task<IReadOnlyList<CodexSiwcModel>> GetModelsAsync(
         string providerId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        (await GetModelsAndScopeAsync(providerId, cancellationToken).ConfigureAwait(false)).Models;
+
+    internal async Task<(IReadOnlyList<CodexSiwcModel> Models, string? AccountScope)> GetModelsAndScopeAsync(
+        string providerId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(providerId)) throw new ArgumentException("A provider ID is required.", nameof(providerId));
         var account = await _accountRepository.FindAccountAsync(providerId, cancellationToken).ConfigureAwait(false);
@@ -137,13 +143,15 @@ public sealed class CodexSiwcCatalogService(
         }
         if (!account.IsUsable(_timeProvider.GetUtcNow()))
         {
-            throw new OAuthTokenException("oauth_account_disabled", "The OpenAI OAuth account is disabled or unavailable.");
+            throw new OAuthTokenException(account is { Enabled: true, State: OAuthAccountState.TemporarilyUnavailable }
+                ? "oauth_account_unavailable" : "oauth_account_disabled", "The OpenAI OAuth account is disabled or unavailable.");
         }
 
         var catalogCredential = await GetUsableCatalogCredentialAsync(account, cancellationToken).ConfigureAwait(false);
         try
         {
-            return await _client.GetModelsAsync(catalogCredential.AccessToken, cancellationToken).ConfigureAwait(false);
+            var models = await _client.GetModelsAsync(catalogCredential.AccessToken, cancellationToken).ConfigureAwait(false);
+            return (models, OAuthAccountScopeKey.FromCodexAccount(account));
         }
         catch (CodexSiwcException exception)
         {

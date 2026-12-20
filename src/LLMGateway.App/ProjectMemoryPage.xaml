@@ -40,7 +40,7 @@
                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
                   HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
-    <Grid x:Name="PageRoot" Margin="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
+    <Grid x:Name="PageRoot" Margin="0,0,12,12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
         <Grid x:Name="HeaderGrid" ColumnSpacing="12" RowSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
@@ -50,8 +50,8 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="0" />
             </Grid.RowDefinitions>
-            <StackPanel Spacing="4" VerticalAlignment="Center">
-                <TextBlock Text="项目" Style="{ThemeResource TitleTextBlockStyle}" />
+            <StackPanel Spacing="4" VerticalAlignment="Top">
+                <TextBlock x:Name="ProjectPageTitle" Text="项目" Style="{StaticResource GatewayPageTitleStyle}" />
                 <TextBlock Text="统一管理项目、绑定工作区文件夹与跨工具共享记忆。" Opacity="0.68" TextWrapping="Wrap" />
             </StackPanel>
             <Grid x:Name="HeaderActionsGrid" Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center" HorizontalAlignment="Right">

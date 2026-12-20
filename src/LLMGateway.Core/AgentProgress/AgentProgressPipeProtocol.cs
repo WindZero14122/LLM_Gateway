@@ -154,13 +154,18 @@ public static class AgentProgressPipeProtocol
                 || !CanonicalEnum<AgentProgressRole>(command, "Role")
                 || !CanonicalEnum<AgentProgressStage>(command, "Stage")
                 || !CanonicalEnum<AgentProgressModel>(command, "RequestedModel")
-                || !CanonicalEnum<AgentProgressEffort>(command, "RequestedEffort"))
+                || !CanonicalEnum<AgentProgressEffort>(command, "RequestedEffort")
+                || !CanonicalRequestedModelId(command))
                 return null;
             return root.Deserialize<AgentProgressEnvelope>(Options);
         }
         catch (JsonException) { return null; }
         catch (InvalidOperationException) { return null; }
     }
+
+    private static bool CanonicalRequestedModelId(JsonElement command) =>
+        !command.TryGetProperty("RequestedModelId", out var id) || id.ValueKind == JsonValueKind.Null ||
+        id.ValueKind == JsonValueKind.String && AgentProgressModelId.Normalize(id.GetString()) is not null;
 
     private static bool CanonicalEnum<T>(JsonElement node, string key, bool required = false) where T : struct, Enum
     {

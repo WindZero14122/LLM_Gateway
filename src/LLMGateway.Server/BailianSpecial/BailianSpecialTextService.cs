@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using LLMGateway.Core;
 using LLMGateway.Core.Usage;
+using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 using LLMGateway.Server.Testing;
 
@@ -13,18 +14,19 @@ namespace LLMGateway.Server.BailianSpecial;
 internal sealed record TextSpecialResult(int Status, string? Error = null, byte[]? Body = null);
 
 internal sealed class BailianSpecialTextService(
-    GatewayRuntimeSnapshotStore snapshots, SpecialApiAccess access,
+    GatewayRuntimeSnapshotStore snapshots, IStoredGatewayConfigurationRepository repository,
     ProviderCredentialSelector credentials, IProviderCredentialDispatchValidator dispatchValidator,
     IProviderHttpClientResolver clients, TestConcurrencyGate gate, IUsageLedger ledger)
 {
     private sealed record Route(Provider Provider, ProviderModel Model, string PublicModelId, Uri Endpoint, bool IsBailian);
 
-    internal async Task<TextSpecialResult> ExecuteAsync(TextSpecialRequest request, string operation, bool bailianWire,
+    internal async Task<TextSpecialResult> ExecuteAsync(TextSpecialRequest request, bool bailianWire,
         GatewayAuthenticationPartition? partition, CancellationToken cancellationToken)
     {
-        var grant = await access.ResolveModelGrantAsync(partition, operation, request.PublicModel, cancellationToken).ConfigureAwait(false);
-        if (grant is null) return new(403, "special_api_access_denied");
-        if (ResolveRoute(snapshots.Current.Catalog, request, grant, bailianWire) is not { } route)
+        var snapshot = snapshots.Current;
+        if (SpecialApiLocalAccess.FindEnabledKey(snapshot.LocalApiKeys, partition) is not { } authenticatedKey)
+            return new(403, "special_api_access_denied");
+        if (ResolveRoute(snapshot.Catalog, request, bailianWire) is not { } route)
             return new(422, "special_api_model_unavailable");
 
         if (route.IsBailian && request.Operation == ModelType.Embedding)
@@ -49,15 +51,18 @@ internal sealed class BailianSpecialTextService(
             var invalid = await dispatchValidator.ValidateAsync(route.Provider.Kind, route.Provider.Id, credential.CredentialId,
                 credential.ApiKey, route.Provider.BaseUrl, route.Provider.Protocol, credential.CredentialRevision, token).ConfigureAwait(false);
             if (invalid is not null) return new(503, "special_api_provider_key_unavailable");
-            var freshGrant = await access.ResolveModelGrantAsync(partition, operation, request.PublicModel, token).ConfigureAwait(false);
+            // The published runtime can lag a persisted edit. Match the original route and authenticated
+            // key against the stored state as well as the latest published routing/runtime options.
+            var networkSettings = CommandCodeProviderIdentity.IsCommandCode(route.Provider.Kind, route.Provider.BaseUrl)
+                ? new[] { ProviderNetworkSettings.Key(route.Provider.Id) } : [];
+            var stored = await repository.LoadRuntimeSnapshotAsync(networkSettings, token).ConfigureAwait(false);
             var published = snapshots.Published;
-            if (freshGrant != grant || !published.LocalApiKeys.Any(key =>
-                    key.Enabled && string.Equals(key.Id, grant.LocalKeyId, StringComparison.Ordinal)))
+            if (!SpecialApiLocalAccess.IsSameEnabledKey(stored.LocalApiKeys, partition, authenticatedKey) ||
+                !SpecialApiLocalAccess.IsSameEnabledKey(published.LocalApiKeys, partition, authenticatedKey))
                 return new(403, "special_api_access_denied");
-            if (ResolveRoute(published.Catalog, request, grant, bailianWire) is not { } fresh ||
-                fresh.Endpoint != route.Endpoint || fresh.Model.ModelId != route.Model.ModelId ||
-                !string.Equals(fresh.Provider.BaseUrl, route.Provider.BaseUrl, StringComparison.Ordinal) ||
-                fresh.Provider.Protocol != route.Provider.Protocol)
+            if (ResolveRoute(published.Catalog, request, bailianWire) is not { } fresh ||
+                !SameRoute(route, fresh) || !MatchesStoredRoute(stored, route, request.Operation) ||
+                !MatchesStoredCredential(stored, snapshot, route.Provider, credential))
                 return new(422, "special_api_model_unavailable");
 
             return await SendAsync(request with { PublicModel = route.PublicModelId }, route, credential, token, cancellationToken).ConfigureAwait(false);
@@ -70,13 +75,74 @@ internal sealed class BailianSpecialTextService(
         }
     }
 
+    private static bool SameRoute(Route original, Route fresh)
+        => string.Equals(original.PublicModelId, fresh.PublicModelId, StringComparison.Ordinal) &&
+           string.Equals(original.Provider.Id, fresh.Provider.Id, StringComparison.Ordinal) &&
+           string.Equals(original.Model.Id, fresh.Model.Id, StringComparison.Ordinal) &&
+           string.Equals(original.Model.ModelId, fresh.Model.ModelId, StringComparison.Ordinal) &&
+           string.Equals(original.Provider.BaseUrl, fresh.Provider.BaseUrl, StringComparison.Ordinal) &&
+           original.Provider.Kind == fresh.Provider.Kind &&
+           original.Provider.Protocol == fresh.Provider.Protocol &&
+           original.Provider.NetworkOptions == fresh.Provider.NetworkOptions &&
+           original.Endpoint.AbsoluteUri == fresh.Endpoint.AbsoluteUri &&
+           original.IsBailian == fresh.IsBailian;
+
+    private static bool MatchesStoredRoute(StoredGatewaySnapshot snapshot, Route route, ModelType operation)
+    {
+        var exposed = snapshot.ExposedModels.Where(candidate => candidate.Enabled &&
+            string.Equals(candidate.PublicModelId, route.PublicModelId, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (exposed.Length != 1 ||
+            !string.Equals(exposed[0].PublicModelId, route.PublicModelId, StringComparison.Ordinal) ||
+            !string.Equals(exposed[0].Kind, nameof(ExposedModelKind.Direct), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(exposed[0].DirectProviderModelId, route.Model.Id, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var model = snapshot.ProviderModels.FirstOrDefault(candidate => candidate.Id == route.Model.Id);
+        if (model is not { Enabled: true } ||
+            !string.Equals(model.ProviderId, route.Provider.Id, StringComparison.Ordinal) ||
+            !string.Equals(model.UpstreamModelId, route.Model.ModelId, StringComparison.Ordinal) ||
+            (model.PrimaryModelType != operation && !GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson).Contains(operation)))
+            return false;
+        var provider = snapshot.Providers.FirstOrDefault(candidate => candidate.Id == route.Provider.Id);
+        return provider is { Enabled: true } &&
+            provider.Kind == route.Provider.Kind &&
+            (provider.Protocol ?? UpstreamProtocol.ChatCompletions) == route.Provider.Protocol &&
+            (model.Protocol ?? provider.Protocol ?? UpstreamProtocol.ChatCompletions) == UpstreamProtocol.ChatCompletions &&
+            Uri.TryCreate(provider.BaseUrl, UriKind.Absolute, out var currentEndpoint) &&
+            string.Equals(currentEndpoint.AbsoluteUri, route.Provider.EndpointUri.AbsoluteUri, StringComparison.Ordinal) &&
+            (!CommandCodeProviderIdentity.IsCommandCode(provider.Kind, provider.BaseUrl) ||
+             ProviderNetworkSettings.Deserialize(snapshot.AppSettings?.GetValueOrDefault(ProviderNetworkSettings.Key(provider.Id))) ==
+                route.Provider.NetworkOptions);
+    }
+
+    private static bool MatchesStoredCredential(StoredGatewaySnapshot stored, GatewayRuntimeSnapshot initial,
+        Provider route, ProviderCredentialSelection credential)
+    {
+        if (!initial.Providers.TryGetValue(route.Id, out var before) ||
+            stored.Providers.FirstOrDefault(candidate => candidate.Id == route.Id) is not { } now ||
+            now.CredentialRevision != credential.CredentialRevision ||
+            now.CredentialStrategy != before.CredentialStrategy)
+            return false;
+        if (!credential.IsManagedKeySet)
+            return now.CredentialStrategy == ProviderCredentialStrategy.LegacySingle &&
+                now.PrimaryCredentialId == credential.CredentialId && now.ProtectedApiKey == before.ProtectedApiKey;
+
+        var previous = initial.ProviderCredentials.GetValueOrDefault(route.Id, []).FirstOrDefault(entry => entry.Id == credential.CredentialId);
+        var current = stored.ProviderCredentials?.FirstOrDefault(entry => entry.ProviderId == route.Id && entry.Id == credential.CredentialId);
+        return previous is not null && current is { Enabled: true } &&
+            current.ProtectedApiKey == previous.ProtectedApiKey &&
+            current.ProtocolBinding == route.Protocol &&
+            ProviderCredentialEndpoint.Matches(current.BaseUrlBinding, route.BaseUrl);
+    }
+
+    // Compatibility for the old desktop dialog only. Requests are never authorized by a stored grant.
     internal static bool MatchesConfiguredGrant(GatewayRuntimeConfiguration runtime, GatewayRuntimeSnapshot snapshot,
         SpecialApiModelGrant grant, ModelType type)
     {
         var request = new TextSpecialRequest(grant.PublicModelId, type, 1, default);
-        var route = ResolveRoute(snapshot.Catalog, request, grant, bailianWire: false) ??
-                    ResolveRoute(snapshot.Catalog, request, grant, bailianWire: true);
-        if (route is null) return false;
+        var route = ResolveRoute(snapshot.Catalog, request, bailianWire: false) ??
+                    ResolveRoute(snapshot.Catalog, request, bailianWire: true);
+        if (route is null || !string.Equals(route.Provider.Id, grant.ProviderId, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(route.Model.Id, grant.ProviderModelId, StringComparison.OrdinalIgnoreCase)) return false;
         try
         {
             var credential = runtime.SelectProviderCredential(route.Provider.Id, expectedRoute: route.Provider);
@@ -93,15 +159,16 @@ internal sealed class BailianSpecialTextService(
            !credential.ApiKey.StartsWith("sk-sp-", StringComparison.Ordinal) &&
            (!route.IsBailian || BailianMediaProvider.AcceptsApiKey(ProviderKind.BailianPayAsYouGo, credential.ApiKey));
 
-    private static Route? ResolveRoute(GatewayCatalogSnapshot snapshot, TextSpecialRequest request, SpecialApiModelGrant grant, bool bailianWire)
+    private static Route? ResolveRoute(GatewayCatalogSnapshot snapshot, TextSpecialRequest request, bool bailianWire)
     {
         // Do not turn implicit slugs, Codex aliases, race pools or a retired mapping into a paid route.
-        var exposed = snapshot.ExposedModels.SingleOrDefault(candidate => candidate.IsEnabled &&
-            string.Equals(candidate.PublicModelId, request.PublicModel, StringComparison.OrdinalIgnoreCase));
-        if (exposed?.DirectMapping is not { IsEnabled: true } mapping ||
+        if (!SpecialApiLocalAccess.IsCanonicalId(request.PublicModel)) return null;
+        var candidates = snapshot.ExposedModels.Where(candidate => candidate.IsEnabled &&
+            string.Equals(candidate.PublicModelId, request.PublicModel, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
+        if (candidates.Length != 1 || candidates[0].DirectMapping is not { IsEnabled: true } mapping ||
             snapshot.FindById(mapping.ProviderModelId) is not { IsEnabled: true } model ||
             snapshot.FindProviderById(model.ProviderId) is not { IsEnabled: true, Kind: ProviderKind.OpenAiCompatibleApiKey } provider ||
-            !SpecialApiAccess.MatchesModel(grant, exposed.PublicModelId, provider.Id, model.Id) ||
+            !SpecialApiLocalAccess.IsCanonicalId(provider.Id) || !SpecialApiLocalAccess.IsCanonicalId(model.Id) ||
             (model.PrimaryModelType != request.Operation && !model.ModelTypes.Contains(request.Operation)) ||
             (model.ProtocolOverride ?? provider.Protocol) != UpstreamProtocol.ChatCompletions ||
             (provider.Protocol != UpstreamProtocol.ChatCompletions && provider.Protocol != UpstreamProtocol.Responses) ||
@@ -113,12 +180,12 @@ internal sealed class BailianSpecialTextService(
         if (isBailian != bailianWire) return null;
         if (isBailian)
             return BailianSpecialTextCatalog.TryResolve(provider.BaseUrl, model.ModelId, request.Operation, out _, out var endpoint)
-                ? new(provider, model, exposed.PublicModelId, endpoint!, true) : null;
+                ? new(provider, model, candidates[0].PublicModelId, endpoint!, true) : null;
 
         // An explicit generic compatible embedding route is distinct from native Bailian billing.
         if (request.Operation != ModelType.Embedding || !BailianSpecialTextCatalog.IsGenericEmbeddingEndpoint(uri))
             return null;
-        return new(provider, model, exposed.PublicModelId, ProviderUpstreamRequestFactory.EmbeddingsEndpoint(provider), false);
+        return new(provider, model, candidates[0].PublicModelId, ProviderUpstreamRequestFactory.EmbeddingsEndpoint(provider), false);
     }
 
     private async Task<TextSpecialResult> SendAsync(TextSpecialRequest request, Route route,

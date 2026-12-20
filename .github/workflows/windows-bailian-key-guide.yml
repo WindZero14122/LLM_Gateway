@@ -34,7 +34,7 @@ jobs:
         run: |
           dotnet publish src/LLMGateway.App/LLMGateway.App.csproj -c Release -r win-x64 -o artifacts/bailian-key-guide-publish -p:Platform=x64 -p:PlatformTarget=x64 -p:WindowsPackageType=None -p:WindowsAppSDKSelfContained=true -p:SelfContained=true -p:PublishReadyToRun=true -p:PublishTrimmed=false -p:EnableMsixTooling=false
           if ($LASTEXITCODE -ne 0) { throw "x64 application publish failed ($LASTEXITCODE)." }
-      - name: Verify Key help, exact grant persistence and model labels
+      - name: Verify visible Key reference, copy examples and model labels
         shell: pwsh
         run: |
           & ./eng/Smoke-PublishedApp.ps1 -PublishDirectory artifacts/bailian-key-guide-publish -CheckBailianKeyGuide

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
+using LLMGateway.App.Controls;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using Microsoft.UI.Windowing;
@@ -9,6 +10,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Windows.Graphics;
@@ -66,7 +68,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
                 passed = false,
                 stage = "before fixture window",
                 error = error.GetType().Name,
-                detail = $"HRESULT 0x{error.HResult:X8}"
+                detail = SafeExceptionDetail(error)
             }));
             Environment.ExitCode = 1;
         }
@@ -99,12 +101,19 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             // Do not use desktop registry, credentials, update, WebDAV or gateway startup paths.
             await repository.SetAppSettingAsync("AutoStart", "false", token);
             await repository.SetAppSettingAsync("Sync.WebDav.AutoSyncEnabled", "false", token);
+            await repository.SetAppSettingAsync(ElementMarkerSettings.SettingKey, "false", token);
             var syntheticKey = new WindowsDpapiSecretProtector().Protect("provider-geometry-fixture-key");
             for (var row = 1; row <= 40; row++)
             {
                 await repository.UpsertProviderAsync(new StoredProvider(
                     FixtureId(row), $"Scrollbar fixture {row:00}", "http://127.0.0.1:1/v1", syntheticKey, false, row), token);
             }
+
+            _stage = "initializing isolated Settings preferences";
+            await InitializeGeometryFixtureSettingsAsync(directories, repository, token);
+            Require(MainWindowBackgroundPreferences.IsLoaded && ElementMarkerPreferences.IsLoaded &&
+                !ElementMarkerPreferences.IsEnabled,
+                "The fixture's scratch appearance and disabled marker preferences did not initialize.");
 
             // Same compiled MainPage.xaml, NavigationView, ListView, template and
             // resize handler as release, unaltered. The plain test window does not
@@ -140,10 +149,14 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             Require(wide >= 920 && height >= 500, "The actual work area cannot host the required wide provider layout.");
             var narrowHeight = Math.Min(580, height);
 
-            await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Dark, token);
+            await CheckGeometryAsync("wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Dark, token);
+            await CheckHeadingAndKeyRowAsync("wide expanded", page, nav, 28, 28, ElementTheme.Dark, token);
+            await CheckSidebarTabChoicesAsync(window, page, nav, token);
             await CheckGeometryAsync("narrow expanded", window, page, nav, list, 720, narrowHeight, true, 16, 20, ElementTheme.Light, token);
+            await CheckHeadingAndKeyRowAsync("narrow expanded", page, nav, 16, 20, ElementTheme.Light, token);
             await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
-            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 36, 28, ElementTheme.Light, token);
+            await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Light, token);
+            await CheckSidebarTaskCardReadabilityAsync(window, token);
             Finish(null);
         }
         catch (Exception error)
@@ -206,13 +219,15 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var header = (FrameworkElement)list.Header;
         var first = list.Items.OfType<ProviderCard>().Single(card => card.Source.Id == FixtureId(1));
         var last = (ProviderCard)list.Items.Last();
-        scroll.ChangeView(null, 0, null, disableAnimation: true);
-        await WaitFor(() => scroll.VerticalOffset <= 1 && GetCard(list, first) is { ActualWidth: > 0 },
-            "The first synthetic provider card did not realize at the top.", token);
-        // Allow the same production native pane transition to settle before
-        // measuring. The width toggle checks below still fail if it never did.
+        _stage = mode + ": provider scroll origin after navigation";
+        // MainPage queues ScrollIntoView(first, Leading) on page entry. It can
+        // outlast the initial scrollable-viewport predicate, especially while
+        // resizing the pane. Let the native transition settle before targeting
+        // offset zero (above the first row, where the list header belongs).
         await Task.Delay(300, token);
+        await RestoreProviderTopAsync(mode, list, scroll, first, token);
 
+        _stage = mode + ": native top geometry";
         Require(VisualStateManager.GoToState(scroll, "MouseIndicator", useTransitions: false),
             "The native mouse indicator was lost before geometry sampling.");
         scroll.UpdateLayout();
@@ -226,9 +241,16 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var thumbAtTop = Bounds(thumb, page);
         var glyphAtTop = Bounds(thumbVisual, page);
         var heading = Bounds(header, page);
-        var firstRow = (ListViewItem)list.ContainerFromItem(first);
+        var title = Named<TextBlock>(header, "ProvidersPageTitle");
+        var titleBounds = Bounds(title, page);
+        var firstRow = list.ContainerFromItem(first) as ListViewItem
+            ?? throw new FixtureFailure("The native first row was lost before measuring at the scroll origin.");
         var firstRowBounds = Bounds(firstRow, page);
-        var firstCard = Bounds(GetCard(list, first)!, page);
+        var firstCard = Bounds(GetCard(list, first) ??
+            throw new FixtureFailure("The native first card was lost before measuring at the scroll origin."), page);
+        Require(scroll.VerticalOffset <= 1 && Near(heading.Top, viewport.Top) &&
+            firstCard.Top >= viewport.Top - 1 && firstCard.Bottom <= viewport.Bottom + 1,
+            "The header and first card must actually be visible together at the native scroll origin.");
         var fixtureButton = Bounds(headerButton, page);
         _measurements.Add(FormattableString.Invariant(
             $"{mode} {theme}: page={Shape(pageBounds)} pane={Shape(paneBounds)} occupied={occupiedWidth:F1} content={Shape(content)} list={Shape(listBounds)} viewport={Shape(viewport)} bar={Shape(bar)} thumb={Shape(thumbAtTop)} glyph={Shape(glyphAtTop)} header={Shape(heading)} add={Shape(fixtureButton)} row={Shape(firstRowBounds)} first={Shape(firstCard)}"));
@@ -252,13 +274,17 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         Require(Near(viewport.Top - content.Top, expectedTop) && Near(viewport.Bottom, content.Bottom) &&
             Near(viewport.Bottom, pageBounds.Bottom),
             "The intended top inset must not introduce a bottom strip.");
-        Require(Near(heading.Left - viewport.Left, expectedInset) && Near(viewport.Right - heading.Right, expectedInset) &&
-            Near(firstRowBounds.Left, heading.Left) && Near(firstRowBounds.Right, heading.Right) &&
-            // The stock item presenter additionally applies its own item padding.
-            Near(firstCard.Left - firstRowBounds.Left, firstRow.Padding.Left) &&
-            Near(firstRowBounds.Right - firstCard.Right, firstRow.Padding.Right) &&
-            Near(fixtureButton.Right, heading.Right),
-            "The responsive inset must remain on the header/add button and actual card, not on the scrollbar.");
+        var expectedTrailingInset = expectedInset == 28 ? 36 : 16;
+        Require(Near(heading.Left - viewport.Left, expectedInset) &&
+            Near(viewport.Right - heading.Right, expectedTrailingInset) &&
+            Near(firstRowBounds.Left, heading.Left) && Near(heading.Right - firstRowBounds.Right, 12) &&
+            Near(titleBounds.Left, heading.Left) && Near(titleBounds.Top, heading.Top) &&
+            Near(title.FontSize, 28, 0.01) && Near(fixtureButton.Right, heading.Right),
+            "The heading and actual card must share the leading rail while preserving the header action, exterior gap and scrollbar.");
+        Require(firstRow.Padding.Equals(new Thickness(0)) && Near(firstCard.Left, firstRowBounds.Left) &&
+            Near(firstCard.Right, firstRowBounds.Right) && Near(firstCard.Top, firstRowBounds.Top) &&
+            Near(firstCard.Bottom, firstRowBounds.Bottom) && Near(firstRow.Margin.Bottom, 8),
+            "The selectable row and its visible card surface must share all four edges; card spacing belongs outside the item.");
 
         _stage = mode + ": native scrolling";
         Require(scroll.ChangeView(null, Math.Min(300, scroll.ScrollableHeight / 2), null, disableAnimation: true),
@@ -292,6 +318,275 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             viewport.Bottom - lastCard.Bottom <= 14 &&
             Near(lastCard.Left, firstCard.Left) && Near(lastCard.Right, firstCard.Right),
             "The final real card must be visible at the bottom with only its normal row spacing.");
+    }
+
+    private async Task RestoreProviderTopAsync(
+        string mode, ListView list, ScrollViewer scroll, ProviderCard first, CancellationToken token)
+    {
+        var cardVisible = false;
+        bool FirstCardVisible()
+        {
+            if (GetCard(list, first) is not { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } card)
+                return cardVisible = false;
+            var bounds = Bounds(card, scroll);
+            return cardVisible = bounds.Bottom > 0 && bounds.Top < scroll.ActualHeight;
+        }
+
+        var start = scroll.VerticalOffset;
+        var neededRealization = !FirstCardVisible();
+        var zeroRequests = 0;
+        var acceptedZeroRequests = 0;
+        try
+        {
+            // Shorten the virtualized distance using the actual ListView, just
+            // as the bottom check does, rather than infer native realization
+            // from a still-scrollable retained viewport.
+            if (neededRealization)
+            {
+                list.ScrollIntoView(first, ScrollIntoViewAlignment.Leading);
+                await WaitFor(FirstCardVisible,
+                    "The native ListView did not realize its first row after returning from the prior view.", token);
+            }
+
+            // ScrollIntoView(Leading) is not the origin: it can put the header
+            // above the viewport. Explicitly confirm offset zero on two layout
+            // samples to catch a delayed native anchor or navigation reset.
+            var stableSamples = 0;
+            await WaitFor(() =>
+            {
+                if (scroll.VerticalOffset > 1)
+                {
+                    stableSamples = 0;
+                    zeroRequests++;
+                    if (scroll.ChangeView(null, 0, null, disableAnimation: true))
+                        acceptedZeroRequests++;
+                    return false;
+                }
+                if (!FirstCardVisible())
+                {
+                    stableSamples = 0;
+                    return false;
+                }
+                return ++stableSamples >= 2;
+            }, "The native viewport did not settle at offset zero with the first provider card visible.", token);
+        }
+        finally
+        {
+            // Diagnostic values are from this isolated synthetic ListView only.
+            _measurements.Add(FormattableString.Invariant(
+                $"{mode} top: offset={start:F1}->{scroll.VerticalOffset:F1}/{scroll.ScrollableHeight:F1} needed realization={neededRealization} visible={cardVisible} zero requests={acceptedZeroRequests}/{zeroRequests}"));
+        }
+    }
+
+    private async Task CheckHeadingAndKeyRowAsync(
+        string mode, MainPage page, NavigationView nav, double expectedInset, double expectedTop,
+        ElementTheme theme, CancellationToken token)
+    {
+        var host = Named<FrameworkElement>(nav, "RootContentHost");
+        void SelectPage(string id) => nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == id);
+        async Task<TextBlock> HeaderAsync(string navId, string name)
+        {
+            SelectPage(navId);
+            await WaitFor(() => Find<TextBlock>(page, name) is { IsLoaded: true, ActualWidth: > 0 } title &&
+                Near(Bounds(title, page).Top - Bounds(host, page).Top, expectedTop),
+                "The requested title did not settle at the intended top inset.", token);
+            return Named<TextBlock>(page, name);
+        }
+
+        _stage = mode + ": Home and Key heading/card geometry";
+        var home = await HeaderAsync("NavItemHome", "HomeHeaderTitle");
+        var homeBounds = Bounds(home, page);
+        var metric = Descendants(page).OfType<Border>()
+            .Single(element => AutomationProperties.GetAutomationId(element) == "HomeTodayTotalCard");
+        var metricBounds = Bounds(metric, page);
+        Require(Near(homeBounds.Left - Bounds(host, page).Left, expectedInset) &&
+            Near(homeBounds.Left, metricBounds.Left) && Near(home.FontSize, 28, 0.01) &&
+            home.Foreground is SolidColorBrush,
+            "Home's title and first metric card did not align to the reference rail.");
+        var homeFontSize = home.FontSize;
+        var homeFontWeight = home.FontWeight.Weight;
+        var homeLineHeight = home.LineHeight;
+        var homeForeground = ((SolidColorBrush)home.Foreground).Color;
+
+        var key = await HeaderAsync("NavItemKeys", "KeysPageTitle");
+        var keyBounds = Bounds(key, page);
+        Require(Near(keyBounds.Left, homeBounds.Left) && Near(keyBounds.Top, homeBounds.Top) &&
+            Near(key.FontSize, homeFontSize, 0.01) && key.FontWeight.Weight == homeFontWeight &&
+            key.LineHeight.Equals(homeLineHeight) && key.Foreground is SolidColorBrush keyBrush &&
+            keyBrush.Color.Equals(homeForeground),
+            "Key and Home must share position, typography and the active theme foreground.");
+
+        var tabs = Named<SelectorBar>(page, "KeyTabs");
+        var create = Named<Button>(page, "GenerateLocalApiKeyButton");
+        await WaitFor(() => tabs.SelectedItem?.Tag is "manage" && create.Visibility == Visibility.Visible &&
+            tabs.ActualWidth > 0 && create.ActualWidth > 0, "Key management did not settle by default.", token);
+        var row = Named<Grid>(page, "KeyTabsRow");
+        var tabBounds = Bounds(tabs, page);
+        var createBounds = Bounds(create, page);
+        Require(tabBounds.Right <= createBounds.Left + 1 &&
+            Near((tabBounds.Top + tabBounds.Bottom) / 2, (createBounds.Top + createBounds.Bottom) / 2) &&
+            Near(createBounds.Right, Bounds(row, page).Right),
+            "Create Key must stay on the tab row, centered and flush right without overlap.");
+        tabs.SelectedItem = tabs.Items[1];
+        await WaitFor(() => create.Visibility == Visibility.Collapsed &&
+            Named<StackPanel>(page, "KeyAccessPanel").Visibility == Visibility.Visible,
+            "Create Key action remained on the connection-guide tab.", token);
+        var document = Named<TextBlock>(page, "KeyTextExampleDocument");
+        var guideScroller = Named<ScrollViewer>(page, "MainScrollViewer");
+        await WaitFor(() => document.ActualWidth > 0 && guideScroller.ScrollableHeight > 100 &&
+            document.Text.Contains("POST /responses", StringComparison.Ordinal),
+            "The Key protocol reference must render immediately and stay vertically scrollable.", token);
+        Require(document.IsTextSelectionEnabled && document.TextWrapping == TextWrapping.Wrap &&
+            Near(Bounds(document, page).Left - Bounds(row, page).Left, 12) &&
+            Bounds(document, page).Right <= Bounds(row, page).Right,
+            "Selectable protocol examples must wrap inside the content rail.");
+        tabs.SelectedItem = tabs.Items[0];
+        await WaitFor(() => create.Visibility == Visibility.Visible,
+            "Create Key did not return on management.", token);
+        _measurements.Add(FormattableString.Invariant(
+            $"{mode} {theme}: Home title={Shape(homeBounds)} first metric={Shape(metricBounds)} Key title={Shape(keyBounds)} Key tabs={Shape(tabBounds)} new key={Shape(createBounds)}"));
+
+        SelectPage("NavItemProviders");
+        await WaitFor(() => Find<ListView>(page, "ProviderList") is { IsLoaded: true } provider &&
+            Find<ScrollViewer>(provider, "ScrollViewer") is { ScrollableHeight: > 200 },
+            "The provider viewport did not return after checking headings.", token);
+    }
+
+    private async Task CheckSidebarTabChoicesAsync(Window window, MainPage page, NavigationView nav, CancellationToken token)
+    {
+        _stage = "Settings: selecting the production destination";
+        nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == "NavItemSettings");
+        await WaitFor(() => Find<SelectorBar>(page, "SettingsTabs") is { IsLoaded: true, SelectedItem: not null },
+            "Settings tabs did not load.", token);
+        _stage = "Settings: selecting the real Sidebar category";
+        var tabs = Named<SelectorBar>(page, "SettingsTabs");
+        tabs.SelectedItem = tabs.Items.Single(item => item is not null &&
+            AutomationProperties.GetAutomationId(item) == "SettingsSidebarTab");
+        _stage = "Settings: waiting for six real controls at the wide viewport";
+        await WaitFor(() => tabs.SelectedItem?.Tag is "sidebar" &&
+            Find<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices") is { IsLoaded: true, ActualWidth: > 360 } value &&
+            value.Children.Count == SidebarTabStripLogic.DefaultOrder.Count,
+            "The real Settings sidebar preferences did not load at the wide width.", token);
+        _stage = "Settings: measuring the wide toggle rows";
+        var choices = Named<SidebarTabChoicePanel>(page, "SettingsSidebarTabChoices");
+        var toggles = choices.Children.OfType<ToggleSwitch>().ToArray();
+        Require(toggles.Select(x => x.Tag).SequenceEqual(SidebarTabStripLogic.DefaultOrder.Cast<object>()),
+            "Adaptive placement changed the Settings toggle order.");
+        var firstWide = Bounds(toggles[0], choices);
+        var secondWide = Bounds(toggles[1], choices);
+        Require(Near(firstWide.Top, secondWide.Top) && secondWide.Left >= firstWide.Right - 1,
+            "The Settings choices did not use two non-overlapping columns in the real wide panel.");
+        var wideWidth = choices.ActualWidth;
+
+        _stage = "Settings: resizing the whole client to 540 DIP and selecting Light";
+        const int narrowClient = 540;
+        var scale = page.XamlRoot.RasterizationScale;
+        window.AppWindow.ResizeClient(new SizeInt32((int)Math.Round(narrowClient * scale),
+            (int)Math.Round(page.ActualHeight * scale)));
+        page.RequestedTheme = ElementTheme.Light;
+        _stage = "Settings: waiting for the real narrow viewport and one column";
+        try
+        {
+            await WaitFor(() => Near(page.ActualWidth, narrowClient, 2) && page.ActualTheme == ElementTheme.Light &&
+                nav.IsPaneOpen && choices.ActualWidth is > 0 and < 360 &&
+                Bounds(toggles[1], choices).Top > Bounds(toggles[0], choices).Bottom,
+                "The real Settings page did not wrap to one column after narrowing the complete window.", token);
+        }
+        catch (FixtureFailure)
+        {
+            _measurements.Add(FormattableString.Invariant(
+                $"Settings narrow wait: target {narrowClient} DIP, client {page.ActualWidth:F1} DIP, content {choices.ActualWidth:F1} DIP, pane open={nav.IsPaneOpen}, theme={page.ActualTheme}"));
+            throw;
+        }
+
+        _stage = "Settings: measuring narrow toggle rows";
+        var rows = toggles.Select(toggle => Bounds(toggle, choices)).ToArray();
+        Require(rows.All(row => Near(row.Left, rows[0].Left) && row.Right <= choices.ActualWidth + 1) &&
+            rows.Zip(rows.Skip(1)).All(pair => pair.First.Bottom < pair.Second.Top),
+            "Narrow Settings controls overlap, overflow or change visual order.");
+        _measurements.Add(FormattableString.Invariant(
+            $"Settings sidebar choices: wide content {wideWidth:F1} DIP, two top-row bounds={Shape(firstWide)}/{Shape(secondWide)}; real narrow client {page.ActualWidth:F1} DIP and content {choices.ActualWidth:F1} DIP, {rows.Length} distinct rows"));
+
+        nav.SelectedItem = nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == "NavItemProviders");
+        await WaitFor(() => Find<ListView>(page, "ProviderList") is { IsLoaded: true } provider &&
+            Find<ScrollViewer>(provider, "ScrollViewer") is { ScrollableHeight: > 200 },
+            "The provider viewport did not return after checking Settings.", token);
+    }
+
+    private async Task CheckSidebarTaskCardReadabilityAsync(Window window, CancellationToken token)
+    {
+        _stage = "synthetic task card palette on both native themes";
+        // Use the actual app style on a neutral WinUI background in the fixture only.
+        // This does not inspect live sidebar data or simulate the user's custom material.
+        var surface = (StackPanel)XamlReader.Load("""
+            <StackPanel xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                        Padding="12" Spacing="4" />
+            """);
+        var style = (Style)Resources["SidebarAgentProgressTaskCardStyle"];
+        var cards = new List<(Border Card, TextBlock Title, TextBlock Detail)>();
+        foreach (var sample in new[] { ("Task 6.2", 0), ("Child 6.2", 12) })
+        {
+            var title = new TextBlock { Text = sample.Item1, TextWrapping = TextWrapping.Wrap };
+            var detail = new TextBlock { Text = "派单信息", FontSize = 12, Opacity = 0.78, TextWrapping = TextWrapping.Wrap };
+            var contents = new StackPanel { Spacing = 4 };
+            contents.Children.Add(title);
+            contents.Children.Add(detail);
+            var card = new Border { Style = style, Margin = new Thickness(sample.Item2, 0, 0, 0), Child = contents };
+            cards.Add((card, title, detail));
+            surface.Children.Add(card);
+        }
+        window.Content = surface;
+
+        foreach (var theme in new[] { ElementTheme.Light, ElementTheme.Dark })
+        {
+            _stage = $"synthetic task card palette: {theme}";
+            surface.RequestedTheme = theme;
+            await WaitFor(() => surface.ActualTheme == theme && cards.All(item => item.Card.ActualTheme == theme &&
+                item.Title.ActualWidth > 0 && item.Card.Background is SolidColorBrush && item.Detail.Foreground is SolidColorBrush),
+                "Task card theme resources or layout did not resolve.", token);
+            var backdrop = ((SolidColorBrush)surface.Background).Color;
+            foreach (var (card, title, detail) in cards)
+            {
+                var fill = (SolidColorBrush)card.Background;
+                var stroke = (SolidColorBrush)card.BorderBrush;
+                Require(fill.Color.A > 0 && stroke.Color.A > 0 && Near(card.BorderThickness.Left, 1),
+                    "Each synthetic task must resolve a visible native fill and stroke.");
+                var baseRgb = (backdrop.R / 255d, backdrop.G / 255d, backdrop.B / 255d);
+                var cardRgb = Composite(baseRgb, fill);
+                var titleRatio = Contrast(cardRgb, Composite(cardRgb, (SolidColorBrush)title.Foreground, title.Opacity));
+                var detailRatio = Contrast(cardRgb, Composite(cardRgb, (SolidColorBrush)detail.Foreground, detail.Opacity));
+                Require(titleRatio >= 4.5 && detailRatio >= 4.5,
+                    "Task title or subdued detail fell below 4.5:1 on the native theme sample.");
+                _measurements.Add(FormattableString.Invariant(
+                    $"Task card {theme}: title {titleRatio:F2}:1 and detail {detailRatio:F2}:1, fill alpha {fill.Color.A}, stroke alpha {stroke.Color.A}"));
+            }
+            var parent = Bounds(cards[0].Card, surface);
+            var child = Bounds(cards[1].Card, surface);
+            Require(child.Top > parent.Bottom && Near(child.Left - parent.Left, 12) && Near(child.Right, parent.Right),
+                "The two styled task cards must be separate, with hierarchy indentation outside the child card.");
+        }
+
+        static (double R, double G, double B) Composite((double R, double G, double B) under, SolidColorBrush brush, double opacity = 1)
+        {
+            var color = brush.Color;
+            var alpha = opacity * brush.Opacity * color.A / 255d;
+            return (under.R * (1 - alpha) + color.R / 255d * alpha,
+                under.G * (1 - alpha) + color.G / 255d * alpha,
+                under.B * (1 - alpha) + color.B / 255d * alpha);
+        }
+
+        static double Contrast((double R, double G, double B) first, (double R, double G, double B) second)
+        {
+            static double Linear(double part) => part <= 0.04045 ? part / 12.92 : Math.Pow((part + 0.055) / 1.055, 2.4);
+            static double Luminance((double R, double G, double B) c) => 0.2126 * Linear(c.R) + 0.7152 * Linear(c.G) + 0.0722 * Linear(c.B);
+            var a = Luminance(first);
+            var b = Luminance(second);
+            return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
+        }
     }
 
     private static Border? GetCard(ListView list, ProviderCard item)
@@ -365,13 +660,42 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             passed = error is null,
             stage = error is null ? "complete" : _stage,
             error = error?.GetType().Name,
-            detail = error is FixtureFailure ? error.Message :
-                error is null ? null : $"HRESULT 0x{error.HResult:X8}",
+            detail = error is null ? null : SafeExceptionDetail(error),
             measurements = _measurements
         }));
         _fixtureWindow?.Close();
         Environment.Exit(error is null ? 0 : 1);
     }
 
+    private static string SafeExceptionDetail(Exception error)
+    {
+        if (error is FixtureFailure) return error.Message;
+        var hresult = $"HRESULT 0x{error.HResult:X8}";
+        return error is ArgumentException { ParamName: "settings" or "imageStore" or "element" or "node" or "target" or "relative" or "source" or "value" } argument
+            ? $"{hresult}; parameter {argument.ParamName}"
+            : hresult;
+    }
+
     private sealed class FixtureFailure(string message) : Exception(message);
+}
+
+// This partial is compiled only in the native geometry fixture. The real Settings
+// XAML expects these two preference services before entering the page. Use the
+// existing fixture-only repository; do not call App.OnLaunched or start any broker.
+public partial class App
+{
+    internal async Task InitializeGeometryFixtureSettingsAsync(IDataDirectoryProvider directories,
+        SqliteGatewayConfigurationRepository repository, CancellationToken token)
+    {
+        ElementMarkerPreferences = new ElementMarkerSettings(
+            key => repository.GetAppSettingAsync(key, token),
+            (key, value) => repository.SetAppSettingAsync(key, value, token));
+        MainWindowBackgroundImageStore = new MainWindowBackgroundImageStore(directories);
+        MainWindowBackgroundPreferences = new MainWindowBackgroundSettings(
+            keys => repository.GetAppSettingsAsync(keys, token),
+            values => repository.SetAppSettingsAsync(values, token),
+            MainWindowBackgroundImageStore);
+        await ElementMarkerPreferences.LoadAsync();
+        await MainWindowBackgroundPreferences.LoadAsync();
+    }
 }

@@ -58,6 +58,7 @@ public static class CodexOAuthEndpoints
         GatewayAuthenticator authenticator,
         IStoredGatewayConfigurationRepository configuration,
         CodexAccountModelCatalogService catalogService,
+        CodexCatalogScopeWitness catalogWitness,
         CancellationToken cancellationToken)
     {
         if (await RejectNonLoopbackAsync(context).ConfigureAwait(false))
@@ -70,6 +71,8 @@ public static class CodexOAuthEndpoints
         }
 
         var requestedProviderId = context.Request.Query["providerId"].ToString();
+        var nonceHeader = context.Request.Headers[CodexCatalogScopeWitness.RequestHeader];
+        var nonce = nonceHeader.Count == 1 ? nonceHeader[0] : null;
         var snapshot = await configuration.LoadAsync(cancellationToken).ConfigureAwait(false);
         var provider = snapshot.Providers.FirstOrDefault(candidate =>
             candidate.Kind == ProviderKind.CodexOAuth &&
@@ -78,6 +81,7 @@ public static class CodexOAuthEndpoints
              string.Equals(candidate.Id, requestedProviderId, StringComparison.OrdinalIgnoreCase)));
         if (provider is null)
         {
+            catalogWitness.Record(nonce, requestedProviderId, null, "oauth_provider_missing");
             return Results.NotFound(OpenAiApiErrorResponse.Create(
                 "An enabled Codex OAuth provider is not configured.",
                 "oauth_provider_missing",
@@ -88,8 +92,9 @@ public static class CodexOAuthEndpoints
         {
             var versions = context.Request.Query["codexClientVersion"];
             var detectedClientVersion = versions.Count == 1 ? versions[0] : null;
-            var discovered = await catalogService.GetModelsAsync(provider.Id, cancellationToken, detectedClientVersion)
+            var (discovered, scope) = await catalogService.GetModelsAndScopeAsync(provider.Id, cancellationToken, detectedClientVersion)
                 .ConfigureAwait(false);
+            catalogWitness.Record(nonce, provider.Id, scope);
             return Results.Ok(new
             {
                 models = discovered.Select(model => new
@@ -102,6 +107,7 @@ public static class CodexOAuthEndpoints
         }
         catch (OAuthTokenException exception)
         {
+            catalogWitness.Record(nonce, provider.Id, null, exception.Code);
             return Results.BadRequest(OpenAiApiErrorResponse.Create(
                 exception.Message,
                 exception.Code,

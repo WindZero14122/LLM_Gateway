@@ -9,7 +9,8 @@ internal sealed record SidebarAgentProgressView(
 
 internal static class SidebarAgentProgressPresentation
 {
-    internal static SidebarAgentProgressView Project(AgentProgressSnapshot? snapshot)
+    internal static SidebarAgentProgressView Project(AgentProgressSnapshot? snapshot,
+        AgentProgressOAuthCatalogSnapshot? catalog = null)
     {
         if (snapshot is null)
             return new("", "\u4efb\u52a1\u72b6\u6001\u6e90\u4e0d\u53ef\u7528", "", []);
@@ -51,7 +52,7 @@ internal static class SidebarAgentProgressPresentation
             output.Add(new(
                 SafeLabel(item.Label) ?? Category(item.Category),
                 Category(item.Category) + " \u00b7 " + Role(item.Role),
-                Requested(item.RequestedModel, item.RequestedEffort),
+                Requested(item.RequestedModel, item.RequestedEffort, item.RequestedModelId, catalog),
                 item.IsStale ? "\u5f85\u66f4\u65b0" : Stage(item.Stage),
                 LocalTime(item.UpdatedAtUtc),
                 Math.Min(depth, 2)));
@@ -68,7 +69,8 @@ internal static class SidebarAgentProgressPresentation
             ? null : label;
     }
 
-    private static string Requested(AgentProgressModel model, AgentProgressEffort effort)
+    private static string Requested(AgentProgressModel model, AgentProgressEffort effort, string? requestedId,
+        AgentProgressOAuthCatalogSnapshot? catalog)
     {
         var modelLabel = model switch
         {
@@ -77,6 +79,13 @@ internal static class SidebarAgentProgressPresentation
             AgentProgressModel.Inherited => "\u7ee7\u627f\u6a21\u578b",
             _ => "\u6a21\u578b\u672a\u8bb0\u5f55",
         };
+        if (model == AgentProgressModel.Unknown && AgentProgressModelId.Normalize(requestedId) is { } id)
+        {
+            if (catalog?.Names.TryGetValue(id, out var name) == true)
+                modelLabel = name ?? id;
+            else if (catalog?.HasCatalog != true && AgentProgressModelId.CanShowUnverified(id))
+                modelLabel = id + "\uff08\u6d3e\u5355 ID\uff0c\u672a\u6838\u5bf9\u76ee\u5f55\uff09";
+        }
         var effortLabel = effort switch
         {
             AgentProgressEffort.Low => "Low",

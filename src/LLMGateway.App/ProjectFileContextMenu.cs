@@ -52,7 +52,8 @@ public static class ProjectFileContextMenu
     private const string LinkReason = "链接或快捷方式，暂不支持打开或预览。";
     private const string UnavailableReason = "当前无法访问此项。";
     private const string OpenNotAllowedReason = "暂不支持直接打开此类型文件，可复制路径或在资源管理器中定位。";
-    private const string NoPreviewReason = "暂不支持预览此类型文件，可用默认应用打开。";
+    private const string NoPreviewReason = "暂不支持预览此类型文件。";
+    private const string NoPreviewWithDefaultAppReason = "暂不支持预览此类型文件，可用默认应用打开。";
 
     public static IReadOnlyList<ProjectFileMenuItem> Build(ProjectFileEntry entry, ProjectFileMenuContext context)
     {
@@ -96,16 +97,19 @@ public static class ProjectFileContextMenu
         var canPreview = ProjectFileAccessPolicy.IsMarkdownFile(entry.Name) ||
                          ProjectFileAccessPolicy.IsTextFile(entry.Name) ||
                          ProjectFileAccessPolicy.IsImageFile(entry.Name);
-        var openLabel = isExecutable ? "运行" : "打开";
+        var openLabel = isExecutable
+            ? "运行"
+            : canOpenExternally ? "用默认应用打开" : "打开";
         var canOpen = isExecutable || canOpenExternally;
         var openDisabledReason = canOpen ? null : OpenNotAllowedReason;
+        var previewDisabledReason = canOpenExternally ? NoPreviewWithDefaultAppReason : NoPreviewReason;
 
         return new[]
         {
             new ProjectFileMenuItem(ProjectFileMenuCommand.Open, openLabel, ProjectFileVisuals.OpenGlyph,
                 canOpen, openDisabledReason),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Preview, "预览", ProjectFileVisuals.ViewGlyph,
-                canPreview, canPreview ? null : NoPreviewReason),
+                canPreview, canPreview ? null : previewDisabledReason),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Reveal, "在资源管理器中定位",
                 ProjectFileVisuals.OpenFolderGlyph, true),
             ProjectFileMenuItem.Separator,

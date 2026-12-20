@@ -125,20 +125,16 @@
                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
                               AutomationProperties.AutomationId="SidebarAgentProgressPanel"
                               AutomationProperties.Name="任务进度">
-                    <Border x:Name="AgentProgressPanel" Padding="12" Margin="12,12,12,20" CornerRadius="8"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1">
-                        <StackPanel Spacing="8">
-                            <TextBlock Text="任务" FontSize="16" FontWeight="SemiBold"
-                                       AutomationProperties.HeadingLevel="Level1" />
-                            <TextBlock x:Name="AgentProgressLastUpdate" FontSize="12" TextWrapping="Wrap"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
-                            <TextBlock x:Name="AgentProgressHint" FontSize="12" TextWrapping="Wrap"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
-                            <StackPanel x:Name="AgentProgressTaskList" Spacing="4"
-                                        AutomationProperties.Name="任务状态" />
-                        </StackPanel>
-                    </Border>
+                    <StackPanel x:Name="AgentProgressPanel" Spacing="8" Margin="12,12,12,20">
+                        <TextBlock Text="任务" FontSize="16" FontWeight="SemiBold"
+                                   AutomationProperties.HeadingLevel="Level1" />
+                        <TextBlock x:Name="AgentProgressLastUpdate" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                        <TextBlock x:Name="AgentProgressHint" FontSize="12" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="Collapsed" />
+                        <StackPanel x:Name="AgentProgressTaskList" Spacing="4"
+                                    AutomationProperties.Name="任务状态" />
+                    </StackPanel>
                 </ScrollViewer>
             </Grid>
             <Grid x:Name="ProjectPickerPopup" Visibility="Collapsed">

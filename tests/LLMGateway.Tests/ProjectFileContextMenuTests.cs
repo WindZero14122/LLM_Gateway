@@ -50,31 +50,55 @@ public sealed class ProjectFileContextMenuTests
     public void Previewable_files_allow_preview_and_open(string name)
     {
         var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
-        Assert.True(Item(items, ProjectFileMenuCommand.Preview).IsEnabled);
-        Assert.True(Item(items, ProjectFileMenuCommand.Open).IsEnabled);
+        var preview = Item(items, ProjectFileMenuCommand.Preview);
+        var open = Item(items, ProjectFileMenuCommand.Open);
+        Assert.True(preview.IsEnabled);
+        Assert.Equal("预览", preview.Text);
+        Assert.True(open.IsEnabled);
+        Assert.Equal("用默认应用打开", open.Text);
+        Assert.Null(open.DisabledReason);
+        Assert.Single(items, item => item.Text == "用默认应用打开");
+    }
+
+    [Theory]
+    [InlineData("paper.PDF")]
+    [InlineData("release.zip")]
+    public void Files_without_a_preview_can_still_open_in_the_default_application(string name)
+    {
+        var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
+        var open = Item(items, ProjectFileMenuCommand.Open);
+        var preview = Item(items, ProjectFileMenuCommand.Preview);
+        Assert.True(open.IsEnabled);
+        Assert.Equal("用默认应用打开", open.Text);
+        Assert.False(preview.IsEnabled);
+        Assert.Equal("暂不支持预览此类型文件，可用默认应用打开。", preview.DisabledReason);
+        Assert.Single(items, item => item.Text == "用默认应用打开");
     }
 
     [Theory]
     [InlineData("setup.exe")]
     [InlineData("core.dll")]
-    [InlineData("release.zip")]
-    public void Non_previewable_files_disable_preview_with_a_reason(string name)
+    public void Non_previewable_files_do_not_suggest_an_unavailable_default_app(string name)
     {
         var preview = Item(ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None),
             ProjectFileMenuCommand.Preview);
         Assert.False(preview.IsEnabled);
-        Assert.False(string.IsNullOrWhiteSpace(preview.DisabledReason));
+        Assert.Equal("暂不支持预览此类型文件。", preview.DisabledReason);
     }
 
     [Theory]
     [InlineData("build.ps1")]
     [InlineData("deploy.bat")]
     [InlineData("installer.msi")]
-    public void Shell_blocked_types_disable_open_but_keep_reveal_and_copy(string name)
+    [InlineData("external.url")]
+    [InlineData("Dockerfile")]
+    public void Shell_blocked_or_unlisted_types_disable_open_but_keep_reveal_and_copy(string name)
     {
         var items = ProjectFileContextMenu.Build(File(name), ProjectFileMenuContext.None);
         var open = Item(items, ProjectFileMenuCommand.Open);
         Assert.False(open.IsEnabled);
+        Assert.Equal("打开", open.Text);
+        Assert.DoesNotContain(items, item => item.Text == "用默认应用打开");
         Assert.False(string.IsNullOrWhiteSpace(open.DisabledReason));
         Assert.True(Item(items, ProjectFileMenuCommand.Reveal).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
@@ -91,6 +115,7 @@ public sealed class ProjectFileContextMenuTests
         Assert.True(open.IsEnabled);
         Assert.Equal("运行", open.Text);
         Assert.Null(open.DisabledReason);
+        Assert.DoesNotContain(items, item => item.Text == "用默认应用打开");
         Assert.True(Item(items, ProjectFileMenuCommand.Reveal).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
@@ -142,7 +167,10 @@ public sealed class ProjectFileContextMenuTests
     public void Directory_menu_offers_shell_and_refresh_actions()
     {
         var items = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false));
-        Assert.True(Item(items, ProjectFileMenuCommand.OpenContainingFolder).IsEnabled);
+        var open = Item(items, ProjectFileMenuCommand.OpenContainingFolder);
+        Assert.True(open.IsEnabled);
+        Assert.Equal("在资源管理器中打开", open.Text);
+        Assert.DoesNotContain(items, item => item.Text == "用默认应用打开");
         Assert.True(Item(items, ProjectFileMenuCommand.RefreshDirectory).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
@@ -167,6 +195,7 @@ public sealed class ProjectFileContextMenuTests
         Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Open);
         Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Preview);
         Assert.DoesNotContain(items, item => item.Command == ProjectFileMenuCommand.Reveal);
+        Assert.DoesNotContain(items, item => item.Text == "用默认应用打开");
         Assert.Contains(items, item => !item.IsEnabled && !string.IsNullOrWhiteSpace(item.DisabledReason));
     }
 
