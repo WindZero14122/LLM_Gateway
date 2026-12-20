@@ -10,6 +10,8 @@ namespace LLMGateway.Tests;
 
 public sealed class AgentProgressOAuthCatalogTests
 {
+    private static readonly AgentProgressOAuthGeneration TestGeneration = new("test-scope", DateTimeOffset.UnixEpoch);
+
     private static AgentProgressCommand Start(string? id) =>
         new(AgentProgressAction.Start, Guid.NewGuid(), 1, Category: AgentProgressCategory.Gateway,
             Role: AgentProgressRole.Test, Stage: AgentProgressStage.Working, RequestedEffort: AgentProgressEffort.High,
@@ -28,7 +30,7 @@ public sealed class AgentProgressOAuthCatalogTests
 
         Assert.Equal("gpt-6.2-astra", Assert.Single(dispatch.Items).RequestedModelId);
         Assert.StartsWith("gpt-6.2-astra\uff08\u6d3e\u5355 ID\uff0c\u672a\u6838\u5bf9\u76ee\u5f55\uff09", Request());
-        using (catalog.BeginFetch("codex")!)
+        using (catalog.BeginFetch("codex", TestGeneration)!)
             Assert.False(catalog.Snapshot().HasCatalog); // Offline/failure retained no invented catalog.
 
         Publish(catalog, "codex", """[{"id":"GpT-6.2-Astra","displayName":"GPT\u20116.2 Astra (OAuth)"},{"id":"gpt-8.4-new","displayName":"Brand New Model"}]""");
@@ -37,7 +39,7 @@ public sealed class AgentProgressOAuthCatalogTests
         var future = dispatch with { Items = [Assert.Single(dispatch.Items) with { RequestedModelId = "gpt-8.4-new" }] };
         Assert.StartsWith("Brand New Model", Assert.Single(SidebarAgentProgressPresentation.Project(future, frozen).Rows).Request);
 
-        using (catalog.BeginFetch("codex")!)
+        using (catalog.BeginFetch("codex", TestGeneration)!)
             Assert.Equal("GPT\u20116.2 Astra (OAuth) \u00b7 High\uff08\u6d3e\u5355\uff09", Request()); // No successful content.
         Publish(catalog, "codex", """[{"id":"gpt-6.2-astra","displayName":"new partial row"},{"id":"missing-display-name"}]""");
         Assert.Same(frozen, catalog.Snapshot());
@@ -56,7 +58,7 @@ public sealed class AgentProgressOAuthCatalogTests
     public void Multiple_providers_and_duplicate_names_conflict_deterministically_and_removed_fetches_cannot_return()
     {
         var catalog = new AgentProgressOAuthCatalog();
-        using var removedFetch = catalog.BeginFetch("to-delete")!;
+        using var removedFetch = catalog.BeginFetch("to-delete", TestGeneration)!;
         Publish(catalog, "to-delete", """[{"id":"gpt-6.2-astra","displayName":"Name Y"}]""");
         Publish(catalog, "kept", """[{"id":"gpt-6.2-astra","displayName":"Name X"}]""");
         Assert.Null(catalog.Snapshot().Names["gpt-6.2-astra"]);
@@ -65,7 +67,7 @@ public sealed class AgentProgressOAuthCatalogTests
         using var old = JsonDocument.Parse("""[{"id":"gpt-6.2-astra","displayName":"stale"}]""");
         removedFetch.PublishFullResponse(old.RootElement);
         Assert.Equal("Name X", catalog.Snapshot().Names["gpt-6.2-astra"]);
-        using var olderFetch = catalog.BeginFetch("kept")!;
+        using var olderFetch = catalog.BeginFetch("kept", TestGeneration)!;
         Publish(catalog, "kept", """[{"id":"gpt-6.2-astra","displayName":"Latest"}]""");
         olderFetch.PublishFullResponse(old.RootElement);
         Assert.Equal("Latest", catalog.Snapshot().Names["gpt-6.2-astra"]);
@@ -194,16 +196,16 @@ public sealed class AgentProgressOAuthCatalogTests
         Assert.Equal("Retained", catalog.Snapshot().Names["gpt-6.2-astra"]);
 
         var pending = Enumerable.Range(0, 31)
-            .Select(i => Assert.IsType<AgentProgressOAuthCatalog.Fetch>(catalog.BeginFetch("pending-" + i))).ToArray();
-        Assert.Null(catalog.BeginFetch("over-capacity"));
+            .Select(i => Assert.IsType<AgentProgressOAuthCatalog.Fetch>(catalog.BeginFetch("pending-" + i, TestGeneration))).ToArray();
+        Assert.Null(catalog.BeginFetch("over-capacity", TestGeneration));
         foreach (var request in pending) request.Dispose();
-        using var recovered = catalog.BeginFetch("over-capacity");
+        using var recovered = catalog.BeginFetch("over-capacity", TestGeneration);
         Assert.NotNull(recovered);
     }
 
     private static void Publish(AgentProgressOAuthCatalog catalog, string provider, string content)
     {
-        using var fetch = catalog.BeginFetch(provider)!;
+        using var fetch = catalog.BeginFetch(provider, TestGeneration)!;
         using var document = JsonDocument.Parse(content);
         fetch.PublishFullResponse(document.RootElement);
     }

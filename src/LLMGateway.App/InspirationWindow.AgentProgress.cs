@@ -10,6 +10,8 @@ public sealed partial class InspirationWindow
     private DispatcherQueueTimer? _agentProgressTimer;
     private SidebarAgentProgressView? _lastAgentProgressView;
     private bool _agentProgressHostVisible;
+    private bool _agentProgressRefreshing;
+    private bool _agentProgressRefreshAgain;
 
     private void InitializeAgentProgress()
     {
@@ -69,12 +71,41 @@ public sealed partial class InspirationWindow
             RefreshAgentProgress(forcePage: true);
     }
 
-    private void RefreshAgentProgress(bool forcePage = false)
+    private async void RefreshAgentProgress(bool forcePage = false)
     {
-        if (_windowClosed) return;
-        var app = Application.Current as App;
-        var snapshot = app?.AgentProgressBoard.Snapshot();
-        var view = SidebarAgentProgressPresentation.Project(snapshot, app?.AgentProgressOAuthCatalog.Snapshot());
+        if (_windowClosed || !_agentProgressHostVisible || _hiddenSidebarTabs.Contains(SidebarTab.Tasks)) return;
+        if (_agentProgressRefreshing)
+        {
+            _agentProgressRefreshAgain |= forcePage;
+            return;
+        }
+
+        _agentProgressRefreshing = true;
+        try
+        {
+            var app = Application.Current as App;
+            var snapshot = app?.AgentProgressBoard.Snapshot();
+            var catalog = app is not null && snapshot is { Enabled: true } &&
+                snapshot.Items.Any(item => item.RequestedModelId is not null)
+                ? await app.AgentProgressOAuthCatalog.VerifyAsync(app.ReadAgentProgressOAuthGenerationAsync)
+                : null;
+            if (_windowClosed || !_agentProgressHostVisible || _hiddenSidebarTabs.Contains(SidebarTab.Tasks)) return;
+            if (catalog is not null && app?.AgentProgressOAuthCatalog.IsCurrent(catalog) != true) catalog = null;
+            RenderAgentProgress(SidebarAgentProgressPresentation.Project(app?.AgentProgressBoard.Snapshot(), catalog), forcePage);
+        }
+        finally
+        {
+            _agentProgressRefreshing = false;
+            if (_agentProgressRefreshAgain)
+            {
+                _agentProgressRefreshAgain = false;
+                RefreshAgentProgress(forcePage: true);
+            }
+        }
+    }
+
+    private void RenderAgentProgress(SidebarAgentProgressView view, bool forcePage)
+    {
         var previous = _lastAgentProgressView;
         var changed = previous is null || previous.Count != view.Count || previous.Hint != view.Hint ||
             previous.LastUpdate != view.LastUpdate || !previous.Rows.SequenceEqual(view.Rows);

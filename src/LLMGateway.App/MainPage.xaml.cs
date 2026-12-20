@@ -4642,6 +4642,7 @@ private void UpdateGatewayStatus()
 
             if (result.Status == "succeeded")
             {
+                if (provider.Kind == ProviderKind.CodexOAuth) app.AgentProgressOAuthCatalog.Forget(provider.Id);
                 await ReloadAsync();
                 await RefreshProviderOAuthActionButtonsAsync(provider);
             }
@@ -4860,6 +4861,7 @@ private void UpdateGatewayStatus()
 
             if (result.Status == "succeeded")
             {
+                if (provider.Kind == ProviderKind.CodexOAuth) app.AgentProgressOAuthCatalog.Forget(provider.Id);
                 await ReloadAsync();
                 await RefreshProviderOAuthActionButtonsAsync(provider);
                 return;
@@ -14103,13 +14105,23 @@ private void UpdateGatewayStatus()
         {
             url += "&codexClientVersion=" + Uri.EscapeDataString(localVersion);
         }
-        using var progressCatalogFetch = provider is { Enabled: true, Kind: ProviderKind.CodexOAuth }
-            ? app.AgentProgressOAuthCatalog.BeginFetch(provider.Id)
+        var providerSupportsProgress = provider is { Enabled: true, Kind: ProviderKind.CodexOAuth };
+        var generation = providerSupportsProgress
+            ? await app.ReadAgentProgressOAuthGenerationAsync(provider.Id).ConfigureAwait(false)
+            : null;
+        using var progressCatalogFetch = generation is not null
+            ? app.AgentProgressOAuthCatalog.BeginFetch(provider.Id, generation)
+            : null;
+        using var accountWitness = progressCatalogFetch is not null && generation is not null
+            ? app.RegisterAgentProgressCatalogFetch(provider.Id, generation.Scope)
             : null;
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        if (accountWitness is not null)
+            request.Headers.Add(CodexCatalogScopeWitness.RequestHeader, accountWitness.RequestId);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", localApiKey);
         using var response = await SharedHttpClient.SendAsync(request).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        progressCatalogFetch?.ObserveFailure(accountWitness);
         if (!response.IsSuccessStatusCode)
         {
             var code = ReadOAuthErrorCode(body) ?? $"http_{(int)response.StatusCode}";
@@ -14147,7 +14159,13 @@ private void UpdateGatewayStatus()
                 return [];
             }
 
-            progressCatalogFetch?.PublishFullResponse(models);
+            if (progressCatalogFetch is not null)
+            {
+                var current = accountWitness?.Confirmed == true
+                    ? await app.ReadAgentProgressOAuthGenerationAsync(provider.Id).ConfigureAwait(false)
+                    : null;
+                progressCatalogFetch.CompleteSuccessfulResponse(models, accountWitness, current);
+            }
             return models.EnumerateArray()
                 .Where(static model => model.ValueKind == JsonValueKind.Object)
                 .Select(static model =>

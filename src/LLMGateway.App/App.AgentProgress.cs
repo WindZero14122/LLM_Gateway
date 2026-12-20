@@ -1,6 +1,8 @@
 using LLMGateway.Core.AgentProgress;
 using LLMGateway.Server.AgentProgress;
 using LLMGateway.Server.Logging;
+using LLMGateway.Server.OAuth;
+using LLMGateway.Infrastructure.Persistence;
 
 namespace LLMGateway.App;
 
@@ -9,6 +11,33 @@ public partial class App
     private AgentProgressDesktopLifetime? _agentProgressLifetime;
     private Task? _agentProgressInitialization;
     internal AgentProgressOAuthCatalog AgentProgressOAuthCatalog { get; } = new();
+    private SqliteOAuthCredentialRepository? _agentProgressOAuthAccounts;
+
+    // Microsoft.Data.Sqlite executes async DB work synchronously at its lowest layer.
+    // Do this small, read-only metadata lookup off the sidebar/UI thread, and never read tokens.
+    internal Task<AgentProgressOAuthGeneration?> ReadAgentProgressOAuthGenerationAsync(string providerId) => Task.Run(async () =>
+    {
+        try
+        {
+            var account = _agentProgressOAuthAccounts is { } repository
+                ? await repository.FindAccountAsync(providerId).ConfigureAwait(false)
+                : null;
+            return AgentProgressOAuthGeneration.FromAccount(account, providerId);
+        }
+        catch (System.Data.Common.DbException) { return null; }
+        catch (InvalidOperationException) { return null; }
+        catch (IOException) { return null; }
+    });
+
+    internal CodexCatalogScopeWitness.Observation? RegisterAgentProgressCatalogFetch(string providerId, string scope)
+    {
+        try
+        {
+            return (GetEmbeddedGatewayServices()?.GetService(typeof(CodexCatalogScopeWitness)) as CodexCatalogScopeWitness)
+                ?.Register(providerId, scope);
+        }
+        catch (ObjectDisposedException) { return null; } // The ordinary request may race a service shutdown.
+    }
 
     internal async Task<bool> GetAgentProgressEnabledAsync()
     {
@@ -21,6 +50,7 @@ public partial class App
 
     private void PrepareAgentProgress()
     {
+        _agentProgressOAuthAccounts = new(_dataDirectories);
         _agentProgressLifetime = new(async () =>
         {
             await _configurationRepository.InitializeAsync().ConfigureAwait(false);

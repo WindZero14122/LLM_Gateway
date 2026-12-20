@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using LLMGateway.Core;
+using LLMGateway.Core.OAuth;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers.Codex;
@@ -20,7 +21,9 @@ public sealed class CodexAccountModelCatalogServiceTests : IDisposable
             "{\"data\":[{\"id\":\"gpt-6.1-sol\",\"name\":\"GPT-6.1 Sol\",\"visibility\":\"list\"}]}")));
         var service = fixture.CreateService(legacyHandler);
 
-        var model = Assert.Single(await service.GetModelsAsync("codex-provider"));
+        var (models, scope) = await service.GetModelsAndScopeAsync("codex-provider", CancellationToken.None, null);
+        var model = Assert.Single(models);
+        Assert.Equal(OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject-1"), scope);
 
         Assert.Equal("gpt-6.1-sol", model.Id);
         Assert.Equal("GPT-6.1 Sol", model.DisplayName);
@@ -48,7 +51,9 @@ public sealed class CodexAccountModelCatalogServiceTests : IDisposable
         var legacyHandler = new RecordingHandler((_, _) => throw new InvalidOperationException("Legacy catalog must not be called."));
         var service = fixture.CreateService(legacyHandler);
 
-        var model = Assert.Single(await service.GetModelsAsync("codex-provider"));
+        var (models, scope) = await service.GetModelsAndScopeAsync("codex-provider", CancellationToken.None, null);
+        var model = Assert.Single(models);
+        Assert.Equal(OAuthAccountScopeKey.FromCodexIdentity("chatgpt-account", "subject-1"), scope);
 
         Assert.Equal("siwc-model", model.Id);
         Assert.Equal(0, fixture.Coordinator.AcquireCalls);
@@ -178,7 +183,8 @@ public sealed class CodexAccountModelCatalogServiceTests : IDisposable
         var siwcHandler = new RecordingHandler((_, _) => throw new InvalidOperationException("No SIWC grant means no SIWC network request."));
         var account = new OAuthAccount(
             "codex-provider", "codex-provider", OAuthProviderKind.Codex, "OpenAI", "user@example.com", "subject-1", true,
-            OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null, "{}");
+            OAuthAccountState.Ready, DateTimeOffset.UtcNow.AddHours(1), null, null, null, null, null,
+            """{"chatgptAccountId":"chatgpt-account"}""");
         var catalog = new CodexSiwcCatalogService(
             new CodexSiwcCatalogClient(new HttpClient(siwcHandler)),
             store,
@@ -240,7 +246,7 @@ public sealed class CodexAccountModelCatalogServiceTests : IDisposable
                 "legacy-access",
                 DateTimeOffset.UtcNow.AddHours(1),
                 "chatgpt-account",
-                new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" }));
+                new Dictionary<string, string> { ["chatgptAccountId"] = "chatgpt-account" }, AccountSubjectId: "subject-1"));
         }
 
         public Task InvalidateAsync(string accountId, OAuthInvalidationReason reason, CancellationToken cancellationToken = default)
