@@ -193,6 +193,36 @@
         </Border>
 
         <StackPanel Spacing="8">
+            <Border x:Name="CodexDotsTaskReportingCard" Padding="16" CornerRadius="8"
+                    local:ContentCard.IsSurface="True"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                    AutomationProperties.AutomationId="CodexDotsTaskReportingCard">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="Dots 任务上报" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                                   AutomationProperties.HeadingLevel="Level2" />
+                        <TextBlock Text="功能介绍" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                        <TextBlock Text="开启设置 → 侧边栏 → 接收本机代理进度后，浮动侧栏的任务页能看到 Dots 主动登记的任务名称、进度以及派单时指定的模型和思考档位。它不会自动发现所有子代理，也不同步聊天内容。"
+                                   TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <StackPanel Spacing="8">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                            <TextBlock Text="发给 Dots 的提示词" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                                       VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3" />
+                            <Button Grid.Column="1" Content="复制提示词" Click="CopyDotsTaskReportingPrompt_Click"
+                                    AutomationProperties.AutomationId="CopyDotsTaskReportingPromptButton" />
+                        </Grid>
+                        <Border Background="{ThemeResource ControlFillColorSecondaryBrush}" Padding="12" CornerRadius="8">
+                            <TextBlock x:Name="CodexDotsTaskReportingPromptText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
+                                       AutomationProperties.AutomationId="CodexDotsTaskReportingPromptText" />
+                        </Border>
+                        <TextBlock x:Name="CodexDotsTaskReportingCopyStatus" TextWrapping="Wrap"
+                                   AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
             <Border x:Name="CodexQuotaProtectionCard" Padding="16" CornerRadius="8"
                     local:ContentCard.IsSurface="True"
                     Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"

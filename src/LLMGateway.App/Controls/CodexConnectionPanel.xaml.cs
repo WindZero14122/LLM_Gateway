@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.System;
 
 namespace LLMGateway.App.Controls;
@@ -20,6 +21,7 @@ public sealed partial class CodexConnectionPanel : UserControl
     public CodexConnectionPanel()
     {
         InitializeComponent();
+        CodexDotsTaskReportingPromptText.Text = CodexDotsTaskReportingPrompt.Text;
         CodexStatisticsModeButton.Checked += ConnectionMode_Checked;
         CodexExternalModeButton.Checked += ConnectionMode_Checked;
         ConnectionModePill.SizeChanged += (_, _) => UpdateConnectionActionsLayout();
@@ -53,6 +55,21 @@ public sealed partial class CodexConnectionPanel : UserControl
             CodexUnifiedContextComboBox.IsEnabled = CodexUnifiedContextSwitch.IsEnabled && CodexUnifiedContextSwitch.IsOn;
         SizeChanged += (_, _) => UpdateLayoutForWidth();
         InitializeModelOrderDrag();
+    }
+
+    private void CopyDotsTaskReportingPrompt_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var package = new DataPackage();
+            package.SetText(CodexDotsTaskReportingPrompt.Text);
+            Clipboard.SetContent(package);
+            CodexDotsTaskReportingCopyStatus.Text = "已复制提示词。";
+        }
+        catch (Exception)
+        {
+            CodexDotsTaskReportingCopyStatus.Text = "复制失败，可直接选中提示词复制。";
+        }
     }
 
     private bool _settingMode;

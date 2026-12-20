@@ -35,6 +35,7 @@
     <Compile Include="..\..\src\LLMGateway.App\KeySpecialModelHelp.cs" Link="App\KeySpecialModelHelp.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalApiKeyEnvironment.cs" Link="App\LocalApiKeyEnvironment.cs" />
     <Compile Include="..\..\src\LLMGateway.App\CodexIntegrationManager.cs" Link="Codex\CodexIntegrationManager.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\Controls\CodexDotsTaskReportingPrompt.cs" Link="Codex\CodexDotsTaskReportingPrompt.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ModelTestPayloadFormatter.cs" Link="App\ModelTestPayloadFormatter.cs" />
     <Compile Include="..\..\src\LLMGateway.App\GatewayUpdateClient.cs" Link="App\GatewayUpdateClient.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AutoStartManager.cs" Link="App\AutoStartManager.cs" />
