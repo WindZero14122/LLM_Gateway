@@ -406,15 +406,48 @@ SELECT COUNT(*) FROM providers WHERE Id='$providerId' AND Name='$renamedProvider
             if ($item -and -not (Find-OwnedListItem $list $byName 'SmokeAlphaModel' -Visible)) { $item }
         } 'case-insensitive live filter hid Alpha and retained Beta without Enter'
         Confirm-ProviderModelSelectionCount 1 'the Alpha selection survived being filtered out'
-        Select-OwnedProviderModelRow $beta
-        Confirm-ProviderModelSelectionCount 2 'Beta selection was added without dropping the hidden Alpha'
+        if (Find-OwnedProviderControl $root $byId 'ProviderModelImportManualInput') {
+            throw 'The old second model input is still present.'
+        }
+        Send-OwnedProviderKey (Require-OwnedProviderControl 'ProviderModelImportSearchInput' -Visible) '{ENTER}'
+        Confirm-ProviderModelSelectionCount 2 'Enter staged the exact original Beta ID and kept the hidden Alpha'
+        Set-OwnedProviderText 'ProviderModelImportSearchInput' ' SmokeManualModel, SmokeManualModel, smokebetamodel '
+        $entryField = Require-OwnedProviderControl 'ProviderModelImportSearchInput' -Visible
+        Send-OwnedProviderKey $entryField '{ENTER}'
+        Confirm-ProviderModelSelectionCount 3 'CSV Enter staged one new manual row and did not duplicate an existing selection'
+        [void](Wait-ProviderEditingSmoke {
+            $peer = Find-OwnedProviderControl $root $byId 'ProviderModelImportSearchInput' -Visible
+            $peer -and (Test-OwnedProviderForeground $peer) -and
+                $peer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq ''
+        } 'the single input stayed focused and cleared after Enter')
+        [void](Wait-ProviderEditingSmoke {
+            Find-OwnedListItem $list $byName 'SmokeManualModel' -Visible
+        } 'the staged manual row is visible before saving')
+        if ((Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query "SELECT COUNT(*) FROM provider_models WHERE ProviderId='$providerId';") -cne '0') {
+            throw 'Enter unexpectedly saved models or closed the dialog.'
+        }
+
+        Set-OwnedProviderText 'ProviderModelImportSearchInput' 'SmokeOnlyTypedModel'
+        Confirm-ProviderModelSelectionCount 3 'an unmatched unsubmitted filter did not stage anything'
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
         [void](Wait-ProviderEditingSmoke {
             (Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
 SELECT UpstreamModelId FROM provider_models WHERE ProviderId='$providerId' ORDER BY UpstreamModelId COLLATE BINARY;
-"@) -ceq ('SmokeAlphaModel' + [char]10 + 'SmokeBetaModel')
-        } 'the filtered-out selection and the visible selection imported by their original IDs')
-        Write-Host 'Provider editing: live uppercase filter matched Beta without Enter, and imported both the hidden and visible chosen model IDs.'
+"@) -ceq ('SmokeAlphaModel' + [char]10 + 'SmokeBetaModel' + [char]10 + 'SmokeManualModel')
+        } 'primary import saved exactly the hidden selection and staged rows, not the typed filter')
+        Write-Host 'Provider editing: typing only filtered; Enter staged original and manual IDs, and explicit import saved exactly three models.'
+
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'AddProviderModelButton')
+        Set-OwnedProviderText 'ProviderModelImportSearchInput' 'SmokeCanceledModel'
+        Send-OwnedProviderKey (Require-OwnedProviderControl 'ProviderModelImportSearchInput' -Visible) '{ENTER}'
+        Confirm-ProviderModelSelectionCount 1 'Enter staged a new model in the separate cancel case'
+        Invoke-OwnedProviderControl (Require-OwnedProviderControl 'CloseButton' -Visible)
+        [void](Wait-ProviderEditingSmoke {
+            -not (Find-OwnedProviderControl $root $byId 'ProviderModelImportSearchInput' -Visible)
+        } 'Cancel closed the model input dialog')
+        if ((Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query "SELECT COUNT(*) FROM provider_models WHERE ProviderId='$providerId' AND UpstreamModelId='SmokeCanceledModel';") -cne '0') {
+            throw 'Cancel unexpectedly saved the staged manual model.'
+        }
 
         # Delete only the exact synthetic provider proven above. Require the
         # confirmation to name it and test both cancellation and confirmation.
@@ -430,7 +463,7 @@ SELECT UpstreamModelId FROM provider_models WHERE ProviderId='$providerId' ORDER
         if ((Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @"
 SELECT (SELECT COUNT(*) FROM providers WHERE Id='$providerId'),
        (SELECT COUNT(*) FROM provider_models WHERE ProviderId='$providerId');
-"@) -cne '1|2') { throw 'Canceling provider deletion changed the synthetic provider or its models.' }
+"@) -cne '1|3') { throw 'Canceling provider deletion changed the synthetic provider or its models.' }
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'ProviderDetailDeleteButton')
         [void](Wait-ProviderEditingSmoke { Find-OwnedProviderControl $root $byName $confirmationName -Visible } 'second delete confirmation for this synthetic provider')
         Invoke-OwnedProviderControl (Require-OwnedProviderControl 'PrimaryButton' -Visible)
@@ -441,7 +474,7 @@ SELECT (SELECT COUNT(*) FROM providers WHERE Id='$providerId'),
        (SELECT COUNT(*) FROM providers WHERE Id='provider-systemone-fixture' AND Protocol='SystemOne' AND Enabled=0 AND ProtectedApiKey='');
 "@) -ceq '0|0|1'
         } 'confirmed deletion removed just the synthetic provider and its models, leaving legacy intact')
-        Write-Host 'Provider editing: cancel preserved both imported models; confirm removed only the named synthetic provider and its models.'
+        Write-Host 'Provider editing: cancel preserved all three imported models; confirm removed only the named synthetic provider and its models.'
 
         # OpenCode template addition is a local configuration operation. No test,
         # model sync, or provider HTTP call is triggered for this template.

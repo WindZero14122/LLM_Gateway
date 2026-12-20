@@ -19,7 +19,7 @@ public sealed class ModelImportCatalogTests
         Assert.Equal(new[] { a }, catalog.Filter("QUIET"));
         Assert.Equal(new[] { a, b }, catalog.Filter("   "));
         Assert.Empty(catalog.Filter("not there"));
-        Assert.Empty(catalog.SelectedFromSnapshot());
+        Assert.Empty(catalog.SelectedModels());
     }
 
     [Fact]
@@ -34,13 +34,95 @@ public sealed class ModelImportCatalogTests
 
         var recovered = Create(catalog.CaptureSelection().ToArray());
         recovered.ReplaceSnapshot([new("other", "Current Other", "discovery metadata")]);
-        Assert.Equal("discovery metadata", Assert.Single(recovered.SelectedFromSnapshot()).Metadata);
+        Assert.Equal("discovery metadata", Assert.Single(recovered.SelectedModels()).Metadata);
         Assert.Equal(2, recovered.CaptureSelection().Count);
 
         recovered.ReplaceSnapshot([new("First", "Refreshed First", "new"), new("FIRST", "Duplicate")]);
-        Assert.Equal("new", Assert.Single(recovered.SelectedFromSnapshot()).Metadata);
+        Assert.Equal("new", Assert.Single(recovered.SelectedModels()).Metadata);
         recovered.SetSelected("FIRST", false);
-        Assert.Empty(recovered.SelectedFromSnapshot());
+        Assert.Empty(recovered.SelectedModels());
         Assert.Single(recovered.CaptureSelection());
+    }
+
+    [Fact]
+    public void Enter_stages_canonical_catalog_matches_and_new_ids_without_duplicates()
+    {
+        var catalog = Create("Beta");
+        var alpha = new Model("Alpha", "A Friendly Name", "upstream metadata");
+        var beta = new Model("Beta", "Beta");
+        catalog.ReplaceSnapshot([alpha, beta]);
+
+        Assert.Empty(catalog.Filter("MoDeL-X"));
+        Assert.Equal(new[] { beta }, catalog.SelectedModels()); // filtering alone does not stage
+        var result = catalog.StageIds(" alpha , BETA, model-x， MODEL-X , model-y\n ", id => new Model(id, id));
+        Assert.Equal((3, 1, 0), result);
+        Assert.Equal(new[] { "Alpha", "Beta", "model-x", "model-y" }, catalog.SelectedModels().Select(model => model.Id));
+        Assert.Same(alpha, catalog.SelectedModels().First());
+        Assert.Equal(4, catalog.AvailableSelectionCount);
+        Assert.Equal((0, 2, 0), catalog.StageIds(" ALPHA,MODEL-X ", id => new Model(id, id)));
+        Assert.Equal(4, catalog.Count);
+    }
+
+    [Fact]
+    public void Enter_works_without_catalog_and_ignores_blank_and_invalid_tokens()
+    {
+        var catalog = Create();
+        Assert.Equal((0, 0, 0), catalog.StageIds(" ,，\r\n  ", id => new Model(id, id)));
+        Assert.Equal((1, 0, 2), catalog.StageIds("Display Name, bad\tID, custom/id ", id => new Model(id, id)));
+        Assert.Equal("custom/id", Assert.Single(catalog.SelectedModels()).Id);
+        Assert.Equal("custom/id", Assert.Single(catalog.Filter("CUSTOM")).Id);
+        catalog.SetSelected("custom/id", false);
+        Assert.Empty(catalog.SelectedModels());
+    }
+
+    [Fact]
+    public void Entered_rows_survive_refresh_and_recovery_without_importing_unsubmitted_filter_text()
+    {
+        var catalog = Create();
+        catalog.ReplaceSnapshot([new("existing", "From upstream"), new("vanished", "Old discovery")]);
+        catalog.SetSelected("vanished", true);
+        catalog.StageIds("existing, entered", id => new Model(id, id));
+        Assert.Empty(catalog.Filter("never-submitted"));
+
+        var recovered = new ModelImportCatalog<Model>(
+            static model => model.Id, static model => model.Name, catalog.CaptureSelection(), catalog.CaptureEntered());
+        Assert.Equal(new[] { "existing", "entered" }, recovered.SelectedModels().Select(model => model.Id));
+        Assert.False(recovered.IsSelected("never-submitted"));
+        recovered.ReplaceSnapshot([new("Entered", "Now discoverable", "new metadata")]);
+        Assert.Equal("new metadata", Assert.Single(recovered.Filter("ENTereD")).Metadata);
+        recovered.ReplaceSnapshot([]);
+        Assert.Equal("new metadata", Assert.Single(recovered.Filter("ENTereD")).Metadata);
+        Assert.Equal(2, recovered.Count);
+        recovered.SetSelected("entered", false);
+        Assert.Equal("existing", Assert.Single(recovered.SelectedModels()).Id);
+    }
+
+    [Fact]
+    public void Enter_gesture_ignores_ime_commit_and_requires_focus_to_hold_until_key_release()
+    {
+        var gesture = new ModelImportEnterGesture();
+        Assert.False(gesture.Begin(physicalEnter: false, repeated: false, now: 0));
+        Assert.False(gesture.Release(physicalEnter: true));
+
+        gesture.CompositionStarted();
+        Assert.False(gesture.Begin(physicalEnter: true, repeated: false, now: 100));
+        gesture.CompositionEnded(120);
+        Assert.False(gesture.Release(physicalEnter: true));
+        Assert.False(gesture.Begin(physicalEnter: true, repeated: false, now: 130));
+        Assert.False(gesture.Release(physicalEnter: true));
+
+        Assert.True(gesture.Begin(physicalEnter: true, repeated: false, now: 250));
+        Assert.False(gesture.Begin(physicalEnter: true, repeated: true, now: 260));
+        Assert.True(gesture.Release(physicalEnter: true));
+        Assert.False(gesture.Release(physicalEnter: true));
+
+        Assert.True(gesture.Begin(physicalEnter: true, repeated: false, now: 270));
+        gesture.Cancel();
+        Assert.False(gesture.Release(physicalEnter: true));
+
+        Assert.True(gesture.Begin(physicalEnter: true, repeated: false, now: 300));
+        gesture.CompositionStarted();
+        gesture.CompositionEnded(310);
+        Assert.False(gesture.Release(physicalEnter: true));
     }
 }
