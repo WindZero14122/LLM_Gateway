@@ -541,11 +541,6 @@
                                                         <Button x:Name="ApiKeyRenameButton" Grid.Row="0" Grid.Column="3" Content="改名" Tag="{x:Bind Source}" Click="ApiKeyRename_Click" Padding="8,4" FontSize="12" />
                                                         <Button x:Name="ApiKeyDeleteButton" Grid.Row="0" Grid.Column="4" Content="删除" Tag="{x:Bind Source}" Click="ApiKeyDelete_Click" Padding="8,4" FontSize="12" />
                                                     </Grid>
-                                                    <Button HorizontalAlignment="Left"
-                                                        Content="特殊模型权限" Tag="{x:Bind Source}"
-                                                        AutomationProperties.Name="{x:Bind SpecialGrantAccessibleName, Mode=OneWay}"
-                                                        Click="EditSpecialApiGrants_Click"
-                                                        AutomationProperties.AutomationId="KeySpecialModelAccess" />
                                                 </StackPanel>
                                                 <ToggleSwitch x:Name="ApiKeyToggleSwitch" Grid.Row="0" Grid.Column="1" VerticalAlignment="Center" Tag="{x:Bind}" IsOn="{x:Bind IsEnabled, Mode=OneWay}" Toggled="ApiKeyToggle_Toggled" MinWidth="0" />
                                             </Grid>
@@ -572,28 +567,28 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
-                            <Expander Header="下游接入：协议与请求示例" IsExpanded="False"
-                                      HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                                      AutomationProperties.AutomationId="KeySpecialModelHelp">
-                                <StackPanel Spacing="8">
-                                    <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例为请求格式，不包含你的 Key；请在下游填入「Key 管理」生成的 Local API Key，不要填上游供应商密钥。"
-                                               TextWrapping="Wrap" />
-                                    <TextBlock Text="请选择与已添加模型匹配的协议。普通聊天和决策模型可从供应商卡片「复制ID」；向量、重排和百炼原协议媒体请在对应 Key 的「特殊模型权限」复制已授权的调用 ID。"
-                                               TextWrapping="Wrap" />
-                                    <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
-                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
-                                    <TextBlock Text="这些是独立于聊天接口的网关媒体接口。阿里云百炼媒体接口使用已配置的 Token Plan 供应商 ID；上传前请确认允许将素材发送给供应商。"
-                                               TextWrapping="Wrap" />
-                                    <Button Content="复制网关媒体请求示例" Click="CopyKeySpecialMediaExamples_Click"
-                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
-                                    <TextBlock Text="百炼原协议：发送原格式请求，改用网关地址与 Local API Key。只可调用已添加、开启并授权给该 Key 的模型。"
-                                               TextWrapping="Wrap" />
-                                    <Button Content="复制百炼原协议请求示例" Click="CopyKeyBailianExamples_Click"
-                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
-                                    <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap"
-                                               AutomationProperties.LiveSetting="Polite" />
-                                </StackPanel>
-                            </Expander>
+                            <StackPanel x:Name="KeyProtocolExamples" Spacing="8">
+                                <TextBlock Text="下游接入：协议与请求示例"
+                                           Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap"
+                                           AutomationProperties.AutomationId="KeySpecialModelHelp"
+                                           AutomationProperties.HeadingLevel="Level2" />
+                                <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例不含密钥：请填写「Key 管理」中任意已启用的 Local API Key，不要填上游供应商密钥。"
+                                           TextWrapping="Wrap" />
+                                <TextBlock Text="请选择已添加、开启且对下游开放的模型和匹配的协议。聊天、决策、向量和重排请求使用网关公开的调用 ID，不用模型显示名称。"
+                                           TextWrapping="Wrap" />
+                                <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
+                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
+                                <TextBlock Text="网关媒体接口使用已配置的百炼 Token Plan 供应商 ID。上传素材前须确认允许云端处理；调用可能产生供应商费用。"
+                                           TextWrapping="Wrap" />
+                                <Button Content="复制网关媒体请求示例" Click="CopyKeySpecialMediaExamples_Click"
+                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
+                                <TextBlock Text="百炼原协议保留原请求格式，仅替换网关地址与 Local API Key。百炼原协议媒体使用供应商已配置并开启的百炼原生模型 ID；不会另开通模型。"
+                                           TextWrapping="Wrap" />
+                                <Button Content="复制百炼原协议请求示例" Click="CopyKeyBailianExamples_Click"
+                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
+                                <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite" />
+                            </StackPanel>
                             <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" />
                         </StackPanel>
                     </StackPanel>

@@ -191,75 +191,58 @@ public static class BailianSmokeInputOwner
     }
 
     Assert-SmokeBailianFixture -DatabasePath $DatabasePath
+    $grantStoreCount = 'SELECT COUNT(*) FROM app_settings WHERE "Key"=''SpecialApi.AllowedModelGrants'';'
+    $initialGrantCount = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query $grantStoreCount
+    if ($initialGrantCount -cne '0') { throw 'The Key guide fixture should not require pre-existing Key grants.' }
+
     Select-B75Item (Wait-B75Node 'NavItemKeys')
-    $keyAction = 'Bailian UI fixture key 的特殊模型权限'
     $managementTab = Wait-B75Node 'KeyManagementTab' -Scroll
     if (-not $managementTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected) {
         throw 'Key management should be selected by default.'
     }
-    [void](Wait-B75Node 'GenerateLocalApiKeyButton' -Scroll)
-    [void](Wait-B75Node $keyAction -ByName -Control Button -Scroll)
-    if ((Find-B75Node 'KeySpecialModelHelp') -or (Find-B75Node 'KeyApiEndpointText')) {
-        throw 'The access guide is visible on the Key management tab.'
+    $accessTab = Wait-B75Node 'KeyAccessTab' -Scroll
+    $generate = Wait-B75Node 'GenerateLocalApiKeyButton' -Scroll
+    [void](Wait-B75Node 'ApiKeyList' -Scroll)
+    $tabBounds = $accessTab.Current.BoundingRectangle
+    $generateBounds = $generate.Current.BoundingRectangle
+    if ($tabBounds.IsEmpty -or $generateBounds.IsEmpty -or $generateBounds.Left -lt $tabBounds.Right - 1 -or
+        [Math]::Min($tabBounds.Bottom, $generateBounds.Bottom) -le [Math]::Max($tabBounds.Top, $generateBounds.Top)) {
+        throw 'Generate Key should appear to the right on the same row as the tab controls.'
+    }
+    if ((Find-B75Node 'KeySpecialModelAccess' -IncludeOffscreen) -or (Find-B75Node 'KeySpecialModelHelp') -or (Find-B75Node 'KeyApiEndpointText')) {
+        throw 'The deprecated Key grant editor or the access guide is on Key management.'
     }
 
-    Select-B75Item (Wait-B75Node 'KeyAccessTab' -Scroll)
+    Select-B75Item $accessTab
     [void](Wait-B75Node 'CopyApiBaseUrlButton' -Scroll)
     [void](Wait-B75Node 'ChangeGatewayPortButton' -Scroll)
-    $guide = Wait-B75Node 'KeySpecialModelHelp' -Scroll
+    $guide = Wait-B75Node 'KeySpecialModelHelp' -Control Text -Scroll
     if ((Find-B75Node 'GenerateLocalApiKeyButton') -or (Find-B75Node 'ApiKeyList') -or
-        (Find-B75Node $keyAction -ByName -Control Button)) {
-        throw 'A Key management control is visible on the access tab.'
+        (Find-B75Node 'KeySpecialModelAccess' -IncludeOffscreen)) {
+        throw 'A Key management or deprecated grant control is visible on the access tab.'
     }
-    if (Find-B75Node 'KeyTextExamplesCopy') { throw 'The Key guide must begin collapsed.' }
     $expand = $null
     if ($guide.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) {
-        $expand.Expand()
-    } else {
-        Invoke-B75Button (Wait-B75Node '下游接入：协议与请求示例' -ByName -Control Button -Scroll)
+        throw 'The always-visible guide heading must not expose a disclosure control.'
     }
 
     try {
-        Assert-B75CopiedExample 'KeyTextExamplesCopy' @('POST /responses', 'POST /messages', '<MODEL_ID>')
-        Assert-B75CopiedExample 'KeySpecialMediaExamplesCopy' @('POST /media/transcriptions', '<PROVIDER_ID>')
+        Assert-B75CopiedExample 'KeyTextExamplesCopy' @('POST /responses', 'POST /messages', '<MODEL_ID>', '任意已启用的 Local API Key')
+        Assert-B75CopiedExample 'KeySpecialMediaExamplesCopy' @('POST /media/transcriptions', '<PROVIDER_ID>', 'allow_cloud_processing')
         Assert-B75CopiedExample 'KeyBailianExamplesCopy' @('POST /v1/embeddings', 'POST /compatible-mode/v1/embeddings',
-            'POST /compatible-api/v1/reranks', 'X-LLMGateway-Allow-Cloud-Processing: true', '已保存的调用 ID')
+            'POST /compatible-api/v1/reranks', 'X-LLMGateway-Allow-Cloud-Processing: true', '网关显式暴露的模型 ID', '百炼原生模型 ID')
     } finally {
         Set-Clipboard -Value 'b75-hosted-fixture-finished'
     }
     Select-B75Item (Wait-B75Node 'KeyManagementTab' -Scroll)
-    [void](Wait-B75Node $keyAction -ByName -Control Button -Scroll)
+    [void](Wait-B75Node 'GenerateLocalApiKeyButton' -Scroll)
     if (Find-B75Node 'KeySpecialModelHelp') { throw 'Switching tabs did not hide the guide.' }
     Select-B75Item (Wait-B75Node 'KeyAccessTab' -Scroll)
     [void](Wait-B75Node 'KeyTextExamplesCopy' -Scroll)
-    Write-Host 'Bailian smoke: exclusive Key tabs and preserved expanded guide verified with three synthetic copy actions.'
-
-    Select-B75Item (Wait-B75Node 'KeyManagementTab' -Scroll)
-    Invoke-B75Button (Wait-B75Node $keyAction -ByName -Control Button -Scroll)
-    Set-B75Expanded (Wait-B75Node 'KeySpecialGrantChoice') $true
-    $grantChoice = '授权 · b75-public-vector · 文本向量 · Bailian UI fixture provider'
-    Select-B75Item (Wait-B75Node $grantChoice -ByName -Control ListItem)
-    Set-B75Expanded (Wait-B75Node 'KeySpecialGrantChoice') $false
-    Invoke-B75Button (Wait-B75Node '确认更改' -ByName -Control Button -RequireEnabled)
-    [void](Wait-B75Node '权限已保存' -ByName)
-    Invoke-B75Button (Wait-B75Node '关闭' -ByName -Control Button)
-    $value = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query @'
-SELECT "Value" FROM app_settings WHERE "Key"='SpecialApi.AllowedModelGrants';
-'@
-    $grants = @(ConvertFrom-Json -InputObject $value)
-    if ($grants.Count -ne 1 -or $grants[0].localKeyId -cne 'b75-ui-key' -or
-        $grants[0].publicModelId -cne 'b75-public-vector' -or $grants[0].providerId -cne 'b75-ui-provider' -or
-        $grants[0].providerModelId -cne 'b75-ui-model' -or $grants[0].operation -cne 'embeddings') {
-        throw 'The application did not persist the exact synthetic Key/provider/model/operation tuple.'
-    }
-    Invoke-B75Button (Wait-B75Node $keyAction -ByName -Control Button -Scroll)
-    $saved = Wait-B75Node 'KeySpecialGrantedModelIds'
-    if (-not $saved.Current.Name.Contains('b75-public-vector') -or -not $saved.Current.Name.Contains('embeddings') -or
-        $saved.Current.Name.Contains('b75-upstream-vector')) {
-        throw 'The saved grant did not display the exact downstream alias and operation.'
-    }
-    Invoke-B75Button (Wait-B75Node '取消' -ByName -Control Button)
-    Write-Host 'Bailian smoke: real scoped grant creation, disk persistence and re-opened downstream alias verified.'
+    $finalGrantCount = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query $grantStoreCount
+    if ($finalGrantCount -cne $initialGrantCount) { throw 'Opening the guide unexpectedly changed the legacy Key grant setting.' }
+    Assert-SmokeBailianFixture -DatabasePath $DatabasePath
+    Write-Host 'Bailian smoke: exclusive Key tabs, inline Generate, three directly accessible synthetic copy actions and no grant writes verified.'
 
     Select-B75Item (Wait-B75Node 'NavItemProviders')
     $providerItem = Wait-B75Node 'b75-ui-provider'

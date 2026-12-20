@@ -45,6 +45,7 @@ public sealed class KeySpecialModelHelpTests
             Assert.Equal("<MODEL_ID>", json.RootElement.GetProperty("model").GetString());
         }
         Assert.Contains("x-api-key: <LOCAL_API_KEY>", text);
+        Assert.Contains("任意已启用的 Local API Key", text);
     }
 
     [Fact]
@@ -55,8 +56,9 @@ public sealed class KeySpecialModelHelpTests
         Assert.Contains("Authorization: Bearer <LOCAL_API_KEY>", text);
         Assert.Contains("X-LLMGateway-Allow-Cloud-Processing: true", text);
         Assert.Contains("X-DashScope-Async: enable", text);
-        Assert.Contains("「特殊模型权限」", text);
-        Assert.Contains("「已保存的调用 ID」", text);
+        Assert.Contains("任意已启用的 Local API Key", text);
+        Assert.DoesNotContain("「特殊模型权限」", text);
+        Assert.DoesNotContain("「已保存的调用 ID」", text);
         Assert.Contains("网关显式暴露的模型 ID", text);
         Assert.Contains("百炼原生模型 ID", text);
         Assert.DoesNotContain("复制ID", text);
@@ -80,7 +82,7 @@ public sealed class KeySpecialModelHelpTests
     }
 
     [Fact]
-    public async Task Hosted_fixture_seeds_a_usable_loopback_grant_without_a_real_provider()
+    public async Task Hosted_fixture_seeds_an_enabled_key_and_exposed_model_without_a_real_provider()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !File.Exists(Path.Combine(root.FullName, "eng", "Smoke-BailianKeyFixture.sql")))
@@ -106,17 +108,21 @@ public sealed class KeySpecialModelHelpTests
             await command.ExecuteNonQueryAsync();
         }
 
-        var runtime = (LLMGateway.Server.GatewayRuntimeConfiguration)
-            app.Services.GetService(typeof(LLMGateway.Server.GatewayRuntimeConfiguration))!;
-        await runtime.ReloadAsync();
-        var candidate = Assert.Single(LLMGateway.Server.SpecialApiGrantCatalog.List(runtime, "b75-ui-key"));
-        Assert.Equal(new LLMGateway.Core.SpecialApiModelGrant("b75-ui-key", "b75-public-vector",
-            "b75-ui-provider", "b75-ui-model", LLMGateway.Core.SpecialApiModelGrants.Embeddings), candidate.Grant);
-        Assert.Single((await repo.LoadAsync()).ProviderModels);
+        var stored = await repo.LoadAsync();
+        var key = Assert.Single(stored.LocalApiKeys);
+        Assert.Equal("b75-ui-key", key.Id);
+        Assert.True(key.Enabled);
+        var model = Assert.Single(stored.ProviderModels);
+        Assert.Equal("b75-ui-model", model.Id);
+        Assert.True(model.Enabled);
+        var exposure = Assert.Single(stored.ExposedModels);
+        Assert.Equal("b75-public-vector", exposure.PublicModelId);
+        Assert.Equal(model.Id, exposure.DirectProviderModelId);
+        Assert.True(exposure.Enabled);
     }
 
     [Fact]
-    public void Key_help_defaults_collapsed_and_exposes_copy_action()
+    public void Key_help_is_permanently_visible_on_access_and_has_no_per_key_grant_editor()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.xaml")))
@@ -147,14 +153,19 @@ public sealed class KeySpecialModelHelpTests
         Assert.Equal("{x:Bind LocalApiKeys}", (string?)Assert.Single(management.Elements(w + "ListView")).Attribute("ItemsSource"));
         Assert.DoesNotContain(management.Elements(w + "Button"), e => (string?)e.Attribute("Click") == "GenerateLocalApiKeyButton_Click");
         Assert.DoesNotContain(access.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "GenerateLocalApiKeyButton_Click");
-        Assert.Contains(management.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "EditSpecialApiGrants_Click");
+        Assert.DoesNotContain(management.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "EditSpecialApiGrants_Click");
         Assert.DoesNotContain(management.Descendants(w + "TextBlock"), e => (string?)e.Attribute(x + "Name") == "KeyApiEndpointText");
         var endpoint = Assert.Single(access.Descendants(w + "TextBlock"), e => (string?)e.Attribute(x + "Name") == "KeyApiEndpointText");
         Assert.Equal("True", (string?)endpoint.Attribute("IsTextSelectionEnabled"));
         Assert.Single(keys.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "KeyApiEndpointText");
-        var help = Assert.Single(access.Elements(w + "Expander"), e => (string?)e.Attribute("AutomationProperties.AutomationId") == "KeySpecialModelHelp");
-        Assert.Equal("False", (string?)help.Attribute("IsExpanded"));
-        Assert.Contains(help.Descendants(w + "TextBlock"), e => ((string?)e.Attribute("Text"))?.Contains("「Key 管理」生成", StringComparison.Ordinal) == true);
+        var help = Assert.Single(access.Elements(w + "StackPanel"), e => (string?)e.Attribute(x + "Name") == "KeyProtocolExamples");
+        Assert.Null(help.Attribute("Visibility"));
+        Assert.Empty(help.Descendants(w + "Expander"));
+        var helpTitle = Assert.Single(help.Elements(w + "TextBlock"),
+            e => (string?)e.Attribute("AutomationProperties.AutomationId") == "KeySpecialModelHelp");
+        Assert.Equal("下游接入：协议与请求示例", (string?)helpTitle.Attribute("Text"));
+        Assert.Equal("Level2", (string?)helpTitle.Attribute("AutomationProperties.HeadingLevel"));
+        Assert.Contains(help.Descendants(w + "TextBlock"), e => ((string?)e.Attribute("Text"))?.Contains("任意已启用的 Local API Key", StringComparison.Ordinal) == true);
         var handler = File.ReadAllText(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.KeyTabs.cs"));
         Assert.Contains("tabs.SelectedItem ??= tabs.Items[0]", handler, StringComparison.Ordinal);
         Assert.Contains("var managementVisibility = showAccess ? Visibility.Collapsed : Visibility.Visible", handler, StringComparison.Ordinal);
@@ -164,10 +175,7 @@ public sealed class KeySpecialModelHelpTests
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeySpecialMediaExamples_Click");
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyTextExamples_Click");
         Assert.Contains(help.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "CopyKeyBailianExamples_Click");
-        Assert.Contains(keys.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "EditSpecialApiGrants_Click");
-        var accessPanel = File.ReadAllText(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.SpecialApiGrants.cs"));
-        Assert.Contains("existing.OrderBy(grant => grant.PublicModelId", accessPanel);
-        Assert.Contains("IsTextSelectionEnabled = true", accessPanel);
-        Assert.Contains("KeySpecialGrantedModelIds", accessPanel);
+        Assert.DoesNotContain(keys.Descendants(w + "Button"), e => (string?)e.Attribute("Click") == "EditSpecialApiGrants_Click");
+        Assert.False(File.Exists(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.SpecialApiGrants.cs")));
     }
 }

@@ -14789,7 +14789,6 @@ public sealed class LocalApiKeyCard : System.ComponentModel.INotifyPropertyChang
     public string Name => _source.Name;
     public bool IsEnabled => _source.Enabled;
     public string KeyHashPrefix => "sk-local-" + (_source.KeyHash.Length > 12 ? _source.KeyHash[..12] : _source.KeyHash);
-    public string SpecialGrantAccessibleName => $"{Name} 的特殊模型权限";
     public string DetailText => "创建 " + _source.CreatedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") +
                                 (_source.LastUsedAtUtc is { } last ? " · 最近使用 " + last.ToLocalTime().ToString("yyyy-MM-dd HH:mm") : " · 未使用") +
                                 " · " + (_source.Enabled ? "已启用" : "已停用");
