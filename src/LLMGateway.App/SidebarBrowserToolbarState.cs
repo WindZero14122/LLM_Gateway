@@ -7,6 +7,32 @@ internal enum SidebarBrowserAddressEscapeAction
     CollapseToolbar = 2
 }
 
+internal enum SidebarBrowserToolbarFocusTarget
+{
+    None = 0,
+    Tabs = 1,
+    Address = 2
+}
+
+internal sealed class SidebarBrowserToolbarKeyboardReveal
+{
+    private SidebarBrowserToolbarFocusTarget _target;
+
+    public bool IsPending => _target != SidebarBrowserToolbarFocusTarget.None;
+
+    public void Request(SidebarBrowserToolbarFocusTarget target) => _target = target;
+
+    public void Cancel() => _target = SidebarBrowserToolbarFocusTarget.None;
+
+    public SidebarBrowserToolbarFocusTarget TakeWhenInteractive(bool interactive)
+    {
+        if (!interactive) return SidebarBrowserToolbarFocusTarget.None;
+        var target = _target;
+        Cancel();
+        return target;
+    }
+}
+
 internal enum SidebarBrowserToolbarVisualPhase
 {
     Closed = 0,
@@ -142,9 +168,22 @@ internal sealed class SidebarBrowserToolbarState
     private TimeSpan? _dwellDeadline;
     private TimeSpan? _collapseDeadline;
     private bool? _manualVisibility;
+    private bool _keyboardFocusSuppressedByPointer;
+
+    public bool ShouldRetainKeyboardFocus(bool isPlatformKeyboardFocus, bool receivedKeyboardInput = false)
+        => !_keyboardFocusSuppressedByPointer && (isPlatformKeyboardFocus || receivedKeyboardInput);
 
     public bool IsExpanded { get; private set; } = true;
     public bool IsDwellPending => _dwellDeadline.HasValue;
+
+    public void OnPointerInteraction(bool releaseManualReveal)
+    {
+        _keyboardFocusSuppressedByPointer = true;
+        if (releaseManualReveal && _manualVisibility == true)
+            _manualVisibility = null;
+    }
+
+    public void OnKeyboardInteraction() => _keyboardFocusSuppressedByPointer = false;
 
     public void SetManualVisibility(bool visible) => _manualVisibility = visible;
 
