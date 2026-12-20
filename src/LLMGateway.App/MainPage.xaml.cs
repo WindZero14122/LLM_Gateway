@@ -1069,6 +1069,7 @@ private void UpdateGatewayStatus()
     {
         var apiBaseUrl = GatewayHost.BuildApiBaseUrl(((App)Application.Current).GatewayPort);
         if (KeyApiEndpointText is { } endpoint) endpoint.Text = apiBaseUrl;
+        RefreshKeyProtocolExampleDocuments(apiBaseUrl);
         if (LocalApiUsageHint is { } hint) hint.Text = "客户端填写上方地址和「Key 管理」中任意已启用的 Key。Key 已加密保存在本机。";
     }
 

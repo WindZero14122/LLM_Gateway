@@ -35,6 +35,8 @@ public sealed class KeySpecialModelHelpTests
     public void Text_examples_keep_protocol_shapes_separate_and_use_gateway_model_id()
     {
         var text = KeySpecialModelHelp.TextRequests("http://127.0.0.1:18014/v1");
+        Assert.Contains("GET /models（无请求体）", text);
+        Assert.Contains("GET /models/codex（无请求体）", text);
         foreach (var route in new[] { "/chat/completions", "/responses", "/messages", "/messages/count_tokens", "/systemone" })
             Assert.Contains("POST " + route + "\n", text.Replace("\r\n", "\n"));
         var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
@@ -46,6 +48,30 @@ public sealed class KeySpecialModelHelpTests
         }
         Assert.Contains("x-api-key: <LOCAL_API_KEY>", text);
         Assert.Contains("任意已启用的 Local API Key", text);
+    }
+
+    [Fact]
+    public void Search_and_usage_examples_use_only_public_authenticated_routes_and_valid_json()
+    {
+        const string url = "http://127.0.0.1:31887/v1";
+        var text = KeySpecialModelHelp.SearchAndUsageRequests(url + "/").Replace("\r\n", "\n");
+        Assert.StartsWith("Base URL: " + url + "\n", text);
+        Assert.Contains("Authorization: Bearer <LOCAL_API_KEY>", text);
+        Assert.Contains("GET /search?q=WinUI%20layout&count=5", text);
+        Assert.Contains("POST /search\n", text);
+        Assert.Contains("POST /search/messages\n", text);
+        Assert.Contains("GET /usage/summary", text);
+        Assert.Contains("GET /usage/groups?groupBy=day", text);
+        Assert.DoesNotContain("/admin/", text);
+        Assert.DoesNotContain("/mcp/", text);
+        var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
+        Assert.Equal(2, rows.Length);
+        using var search = JsonDocument.Parse(rows[0]);
+        Assert.Equal("WinUI layout", search.RootElement.GetProperty("query").GetString());
+        Assert.Equal(5, search.RootElement.GetProperty("max_results").GetInt32());
+        using var anthropic = JsonDocument.Parse(rows[1]);
+        Assert.Equal("llm-gateway-search", anthropic.RootElement.GetProperty("model").GetString());
+        Assert.Equal("user", anthropic.RootElement.GetProperty("messages")[0].GetProperty("role").GetString());
     }
 
     [Fact]
@@ -165,6 +191,30 @@ public sealed class KeySpecialModelHelpTests
             e => (string?)e.Attribute("AutomationProperties.AutomationId") == "KeySpecialModelHelp");
         Assert.Equal("下游接入：协议与请求示例", (string?)helpTitle.Attribute("Text"));
         Assert.Equal("Level2", (string?)helpTitle.Attribute("AutomationProperties.HeadingLevel"));
+        Assert.Equal("KeyProtocolExamples_Loaded", (string?)help.Attribute("Loaded"));
+        var codeStyle = Assert.Single(xml.Descendants(w + "Style"), e => (string?)e.Attribute(x + "Key") == "KeyProtocolCodeStyle");
+        var setters = codeStyle.Elements(w + "Setter").ToDictionary(e => (string)e.Attribute("Property")!, e => (string)e.Attribute("Value")!);
+        Assert.Equal("Consolas", setters["FontFamily"]);
+        Assert.Equal("Wrap", setters["TextWrapping"]);
+        Assert.Equal("True", setters["IsTextSelectionEnabled"]);
+        var documents = new (string Id, string Source, string? CopyHandler)[]
+        {
+            ("KeyTextExampleDocument", "TextRequests", "CopyKeyTextExamples_Click"),
+            ("KeySearchExampleDocument", "SearchAndUsageRequests", null),
+            ("KeyMediaExampleDocument", "NativeMediaRequests", "CopyKeySpecialMediaExamples_Click"),
+            ("KeyBailianExampleDocument", "BailianWireRequests", "CopyKeyBailianExamples_Click")
+        };
+        var exampleCode = File.ReadAllText(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.KeySpecialHelp.cs"));
+        foreach (var document in documents)
+        {
+            var block = Assert.Single(help.Descendants(w + "TextBlock"), e => (string?)e.Attribute(x + "Name") == document.Id);
+            Assert.Equal(document.Id, (string?)block.Attribute("AutomationProperties.AutomationId"));
+            Assert.Equal("{StaticResource KeyProtocolCodeStyle}", (string?)block.Attribute("Style"));
+            Assert.DoesNotContain(block.Ancestors().TakeWhile(e => e != access), e => e.Attribute("Visibility") is not null);
+            Assert.Contains($"KeySpecialModelHelp.{document.Source}(apiBaseUrl)", exampleCode, StringComparison.Ordinal);
+            if (document.CopyHandler is not null)
+                Assert.Contains($"KeySpecialModelHelp.{document.Source}(KeyApiEndpointText.Text)", exampleCode, StringComparison.Ordinal);
+        }
         Assert.Contains(help.Descendants(w + "TextBlock"), e => ((string?)e.Attribute("Text"))?.Contains("任意已启用的 Local API Key", StringComparison.Ordinal) == true);
         var handler = File.ReadAllText(Path.Combine(dir.FullName, "src", "LLMGateway.App", "MainPage.KeyTabs.cs"));
         Assert.Contains("tabs.SelectedItem ??= tabs.Items[0]", handler, StringComparison.Ordinal);

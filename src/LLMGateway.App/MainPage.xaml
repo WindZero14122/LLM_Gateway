@@ -22,6 +22,18 @@
         <Style x:Key="PageShortGapCardListItemStyle" TargetType="ListViewItem" BasedOn="{StaticResource PageCardListItemStyle}">
             <Setter Property="Margin" Value="0,0,12,6" />
         </Style>
+        <Style x:Key="KeyProtocolCodeStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyTextBlockStyle}">
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+            <Setter Property="IsTextSelectionEnabled" Value="True" />
+        </Style>
+        <Style x:Key="KeyProtocolCodeSurfaceStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="12" />
+            <Setter Property="Background" Value="{ThemeResource ControlFillColorSecondaryBrush}" />
+        </Style>
         <ItemsPanelTemplate x:Key="ProviderCredentialActionsPanel">
             <WrapGrid Orientation="Horizontal" MaximumRowsOrColumns="3" />
         </ItemsPanelTemplate>
@@ -567,27 +579,65 @@
                                     </StackPanel>
                                 </StackPanel>
                             </Border>
-                            <StackPanel x:Name="KeyProtocolExamples" Spacing="8">
+                            <StackPanel x:Name="KeyProtocolExamples" Spacing="12" Loaded="KeyProtocolExamples_Loaded">
                                 <TextBlock Text="下游接入：协议与请求示例"
                                            Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap"
                                            AutomationProperties.AutomationId="KeySpecialModelHelp"
                                            AutomationProperties.HeadingLevel="Level2" />
-                                <TextBlock Text="Base URL 使用上方地址（已含 /v1）。示例不含密钥：请填写「Key 管理」中任意已启用的 Local API Key，不要填上游供应商密钥。"
+                                <TextBlock Text="Key 填「Key 管理」中任意已启用的 Local API Key，不要填写上游供应商密钥。示例中的尖括号内容是占位符，发送前请替换。"
                                            TextWrapping="Wrap" />
-                                <TextBlock Text="请选择已添加、开启且对下游开放的模型和匹配的协议。聊天、决策、向量和重排请求使用网关公开的调用 ID，不用模型显示名称。"
+                                <TextBlock Text="选择已添加、已启用且对下游开放的模型，以及该模型支持的协议。聊天、决策、向量和重排使用网关公开的调用 ID，不是模型显示名。"
                                            TextWrapping="Wrap" />
-                                <Button Content="复制文本与决策请求示例" Click="CopyKeyTextExamples_Click"
-                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
-                                <TextBlock Text="网关媒体接口使用已配置的百炼 Token Plan 供应商 ID。上传素材前须确认允许云端处理；调用可能产生供应商费用。"
-                                           TextWrapping="Wrap" />
-                                <Button Content="复制网关媒体请求示例" Click="CopyKeySpecialMediaExamples_Click"
-                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
-                                <TextBlock Text="百炼原协议保留原请求格式，仅替换网关地址与 Local API Key。百炼原协议媒体使用供应商已配置并开启的百炼原生模型 ID；不会另开通模型。"
-                                           TextWrapping="Wrap" />
-                                <Button Content="复制百炼原协议请求示例" Click="CopyKeyBailianExamples_Click"
-                                        HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
-                                <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap"
-                                           AutomationProperties.LiveSetting="Polite" />
+
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="模型列表、文本生成与决策" Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                               TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                        <TextBlock x:Name="KeyTextExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
+                                                   AutomationProperties.AutomationId="KeyTextExampleDocument" />
+                                    </Border>
+                                    <Button Content="复制文本与决策示例" Click="CopyKeyTextExamples_Click"
+                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyTextExamplesCopy" />
+                                    <TextBlock x:Name="KeyTextCopyStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="搜索与用量查询" Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                               TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                        <TextBlock x:Name="KeySearchExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
+                                                   AutomationProperties.AutomationId="KeySearchExampleDocument" />
+                                    </Border>
+                                </StackPanel>
+
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="网关媒体接口" Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                               TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
+                                    <TextBlock Text="使用已配置的百炼 Token Plan 供应商 ID。生成或上传素材前需明确同意云端处理，调用可能产生供应商费用。"
+                                               TextWrapping="Wrap" />
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                        <TextBlock x:Name="KeyMediaExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
+                                                   AutomationProperties.AutomationId="KeyMediaExampleDocument" />
+                                    </Border>
+                                    <Button Content="复制网关媒体示例" Click="CopyKeySpecialMediaExamples_Click"
+                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeySpecialMediaExamplesCopy" />
+                                    <TextBlock x:Name="KeySpecialMediaCopyStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="向量、重排与百炼原协议" Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                               TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3" />
+                                    <TextBlock Text="百炼原协议保留原报文格式，只替换为网关地址和 Local API Key。原协议媒体示例须使用供应商下已配置且启用的百炼原生模型 ID。"
+                                               TextWrapping="Wrap" />
+                                    <Border Style="{StaticResource KeyProtocolCodeSurfaceStyle}">
+                                        <TextBlock x:Name="KeyBailianExampleDocument" Style="{StaticResource KeyProtocolCodeStyle}"
+                                                   AutomationProperties.AutomationId="KeyBailianExampleDocument" />
+                                    </Border>
+                                    <Button Content="复制百炼原协议示例" Click="CopyKeyBailianExamples_Click"
+                                            HorizontalAlignment="Left" AutomationProperties.AutomationId="KeyBailianExamplesCopy" />
+                                    <TextBlock x:Name="KeyBailianCopyStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+
                             </StackPanel>
                             <TextBlock x:Name="LocalApiUsageHint" TextWrapping="Wrap" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" />
                         </StackPanel>

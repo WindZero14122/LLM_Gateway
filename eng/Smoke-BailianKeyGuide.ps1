@@ -226,6 +226,32 @@ public static class BailianSmokeInputOwner
         throw 'The always-visible guide heading must not expose a disclosure control.'
     }
 
+    function Assert-B75VisibleDocument([string]$Id, [string[]]$Markers) {
+        $document = Wait-B75Node $Id -Control Text -Scroll
+        $rendered = $document.Current.Name
+        # Selectable TextBlocks may expose full text via TextPattern rather than Name.
+        $pattern = $null
+        if ($document.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$pattern)) {
+            $rendered = $pattern.DocumentRange.GetText(-1)
+        }
+        foreach ($marker in $Markers) {
+            if (-not $rendered.Contains($marker, [StringComparison]::Ordinal)) {
+                throw "The visible reference $Id did not contain $marker."
+            }
+        }
+    }
+
+    # No copy or disclosure interaction before checking rendered requests.
+    Assert-B75VisibleDocument 'KeyTextExampleDocument' @('GET /models', 'GET /models/codex', 'POST /chat/completions',
+        'POST /responses', 'POST /messages/count_tokens', 'POST /systemone', 'Authorization: Bearer <LOCAL_API_KEY>', '{"model":"<MODEL_ID>"')
+    Assert-B75VisibleDocument 'KeySearchExampleDocument' @('GET /search?q=', 'POST /search/messages', 'GET /usage/summary',
+        'GET /usage/groups?groupBy=day', '{"query":"WinUI layout"')
+    Assert-B75VisibleDocument 'KeyMediaExampleDocument' @('POST /media/transcriptions', 'POST /media/videos/status',
+        '{"provider_id":"<PROVIDER_ID>"', '"allow_cloud_processing":true', '"job_id":"<JOB_ID_FROM_SUBMIT>"')
+    Assert-B75VisibleDocument 'KeyBailianExampleDocument' @('POST /v1/embeddings', 'POST /compatible-mode/v1/embeddings',
+        'POST /compatible-api/v1/reranks', 'GET /api/v1/tasks/<TASK_ID_FROM_SUBMIT>',
+        'X-LLMGateway-Allow-Cloud-Processing: true', 'X-DashScope-Async: enable', '"input":')
+
     try {
         Assert-B75CopiedExample 'KeyTextExamplesCopy' @('POST /responses', 'POST /messages', '<MODEL_ID>', '任意已启用的 Local API Key')
         Assert-B75CopiedExample 'KeySpecialMediaExamplesCopy' @('POST /media/transcriptions', '<PROVIDER_ID>', 'allow_cloud_processing')
@@ -242,7 +268,7 @@ public static class BailianSmokeInputOwner
     $finalGrantCount = Invoke-SmokeSqlite -DatabasePath $DatabasePath -Query $grantStoreCount
     if ($finalGrantCount -cne $initialGrantCount) { throw 'Opening the guide unexpectedly changed the legacy Key grant setting.' }
     Assert-SmokeBailianFixture -DatabasePath $DatabasePath
-    Write-Host 'Bailian smoke: exclusive Key tabs, inline Generate, three directly accessible synthetic copy actions and no grant writes verified.'
+    Write-Host 'Bailian smoke: exclusive Key tabs, inline Generate, all four rendered reference blocks, three synthetic copy actions and no grant writes verified.'
 
     Select-B75Item (Wait-B75Node 'NavItemProviders')
     $providerItem = Wait-B75Node 'b75-ui-provider'

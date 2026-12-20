@@ -5,8 +5,11 @@ internal static class KeySpecialModelHelp
     internal static string TextRequests(string apiBaseUrl) => $$$$$"""
         Base URL: {{{{{apiBaseUrl.TrimEnd('/')}}}}}
         Authorization: Bearer <LOCAL_API_KEY>
-        Content-Type: application/json
+        对有 JSON 请求体的 POST 加：Content-Type: application/json
         路径相对于 Base URL。将 <MODEL_ID> 替换为供应商模型卡片中“复制ID”提供的客户端调用 ID。模型必须已添加、开启并对下游开放。可用任意已启用的 Local API Key；请选择模型支持的协议。
+
+        已公开、可用的模型：GET /models（无请求体）
+        Codex 专用模型目录：GET /models/codex（无请求体）
 
         OpenAI Chat Completions：POST /chat/completions
         {"model":"<MODEL_ID>","messages":[{"role":"user","content":"你好"}]}
@@ -16,13 +19,32 @@ internal static class KeySpecialModelHelp
 
         Anthropic Messages：POST /messages
         {"model":"<MODEL_ID>","max_tokens":256,"messages":[{"role":"user","content":"你好"}]}
-        Anthropic 客户端也可用 x-api-key: <LOCAL_API_KEY>；如客户端会自行添加 /v1，请将上方 Base URL 的末尾 /v1 去掉。
+        两个 Anthropic 接口也可用 x-api-key: <LOCAL_API_KEY> 代替 Authorization；SDK 可发送 anthropic-version: 2023-06-01。若 SDK 会自行添加 /v1，请将上方 Base URL 的末尾 /v1 去掉。
 
         Anthropic 预估输入 token 数：POST /messages/count_tokens
         {"model":"<MODEL_ID>","messages":[{"role":"user","content":"你好"}]}
 
         百炼 System One 决策：POST /systemone
         {"model":"<MODEL_ID>","state":{"data":"示例文本"},"questions":{"relevant":{"type":"choice","criteria":{"yes":"相关","no":"不相关"}}}}
+        """;
+
+    internal static string SearchAndUsageRequests(string apiBaseUrl) => $$"""
+        Base URL: {{apiBaseUrl.TrimEnd('/')}}
+        Authorization: Bearer <LOCAL_API_KEY>
+        路径相对于 Base URL。搜索前请开启搜索中转并配置至少一个可用搜索源。
+        只有下方 /search/messages 也可用 x-api-key: <LOCAL_API_KEY> 代替 Authorization。
+        对有 JSON 请求体的 POST 加：Content-Type: application/json
+
+        关键词搜索（无请求体）：GET /search?q=WinUI%20layout&count=5
+        关键词搜索（JSON）：POST /search
+        {"query":"WinUI layout","max_results":5}
+
+        Anthropic Messages 形状的搜索：POST /search/messages
+        {"model":"llm-gateway-search","messages":[{"role":"user","content":"Perform a web search for the query: WinUI layout"}]}
+
+        网关汇总用量：GET /usage/summary（无请求体）
+        按天统计用量：GET /usage/groups?groupBy=day（无请求体）
+        也可按 provider、providerModel 或 exposedModel 分组。用量是网关汇总，不是当前 Key 单独的账单。
         """;
 
     internal static string BailianWireRequests(string apiBaseUrl)
