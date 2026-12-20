@@ -56,7 +56,7 @@ internal static class KeySpecialModelHelp
             Authorization: Bearer <LOCAL_API_KEY>
             Content-Type: application/json
             可用任意已启用的 Local API Key，无需按 Key 单独配置。
-            文本向量和重排使用已在网关启用并显式暴露的模型 ID；原协议媒体填写供应商下已添加并启用的百炼原生模型 ID。不要用模型显示名称；示例不代表已开通。
+            文本向量和重排使用网关显式暴露的模型 ID，并确认对应模型已启用；原协议媒体填写供应商下已添加并启用的百炼原生模型 ID。不要用模型显示名称；示例不代表已开通。
 
             OpenAI 兼容文本向量（已配置对应兼容模型）：POST /v1/embeddings
             {"model":"<EXACT_MODEL_ID>","input":["文本示例"]}
