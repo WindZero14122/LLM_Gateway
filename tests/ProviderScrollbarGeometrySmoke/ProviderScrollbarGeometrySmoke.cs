@@ -219,13 +219,15 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var header = (FrameworkElement)list.Header;
         var first = list.Items.OfType<ProviderCard>().Single(card => card.Source.Id == FixtureId(1));
         var last = (ProviderCard)list.Items.Last();
-        scroll.ChangeView(null, 0, null, disableAnimation: true);
-        await WaitFor(() => scroll.VerticalOffset <= 1 && GetCard(list, first) is { ActualWidth: > 0 },
-            "The first synthetic provider card did not realize at the top.", token);
-        // Allow the same production native pane transition to settle before
-        // measuring. The width toggle checks below still fail if it never did.
+        _stage = mode + ": provider scroll origin after navigation";
+        // MainPage queues ScrollIntoView(first, Leading) on page entry. It can
+        // outlast the initial scrollable-viewport predicate, especially while
+        // resizing the pane. Let the native transition settle before targeting
+        // offset zero (above the first row, where the list header belongs).
         await Task.Delay(300, token);
+        await RestoreProviderTopAsync(mode, list, scroll, first, token);
 
+        _stage = mode + ": native top geometry";
         Require(VisualStateManager.GoToState(scroll, "MouseIndicator", useTransitions: false),
             "The native mouse indicator was lost before geometry sampling.");
         scroll.UpdateLayout();
@@ -241,9 +243,14 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         var heading = Bounds(header, page);
         var title = Named<TextBlock>(header, "ProvidersPageTitle");
         var titleBounds = Bounds(title, page);
-        var firstRow = (ListViewItem)list.ContainerFromItem(first);
+        var firstRow = list.ContainerFromItem(first) as ListViewItem
+            ?? throw new FixtureFailure("The native first row was lost before measuring at the scroll origin.");
         var firstRowBounds = Bounds(firstRow, page);
-        var firstCard = Bounds(GetCard(list, first)!, page);
+        var firstCard = Bounds(GetCard(list, first) ??
+            throw new FixtureFailure("The native first card was lost before measuring at the scroll origin."), page);
+        Require(scroll.VerticalOffset <= 1 && Near(heading.Top, viewport.Top) &&
+            firstCard.Top >= viewport.Top - 1 && firstCard.Bottom <= viewport.Bottom + 1,
+            "The header and first card must actually be visible together at the native scroll origin.");
         var fixtureButton = Bounds(headerButton, page);
         _measurements.Add(FormattableString.Invariant(
             $"{mode} {theme}: page={Shape(pageBounds)} pane={Shape(paneBounds)} occupied={occupiedWidth:F1} content={Shape(content)} list={Shape(listBounds)} viewport={Shape(viewport)} bar={Shape(bar)} thumb={Shape(thumbAtTop)} glyph={Shape(glyphAtTop)} header={Shape(heading)} add={Shape(fixtureButton)} row={Shape(firstRowBounds)} first={Shape(firstCard)}"));
@@ -311,6 +318,64 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             viewport.Bottom - lastCard.Bottom <= 14 &&
             Near(lastCard.Left, firstCard.Left) && Near(lastCard.Right, firstCard.Right),
             "The final real card must be visible at the bottom with only its normal row spacing.");
+    }
+
+    private async Task RestoreProviderTopAsync(
+        string mode, ListView list, ScrollViewer scroll, ProviderCard first, CancellationToken token)
+    {
+        var cardVisible = false;
+        bool FirstCardVisible()
+        {
+            if (GetCard(list, first) is not { IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 } card)
+                return cardVisible = false;
+            var bounds = Bounds(card, scroll);
+            return cardVisible = bounds.Bottom > 0 && bounds.Top < scroll.ActualHeight;
+        }
+
+        var start = scroll.VerticalOffset;
+        var neededRealization = !FirstCardVisible();
+        var zeroRequests = 0;
+        var acceptedZeroRequests = 0;
+        try
+        {
+            // Shorten the virtualized distance using the actual ListView, just
+            // as the bottom check does, rather than infer native realization
+            // from a still-scrollable retained viewport.
+            if (neededRealization)
+            {
+                list.ScrollIntoView(first, ScrollIntoViewAlignment.Leading);
+                await WaitFor(FirstCardVisible,
+                    "The native ListView did not realize its first row after returning from the prior view.", token);
+            }
+
+            // ScrollIntoView(Leading) is not the origin: it can put the header
+            // above the viewport. Explicitly confirm offset zero on two layout
+            // samples to catch a delayed native anchor or navigation reset.
+            var stableSamples = 0;
+            await WaitFor(() =>
+            {
+                if (scroll.VerticalOffset > 1)
+                {
+                    stableSamples = 0;
+                    zeroRequests++;
+                    if (scroll.ChangeView(null, 0, null, disableAnimation: true))
+                        acceptedZeroRequests++;
+                    return false;
+                }
+                if (!FirstCardVisible())
+                {
+                    stableSamples = 0;
+                    return false;
+                }
+                return ++stableSamples >= 2;
+            }, "The native viewport did not settle at offset zero with the first provider card visible.", token);
+        }
+        finally
+        {
+            // Diagnostic values are from this isolated synthetic ListView only.
+            _measurements.Add(FormattableString.Invariant(
+                $"{mode} top: offset={start:F1}->{scroll.VerticalOffset:F1}/{scroll.ScrollableHeight:F1} needed realization={neededRealization} visible={cardVisible} zero requests={acceptedZeroRequests}/{zeroRequests}"));
+        }
     }
 
     private async Task CheckHeadingAndKeyRowAsync(
