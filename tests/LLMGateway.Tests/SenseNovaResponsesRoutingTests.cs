@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace LLMGateway.Tests;
 
@@ -116,6 +117,75 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.Equal("tool_calls", choice.GetProperty("finish_reason").GetString());
         Assert.Equal("lookup_test_value", call.GetProperty("function").GetProperty("name").GetString());
         Assert.Contains("42", call.GetProperty("function").GetProperty("arguments").GetString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Disabled_provider_can_be_tested_but_public_routing_remains_off()
+    {
+        var provider = await DisableSenseNovaAsync();
+        var model = new ProviderModel("sensenova-model", provider.Id, "glm-5.2");
+        var validator = _gateway.Services.GetRequiredService<StoredProviderCredentialDispatchValidator>();
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver(),
+            credentialDispatchValidator: validator);
+
+        var repository = _gateway.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+        var revision = Assert.Single((await repository.LoadAsync()).Providers).CredentialRevision;
+        var results = await service.RunAsync(provider, model,
+            [TestCapabilityKeys.Text, TestCapabilityKeys.ToolCalling, TestCapabilityKeys.Vision], CancellationToken.None, revision);
+        Assert.All(results.Values, result => Assert.Equal(TestStatus.Passed, result.Status));
+        Assert.Equal(3, _upstreamPaths.Count);
+        Assert.All(_upstreamPaths, path => Assert.Equal("/v1/responses", path));
+
+        Assert.Equal("provider_credential_unavailable", await validator.ValidateAsync(
+            provider.Kind, provider.Id, null, "provider-secret", provider.BaseUrl, provider.Protocol, null));
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = new StringContent("""
+                {"model":"商汤日日新/GLM 5.2","messages":[{"role":"user","content":"hi"}],"stream":false}
+                """, Encoding.UTF8, "application/json")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", "sk-local-sensenova");
+        using var publicResponse = await _client.SendAsync(request);
+        Assert.False(publicResponse.IsSuccessStatusCode);
+        Assert.Equal(3, _upstreamPaths.Count);
+        Assert.False(Assert.Single((await repository.LoadAsync()).Providers).Enabled);
+    }
+
+    [Theory]
+    [InlineData(true, "provider-secret", null, false)]
+    [InlineData(false, "stale-provider-secret", null, false)]
+    [InlineData(false, "provider-secret", "other-provider-credential", false)]
+    [InlineData(false, "provider-secret", null, true)]
+    public async Task Manual_test_still_rejects_stale_enabled_snapshot_or_invalid_key(
+        bool snapshotEnabled, string apiKey, string? credentialId, bool staleRevision)
+    {
+        var disabled = await DisableSenseNovaAsync();
+        var provider = new Provider(disabled.Id, disabled.Name, disabled.BaseUrl, disabled.Kind,
+            isEnabled: snapshotEnabled, protocol: disabled.Protocol);
+        var validator = _gateway.Services.GetRequiredService<StoredProviderCredentialDispatchValidator>();
+        var service = new ModelTestService(new TestConcurrencyGate(), new FixedCredentialResolver(apiKey),
+            providerCredentialId: credentialId, credentialDispatchValidator: validator);
+        var model = new ProviderModel("sensenova-model", provider.Id, "glm-5.2");
+
+        var repository = _gateway.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+        var revision = Assert.Single((await repository.LoadAsync()).Providers).CredentialRevision;
+        var results = await service.RunAsync(provider, model,
+            [TestCapabilityKeys.Text, TestCapabilityKeys.Ttft], CancellationToken.None,
+            staleRevision ? revision + 1 : revision);
+        Assert.All(results.Values, result => Assert.NotEqual(TestStatus.Passed, result.Status));
+        Assert.Null(results[TestCapabilityKeys.Text].RawRequest);
+        Assert.Empty(_upstreamPaths);
+    }
+
+    private async Task<Provider> DisableSenseNovaAsync()
+    {
+        var repository = _gateway.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+        var stored = Assert.Single((await repository.LoadAsync()).Providers);
+        await repository.UpsertProviderAsync(stored with { Enabled = false });
+        await _gateway.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+        return new Provider(stored.Id, stored.Name, stored.BaseUrl, stored.Kind, isEnabled: false,
+            protocol: stored.Protocol);
     }
 
     [Fact]
@@ -377,9 +447,9 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.True(upstream.RootElement.GetProperty("stream").GetBoolean());
     }
 
-    private sealed class FixedCredentialResolver : IProviderCredentialResolver
+    private sealed class FixedCredentialResolver(string key = "provider-secret") : IProviderCredentialResolver
     {
-        public string GetProviderApiKey(string providerId) => "provider-secret";
+        public string GetProviderApiKey(string providerId) => key;
     }
 
     private async Task<IResult> HandleUpstreamRequestAsync(HttpContext context, bool responsesProtocol)

@@ -3312,7 +3312,7 @@ private void UpdateGatewayStatus()
         Provider provider,
         ProviderModel model,
         IReadOnlyCollection<string> testKeys,
-        string? providerCredentialId = null)
+        string? providerCredentialId, int expectedCredentialRevision)
     {
         if (BailianMediaProvider.IsNativeMedia(provider.Kind))
             throw new InvalidOperationException("百炼转写不使用通用聊天模型测试。");
@@ -3320,7 +3320,7 @@ private void UpdateGatewayStatus()
             ? await RunAcpModelTestsAsync(provider, model, testKeys)
             : IsOAuthProviderKind(provider.Kind)
                 ? await RunOAuthModelTestsAsync(provider, model, testKeys)
-                : await GetTestService(providerCredentialId).RunAsync(provider, model, testKeys, CancellationToken.None);
+                : await GetTestService(providerCredentialId).RunAsync(provider, model, testKeys, CancellationToken.None, expectedCredentialRevision);
         if (providerCredentialId is not null)
         {
             var succeeded = results.Count > 0 && results.Values.All(static result => result.Status == TestStatus.Passed);
@@ -10147,7 +10147,7 @@ private void UpdateGatewayStatus()
                 statusText.Text = $"正在测试：{model.DisplayName}" + (credentialAlias is null ? " …" : $" · {credentialAlias} …");
                 statusText.Visibility = Visibility.Visible;
                 var domainModel = ToDomain(model, provider.Kind);
-                var results = await RunModelTestsAsync(domainProvider, domainModel, keys, providerCredentialId);
+                var results = await RunModelTestsAsync(domainProvider, domainModel, keys, providerCredentialId, provider.CredentialRevision);
                 foreach (var (resultKey, result) in results)
                 {
                     resultDetails.Children.Add(ModelTestPresentation.CreateResultCard(
@@ -11684,7 +11684,7 @@ private void UpdateGatewayStatus()
                 foreach (var key in keys)
                 {
                     SetTestStatus($"正在测试：{key}" + (credentialAlias is null ? " …" : $" · {credentialAlias} …"));
-                    var results = await RunModelTestsAsync(domainProvider, domainModel, new[] { key }, providerCredentialId);
+                    var results = await RunModelTestsAsync(domainProvider, domainModel, new[] { key }, providerCredentialId, provider.CredentialRevision);
                     foreach (var (resultKey, result) in results)
                     {
                         allResults[resultKey] = result;

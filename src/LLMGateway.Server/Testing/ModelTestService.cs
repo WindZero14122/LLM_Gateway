@@ -34,6 +34,11 @@ public sealed class ModelTestService(
     private readonly string? _providerCredentialId = providerCredentialId;
     private readonly IProviderCredentialDispatchValidator? _credentialDispatchValidator = credentialDispatchValidator;
 
+    private IProviderCredentialDispatchValidator? GetModelTestValidator(Provider provider)
+        => !provider.IsEnabled && _credentialDispatchValidator is StoredProviderCredentialDispatchValidator stored
+            ? stored.ForDisabledProviderModelTest(provider.Id)
+            : _credentialDispatchValidator;
+
     public static readonly string[] AllTestKeys =
     [
         TestCapabilityKeys.Text,
@@ -54,7 +59,8 @@ public sealed class ModelTestService(
         Provider provider,
         ProviderModel model,
         IReadOnlyCollection<string> testKeys,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int? expectedCredentialRevision = null)
     {
         ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(model);
@@ -64,7 +70,7 @@ public sealed class ModelTestService(
                 StringComparer.Ordinal);
 
         // Per-run state keeps concurrent tests isolated and prevents stale usage after a failure.
-        var runState = new ModelTestRunState();
+        var runState = new ModelTestRunState { ExpectedCredentialRevision = expectedCredentialRevision };
         var results = new Dictionary<string, ModelTestResult>(StringComparer.Ordinal);
         using var gate = await concurrencyGate.AcquireAsync(provider.Id, provider.TestConcurrency, cancellationToken).ConfigureAwait(false);
         foreach (var key in testKeys)
@@ -578,7 +584,7 @@ public sealed class ModelTestService(
         }
         if ((model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions)
         {
-            return await SendDecisionProbeAsync(provider, model, apiKey, cancellationToken).ConfigureAwait(false);
+            return await SendDecisionProbeAsync(provider, model, apiKey, runState.ExpectedCredentialRevision, cancellationToken).ConfigureAwait(false);
         }
         using var providerTimeout = CreateProviderTimeout(provider, cancellationToken);
         var requestCancellationToken = providerTimeout?.Token ?? cancellationToken;
@@ -587,7 +593,7 @@ public sealed class ModelTestService(
         if (protocol == UpstreamProtocol.GoogleGemini)
         {
             using var lease = _httpClientResolver.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.ModelTest);
-            var nativeClient = new OpenAiCompatibleUpstreamClient(lease.Client, credentialDispatchValidator: _credentialDispatchValidator);
+            var nativeClient = new OpenAiCompatibleUpstreamClient(lease.Client, credentialDispatchValidator: GetModelTestValidator(provider));
             var streaming = IsStreamingPayload(payload);
             if (streaming)
             {
@@ -599,7 +605,8 @@ public sealed class ModelTestService(
                 new Uri(provider.BaseUrl), apiKey, payload, streaming, ExecutionContext:
                 new UpstreamExecutionContext(provider.Kind, provider.BaseUrl, model.UpstreamModelId, protocol,
                     AllowRetry: false, ProviderCredentialId: _providerCredentialId,
-                    ProviderId: provider.Id, ProviderProtocol: provider.Protocol)), requestCancellationToken).ConfigureAwait(false);
+                    ProviderId: provider.Id, ProviderCredentialRevision: runState.ExpectedCredentialRevision,
+                    ProviderProtocol: provider.Protocol)), requestCancellationToken).ConfigureAwait(false);
             var translated = await UpstreamResponseReader.ReadUtf8StringAsync(native.Content, requestCancellationToken).ConfigureAwait(false);
             runState.LastUsage = OpenAiUsageParser.Parse(translated);
             return (native.StatusCode, translated);
@@ -627,11 +634,11 @@ public sealed class ModelTestService(
 
         foreach (var candidate in candidates)
         {
-            if (_credentialDispatchValidator is not null)
+            if (GetModelTestValidator(provider) is { } dispatchValidator)
             {
-                var invalidCode = await _credentialDispatchValidator.ValidateAsync(
+                var invalidCode = await dispatchValidator.ValidateAsync(
                     provider.Kind, provider.Id, _providerCredentialId, apiKey, provider.BaseUrl,
-                    provider.Protocol, expectedCredentialRevision: null, cancellationToken: requestCancellationToken).ConfigureAwait(false);
+                    provider.Protocol, expectedCredentialRevision: runState.ExpectedCredentialRevision, cancellationToken: requestCancellationToken).ConfigureAwait(false);
                 if (invalidCode is not null)
                     return (503, JsonSerializer.Serialize(new { error = new { message = "The selected provider credential is no longer available.", code = invalidCode } }));
             }
@@ -700,6 +707,7 @@ public sealed class ModelTestService(
         Provider provider,
         ProviderModel model,
         string apiKey,
+        int? expectedCredentialRevision,
         CancellationToken cancellationToken)
     {
         var systemOneRequest = JsonSerializer.Serialize(new
@@ -717,11 +725,11 @@ public sealed class ModelTestService(
             }
         });
         var payload = InspirationPriorityDecisionRequestBuilder.BuildOpenAiDecisionsJson(systemOneRequest, model.UpstreamModelId);
-        if (_credentialDispatchValidator is not null)
+        if (GetModelTestValidator(provider) is { } dispatchValidator)
         {
-            var invalidCode = await _credentialDispatchValidator.ValidateAsync(
+            var invalidCode = await dispatchValidator.ValidateAsync(
                 provider.Kind, provider.Id, _providerCredentialId, apiKey, provider.BaseUrl,
-                provider.Protocol, expectedCredentialRevision: null, cancellationToken: cancellationToken).ConfigureAwait(false);
+                provider.Protocol, expectedCredentialRevision, cancellationToken).ConfigureAwait(false);
             if (invalidCode is not null)
                 return (503, JsonSerializer.Serialize(new { error = new { message = "The selected provider credential is no longer available.", code = invalidCode } }));
         }
@@ -1235,7 +1243,7 @@ public sealed class ModelTestService(
             var measured = new List<(long TtftMs, double TokensPerSecond)>();
             for (var run = 0; run < runs; run++)
             {
-                var result = await MeasureOneRunAsync(provider, model, cancellationToken).ConfigureAwait(false);
+                var result = await MeasureOneRunAsync(provider, model, runState.ExpectedCredentialRevision, cancellationToken).ConfigureAwait(false);
                 if (result is null)
                 {
                     continue;
@@ -1272,7 +1280,7 @@ public sealed class ModelTestService(
         return ModelTestResult.Passed(TestCapabilityKeys.TokenSpeed, $"Token 速度中位数 {medianSpeed:F1} tok/s{sourceNote}。", TestSource.AutoTest, null, metric);
     }
 
-    private async Task<(long TtftMs, double TokensPerSecond)?> MeasureOneRunAsync(Provider provider, ProviderModel model, CancellationToken cancellationToken)
+    private async Task<(long TtftMs, double TokensPerSecond)?> MeasureOneRunAsync(Provider provider, ProviderModel model, int? expectedCredentialRevision, CancellationToken cancellationToken)
     {
         try
         {
@@ -1308,6 +1316,14 @@ public sealed class ModelTestService(
             HttpResponseMessage? response = null;
             foreach (var endpoint in endpoints)
             {
+                if (GetModelTestValidator(provider) is { } dispatchValidator)
+                {
+                    var invalidCode = await dispatchValidator.ValidateAsync(provider.Kind, provider.Id,
+                        _providerCredentialId, apiKey, provider.BaseUrl, provider.Protocol,
+                        expectedCredentialRevision, requestCancellationToken).ConfigureAwait(false);
+                    if (invalidCode is not null)
+                        return null;
+                }
                 using var request = new HttpRequestMessage(HttpMethod.Post, endpoint);
                 if (useAnthropic)
                 {
@@ -1474,6 +1490,7 @@ public sealed class ModelTestService(
 
     private sealed class ModelTestRunState
     {
+        public int? ExpectedCredentialRevision { get; init; }
         public UsageTokens LastUsage { get; set; } = UsageTokens.Unknown;
         public ProviderTransportDiagnostic? Transport { get; set; }
         public IReadOnlyList<(long TtftMs, double TokensPerSecond)>? PerformanceSamples { get; set; }

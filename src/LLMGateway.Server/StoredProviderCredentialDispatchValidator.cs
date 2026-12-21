@@ -14,7 +14,30 @@ public sealed class StoredProviderCredentialDispatchValidator(
     private readonly IStoredGatewayConfigurationRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
     private readonly IReversibleSecretProtector _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
 
-    public async ValueTask<string?> ValidateAsync(
+    public ValueTask<string?> ValidateAsync(
+        ProviderKind kind, string providerId, string? credentialId, string apiKey, string baseUrl,
+        UpstreamProtocol protocol, int? expectedCredentialRevision, CancellationToken cancellationToken = default)
+        => ValidateCoreAsync(kind, providerId, credentialId, apiKey, baseUrl, protocol,
+            expectedCredentialRevision, allowDisabledProvider: false, cancellationToken);
+
+    // Only an explicitly requested model probe for this already-disabled provider
+    // may ignore its routing switch. Never use this scoped adapter for public dispatch.
+    internal IProviderCredentialDispatchValidator ForDisabledProviderModelTest(string providerId)
+        => new DisabledProviderModelTestValidator(this, providerId);
+
+    private sealed class DisabledProviderModelTestValidator(
+        StoredProviderCredentialDispatchValidator owner,
+        string selectedProviderId) : IProviderCredentialDispatchValidator
+    {
+        public ValueTask<string?> ValidateAsync(
+            ProviderKind kind, string providerId, string? credentialId, string apiKey, string baseUrl,
+            UpstreamProtocol protocol, int? expectedCredentialRevision, CancellationToken cancellationToken = default)
+            => owner.ValidateCoreAsync(kind, providerId, credentialId, apiKey, baseUrl, protocol,
+                expectedCredentialRevision, string.Equals(selectedProviderId, providerId, StringComparison.Ordinal),
+                cancellationToken);
+    }
+
+    private async ValueTask<string?> ValidateCoreAsync(
         ProviderKind kind,
         string providerId,
         string? credentialId,
@@ -22,7 +45,8 @@ public sealed class StoredProviderCredentialDispatchValidator(
         string baseUrl,
         UpstreamProtocol protocol,
         int? expectedCredentialRevision,
-        CancellationToken cancellationToken = default)
+        bool allowDisabledProvider,
+        CancellationToken cancellationToken)
     {
         if (kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent)
             return null;
@@ -32,7 +56,7 @@ public sealed class StoredProviderCredentialDispatchValidator(
 
         var state = await _repository.GetProviderCredentialForDispatchAsync(providerId, credentialId, cancellationToken)
             .ConfigureAwait(false);
-        if (state is null || !state.Provider.Enabled || state.Provider.Kind != kind)
+        if (state is null || (!state.Provider.Enabled && !allowDisabledProvider) || state.Provider.Kind != kind)
             return "provider_credential_unavailable";
 
         var providerProtocol = state.Provider.Protocol ?? (kind == ProviderKind.SenseNovaResponsesApiKey
