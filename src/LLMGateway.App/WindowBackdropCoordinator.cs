@@ -8,6 +8,14 @@ using Windows.UI.ViewManagement;
 
 namespace LLMGateway.App;
 
+// Carries the effective per-dialog material to result cards appended after ShowAsync.
+internal sealed class DialogCardMaterial : DependencyObject
+{
+    internal const int Native = 0, Dark = 1, Light = 2;
+    internal static readonly DependencyProperty StateProperty = DependencyProperty.RegisterAttached(
+        "State", typeof(int), typeof(DialogCardMaterial), new PropertyMetadata(Native));
+}
+
 internal static class WindowBackdropCoordinator
 {
     internal const string SharedDialogStyleKey = "GatewayContentDialogStyle";
@@ -127,6 +135,10 @@ internal static class WindowBackdropCoordinator
             dialog.Style = sharedStyle;
         }
 
+        var spec = DialogAppearancePolicy.Resolve(input);
+        dialog.SetValue(DialogCardMaterial.StateProperty, spec.SurfaceKind == DialogSurfaceKind.LiquidGlass
+            ? (input.IsLightTheme ? DialogCardMaterial.Light : DialogCardMaterial.Dark) : DialogCardMaterial.Native);
+
         if (input.IsHighContrast)
         {
             // Keep WinUI HighContrast theme dictionary brushes intact.
@@ -138,7 +150,6 @@ internal static class WindowBackdropCoordinator
             return;
         }
 
-        var spec = DialogAppearancePolicy.Resolve(input);
         Brush backgroundBrush = spec.UseSolidSystemFallback
             ? new SolidColorBrush(Color.FromArgb(spec.FallbackA, spec.FallbackR, spec.FallbackG, spec.FallbackB))
             : new AcrylicBrush

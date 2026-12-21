@@ -10151,6 +10151,7 @@ private void UpdateGatewayStatus()
                 foreach (var (resultKey, result) in results)
                 {
                     resultDetails.Children.Add(ModelTestPresentation.CreateResultCard(
+                        dialog,
                         model.DisplayName,
                         resultKey,
                         result,

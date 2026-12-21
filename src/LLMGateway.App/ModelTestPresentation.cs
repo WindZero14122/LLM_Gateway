@@ -2,6 +2,9 @@ using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 
 namespace LLMGateway.App;
 
@@ -81,7 +84,8 @@ internal static class ModelTestPresentation
         };
     }
 
-    internal static Expander CreateResultCard(
+    internal static Grid CreateResultCard(
+        ContentDialog dialog,
         string modelName,
         string resultKey,
         ModelTestResult result,
@@ -143,7 +147,74 @@ internal static class ModelTestPresentation
         expander.Resources["ExpanderChevronForeground"] = contentForeground;
         expander.Resources["ExpanderChevronPointerOverForeground"] = contentForeground;
         expander.Resources["ExpanderChevronPressedForeground"] = contentForeground;
-        return expander;
+        // Keep the stock template and its input, focus and expansion behavior.
+        var rim = new Border
+        {
+            Name = "ResultGlassEdge",
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+            CornerRadius = expander.CornerRadius,
+            BorderThickness = new Thickness(1)
+        };
+        AutomationProperties.SetAccessibilityView(rim, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+        var host = new Grid { Children = { expander, rim } };
+        Storyboard? material = null;
+        long? token = null;
+        void Clear()
+        {
+            material?.Stop();
+            material = null;
+            rim.Visibility = Visibility.Collapsed;
+            rim.BorderBrush = null;
+        }
+        void Refresh()
+        {
+            Clear();
+            var state = (int)dialog.GetValue(DialogCardMaterial.StateProperty);
+            if (state == 0 || VisualTreeHelper.GetChildrenCount(expander) == 0 ||
+                VisualTreeHelper.GetChild(expander, 0) is not FrameworkElement template ||
+                template.FindName("ExpanderHeader") is not ToggleButton button)
+                return;
+            bool light = state == DialogCardMaterial.Light;
+            var fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(light, isLiquidGlass: true);
+            if (headerBackground is SolidColorBrush statusBrush)
+            {
+                fill.TintColor = statusBrush.Color;
+                fill.TintOpacity = 0.46;
+                var color = statusBrush.Color;
+                fill.FallbackColor = Windows.UI.Color.FromArgb(132, color.R, color.G, color.B);
+            }
+            // Do not destroy the template's ThemeResource expression: stopping
+            // these transient overrides puts its own brushes back.
+            material = new Storyboard();
+            Override(button, "Background", fill);
+            Override(expander, "Background", WindowBackdropCoordinator.CreateInAppFrostedBrush(light, true));
+            material.Begin();
+            rim.CornerRadius = expander.CornerRadius;
+            rim.BorderBrush = LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge);
+            rim.Visibility = Visibility.Visible;
+            void Override(FrameworkElement element, string property, Brush brush)
+            {
+                var animation = new ObjectAnimationUsingKeyFrames { Duration = TimeSpan.Zero };
+                animation.KeyFrames.Add(new DiscreteObjectKeyFrame { KeyTime = TimeSpan.Zero, Value = brush });
+                Storyboard.SetTarget(animation, element);
+                Storyboard.SetTargetProperty(animation, property);
+                material.Children.Add(animation);
+            }
+        }
+        expander.Loaded += (_, _) =>
+        {
+            token ??= dialog.RegisterPropertyChangedCallback(DialogCardMaterial.StateProperty, (_, _) => Refresh());
+            Refresh();
+        };
+        expander.Unloaded += (_, _) =>
+        {
+            if (token is long registered)
+                dialog.UnregisterPropertyChangedCallback(DialogCardMaterial.StateProperty, registered);
+            token = null;
+            Clear();
+        };
+        return host;
     }
 
     internal static void AddRawPayloadDetails(StackPanel target, ModelTestResult result)
