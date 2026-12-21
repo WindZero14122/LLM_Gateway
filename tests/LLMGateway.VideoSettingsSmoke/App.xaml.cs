@@ -95,6 +95,12 @@ public partial class App : Application
             _window.AppWindow.Resize(new Windows.Graphics.SizeInt32(820, 650));
             _window.Activate();
             await UntilAsync(() => root.XamlRoot is not null, "窗口载入");
+            if (arguments.Contains("--result-card-glass", StringComparer.Ordinal))
+            {
+                await CheckBatchResultGlassAsync(root);
+                Finish(null);
+                return;
+            }
             if (arguments.Contains("--dropdown-glass", StringComparer.Ordinal))
             {
                 await CheckDropdownGlassAsync(root);
@@ -319,6 +325,79 @@ public partial class App : Application
         catch (TimeoutException)
         {
             throw new InvalidOperationException($"{phase}对话框中心偏移：X={deltaX:F1} DIP，Y={deltaY:F1} DIP");
+        }
+    }
+
+    private async Task CheckBatchResultGlassAsync(Grid root)
+    {
+        foreach (var light in new[] { false, true })
+        {
+            root.RequestedTheme = light ? ElementTheme.Light : ElementTheme.Dark;
+            _window!.AppWindow.Resize(new Windows.Graphics.SizeInt32(light ? 650 : 1420, 840));
+            var rows = new StackPanel();
+            var dialog = new ContentDialog { XamlRoot = root.XamlRoot, Title = "Batch tests (fixture)",
+                CloseButtonText = "Close", Content = ModelTestPresentation.CreateBatchResultsViewer(new(), rows) };
+            var state = new DialogAppearanceInput(WindowMaterialStyle.LiquidGlass, MainWindowBackgroundMode.LiquidRainbow, light, false, true);
+            void Apply(DialogAppearanceInput input) => WindowBackdropCoordinator.ApplySharedDialogAppearance(dialog, null, input);
+            Apply(state);
+            var show = GatewayDialog.ShowWorkAsync(dialog, root.XamlRoot);
+            try
+            {
+                await UntilAsync(() => rows.IsLoaded, "Real batch result dialog opened before results");
+                var normal = new Expander { Header = "Unrelated expander" };
+                rows.Children.Add(normal);
+                var colors = new List<Windows.UI.Color>();
+                foreach (bool pass in new[] { true, false })
+                {
+                    var result = pass ? ModelTestResult.Passed("text", "ok", TestSource.AutoTest)
+                                      : ModelTestResult.Failed("text", "failed", TestSource.AutoTest);
+                    var card = ModelTestPresentation.CreateResultCard(dialog, "synthetic", "text", result, result.Status.ToString());
+                    rows.Children.Add(card);
+                    var exp = (Expander)card.Children[0];
+                    var edge = (Border)card.Children[1];
+                    Microsoft.UI.Xaml.Controls.Primitives.ToggleButton? Header() =>
+                        Find<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(exp, "ExpanderHeader");
+                    await UntilAsync(() => Header()?.Background is AcrylicBrush && edge.BorderBrush is RadialGradientBrush &&
+                        edge.Visibility == Visibility.Visible && !edge.IsHitTestVisible, "Live appended result displays glass without blocking input");
+                    var nativeHeader = Header()!;
+                    var fill = (AcrylicBrush)nativeHeader.Background;
+                    colors.Add(fill.TintColor);
+                    Check(fill.FallbackColor.A < 255 && nativeHeader.Focus(FocusState.Keyboard), "Translucent fallback and keyboard focus");
+                    foreach (var visualState in new[] { "PointerOver", "Pressed", "Normal" })
+                        Check(VisualStateManager.GoToState(nativeHeader, visualState, false) &&
+                            Find<Grid>(nativeHeader, "ToggleButtonGrid")?.Background is AcrylicBrush,
+                            $"Native {visualState} state preserves glass");
+                    var bitmap = new Microsoft.UI.Xaml.Media.Imaging.RenderTargetBitmap();
+                    await bitmap.RenderAsync(edge, 320, 48);
+                    var buffer = await bitmap.GetPixelsAsync();
+                    var pixels = new byte[buffer.Length];
+                    using (var reader = Windows.Storage.Streams.DataReader.FromBuffer(buffer)) reader.ReadBytes(pixels);
+                    int Alpha(int x, int y) => pixels[(y * bitmap.PixelWidth + x) * 4 + 3];
+                    Check(Alpha(bitmap.PixelWidth / 6, 0) > Alpha(bitmap.PixelWidth / 6, bitmap.PixelHeight - 1),
+                        "Rendered result card rim is lit from upper left");
+                    var peer = FrameworkElementAutomationPeer.CreatePeerForElement(exp);
+                    var provider = (IExpandCollapseProvider)peer.GetPattern(PatternInterface.ExpandCollapse);
+                    provider.Expand();
+                    await UntilAsync(() => exp.IsExpanded && Find<Border>(exp, "ExpanderContent")?.Background is AcrylicBrush,
+                        "Native accessible expander reveals glass details");
+                    provider.Collapse();
+                    await UntilAsync(() => !exp.IsExpanded, "Native accessible collapse");
+                    foreach (var fallback in new[] { state with { MaterialStyle = WindowMaterialStyle.Mica },
+                        state with { MaterialStyle = WindowMaterialStyle.FrostedGlass }, state with { IsHighContrast = true },
+                        state with { SystemTransparencyEnabled = false } })
+                    {
+                        Apply(fallback);
+                        await UntilAsync(() => Header()?.Background is SolidColorBrush && exp.Background is not AcrylicBrush &&
+                            edge.Visibility == Visibility.Collapsed, "Native result resources restored");
+                        Apply(state);
+                        await UntilAsync(() => Header()?.Background is AcrylicBrush, "Live result returns to glass");
+                    }
+                }
+                Check(!colors[0].Equals(colors[1]), "Pass/failure tints stay distinct");
+                Check(Find<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>(normal, "ExpanderHeader")?.Background is not AcrylicBrush,
+                    "Unrelated template untouched");
+            }
+            finally { dialog.Hide(); await show; }
         }
     }
 
