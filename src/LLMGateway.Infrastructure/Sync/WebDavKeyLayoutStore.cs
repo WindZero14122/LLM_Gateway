@@ -121,6 +121,19 @@ internal sealed class WebDavKeyLayoutStore(IDataDirectoryProvider directories)
         var id=Apply(t,scope,changes); t.Commit(); return id;
     }
 
+    // Externally witnessed admission holds a SQLite writer reservation until the action starts.
+    // It may start a request, but must NOT wait for its network result under this lock.
+    internal sealed record Checkpoint(Grant Grant, long Revision, string? Head);
+    internal T Guarded<T>(Scope scope, Func<Checkpoint,Func<Delta,string>,T> action)
+    {
+        using var c=Open(); using var t=c.BeginTransaction(deferred:false);
+        var grant=Get(t,scope) ?? throw new InvalidOperationException("No local layout authorization.");
+        using var rev=Cmd(t,"SELECT SavedRevision FROM gateway_configuration_revision WHERE Id=1");
+        var revision=rev.ExecuteScalar() is long n && n>=0 ? n : throw new InvalidDataException("Missing configuration revision.");
+        var value=action(new(grant,revision,Head(t,scope)),d=>Apply(t,scope,d));
+        t.Commit(); return value;
+    }
+
     private static string Apply(SqliteTransaction t,Scope scope,Delta delta)
     {
         if(delta.Space!=scope.Id || delta.Parent!=null && !IsHash(delta.Parent) ||

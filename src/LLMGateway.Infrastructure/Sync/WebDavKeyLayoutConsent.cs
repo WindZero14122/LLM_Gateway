@@ -1,0 +1,148 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Store = LLMGateway.Infrastructure.Sync.WebDavKeyLayoutStore;
+
+namespace LLMGateway.Infrastructure.Sync;
+
+// Future host adapter must serialize changes with WithSelection; generation denotes the effective
+// transport/configuration incarnation, NOT a hash of field values (which would allow ABA).
+internal interface IKeyLayoutSelection
+{
+    T WithSelection<T>(Func<Store.Scope,Guid,T> action);
+}
+
+// Host must supply a private, install-local directory OUTSIDE database backup/roaming/sync scope.
+// No default path and no production registration. SQLite FULL protects each external transaction.
+// Synthetic tests inject their own directory/protector/installation incarnation, not DPAPI account data.
+internal sealed class KeyLayoutWitness
+{
+    private readonly string directory;
+    private readonly IReversibleSecretProtector protector;
+    internal readonly Guid Installation;
+    internal KeyLayoutWitness(string directory, string dbDirectory, Guid installation,
+        IReversibleSecretProtector protector)
+    {
+        this.directory=Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        var rel=Path.GetRelativePath(Path.GetFullPath(dbDirectory),this.directory);
+        if (installation==Guid.Empty || !(Path.IsPathRooted(rel) || rel==".." || rel.StartsWith(".."+Path.DirectorySeparatorChar)))
+            throw new ArgumentException("Independent installation witness storage required.");
+        Installation=installation;this.protector=protector;
+    }
+
+    internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
+    {
+        if(!create && !Directory.Exists(directory)) return missing;
+        if(create) Directory.CreateDirectory(directory);
+        var path=Path.Combine(directory,"provider-key-layout-v1.witness.sqlite");
+        // Serialize outside the SQLite transaction so revocation can be durable BEFORE a later
+        // database operation, and an explicit re-consent cannot interleave between the two writes.
+        using var gate = new FileStream(Path.Combine(directory,"provider-key-layout-v1.lock"),
+            FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        if(!create && !File.Exists(path)) return missing;
+        using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,
+            Mode=create?SqliteOpenMode.ReadWriteCreate:SqliteOpenMode.ReadWrite, Pooling=false}.ToString());c.Open();
+        using var setup=c.CreateCommand();setup.CommandText="PRAGMA synchronous=FULL;";
+        if(create) setup.CommandText+="CREATE TABLE IF NOT EXISTS witness(scope TEXT PRIMARY KEY NOT NULL, envelope TEXT NOT NULL)";
+        setup.ExecuteNonQuery();return action(new Cell(c,protector));
+    }
+    internal sealed class Cell(SqliteConnection c,IReversibleSecretProtector protector)
+    {
+        internal string? Read(string key)
+        {
+            using var q=c.CreateCommand();q.CommandText="SELECT envelope FROM witness WHERE scope=$s";
+            q.Parameters.AddWithValue("$s",key);
+            return q.ExecuteScalar() is string s ? protector.Unprotect(s) : null;
+        }
+        internal void Write(string key,string? value)
+        {
+            using var q=c.CreateCommand();q.Parameters.AddWithValue("$s",key);
+            if(value is null) q.CommandText="DELETE FROM witness WHERE scope=$s";
+            else
+            {
+                q.CommandText="INSERT INTO witness VALUES($s,$v) ON CONFLICT(scope) DO UPDATE SET envelope=excluded.envelope";
+                q.Parameters.AddWithValue("$v",protector.Protect(value));
+            }
+            q.ExecuteNonQuery();
+        }
+    }
+}
+
+internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness external,IKeyLayoutSelection selected)
+{
+    // A gate minted only for this configuration, consent and observed local state.
+    internal sealed record Lease(string Domain,Guid Installation,Guid Configuration,Store.Checkpoint Database);
+    private Lease Stamp(Guid cfg,Store.Checkpoint db)=>new(Store.Extension,external.Installation,cfg,db);
+    private static Exception Denied()=>new InvalidOperationException("Key-layout authorization is absent, stale or changed.");
+    private bool Matches(Lease? stamp,Store.Scope s,Guid cfg,Store.Checkpoint point)=>
+        cfg!=Guid.Empty && point.Grant.Space==s.Id && stamp==Stamp(cfg,point);
+
+    internal Lease ExplicitEnable(Store.Scope expected) =>
+        selected.WithSelection((s,cfg)=>{
+            if(s!=expected || cfg==Guid.Empty) throw Denied();
+            return external.Locked<Lease>(true, cell=>{
+                cell.Write(s.Id,null); // if any later step fails, old consent is already dead
+                local.Consent(s,false);local.Consent(s,true);  // fresh, not inherited from restored DB
+                return local.Guarded(s,(point,_)=>{
+                    var stamp=Stamp(cfg,point);cell.Write(s.Id,JsonSerializer.Serialize(stamp));return stamp;
+                });
+            },null!);
+        });
+
+    internal void Revoke(Store.Scope scope)
+    {
+        // Invalidate external authority first. A crashed/offline local DB can never revive it.
+        external.Locked(false,cell=>{cell.Write(scope.Id,null);local.Consent(scope,false);return true;},false);
+        // If no witness exists, stale local enabled state is inert; don't race a future grant by
+        // attempting a local cleanup outside the witness lock.
+    }
+
+    private Lease? Read(KeyLayoutWitness.Cell cell,Store.Scope s)
+    {
+        try {return cell.Read(s.Id) is string j ? JsonSerializer.Deserialize<Lease>(j) : null;}
+        catch(Exception e) when(e is CryptographicException or FormatException or JsonException or InvalidDataException)
+        {
+            cell.Write(s.Id,null);return null;
+        }
+    }
+
+    internal Lease? Current(Store.Scope expected)=>selected.WithSelection((s,cfg)=>{
+        if(s!=expected || cfg==Guid.Empty)return null;
+        return external.Locked<Lease?>(false,cell=>{
+            var saved=Read(cell,s);if(saved==null)return null;
+            if(local.Current(s)==null){cell.Write(s.Id,null);return null;}
+            return local.Guarded<Lease?>(s,(point,_)=>{
+                if(Matches(saved,s,cfg,point))return saved;
+                cell.Write(s.Id,null);return null;
+            });
+        },null);
+    });
+
+    // Revalidate immediately before each network operation (including HEAD PUT), not just per cycle.
+    // Queue/start it synchronously; await its returned Task only after all locks are released.
+    internal T Admit<T>(Store.Scope expected,Lease lease,Func<T> start)=>
+        Checked(expected,lease,(_,_)=>start(),false).value;
+
+    internal Lease Apply(Store.Scope expected,Lease lease,Store.Delta delta)=>
+        Checked(expected,lease,(apply,_)=>apply(delta),true).next;
+
+    private (T value,Lease next) Checked<T>(Store.Scope expected,Lease lease,
+        Func<Func<Store.Delta,string>,Lease,T> run,bool writeLocal)=>
+        selected.WithSelection((s,cfg)=>{
+            if(expected!=s)throw Denied();
+            return external.Locked<(T,Lease)>(false,cell=>{
+                var saved=Read(cell,s);
+                if(saved==null || lease!=saved)throw Denied();
+                // Finish local commit BEFORE advancing external witness; crash between commits leaves
+                // mismatched state and requires explicit consent. Do not silently self-heal.
+                var (value,next)=local.Guarded(s,(point,apply)=>{
+                    if(!Matches(saved,s,cfg,point)){cell.Write(s.Id,null);throw Denied();}
+                    string? head=point.Head;
+                    var v=run(delta=>head=apply(delta),saved);
+                    return (v,writeLocal?Stamp(cfg,point with {Head=head}):saved);
+                });
+                if(writeLocal)cell.Write(s.Id,JsonSerializer.Serialize(next));
+                return (value,next);
+            },default) is var result && result.Item2!=null ? result : throw Denied();
+        });
+}
