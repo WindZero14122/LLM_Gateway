@@ -19,6 +19,8 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
     // Deliberately not a record: diagnostics must not acquire generated ToString() with secrets.
     private sealed class Entry
     {
+        public PublisherState? Publishing{get;set;}
+        public PeerTrust? TrustedPublisher{get;set;}
         public InboxState? Inbox{get;set;}
         public LocalPair[] PairedForInbox{get;set;}=[];
         public required Evidence Evidence{get;set;}
@@ -31,7 +33,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
         public required string VaultFingerprint{get;init;}
     }
     internal sealed record LocalPair(string Provider,string Slot);
-    private sealed record Evidence(LocalPair[] Pairs,string? LastObserved,Guid Ticket,bool Quarantined);
+    private sealed record Evidence(LocalPair[] Pairs,string? LastObserved,Guid Ticket,bool Quarantined,string? PrefixHash=null);
     private static bool Id(string? s)=>s is {Length:32}&&Guid.TryParseExact(s,"N",out var id)&&id!=Guid.Empty&&id.ToString("N")==s;
     // An observation is NOT a trusted current baseline. No automatic read/apply path exists.
     private readonly Guid instance=Guid.NewGuid();
@@ -152,8 +154,8 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
     // Authenticated transport must supply the current combined head and vault key. No network
     // action, DB mutation or scheduler enrollment here. Preview is NEVER proof for auto-apply.
     internal sealed record Permit(Guid Device,Guid Generation,bool Revoked);
-    internal sealed record Receipt(Guid Operation,Guid Device,Guid Generation,string Parent,string Payload);
-    internal sealed record Head(int Version,string Scope,string Space,Guid Revision,string? Parent,Permit[] Permits,Store.Item[] Templates,Receipt[] Receipts);
+    internal sealed record Receipt(Guid Operation,Guid Device,Guid Generation,string Parent,string Payload,[property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? BaseTag=null);
+    internal sealed record Head(int Version,string Scope,string Space,Guid Revision,string? Parent,Permit[] Permits,Store.Item[] Templates,Receipt[] Receipts,[property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] WriterIdentity? Owner=null);
     internal Handle InspectManual(Lease lease,Guid ticket,VaultHeader verifiedHeader,byte[] encrypted,string etag)=>Inspect(lease,ticket,verifiedHeader,encrypted,etag,null);
     private Handle Inspect(Lease lease,Guid ticket,VaultHeader verifiedHeader,byte[] encrypted,string etag,Guid? inboxCycle)
     {
@@ -171,11 +173,11 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
             try{
                 Head? h;try{h=JsonSerializer.Deserialize<Head>(bytes,Strict);}catch(JsonException){Quarantine(e,c);throw;}
                 var digest=Convert.ToHexStringLower(SHA256.HashData(bytes));
-                if(h==null||h.Version!=1||h.Revision==Guid.Empty||h.Scope!=lease.Scope||h.Space!=lease.Space||
+                if(h==null||h.Version is not (1 or 2)||h.Revision==Guid.Empty||h.Scope!=lease.Scope||h.Space!=lease.Space||
                     h.Parent!=null&&!Hash(h.Parent)||observed!=null&&observed!=digest&&observed!=h.Parent||
                     h.Permits is not {Length:>0 and <=256}||h.Permits.Any(p=>p==null||p.Device==Guid.Empty||p.Generation==Guid.Empty)||
                     h.Permits.Select(p=>p.Device).Distinct().Count()!=h.Permits.Length||
-                    h.Receipts is not {Length:0}||
+                    !ValidInboundReceipt(e,h,digest)||
                     !h.Permits.Contains(new Permit(lease.Device,lease.Generation,false))||h.Templates is not {Length:<=1024}||
                     h.Templates.Any(r=>r==null||!e.Evidence.Pairs.Contains(new(r.Provider,r.Slot))||inboxCycle!=null&&!e.PairedForInbox.Contains(new(r.Provider,r.Slot))||r.SuggestedOrder is <0 or >65535)||
                     !h.Templates.Select(r=>r.Slot).SequenceEqual(h.Templates.Select(r=>r.Slot).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)))
@@ -194,7 +196,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
                         same:new Suggestion(Guid.NewGuid(),digest,box.LocalVersion,rows);
                     e.Inbox=box with{InFlight=null,Queued=candidate};pending=null;
                 }else pending=(handle,rows);
-                e.Evidence=e.Evidence with{LastObserved=digest,Ticket=inboxCycle==null?handle.Ticket:Guid.Empty};Save(e,c);
+                e.Evidence=e.Evidence with{LastObserved=digest,Ticket=inboxCycle==null?handle.Ticket:Guid.Empty,PrefixHash=h.Version==2?DigestObject(h.Receipts):null};Save(e,c);
                 return handle;
             }finally{CryptographicOperations.ZeroMemory(bytes);}
         });

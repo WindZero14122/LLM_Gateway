@@ -29,9 +29,22 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
                 ok=super().parse_request()
                 if ok: self.server.requests_seen+=1
                 return ok
+            def do_PUT(self):
+                if not scenario.startswith("pub") or not self.path.endswith("/download-authority-v1.bin") or self.headers.get("Authorization")!="Basic b3duZXI6Zml4ZWQ=": self.send_error(403);return
+                data=self.rfile.read(int(self.headers["Content-Length"]))
+                path=Path("published.bin");seq=int(Path("seq").read_text()) if Path("seq").exists() else 0
+                match=self.headers.get("If-Match");absent=self.headers.get("If-None-Match");tag='"rev-'+str(seq)+'"'
+                with open("pub-writes","a") as log: print(match or "-",absent or "-",file=log)
+                if (not path.exists() and absent!="*") or (path.exists() and match!=tag): self.send_response(412);self.end_headers();return
+                seq+=1;path.write_bytes(data);Path("seq").write_text(str(seq))
+                if Path("drop-ack").exists(): Path("drop-ack").unlink();self.close_connection=True;return
+                self.send_response(201);self.send_header("ETag",'"rev-'+str(seq)+'"');self.end_headers()
             def do_GET(self):
                 auth=self.headers.get("Authorization","")
                 with open("requests","a",encoding="utf8") as rows: print(self.path,int(bool(auth)),file=rows)
+                if ((scenario=="pubCancel" and not auth) or (scenario=="pubCancelAtVault" and auth and self.path.endswith("/vault.json"))) and Path("arm-pause").exists():
+                    import time;Path("at-writer-challenge").write_text("1");n=0
+                    while not Path("resume-writer").exists() and n<400: time.sleep(.02);n+=1
                 if (((scenario.startswith("inboxChallenge") or scenario=="inboxManualUnaffected") and not auth) or (scenario.startswith("inboxVault") and auth and self.path.endswith("/vault.json"))) and not Path("released").exists():
                     import time;Path("paused").write_text("1");n=0
                     while not Path("released").exists() and n<400: time.sleep(.02);n+=1
@@ -43,6 +56,10 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
                     self.send_response({"public":200,"multi":207,"proxy":407}.get(scenario,401))
                     self.send_header("WWW-Authenticate",'Digest realm="fixture"' if scenario=="digest" else 'Basic realm="fixture"')
                 elif auth!="Basic b3duZXI6Zml4ZWQ=": self.send_response(401)
+                elif scenario.startswith("pub") and self.path.endswith("/download-authority-v1.bin"):
+                    if not Path("published.bin").exists():self.send_response(404);self.end_headers();return
+                    self.send_response(200);self.send_header("ETag",'"rev-'+Path("seq").read_text()+'"');self.end_headers()
+                    self.wfile.write(Path("published.bin").read_bytes());return
                 elif self.path.endswith("/download-authority-v1.bin"):
                     if scenario=="inboxRace":
                         import time;Path("entered").write_text("1");n=0
@@ -66,6 +83,8 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
     [Theory][InlineData("inboxWorkflow",9,true)][InlineData("inboxQuarantine",6,true)][InlineData("inboxRace",3,true)][InlineData("inboxLocalCrash",0,true)][InlineData("inboxTlsError",1,true)][InlineData("inboxCommitFault",3,true)][InlineData("inboxRollback",6,true)][InlineData("inboxProcessDeath",3,true)][InlineData("inboxApprovalChanged",6,true)]
     [InlineData("inboxChallengeDisable",4,true)][InlineData("inboxChallengeRegrant",4,true)]
     [InlineData("inboxVaultDisable",5,true)][InlineData("inboxVaultRevoke",2,true)][InlineData("inboxManualUnaffected",3,true)]
+    [InlineData("pubDelivery",20,true)][InlineData("pubLost",12,true)][InlineData("pubCAS",19,true)]
+    [InlineData("pubRollback",19,true)][InlineData("pubCancel",4,true)][InlineData("pubCancelAtVault",5,true)][InlineData("pubTombstone",23,true)][InlineData("pubForeign",13,true)]
     [InlineData("combinedHead",3,true)][InlineData("combinedRevoked",3,false)]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]
     [InlineData("redirect",1,false)][InlineData("authRedirect",2,false)][InlineData("proxy",1,false)]
@@ -106,7 +125,8 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
             var otherReq=new CertificateRequest("CN=Unrelated test CA",otherRsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
             otherReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
             using var other=otherReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
-            if(scenario.StartsWith("inbox",StringComparison.Ordinal)){
+            if(scenario!="public"&&scenario.StartsWith("pub",StringComparison.Ordinal)){await ExercisePublisher(scenario,dir,uri,ca,body,fingerprint);
+            }else if(scenario.StartsWith("inbox",StringComparison.Ordinal)){
                 await ExerciseInbox(scenario,dir,uri,ca,body,fingerprint);
             }else if(scenario.StartsWith("combined",StringComparison.Ordinal)){
                 var g=new WebDavKeyLayoutFixedGrant(new KeyLayoutWitness(Path.Combine(dir,"fixture-authority"),Path.Combine(dir,"business"),Guid.NewGuid(),new Fake()));
