@@ -112,6 +112,7 @@ internal sealed class WebDavAutoSyncController
 
             using var transport = new WebDavSyncTransport(serverUrl, userName, password);
             var result = await Coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope, _shutdown.Token);
+            if (result.PortablePreferencesApplied) await ((App)Application.Current).ReloadPortablePreferencesAsync();
             if (result.Succeeded)
             {
                 await _repository.SetAppSettingAsync(

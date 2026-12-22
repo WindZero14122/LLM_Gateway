@@ -40,6 +40,12 @@ public static class SidebarTabStripLogic
         return hidden;
     }
 
+    // Retain only the user's pending per-tab changes, picking up unrelated saved changes from sync.
+    public static HashSet<SidebarTab> RebaseHiddenEdits(IReadOnlySet<SidebarTab> shownBaseline,
+        IReadOnlySet<SidebarTab> draft, IReadOnlySet<SidebarTab> newlySaved)
+        => DefaultOrder.Where(tab => draft.Contains(tab) != shownBaseline.Contains(tab)
+            ? draft.Contains(tab) : newlySaved.Contains(tab)).ToHashSet();
+
     public static SidebarTab ResolveVisibleTab(IEnumerable<SidebarTab> order,
         IReadOnlySet<SidebarTab> hidden, SidebarTab selected)
     {

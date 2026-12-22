@@ -58,6 +58,9 @@ internal static class WebDavPreferences
         return result;
     }
 
+    private sealed record CapturedSetting(string Value, long Ticks);
+    private sealed record Publication(string Id, Dictionary<string,CapturedSetting> Captured, HashSet<string> ExplicitEdits);
+
     internal static async Task<int> SyncAsync(GatewayDbContext db, WebDavSyncTransport dav, string space,
         string localSpaceKey, byte[] key, CancellationToken ct)
     {
@@ -83,6 +86,19 @@ internal static class WebDavPreferences
             !c.ResolutionApplied && c.UnitKey.StartsWith(scopedPrefix)).ToListAsync(ct);
         var baseline = await db.SyncSpaces.AsNoTracking().SingleOrDefaultAsync(s => s.SpaceId == baselineKey, ct);
         var oldId = baseline?.LastAppliedCommitId;
+        var pending = await db.SyncPendingPublications.AsNoTracking().SingleOrDefaultAsync(s => s.CommitId == baselineKey, ct);
+        string? expectedReceipt = pending?.PayloadRef;
+        var receipt = expectedReceipt == null ? null : JsonSerializer.Deserialize<Publication>(expectedReceipt)
+            ?? throw new InvalidDataException("本机待发布记录无法读取。");
+        if (receipt != null && (!ValidId(receipt.Id) || receipt.Captured == null || receipt.ExplicitEdits == null || receipt.ExplicitEdits.Any(k => !Keys.Contains(k)) ||
+            receipt.Captured.Any(p => p.Value == null || (!Valid(p.Key,p.Value.Value) && !(p.Key == Background && p.Value.Value == "local-image"))))) throw new InvalidDataException("本机待发布记录无效。");
+        async Task CheckLocalJournal()
+        {
+            var latestId = await db.SyncSpaces.AsNoTracking().Where(s => s.SpaceId == baselineKey).Select(s => s.LastAppliedCommitId).SingleOrDefaultAsync(ct);
+            var latestReceipt = await db.SyncPendingPublications.AsNoTracking().Where(s => s.CommitId == baselineKey).Select(s => s.PayloadRef).SingleOrDefaultAsync(ct);
+            if (latestId != oldId || latestReceipt != expectedReceipt || !await LocalUnchanged())
+                throw new IOException("同步时本机偏好或基线已变化，请重试。");
+        }
         async Task<Dictionary<string,string>> Read(string id)
         {
             if (!ValidId(id)) throw new InvalidDataException("偏好同步版本标识无效。");
@@ -105,6 +121,7 @@ internal static class WebDavPreferences
         var remote = headId is null ? new() : await Read(headId);
         var prior = oldId is null ? new() : oldId == headId ? remote : await Read(oldId);
         var merged = new Dictionary<string,string>(remote, StringComparer.Ordinal);
+        var explicitEdits = new HashSet<string>(StringComparer.Ordinal);
         var conflicts = new List<string>();
         var currentConflicts = new HashSet<SyncConflictRow>();
         foreach (var k in Keys)
@@ -115,7 +132,13 @@ internal static class WebDavPreferences
             if (k == Background && l == "local-image") l = null; // retain device-local override below
             if (l != null && !Valid(k, l)) throw new InvalidDataException("本机偏好值无法识别：" + k);
             // Absence is unknown, never a request to delete a peer's settings.
-            if (l != null && r != null && l != r && l != b && r != b)
+            // A prior conditional PUT may already have become visible without a local acknowledgement.
+            // Treat post-capture edits (even edits back to the old value) as explicit intent on retry.
+            var editedAfterCapture = l != null && receipt != null &&
+                (receipt.ExplicitEdits.Contains(k) || !receipt.Captured.TryGetValue(k, out var captured) ||
+                 captured.Value != l || captured.Ticks != originalRows[k].UpdatedAtUtc.Ticks);
+            if (l != null && (l != b || editedAfterCapture)) explicitEdits.Add(k);
+            if (l != null && r != null && l != r && (l != b || editedAfterCapture) && r != b)
             {
                 var stamp = originalRows[k].UpdatedAtUtc.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 var entry = open.FirstOrDefault(c => c.UnitKey == scopedPrefix + k && c.BaseRevision == oldId &&
@@ -134,7 +157,7 @@ internal static class WebDavPreferences
                 else conflicts.Add(k);
                 continue;
             }
-            var selected = l != null && l != b ? l : r ?? l ?? b;
+            var selected = l != null && (l != b || editedAfterCapture) ? l : r ?? l ?? b;
             if (selected != null) merged[k] = selected;
         }
         if (conflicts.Count != 0)
@@ -152,7 +175,19 @@ internal static class WebDavPreferences
             var upload = await dav.PutFileAsync($"{dir}/commits/{nextId}.bin",
                 SyncVaultCrypto.EncryptBytes(bytes, key, Aad(space, nextId)), ifNoneMatch: true, cancellationToken: ct);
             if (!upload.Success) throw new IOException("无法上传不可变偏好版本。");
-            if (!await LocalUnchanged()) throw new IOException("同步时本机偏好已变化，请重试。");
+            // Commit the receipt BEFORE the remote CAS. Keep it on all unsuccessful/ambiguous exits;
+            // only the same transaction that applies values and advances the baseline may retire it.
+            await using (var capture = await db.Database.BeginTransactionAsync(ct))
+            {
+                await CheckLocalJournal();
+                var state = await db.SyncPendingPublications.SingleOrDefaultAsync(s => s.CommitId == baselineKey, ct);
+                if (state == null)
+                    db.SyncPendingPublications.Add(state = new() { CommitId = baselineKey, SpaceId = baselineKey });
+                expectedReceipt = JsonSerializer.Serialize(new Publication(nextId, originalRows.ToDictionary(p => p.Key, p => new CapturedSetting(p.Value.Value, p.Value.UpdatedAtUtc.Ticks)), explicitEdits));
+                state.PayloadRef = expectedReceipt; state.ExpectedRemoteETag = head.ETag; state.Phase = "prefs-cas";
+                await db.SaveChangesAsync(ct);
+                await capture.CommitAsync(ct);
+            }
             var advance = await dav.PutFileAsync(headPath, SyncVaultCrypto.EncryptBytes(Encoding.UTF8.GetBytes(nextId), key, Aad(space,"head")),
                 ifMatchETag: head.ETag, ifNoneMatch: headId is null, cancellationToken: ct);
             if (!advance.Success) throw new IOException("偏好同步头写入失败或已被其他设备更新，请重试。");
@@ -166,7 +201,7 @@ internal static class WebDavPreferences
         if (nextId is null) return 0;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        if (!await LocalUnchanged()) throw new IOException("同步时本机偏好已变化，请重试。");
+        await CheckLocalJournal();
         var row = await db.SyncSpaces.SingleOrDefaultAsync(s => s.SpaceId == baselineKey, ct);
         if (row?.LastAppliedCommitId != oldId) throw new IOException("本机偏好同步基线已改变，请重试。");
         var modified = 0;
@@ -181,6 +216,11 @@ internal static class WebDavPreferences
         if (row == null) db.SyncSpaces.Add(new() { SpaceId = baselineKey, DeviceId = Environment.MachineName, LastAppliedCommitId = nextId, IsInitialized = true });
         else if (row.LastAppliedCommitId != nextId) { row.LastAppliedCommitId = nextId; row.UpdatedAtUtc = DateTime.UtcNow; }
         foreach (var handled in open) handled.ResolutionApplied = true;
+        if (expectedReceipt != null)
+        {
+            var done = await db.SyncPendingPublications.SingleAsync(s => s.CommitId == baselineKey, ct);
+            db.SyncPendingPublications.Remove(done);
+        }
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
         return modified;

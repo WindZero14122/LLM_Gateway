@@ -46,13 +46,7 @@ public sealed class WebDavSyncTransport : IDisposable
         HttpMessageHandler? messageHandler,
         TimeSpan? requestTimeout = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
-        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
-            !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
-        {
-            throw new ArgumentException("WebDAV URL must be absolute and must not embed credentials, a query, or a fragment.", nameof(baseUrl));
-        }
-        _baseUrl = uri.AbsoluteUri.TrimEnd('/');
+        _baseUrl = CanonicalUrl(baseUrl);
         ServerIdentity = _baseUrl + "\n" + username.Trim();
 
         var handler = messageHandler ?? new HttpClientHandler
@@ -72,6 +66,22 @@ public sealed class WebDavSyncTransport : IDisposable
     }
 
 
+    private static string CanonicalUrl(string baseUrl)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri) ||
+            !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+        {
+            throw new ArgumentException("WebDAV URL must be absolute and must not embed credentials, a query, or a fragment.", nameof(baseUrl));
+        }
+        return uri.AbsoluteUri.TrimEnd('/');
+    }
+
+    public static string? GetSelectedLocalSpaceKey(string url, string username, string space)
+    {
+        try { return SqliteSyncRepository.GetLocalSpaceKey(CanonicalUrl(url) + "\n" + username.Trim(), space); }
+        catch (ArgumentException) { return null; }
+    }
     public async Task<(bool Success, string? ErrorMessage)> TestConnectionAsync(CancellationToken cancellationToken = default)
     {
         try

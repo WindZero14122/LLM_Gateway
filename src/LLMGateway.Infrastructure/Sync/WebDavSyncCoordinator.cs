@@ -9,7 +9,10 @@ public sealed record SyncCycleResult(
     string? CommitId,
     int ConflictsCount,
     string? ErrorMessage,
-    IReadOnlyList<SyncConflictRecord>? Conflicts = null);
+    IReadOnlyList<SyncConflictRecord>? Conflicts = null)
+{
+    public bool PortablePreferencesApplied { get; init; }
+}
 
 public sealed class WebDavSyncCoordinator
 {
@@ -31,11 +34,19 @@ public sealed class WebDavSyncCoordinator
     public Task<IReadOnlyList<SyncConflictRecord>> ListConflictsAsync(CancellationToken cancellationToken = default)
         => _syncRepository.ListConflictsAsync(cancellationToken);
 
-    public Task ResolveConflictAsync(
+    public static bool MatchesSelectedSpace(SyncConflictRecord conflict, string? localSpaceKey)
+        => conflict.UnitKind != SyncUnitKind.PortablePreference || (localSpaceKey != null &&
+            conflict.UnitKey.StartsWith(localSpaceKey + ":" + WebDavPreferences.Domain + ":", StringComparison.Ordinal));
+
+    public async Task ResolveConflictAsync(
         string conflictId,
         SyncConflictResolution resolution,
         CancellationToken cancellationToken = default)
-        => _syncRepository.ResolveConflictAsync(conflictId, resolution, cancellationToken);
+    {
+        if (!await _syncLock.WaitAsync(0, cancellationToken)) throw new InvalidOperationException("同步正在执行，待其完成后请重新选择。");
+        try { await _syncRepository.ResolveConflictAsync(conflictId, resolution, cancellationToken); }
+        finally { _syncLock.Release(); }
+    }
 
     public async Task<SyncCycleResult> ExecuteSyncAsync(
         WebDavSyncTransport transport,
@@ -112,18 +123,19 @@ public sealed class WebDavSyncCoordinator
 
             async Task<SyncCycleResult> FinishAsync(string? commitId, int conflicts)
             {
+                int imported = 0;
                 if (scope.SyncSettings)
                 {
                     try
                     {
                         await using var prefsDb = new GatewayDbContext(options);
-                        await WebDavPreferences.SyncAsync(prefsDb, transport, spaceId, localSpaceKey, dataKey, cancellationToken);
+                        imported = await WebDavPreferences.SyncAsync(prefsDb, transport, spaceId, localSpaceKey, dataKey, cancellationToken);
                     }
                     catch (WebDavPreferences.PreferenceConflict e) { return new(false, commitId, e.Count, e.Message); }
                     catch (Exception e) when (e is not OperationCanceledException)
                     { return new(false, commitId, 0, "基础同步已完成，外观与侧栏偏好尚未同步：" + e.Message); }
                 }
-                return new(true, commitId, conflicts, null);
+                return new(true, commitId, conflicts, null) { PortablePreferencesApplied = imported > 0 };
             }
             var localSnapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, _secretProtector, cancellationToken, _dataDirectories).ConfigureAwait(false);
 

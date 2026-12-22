@@ -6,7 +6,7 @@
     <Border Padding="16" CornerRadius="{ThemeResource ControlCornerRadius}" local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
         <StackPanel Spacing="12">
             <TextBlock Text="WebDAV 多设备数据同步" Style="{StaticResource BodyStrongTextBlockStyle}" />
-            <TextBlock Text="在多个设备间同步网关配置、模型选择器、灵感卡片和偏好设置。数据在本地加密后上传，不同步 OAuth 登录信息、费用记录和本地路径。本地背景图片不会被替换；已打开的窗口重新打开后显示同步的偏好。"
+            <TextBlock Text="在多个设备间同步网关配置、模型选择器、灵感卡片和偏好设置。数据在本地加密后上传，不同步 OAuth 登录信息、费用记录和本地路径。主题、材质、侧栏标签和额度显示随应用偏好同步。本地背景图片不会被替换。"
                        TextWrapping="Wrap" Opacity="0.72" />
 
             <Grid ColumnSpacing="12" RowSpacing="8">
@@ -35,9 +35,9 @@
             </Grid>
 
             <TextBlock Text="同步范围" Style="{StaticResource CaptionTextBlockStyle}" Opacity="0.8" Margin="0,4,0,0" />
-            <StackPanel Orientation="Horizontal" Spacing="16">
+            <StackPanel Spacing="4">
                 <CheckBox x:Name="SyncConfigCheckBox" Content="网关模型配置" IsChecked="True" />
-                <CheckBox x:Name="SyncSettingsCheckBox" Content="应用偏好设置（含主题、材质、侧栏标签和额度显示）" IsChecked="True" />
+                <CheckBox x:Name="SyncSettingsCheckBox" Content="应用偏好设置" IsChecked="True" />
                 <CheckBox x:Name="SyncProjectsCheckBox" Content="项目信息" IsChecked="True" />
                 <CheckBox x:Name="SyncInspirationsCheckBox" Content="灵感卡片" IsChecked="True" />
                 <CheckBox x:Name="SyncApiKeysCheckBox" Content="同步 API Key（加密后上传）" IsChecked="False" />

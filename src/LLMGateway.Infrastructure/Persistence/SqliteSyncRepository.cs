@@ -105,15 +105,11 @@ public sealed class SqliteSyncRepository
     public async Task ResolveConflictAsync(string conflictId, SyncConflictResolution resolution, CancellationToken cancellationToken = default)
     {
         await using var db = new GatewayDbContext(_options);
-        var row = await db.SyncConflicts.FindAsync([conflictId], cancellationToken).ConfigureAwait(false);
-        if (row is not null)
-        {
-            row.Resolution = resolution.ToString();
-            row.ResolutionApplied = false;
-            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        }
+        var choice = resolution.ToString();
+        var changed = await db.SyncConflicts.Where(c => c.ConflictId == conflictId && !c.ResolutionApplied)
+            .ExecuteUpdateAsync(update => update.SetProperty(c => c.Resolution, choice), cancellationToken);
+        if (changed != 1) throw new InvalidOperationException("这项冲突已处理或不再有效，请刷新后重试。");
     }
-
     public async Task MarkConflictResolutionsAppliedAsync(
         IEnumerable<string> conflictIds,
         CancellationToken cancellationToken = default)

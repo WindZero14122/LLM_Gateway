@@ -17,6 +17,22 @@ public sealed partial class InspirationWindow
     private HashSet<SidebarTab> _hiddenSidebarTabs = [];
     private bool _userChangedSidebarTabs;
 
+    internal async Task ReloadPortablePreferencesAsync()
+    {
+        await _initializationTask;
+        if (_windowClosed || _settingsRepository is null) return;
+        await _tabOrderPersistenceLock.WaitAsync();
+        try
+        {
+            var values = await _settingsRepository.GetAppSettingsAsync([SidebarTabStripLogic.OrderSettingKey, SidebarTabStripLogic.HiddenSettingKey]);
+            if (_windowClosed) return;
+            ApplyTabOrder(SidebarTabStripLogic.ParseOrder(values[SidebarTabStripLogic.OrderSettingKey]), persist: false);
+            ApplySidebarTabVisibility(values[SidebarTabStripLogic.HiddenSettingKey], fromSettings: true);
+        }
+        finally { _tabOrderPersistenceLock.Release(); }
+        await RestoreQuotaVisibilityAsync();
+    }
+
     internal void ApplySidebarTabVisibility(string? value, bool fromSettings)
     {
         if (_windowClosed) return;

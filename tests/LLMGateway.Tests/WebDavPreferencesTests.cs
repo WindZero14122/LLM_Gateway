@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using LLMGateway.App;
 using LLMGateway.Core;
 using LLMGateway.Core.Sync;
 using LLMGateway.Infrastructure;
@@ -129,6 +130,10 @@ public sealed class WebDavPreferencesTests : IDisposable
         Assert.Equal(before,await Baseline(b)); Assert.Equal(head,_server.Items[Root+"head.bin"]);
         var pending = Assert.Single(await b.Coordinator.ListConflictsAsync());
         Assert.Equal(SyncUnitKind.PortablePreference,pending.UnitKind);
+        Assert.True(WebDavSyncCoordinator.MatchesSelectedSpace(pending,WebDavSyncTransport.GetSelectedLocalSpaceKey("https://example.invalid/dav/","user",Space)));
+        Assert.False(WebDavSyncCoordinator.MatchesSelectedSpace(pending,WebDavSyncTransport.GetSelectedLocalSpaceKey("https://example.invalid/dav","other",Space)));
+        Assert.False(WebDavSyncCoordinator.MatchesSelectedSpace(pending,WebDavSyncTransport.GetSelectedLocalSpaceKey("https://example.invalid/dav","user","other")));
+        Assert.False(WebDavSyncCoordinator.MatchesSelectedSpace(pending,null));
         await b.Coordinator.ResolveConflictAsync(pending.ConflictId,SyncConflictResolution.UseRemote);
         await b.Settings.SetAppSettingAsync(Hidden,"browser");
         _server.RejectExtensionCas = true;
@@ -177,6 +182,75 @@ public sealed class WebDavPreferencesTests : IDisposable
         await Run(b); await Run(a);
         Assert.Equal("dark",await a.Settings.GetAppSettingAsync(Theme));
         Assert.Equal("inspiration",await b.Settings.GetAppSettingAsync(Hidden));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RestartAfterAcceptedCasPreservesSameKeyEditBackToBaseline(bool responseLost)
+    {
+        var a = await Open("a");
+        await a.Settings.SetAppSettingAsync(Theme,"system"); await Run(a);
+        var old = await Baseline(a);
+        await a.Settings.SetAppSettingAsync(Theme,"dark");
+        _server.AfterExtensionHeadWrite = async () =>
+        {
+            await a.Settings.SetAppSettingAsync(Theme,"system");
+            if (responseLost) throw new HttpRequestException("simulated connection loss after write");
+        };
+        Assert.False((await Cycle(a)).Succeeded);
+        Assert.Equal(old,await Baseline(a)); _server.AfterExtensionHeadWrite = null;
+        var restarted = await Open("a");
+        var result = await Cycle(restarted);
+        Assert.False(result.Succeeded); Assert.Equal(1,result.ConflictsCount);
+        Assert.Equal("system",await restarted.Settings.GetAppSettingAsync(Theme));
+        var prompt = Assert.Single(await restarted.Coordinator.ListConflictsAsync());
+        await restarted.Coordinator.ResolveConflictAsync(prompt.ConflictId,SyncConflictResolution.KeepLocal);
+        _server.RejectExtensionCas = true;
+        Assert.False((await Cycle(restarted)).Succeeded);
+        _server.RejectExtensionCas = false;
+        var restartedAgain = await Open("a");
+        _server.AfterExtensionHeadWrite = async () =>
+            await Assert.ThrowsAsync<InvalidOperationException>(() => restartedAgain.Coordinator.ResolveConflictAsync(prompt.ConflictId,SyncConflictResolution.UseRemote));
+        await Run(restartedAgain);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => restartedAgain.Coordinator.ResolveConflictAsync(prompt.ConflictId,SyncConflictResolution.UseRemote));
+        _server.AfterExtensionHeadWrite = null;
+        Assert.Equal("system",await restartedAgain.Settings.GetAppSettingAsync(Theme));
+        var b = await Open("b"); await Run(b);
+        Assert.Equal("system",await b.Settings.GetAppSettingAsync(Theme));
+    }
+
+    [Fact]
+    public void SidebarDraftSurvivesThemeOnlyAndConcurrentOtherTabChanges()
+    {
+        HashSet<SidebarTab> saved = [SidebarTab.Browser];
+        HashSet<SidebarTab> draft = [SidebarTab.Cost]; // user shows Browser and hides Cost
+        Assert.True(draft.SetEquals(SidebarTabStripLogic.RebaseHiddenEdits(saved,draft,saved)));
+        HashSet<SidebarTab> remote = [SidebarTab.Browser,SidebarTab.Files];
+        Assert.True(new HashSet<SidebarTab> { SidebarTab.Cost, SidebarTab.Files }.SetEquals(
+            SidebarTabStripLogic.RebaseHiddenEdits(saved,draft,remote)));
+    }
+
+    [Fact]
+    public async Task CachedWindowCannotRevertImportedMaterialAndReloadUpdatesSharedSettings()
+    {
+        var a = await Open("a"); var b = await Open("b");
+        await a.Settings.SetAppSettingAsync("MainWindow.MaterialStyle","mica");
+        await Run(a); await Run(b);
+        MainWindowBackgroundSettings NewWindow() => new(keys => b.Settings.GetAppSettingsAsync(keys),
+            edits => b.Settings.SetAppSettingsAsync(edits), new MainWindowBackgroundImageStore(Path.Combine(_root,"appearance")));
+        var window = NewWindow(); await window.LoadAsync();
+        Assert.Equal(WindowMaterialStyle.Mica, window.MaterialStyle);
+        await a.Settings.SetAppSettingAsync("MainWindow.MaterialStyle","liquid-glass"); await Run(a);
+        var imported = await Cycle(b); Assert.True(imported.Succeeded,imported.ErrorMessage); Assert.True(imported.PortablePreferencesApplied);
+        // Even during the gap between the completed import and the UI dispatcher callback an unrelated edit is safe.
+        Assert.True(await window.SetModeAsync(MainWindowBackgroundMode.LiquidRainbow));
+        Assert.Equal("liquid-glass",await b.Settings.GetAppSettingAsync("MainWindow.MaterialStyle"));
+        await window.ReloadAfterSyncAsync(); Assert.Equal(WindowMaterialStyle.LiquidGlass,window.MaterialStyle);
+        var reopened = NewWindow(); await reopened.LoadAsync(); Assert.Equal(WindowMaterialStyle.LiquidGlass,reopened.MaterialStyle);
+        Assert.Equal(MainWindowBackgroundMode.LiquidRainbow,reopened.Mode);
+        await Run(b); await Run(a);
+        Assert.Equal("liquid-glass",await a.Settings.GetAppSettingAsync("MainWindow.MaterialStyle"));
     }
 
     [Theory]
