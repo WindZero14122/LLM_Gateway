@@ -45,6 +45,7 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
     [Theory]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]
     [InlineData("redirect",1,false)][InlineData("authRedirect",2,false)][InlineData("proxy",1,false)]
+    [InlineData("badRoot",0,false)][InlineData("badSan",0,false)]
     [InlineData("digest",1,false)][InlineData("wrongCredential",2,false)][InlineData("otherVault",2,false)]
     [InlineData("wrongPassphrase",2,false)][InlineData("revokedBeforeCredentials",1,false)][InlineData("revokedAfterRead",2,false)]
     public async Task ExactChallengeScopeAndTLS(string scenario,int expectedRequests,bool accepted)
@@ -55,7 +56,7 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
         using var ca=req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
         using var leafKey=RSA.Create(2048);
         var lr=new CertificateRequest("CN=127.0.0.1",leafKey,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
-        var san=new SubjectAlternativeNameBuilder();san.AddIpAddress(IPAddress.Loopback);lr.CertificateExtensions.Add(san.Build());
+        var san=new SubjectAlternativeNameBuilder();san.AddIpAddress(scenario=="badSan"?IPAddress.Parse("127.0.0.2"):IPAddress.Loopback);lr.CertificateExtensions.Add(san.Build());
         using var cert=lr.Create(ca,DateTimeOffset.UtcNow.AddHours(-1),DateTimeOffset.UtcNow.AddHours(1),RandomNumberGenerator.GetBytes(16));
         var body=JsonSerializer.SerializeToUtf8Bytes(SyncVaultCrypto.CreateVault("fixture","fixture passphrase"));
         var fingerprint=Convert.ToHexStringLower(SHA256.HashData(body));
@@ -74,9 +75,18 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
             process.Start();
             var port=int.Parse((await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)))!);
             var uri=new Uri($"https://127.0.0.1:{port}/root/");
+            using var otherRsa=RSA.Create(2048);
+            var otherReq=new CertificateRequest("CN=Unrelated test CA",otherRsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
+            otherReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
+            using var other=otherReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
             var op=WebDavKeyLayoutLoopbackProof.Verify(uri,"owner",scenario=="wrongCredential"?"wrong":"fixed","fixture",
                 scenario=="wrongPassphrase"?"wrong":"fixture passphrase",scenario=="otherVault"?new string('f',64):fingerprint,
-                selection.Generation,selection,ca,CancellationToken.None);
+                selection.Generation,selection,scenario=="badRoot"?other:ca,CancellationToken.None);
+            if(scenario is "badRoot" or "badSan")
+            {
+                await Assert.ThrowsAsync<HttpRequestException>(()=>op);
+                Assert.False(File.Exists(Path.Combine(dir,"requests")));return;
+            }
             if(scenario.StartsWith("revoked",StringComparison.Ordinal))await Assert.ThrowsAsync<InvalidOperationException>(()=>op);
             else Assert.Equal(accepted,(await op)!=null);
             var records=File.ReadAllLines(Path.Combine(dir,"requests"));

@@ -34,17 +34,44 @@ public sealed class WebDavKeyLayoutConsentTests : IDisposable
     private Task Init()=>new SqliteGatewayConfigurationRepository(D).InitializeAsync();
     private static void Change(SqliteConnection c,string sql){using var q=c.CreateCommand();q.CommandText=sql;q.ExecuteNonQuery();}
 
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task PassiveStatusDoesNotAccessMissingOrCleanWalDirectory(bool hasWalDatabase)
+    {
+        Directory.CreateDirectory(root);
+        if(hasWalDatabase)
+        {
+            await Init();Gate(new Selection(a)).ExplicitEnable(a);
+            SqliteConnection.ClearAllPools();
+            foreach(var p in new[]{Path.Combine(root,"app","gateway.db"),Path.Combine(External,"provider-key-layout-v1.witness.sqlite")})
+            {
+                using(var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=p,Pooling=false}.ToString()))
+                {c.Open();using var q=c.CreateCommand();q.CommandText="PRAGMA journal_mode=WAL;";Assert.Equal("wal",q.ExecuteScalar());}
+                Assert.False(File.Exists(p+"-wal"));Assert.False(File.Exists(p+"-shm"));
+            }
+        }
+        string[] Tree()=>Directory.EnumerateFileSystemEntries(root,"*",SearchOption.AllDirectories).Prepend(root)
+            .Order(StringComparer.Ordinal).Select(p=>Directory.Exists(p)?$"D|{p}|{Directory.GetLastWriteTimeUtc(p).Ticks}":
+            $"F|{p}|{File.GetLastWriteTimeUtc(p).Ticks}|{Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(p)))}").ToArray();
+        var old=Tree();
+        for(int i=0;i<3;i++)
+        {
+            Assert.Equal(WebDavKeyLayoutConsent.PassiveStatus.NoScopeSelected,WebDavKeyLayoutConsent.StatusForDisplay(null));
+            Assert.Equal(WebDavKeyLayoutConsent.PassiveStatus.NotVerified,WebDavKeyLayoutConsent.StatusForDisplay(a));
+        }
+        Assert.Equal(old,Tree());
+    }
+
     [Fact]public async Task StatusQueryDoesNotRepairStaleOrOffWitness_ButOperationalValidationStillBurnsIt()
     {
-        await Init();var s=new Selection(a);var gate=Gate(s);Assert.False(gate.PeekEnabled(a));Assert.False(Directory.Exists(External));
-        var l=gate.ExplicitEnable(a);Assert.True(gate.PeekEnabled(a));
+        await Init();var s=new Selection(a);var gate=Gate(s);Assert.Equal(WebDavKeyLayoutConsent.PassiveStatus.NotVerified,WebDavKeyLayoutConsent.StatusForDisplay(a));Assert.False(Directory.Exists(External));
+        var l=gate.ExplicitEnable(a);Assert.Equal(WebDavKeyLayoutConsent.PassiveStatus.NotVerified,WebDavKeyLayoutConsent.StatusForDisplay(a));
         var p=Path.Combine(External,"provider-key-layout-v1.witness.sqlite");
         var bytes=File.ReadAllBytes(p);var modified=File.GetLastWriteTimeUtc(p);
         using var db=Db();using var copy=new SqliteConnection("Data Source=:memory:");copy.Open();db.BackupDatabase(copy);
         Change(db,"UPDATE dav_key_layout_scope SET enabled=0");
-        Assert.False(gate.PeekEnabled(a));Assert.Equal(bytes,File.ReadAllBytes(p));Assert.Equal(modified,File.GetLastWriteTimeUtc(p));
+        Assert.Equal(WebDavKeyLayoutConsent.PassiveStatus.NotVerified,WebDavKeyLayoutConsent.StatusForDisplay(a));Assert.Equal(bytes,File.ReadAllBytes(p));Assert.Equal(modified,File.GetLastWriteTimeUtc(p));
         Assert.Null(gate.Current(a));copy.BackupDatabase(db);
-        Assert.False(gate.PeekEnabled(a));Assert.Throws<InvalidOperationException>(()=>gate.Admit(a,l,()=>true));
+        Assert.Equal(WebDavKeyLayoutConsent.PassiveStatus.NotVerified,WebDavKeyLayoutConsent.StatusForDisplay(a));Assert.Throws<InvalidOperationException>(()=>gate.Admit(a,l,()=>true));
     }
 
     [Fact]public async Task OffByDefaultAndExternalMissingOrDifferentInstallationNeverStartsRequests()

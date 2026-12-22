@@ -29,7 +29,10 @@ internal static class WebDavKeyLayoutLoopbackProof
         var path=new Uri(address,$"LLMGateway/{space}/vault.json");
         using var handler=new SocketsHttpHandler{AllowAutoRedirect=false,UseCookies=false,UseProxy=false,PreAuthenticate=false,
             Credentials=null,PooledConnectionLifetime=TimeSpan.Zero,MaxResponseHeadersLength=16,
-            SslOptions=new SslClientAuthenticationOptions{CertificateChainPolicy=new X509ChainPolicy{
+            SslOptions=new SslClientAuthenticationOptions{
+                RemoteCertificateValidationCallback=(_,cert,_,errors)=>errors==SslPolicyErrors.None &&
+                    cert is X509Certificate2 leaf && leaf.MatchesHostname(address.IdnHost,allowWildcards:false,allowCommonName:false),
+                CertificateChainPolicy=new X509ChainPolicy{
                 TrustMode=X509ChainTrustMode.CustomRootTrust,CustomTrustStore={testRoot},RevocationMode=X509RevocationMode.NoCheck,
                 DisableCertificateDownloads=true}}};
         using var http=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(12),MaxResponseContentBufferSize=16*1024};

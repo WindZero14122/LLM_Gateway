@@ -31,7 +31,7 @@ internal sealed class KeyLayoutWitness
         Installation=installation;this.protector=protector;this.validateInstallation=validateInstallation;
     }
 
-    internal T Locked<T>(bool create, Func<Cell,T> action, T missing,bool readOnly=false)
+    internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
     {
         validateInstallation?.Invoke();
         if(!create && !Directory.Exists(directory)) return missing;
@@ -53,7 +53,7 @@ internal sealed class KeyLayoutWitness
         validateInstallation?.Invoke();
         if(!create && !File.Exists(path)) return missing;
         using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,
-            Mode=readOnly?SqliteOpenMode.ReadOnly:create?SqliteOpenMode.ReadWriteCreate:SqliteOpenMode.ReadWrite, Pooling=false}.ToString());c.Open();
+            Mode=create?SqliteOpenMode.ReadWriteCreate:SqliteOpenMode.ReadWrite, Pooling=false}.ToString());c.Open();
         using var setup=c.CreateCommand();setup.CommandText="PRAGMA synchronous=FULL;";
         if(create) setup.CommandText+="CREATE TABLE IF NOT EXISTS witness(scope TEXT PRIMARY KEY NOT NULL, envelope TEXT NOT NULL)";
         setup.ExecuteNonQuery();return action(new Cell(c,protector));
@@ -140,18 +140,12 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
         }
     }
 
-    // For status rendering only: no lease leaves this method, and damaged or stale evidence
-    // is not repaired by opening the panel. Operational Current/Admit still invalidate it.
-    internal bool PeekEnabled(Store.Scope expected)=>selected.WithSelection((scope,generation)=>{
-        if(expected!=scope || generation==Guid.Empty)return false;
-        return external.Locked(false,cell=>{
-            if(local.PeekCheckpoint(scope) is not {} checkpoint)return false;
-            try {return cell.Read(scope.Id) is string text &&
-                Matches(JsonSerializer.Deserialize<Lease>(text),scope,generation,checkpoint);}
-            catch(Exception e) when(e is CryptographicException or FormatException or JsonException or InvalidDataException)
-            {return false;}
-        },false,readOnly:true);
-    });
+    // Rendering a status is not a consent check. In particular SQLite read-only transactions
+    // on a clean WAL database can create -shm/-wal, and even resolving a data path can mkdir.
+    // No status renderer may open the stores or infer that an earlier check remains valid.
+    internal enum PassiveStatus { NoScopeSelected, NotVerified }
+    internal static PassiveStatus StatusForDisplay(Store.Scope? selectedScope) =>
+        selectedScope is null ? PassiveStatus.NoScopeSelected : PassiveStatus.NotVerified;
 
     internal Lease? Current(Store.Scope expected)=>selected.WithSelection((s,cfg)=>{
         if(s!=expected || cfg==Guid.Empty)return null;
