@@ -7,7 +7,7 @@ using LLMGateway.Infrastructure.Sync;
 
 namespace LLMGateway.Tests;
 
-public sealed class WebDavKeyLayoutLoopbackProofTests
+public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private sealed class Selection(int denyAt):WebDavKeyLayoutLoopbackProof.IContext
     {
@@ -19,12 +19,16 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
     // OpenSSL through Python's standard library avoids registering a server private key with
     // Windows Schannel or the user certificate store. No Python packages or Internet access.
     private const string Server="""
-        import sys, ssl
+        import sys, ssl, threading
         from pathlib import Path
         from http.server import HTTPServer, BaseHTTPRequestHandler
         scenario=sys.argv[1]
         class Handler(BaseHTTPRequestHandler):
             def log_message(self,*_): pass
+            def parse_request(self):
+                ok=super().parse_request()
+                if ok: self.server.requests_seen+=1
+                return ok
             def do_GET(self):
                 auth=self.headers.get("Authorization","")
                 with open("requests","a",encoding="utf8") as rows: print(self.path,int(bool(auth)),file=rows)
@@ -40,7 +44,11 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
                 self.end_headers()
         s=HTTPServer(("127.0.0.1",0),Handler); ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain("server.pem","key.pem"); s.socket=ctx.wrap_socket(s.socket,server_side=True)
-        print(s.server_port,flush=True); s.serve_forever()
+        s.requests_seen=0
+        def stop(): sys.stdin.readline(); s.shutdown()
+        threading.Thread(target=stop,daemon=True).start()
+        print(s.server_port,flush=True); s.serve_forever(poll_interval=0.05); s.server_close()
+        print(s.requests_seen,flush=True)
         """;
     [Theory]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]
@@ -63,6 +71,9 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
         var selection=new Selection(scenario switch{"revokedBeforeCredentials"=>2,"revokedAfterRead"=>3,_=>-1});
         var dir=Directory.CreateTempSubdirectory("gw-layout-loopback-").FullName;
         using var process=new Process();
+        var stage="fixture-setup";var started=false;var clientError="none";var count=-1;
+        var certificates=new System.Collections.Concurrent.ConcurrentQueue<WebDavKeyLayoutLoopbackProof.CertificateDecision>();
+        Exception? failure=null;var cleanup=new List<Exception>();
         try
         {
             File.WriteAllText(Path.Combine(dir,"server.py"),Server);
@@ -70,9 +81,9 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
             File.WriteAllText(Path.Combine(dir,"key.pem"),leafKey.ExportPkcs8PrivateKeyPem());
             File.WriteAllBytes(Path.Combine(dir,"vault.json"),body);
             process.StartInfo=new ProcessStartInfo(OperatingSystem.IsWindows()?"python.exe":"python3")
-                {UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=dir,RedirectStandardOutput=true,
+                {UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=dir,RedirectStandardOutput=true,RedirectStandardInput=true,
                 ArgumentList={"-I","-B","-u","server.py",scenario}};
-            process.Start();
+            stage="start-server";process.Start();started=true;
             var port=int.Parse((await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15)))!);
             var uri=new Uri($"https://127.0.0.1:{port}/root/");
             using var otherRsa=RSA.Create(2048);
@@ -81,22 +92,49 @@ public sealed class WebDavKeyLayoutLoopbackProofTests
             using var other=otherReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
             var op=WebDavKeyLayoutLoopbackProof.Verify(uri,"owner",scenario=="wrongCredential"?"wrong":"fixed","fixture",
                 scenario=="wrongPassphrase"?"wrong":"fixture passphrase",scenario=="otherVault"?new string('f',64):fingerprint,
-                selection.Generation,selection,scenario=="badRoot"?other:ca,CancellationToken.None);
+                selection.Generation,selection,scenario=="badRoot"?other:ca,CancellationToken.None,certificates.Enqueue,value=>stage=value);
             if(scenario is "badRoot" or "badSan")
             {
-                await Assert.ThrowsAsync<HttpRequestException>(()=>op);
-                Assert.False(File.Exists(Path.Combine(dir,"requests")));return;
+                var exception=await Record.ExceptionAsync(()=>op);
+                clientError=string.Join(" -> ",Chain(exception).Select(e=>e.GetType().Name));
+                var error=Assert.IsType<HttpRequestException>(exception);Assert.Equal(HttpRequestError.SecureConnectionError,error.HttpRequestError);
+                Assert.Contains(Chain(error),e=>e is System.Security.Authentication.AuthenticationException);
+                Assert.NotEmpty(certificates);
+                Assert.All(certificates,c=>{
+                    Assert.False(c.Accepted);
+                    if(scenario=="badRoot")Assert.True(c.Policy.HasFlag(System.Net.Security.SslPolicyErrors.RemoteCertificateChainErrors));
+                    else Assert.False(c.MatchedSan);
+                });
+                Assert.Equal("anonymous-get",stage);
             }
+            else
+            {
             if(scenario.StartsWith("revoked",StringComparison.Ordinal))await Assert.ThrowsAsync<InvalidOperationException>(()=>op);
             else Assert.Equal(accepted,(await op)!=null);
-            var records=File.ReadAllLines(Path.Combine(dir,"requests"));
-            Assert.Equal(expectedRequests,records.Length);Assert.Equal("/root/LLMGateway/fixture/vault.json 0",records[0]);
-            if(records.Length==2)Assert.Equal("/root/LLMGateway/fixture/vault.json 1",records[1]);
+                var records=File.ReadAllLines(Path.Combine(dir,"requests"));
+                Assert.Equal(expectedRequests,records.Length);Assert.Equal("/root/LLMGateway/fixture/vault.json 0",records[0]);
+                if(records.Length==2)Assert.Equal("/root/LLMGateway/fixture/vault.json 1",records[1]);
+            }
         }
+        catch(Exception e){failure=e;}
         finally
         {
-            if(process.StartInfo.FileName!="" && !process.HasExited){process.Kill(true);await process.WaitForExitAsync();}
-            Directory.Delete(dir,true);
+            if(started)try
+            {
+                await process.StandardInput.WriteLineAsync("stop");
+                count=int.Parse((await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)))!);
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));Assert.Equal(0,process.ExitCode);
+            }
+            catch(Exception e){cleanup.Add(e);}
+            if(started)try
+            {if(!process.HasExited){process.Kill(true);await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));}}
+            catch(Exception e){cleanup.Add(e);}
+            try{Directory.Delete(dir,true);}catch(Exception e){cleanup.Add(e);}
         }
+        output.WriteLine($"scenario={scenario}; stage={stage}; callbacks={certificates.Count}; decisions=[{string.Join(";",certificates)}]; client={clientError}; server_http={count}; cleanupErrors={string.Join(",",cleanup.Select(e=>e.GetType().Name))}");
+        if(failure!=null)cleanup.Insert(0,failure);
+        if(count!=expectedRequests)cleanup.Add(new InvalidOperationException($"Expected {expectedRequests} application HTTP requests; terminal server count {count}."));
+        if(cleanup.Count!=0)throw new AggregateException(cleanup);
+        static IEnumerable<Exception> Chain(Exception? error){for(var e=error;e!=null;e=e.InnerException)yield return e;}
     }
 }
