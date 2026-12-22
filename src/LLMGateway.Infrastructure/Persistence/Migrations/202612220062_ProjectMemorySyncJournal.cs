@@ -1,0 +1,44 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+namespace LLMGateway.Infrastructure.Persistence.Migrations;
+
+[DbContext(typeof(GatewayDbContext))]
+[Migration("202612220062_ProjectMemorySyncJournal")]
+public sealed class ProjectMemorySyncJournal : Migration
+{
+    protected override void Up(MigrationBuilder m)
+    {
+        m.Sql("""
+          CREATE TABLE memory_sync_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), rev INTEGER NOT NULL);
+          INSERT INTO memory_sync_clock VALUES(1,1);
+          CREATE TABLE memory_sync_revision (id TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL, archived_from INTEGER NOT NULL);
+          INSERT INTO memory_sync_revision SELECT Id,1,0 FROM project_context_memories;
+          CREATE TABLE memory_sync_receipt (space TEXT NOT NULL, id TEXT NOT NULL, parent TEXT NOT NULL, rev INTEGER NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(space,id));
+          """);
+        const string tick = "UPDATE memory_sync_clock SET rev=rev+1 WHERE singleton=1;";
+        const string now = "(SELECT rev FROM memory_sync_clock WHERE singleton=1)";
+        const string archive = "CASE WHEN OLD.Id=NEW.Id AND OLD.ProjectId=NEW.ProjectId AND OLD.WorkspaceId IS NULL AND NEW.WorkspaceId IS NULL AND OLD.WorkstreamId IS NULL AND NEW.WorkstreamId IS NULL AND OLD.IsArchived=0 AND NEW.IsArchived=1 AND OLD.Content=NEW.Content AND OLD.TagsJson=NEW.TagsJson THEN COALESCE((SELECT rev FROM memory_sync_revision WHERE id=OLD.Id),0) ELSE 0 END";
+        foreach (var action in new[]{"INSERT","UPDATE","DELETE"})
+        {
+            m.Sql($"CREATE TRIGGER memsync_receipt_{action} AFTER {action} ON memory_sync_receipt BEGIN {tick} END;");
+            var body = tick;
+            if(action=="UPDATE") body += $" INSERT OR REPLACE INTO memory_sync_revision SELECT OLD.Id,{now},0 WHERE OLD.Id<>NEW.Id;";
+            var key=action=="DELETE"?"OLD.Id":"NEW.Id";
+            body += $" INSERT OR REPLACE INTO memory_sync_revision VALUES({key},{now},{(action=="UPDATE"?archive:"0")});";
+            m.Sql($"CREATE TRIGGER memsync_note_{action} AFTER {action} ON project_context_memories BEGIN {body} END;");
+            foreach(var table in new[]{"inspiration_projects","inspiration_project_context_links","project_context_projects"})
+                m.Sql($"CREATE TRIGGER memsync_{table}_{action} AFTER {action} ON {table} BEGIN {tick} END;");
+        }
+    }
+
+    protected override void Down(MigrationBuilder m)
+    {
+        foreach(var action in new[]{"INSERT","UPDATE","DELETE"})
+            foreach(var table in new[]{"note","receipt","inspiration_projects","inspiration_project_context_links","project_context_projects"})
+                m.Sql($"DROP TRIGGER memsync_{table}_{action};");
+        m.Sql("DROP TABLE memory_sync_receipt; DROP TABLE memory_sync_revision; DROP TABLE memory_sync_clock;");
+    }
+}
+
+
