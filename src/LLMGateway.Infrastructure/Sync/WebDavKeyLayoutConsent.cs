@@ -31,7 +31,7 @@ internal sealed class KeyLayoutWitness
         Installation=installation;this.protector=protector;this.validateInstallation=validateInstallation;
     }
 
-    internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
+    internal T Locked<T>(bool create, Func<Cell,T> action, T missing,bool readOnly=false)
     {
         validateInstallation?.Invoke();
         if(!create && !Directory.Exists(directory)) return missing;
@@ -53,7 +53,7 @@ internal sealed class KeyLayoutWitness
         validateInstallation?.Invoke();
         if(!create && !File.Exists(path)) return missing;
         using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,
-            Mode=create?SqliteOpenMode.ReadWriteCreate:SqliteOpenMode.ReadWrite, Pooling=false}.ToString());c.Open();
+            Mode=readOnly?SqliteOpenMode.ReadOnly:create?SqliteOpenMode.ReadWriteCreate:SqliteOpenMode.ReadWrite, Pooling=false}.ToString());c.Open();
         using var setup=c.CreateCommand();setup.CommandText="PRAGMA synchronous=FULL;";
         if(create) setup.CommandText+="CREATE TABLE IF NOT EXISTS witness(scope TEXT PRIMARY KEY NOT NULL, envelope TEXT NOT NULL)";
         setup.ExecuteNonQuery();return action(new Cell(c,protector));
@@ -139,6 +139,19 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
             cell.Write(s.Id,null);return null;
         }
     }
+
+    // For status rendering only: no lease leaves this method, and damaged or stale evidence
+    // is not repaired by opening the panel. Operational Current/Admit still invalidate it.
+    internal bool PeekEnabled(Store.Scope expected)=>selected.WithSelection((scope,generation)=>{
+        if(expected!=scope || generation==Guid.Empty)return false;
+        return external.Locked(false,cell=>{
+            if(local.PeekCheckpoint(scope) is not {} checkpoint)return false;
+            try {return cell.Read(scope.Id) is string text &&
+                Matches(JsonSerializer.Deserialize<Lease>(text),scope,generation,checkpoint);}
+            catch(Exception e) when(e is CryptographicException or FormatException or JsonException or InvalidDataException)
+            {return false;}
+        },false,readOnly:true);
+    });
 
     internal Lease? Current(Store.Scope expected)=>selected.WithSelection((s,cfg)=>{
         if(s!=expected || cfg==Guid.Empty)return null;

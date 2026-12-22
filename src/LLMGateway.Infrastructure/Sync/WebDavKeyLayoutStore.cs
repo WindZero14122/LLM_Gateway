@@ -124,6 +124,15 @@ internal sealed class WebDavKeyLayoutStore(IDataDirectoryProvider directories)
     // Externally witnessed admission holds a SQLite writer reservation until the action starts.
     // It may start a request, but must NOT wait for its network result under this lock.
     internal sealed record Checkpoint(Grant Grant, long Revision, string? Head);
+    internal Checkpoint? PeekCheckpoint(Scope scope)
+    {
+        using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=directories.GetFilePath("gateway.db"),
+            Mode=SqliteOpenMode.ReadOnly,Pooling=false}.ToString());
+        c.Open();using var t=c.BeginTransaction(deferred:true);
+        if(Get(t,scope) is not {} grant)return null;
+        using var rev=Cmd(t,"SELECT SavedRevision FROM gateway_configuration_revision WHERE Id=1");
+        return rev.ExecuteScalar() is long n && n>=0 ? new(grant,n,Head(t,scope)) : null;
+    }
     internal T Guarded<T>(Scope scope, Func<Checkpoint,Func<Delta,string>,T> action)
     {
         using var c=Open(); using var t=c.BeginTransaction(deferred:false);

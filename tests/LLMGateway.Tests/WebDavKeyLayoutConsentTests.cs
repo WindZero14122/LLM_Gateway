@@ -34,6 +34,19 @@ public sealed class WebDavKeyLayoutConsentTests : IDisposable
     private Task Init()=>new SqliteGatewayConfigurationRepository(D).InitializeAsync();
     private static void Change(SqliteConnection c,string sql){using var q=c.CreateCommand();q.CommandText=sql;q.ExecuteNonQuery();}
 
+    [Fact]public async Task StatusQueryDoesNotRepairStaleOrOffWitness_ButOperationalValidationStillBurnsIt()
+    {
+        await Init();var s=new Selection(a);var gate=Gate(s);Assert.False(gate.PeekEnabled(a));Assert.False(Directory.Exists(External));
+        var l=gate.ExplicitEnable(a);Assert.True(gate.PeekEnabled(a));
+        var p=Path.Combine(External,"provider-key-layout-v1.witness.sqlite");
+        var bytes=File.ReadAllBytes(p);var modified=File.GetLastWriteTimeUtc(p);
+        using var db=Db();using var copy=new SqliteConnection("Data Source=:memory:");copy.Open();db.BackupDatabase(copy);
+        Change(db,"UPDATE dav_key_layout_scope SET enabled=0");
+        Assert.False(gate.PeekEnabled(a));Assert.Equal(bytes,File.ReadAllBytes(p));Assert.Equal(modified,File.GetLastWriteTimeUtc(p));
+        Assert.Null(gate.Current(a));copy.BackupDatabase(db);
+        Assert.False(gate.PeekEnabled(a));Assert.Throws<InvalidOperationException>(()=>gate.Admit(a,l,()=>true));
+    }
+
     [Fact]public async Task OffByDefaultAndExternalMissingOrDifferentInstallationNeverStartsRequests()
     {
         await Init();var s=new Selection(a);var g=Gate(s);Assert.Null(g.Current(a));
