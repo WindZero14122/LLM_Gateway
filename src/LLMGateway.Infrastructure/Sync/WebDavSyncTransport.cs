@@ -1,3 +1,4 @@
+using LLMGateway.Core.Sync;
 using System.Buffers;
 using System.Net;
 using System.Net.Http.Headers;
@@ -11,7 +12,8 @@ internal enum WebDavObjectKind
     Head,
     Commit,
     Attachment,
-    Preferences
+    Preferences,
+    ProjectMemories
 }
 
 public sealed record WebDavFileResponse(
@@ -33,6 +35,15 @@ public sealed class WebDavSyncTransport : IDisposable
     private readonly HttpClient _httpClient;
     private readonly string _baseUrl;
     public string ServerIdentity { get; }
+    private readonly string _actualUsername;
+    internal string MemorySpaceKey(string vault) => MakeMemorySpaceKey(_baseUrl,_actualUsername,vault);
+    private static string MakeMemorySpaceKey(string url,string user,string vault)
+    {
+        var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new[]{ "project-memories-space/v1",CanonicalUrl(url),user,SyncScopePolicy.ValidateSpaceId(vault) });
+        return "webdav:"+Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+    }
+    public static string? GetSelectedMemorySpaceKey(string url,string user,string vault)
+    {try{return MakeMemorySpaceKey(url,user,vault);}catch(ArgumentException){return null;}}
 
     public WebDavSyncTransport(string baseUrl, string username, string password)
         : this(baseUrl, username, password, null)
@@ -47,6 +58,7 @@ public sealed class WebDavSyncTransport : IDisposable
         TimeSpan? requestTimeout = null)
     {
         _baseUrl = CanonicalUrl(baseUrl);
+        _actualUsername=username;
         ServerIdentity = _baseUrl + "\n" + username.Trim();
 
         var handler = messageHandler ?? new HttpClientHandler
@@ -221,6 +233,7 @@ public sealed class WebDavSyncTransport : IDisposable
         {
             WebDavObjectKind.Vault or WebDavObjectKind.Preferences => MaximumVaultBytes,
             WebDavObjectKind.Head => MaximumHeadBytes,
+            WebDavObjectKind.ProjectMemories => ProjectMemoryWire.MaxBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes,
             WebDavObjectKind.Commit => MaximumCommitObjectBytes,
             WebDavObjectKind.Attachment => checked((int)SqliteInspirationRepository.MaximumAttachmentBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes),
             _ => throw new ArgumentOutOfRangeException(nameof(objectKind))

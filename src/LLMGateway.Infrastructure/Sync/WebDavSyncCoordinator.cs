@@ -12,14 +12,35 @@ public sealed record SyncCycleResult(
     IReadOnlyList<SyncConflictRecord>? Conflicts = null)
 {
     public bool PortablePreferencesApplied { get; init; }
+    public string? ProjectMemoryNotice { get; init; }
 }
 
-public sealed class WebDavSyncCoordinator
+public sealed partial class WebDavSyncCoordinator
 {
     private readonly SqliteSyncRepository _syncRepository;
     private readonly IDataDirectoryProvider _dataDirectories;
     private readonly IReversibleSecretProtector _secretProtector;
     private readonly SemaphoreSlim _syncLock = new(1, 1);
+
+    private readonly object _configurationGate = new();
+    private long _configurationGeneration;
+    private int _configurationSaves;
+    private CancellationTokenSource? _activeRun;
+    public long ConfigurationGeneration { get { lock(_configurationGate)return _configurationGeneration; } }
+    public async Task<long> SaveConfigurationAsync(Func<Task> save)
+    {
+        // Cancel first, then wait for old network/SQLite work to quiesce before committing the switch.
+        lock(_configurationGate){_configurationSaves++;_configurationGeneration++;_activeRun?.Cancel();}
+        await _syncLock.WaitAsync();
+        long savedGeneration;
+        try { await save(); }
+        finally
+        {
+            lock(_configurationGate){_configurationSaves--;savedGeneration=++_configurationGeneration;}
+            _syncLock.Release();
+        }
+        return savedGeneration;
+    }
 
     public WebDavSyncCoordinator(
         SqliteSyncRepository syncRepository,
@@ -53,7 +74,7 @@ public sealed class WebDavSyncCoordinator
         string spaceId,
         string passphrase,
         SyncScopeOptions scope,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, long? expectedGeneration = null)
     {
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentException.ThrowIfNullOrWhiteSpace(spaceId);
@@ -64,8 +85,16 @@ public sealed class WebDavSyncCoordinator
             return new SyncCycleResult(false, null, 0, "同步任务正在执行中。");
         }
 
+        using var run=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         try
         {
+            lock(_configurationGate)
+            {
+                if(_configurationSaves!=0 || expectedGeneration is {} g && g!=_configurationGeneration)
+                    return new(false,null,0,"同步配置已变化。");
+                _activeRun=run;
+            }
+            cancellationToken=run.Token;
             spaceId = SyncScopePolicy.ValidateSpaceId(spaceId);
             var localSpaceKey = SqliteSyncRepository.GetLocalSpaceKey(transport.ServerIdentity, spaceId);
             // Some WebDAV servers return 409 for a GET whose parent collection is missing.
@@ -135,7 +164,8 @@ public sealed class WebDavSyncCoordinator
                     catch (Exception e) when (e is not OperationCanceledException)
                     { return new(false, commitId, 0, "基础同步已完成，外观与侧栏偏好尚未同步：" + e.Message); }
                 }
-                return new(true, commitId, conflicts, null) { PortablePreferencesApplied = imported > 0 };
+                await using var memoryDb = new GatewayDbContext(options);
+                return await FinishProjectMemoriesAsync(commitId, conflicts, imported > 0, memoryDb, transport, spaceId, dataKey, cancellationToken);
             }
             var localSnapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, _secretProtector, cancellationToken, _dataDirectories).ConfigureAwait(false);
 
@@ -348,6 +378,7 @@ public sealed class WebDavSyncCoordinator
         }
         finally
         {
+            lock(_configurationGate){if(ReferenceEquals(_activeRun,run))_activeRun=null;}
             _syncLock.Release();
         }
     }
