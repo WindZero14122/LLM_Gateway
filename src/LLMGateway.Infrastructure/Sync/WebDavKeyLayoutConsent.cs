@@ -39,8 +39,17 @@ internal sealed class KeyLayoutWitness
         var path=Path.Combine(directory,"provider-key-layout-v1.witness.sqlite");
         // Serialize outside the SQLite transaction so revocation can be durable BEFORE a later
         // database operation, and an explicit re-consent cannot interleave between the two writes.
-        using var gate = new FileStream(Path.Combine(directory,"provider-key-layout-v1.lock"),
-            FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        var lockPath=Path.Combine(directory,"provider-key-layout-v1.lock");
+        FileStream mutex;
+        try {mutex=new FileStream(lockPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None);}
+        catch(FileNotFoundException) when(!create){return missing;}
+        catch(FileNotFoundException) when(create && !File.Exists(path))
+        {
+            // First explicit grant only. Never manufacture a missing lock beside an existing
+            // ledger: it can contain still-valid grants for scopes other than this one.
+            mutex=new FileStream(lockPath,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None);
+        }
+        using var gate=mutex;
         validateInstallation?.Invoke();
         if(!create && !File.Exists(path)) return missing;
         using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,

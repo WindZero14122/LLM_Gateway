@@ -56,6 +56,23 @@ public sealed class WebDavKeyLayoutInstallationTests:IDisposable
         Assert.Throws<InvalidDataException>(()=>f.ProvisionForExplicitConsent());
     }
 
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task PassiveMissingLockNeverChangesMarkerOrLedger(bool existingLedger)
+    {
+        var db=Db();await new SqliteGatewayConfigurationRepository(db).InitializeAsync();
+        var scope=Store.Scope.FromVerifiedIdentity("https://fixture.invalid/dav","owner",new string('a',64));
+        var f=Factory();var gate=new WebDavKeyLayoutConsent(new(db),f.ProvisionForExplicitConsent(),new Selection(scope));
+        var dir=f.DirectoryPath;
+        if(existingLedger){gate.ExplicitEnable(scope);File.Delete(Path.Combine(dir,"provider-key-layout-v1.lock"));}
+        string[] Snapshot()=>Directory.GetFiles(dir).Order(StringComparer.Ordinal)
+            .Select(p=>$"{Path.GetFileName(p)}|{File.GetLastWriteTimeUtc(p).Ticks}|{Convert.ToBase64String(File.ReadAllBytes(p))}").ToArray();
+        var before=Snapshot();var timestamp=Directory.GetLastWriteTimeUtc(dir);
+        Assert.Null(gate.Current(scope));Assert.Null(gate.Current(scope));
+        if(existingLedger)Assert.Throws<FileNotFoundException>(()=>gate.ExplicitEnable(scope));
+        Assert.Equal(before,Snapshot());Assert.Equal(timestamp,Directory.GetLastWriteTimeUtc(dir));
+        if(!existingLedger)Assert.NotNull(gate.ExplicitEnable(scope));
+    }
+
     [Fact]public void RejectsDbOrInstallBackupOverlapWithoutCreatingWitness()
     {
         var f=Factory();var local=Path.Combine(root,"synthetic-localappdata");var user=new Fake("u");var machine=new Fake("m");
