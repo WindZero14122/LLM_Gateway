@@ -36,6 +36,17 @@ internal static partial class ProjectMemoryLocal
     static async Task<(PrepareResult Status,Choice? Choice)> CheckEntry(GatewayDbContext db,string space,Batch b,ProjectMemoryWire.Entry e,CancellationToken ct)
     {
         var state=await Read(db,space,e.ProjectId,e.Id,ct);
+        var hold=await db.Database.SqlQuery<int>($"SELECT reason AS Value FROM memory_sync_hold WHERE space={space} AND id={e.Id}").SingleOrDefaultAsync(ct);
+        if(hold==RemoteTombstone && !e.IsTombstone) return (PrepareResult.Ineligible,null);
+        if(await HoldKind(db,space,e,state,ct)!=0) return (PrepareResult.Ready,null);
+        if(hold==Diverged)
+        {
+            if(!state.Eligible || state.Value==null || (!e.IsTombstone && state.Value.CreatedUtcTicks!=e.CreatedUtcTicks)) return (PrepareResult.Ineligible,null);
+            var proof0=new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,Fingerprint(state.Value),Fingerprint(e));
+            var k=Proof(proof0);
+            if(!await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_decision WHERE proof={k} AND approved=1").AnyAsync(ct))return (PrepareResult.Conflict,proof0);
+            return (PrepareResult.Ready,null);
+        }
         if(state.Value!=null && Fingerprint(state.Value)==Fingerprint(e)) return (PrepareResult.Ready,null);
         if(!state.Eligible || (e.IsTombstone && state.Value==null) ||
            (!e.IsTombstone && state.Value!=null && state.Value.CreatedUtcTicks!=e.CreatedUtcTicks)) return (PrepareResult.Ineligible,null);
@@ -67,7 +78,7 @@ internal static partial class ProjectMemoryLocal
         }
         foreach(var p in conflicts) await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO memory_sync_decision VALUES({Proof(p)},{space},0)",ct);
         if(conflicts.Count==0 && pending==null)
-            await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO memory_sync_pending VALUES({space},{digest},{batch.Target})",ct);
+            await SaveIntent(db,space,batch,digest,ct);
         await tx.CommitAsync(ct);return (conflicts.Count==0?PrepareResult.Ready:PrepareResult.Conflict,conflicts);
     }
 
@@ -88,25 +99,26 @@ internal static partial class ProjectMemoryLocal
         if(db.ChangeTracker.Entries().Any()) throw new InvalidOperationException("Fresh sync context required.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         if(confirmedHead!=batch.Target || await Clock(db,ct)!=batch.Clock || await Baseline(db,space,ct)!=batch.Base || await Pending(db,space,ct)!=PlanHash(batch)) return false;
-        var writes=new List<ProjectMemoryWire.Entry>();
+        var writes=new List<ProjectMemoryWire.Entry>();var held=new Dictionary<string,int>();
         foreach(var e in batch.Entries)
         {
             if((await CheckEntry(db,space,batch,e,ct)).Status!=PrepareResult.Ready) return false;
             var s=await Read(db,space,e.ProjectId,e.Id,ct);
-            if(s.Value==null || Fingerprint(s.Value)!=Fingerprint(e)) writes.Add(e);
+            var kind=await HoldKind(db,space,e,s,ct);if(kind!=0) held.Add(e.Id,kind); else if(s.Value==null || Fingerprint(s.Value)!=Fingerprint(e)) writes.Add(e);
         }
-        foreach(var e in writes)
-        {
+        foreach(var e in writes) await ApplyRow(db,e,ct);
+        await db.SaveChangesAsync(ct);
+        foreach(var e in batch.Entries) {if(held.TryGetValue(e.Id,out var kind))await SetHold(db,space,e,batch.Target,kind,ct);else {await Receipt(db,space,e,await Revision(db,e.Id,ct),ct);await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_hold WHERE space={space} AND id={e.Id}",ct);}}
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR REPLACE INTO memory_sync_baseline VALUES({space},{batch.Target})",ct);
+        await ClearIntent(db,space,ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_decision WHERE space={space}",ct);
+        await tx.CommitAsync(ct);return true;
+    }
+    static async Task ApplyRow(GatewayDbContext db,ProjectMemoryWire.Entry e,CancellationToken ct)
+    {
             var row=await db.ProjectContextMemories.FindAsync([e.Id],ct);
             if(row==null) {row=new(){Id=e.Id,ProjectId=e.ProjectId,CreatedAtUtc=new DateTime(e.CreatedUtcTicks!.Value,DateTimeKind.Utc)};db.ProjectContextMemories.Add(row);}
             if(e.IsTombstone) row.IsArchived=true; else {row.Content=e.Content!;row.TagsJson=JsonSerializer.Serialize(e.Tags);}
             row.EmbeddingJson="[]";row.EmbeddingModelKey=null;row.EmbeddingDimensions=0;row.UpdatedAtUtc=DateTime.UtcNow;
-        }
-        await db.SaveChangesAsync(ct);
-        foreach(var e in batch.Entries) await Receipt(db,space,e,await Revision(db,e.Id,ct),ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR REPLACE INTO memory_sync_baseline VALUES({space},{batch.Target})",ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_pending WHERE space={space}",ct);
-        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_decision WHERE space={space}",ct);
-        await tx.CommitAsync(ct);return true;
     }
 }

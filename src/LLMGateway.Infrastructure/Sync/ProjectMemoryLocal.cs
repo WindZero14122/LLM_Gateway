@@ -48,7 +48,7 @@ internal static partial class ProjectMemoryLocal
         var witnessed=await db.Database.SqlQuery<int>($"""
             SELECT 1 AS Value FROM memory_sync_receipt a JOIN memory_sync_revision r ON a.id=r.id
             WHERE a.space={space} AND a.id={id} AND a.parent={parent} AND
-            ((a.rev=r.archived_from AND a.fingerprint={previous}) OR (a.rev=r.rev AND a.fingerprint={archived}))
+            ((r.archived_from>0 AND a.rev>=r.born AND a.rev<=r.archived_from AND a.fingerprint<>{archived}) OR (a.rev=r.rev AND a.fingerprint={archived}))
             """).AnyAsync(ct);
         return new(clock,rev,witnessed?tomb:null,false);
     }
