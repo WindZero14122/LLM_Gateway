@@ -1,3 +1,4 @@
+using LLMGateway.Core.ProjectContext;
 using System.Text;
 using System.Text.Json;
 
@@ -6,7 +7,7 @@ namespace LLMGateway.Infrastructure.Sync;
 // Deliberately not registered with SyncAsync: the per-record revision/receipt ledger is a prerequisite.
 internal static class ProjectMemoryWire
 {
-    internal sealed record Entry(string Id, string ProjectId, string? Content, string[] Tags)
+    internal sealed record Entry(string Id, string ProjectId, string? Content, string[] Tags, long? CreatedUtcTicks)
     {
         internal bool IsTombstone => Content is null;
     }
@@ -48,25 +49,27 @@ internal static class ProjectMemoryWire
             {
                 var state = r.GetProperty("state").GetString();
                 if (state == "archived") Fields(r, "id", "projectId", "state");
-                else if (state == "live") Fields(r, "id", "projectId", "state", "content", "tags");
+                else if (state == "live") Fields(r, "id", "projectId", "state", "content", "tags", "createdUtcTicks");
                 else throw Invalid();
                 var id = r.GetProperty("id").GetString();
                 var parent = r.GetProperty("projectId").GetString();
                 if (!ValidId(id) || !ValidId(parent) || !ids.Add(id!)) throw Invalid();
-                if (state == "archived") { result.Add(new(id!, parent!, null, [])); continue; }
+                if (state == "archived") { result.Add(new(id!, parent!, null, [],null)); continue; }
                 var content = r.GetProperty("content").GetString();
-                if (string.IsNullOrWhiteSpace(content) || Utf8.GetByteCount(content) > 32768) throw Invalid();
+                if (string.IsNullOrWhiteSpace(content) || Utf8.GetByteCount(content) > ProjectContextConstants.MaxMemoryContentBytes) throw Invalid();
                 var values = r.GetProperty("tags");
-                if (values.GetArrayLength() > 32) throw Invalid();
+                if (values.GetArrayLength() > ProjectContextConstants.MaxMemoryTags) throw Invalid();
                 var tags = new List<string>();
                 foreach (var value in values.EnumerateArray())
                 {
                     var t = value.GetString();
-                    if (string.IsNullOrWhiteSpace(t) || t != t.Trim() || Utf8.GetByteCount(t) > 128 ||
+                    if (string.IsNullOrWhiteSpace(t) || t != t.Trim() || t.Length > ProjectContextConstants.MaxMemoryTagLength ||
                         t.Any(char.IsControl) || IsProtectedTag(t) || tags.Contains(t, StringComparer.OrdinalIgnoreCase)) throw Invalid();
                     tags.Add(t);
                 }
-                result.Add(new(id!, parent!, content, tags.ToArray()));
+                var created = r.GetProperty("createdUtcTicks").GetInt64();
+                if (created <= 0 || created > DateTime.MaxValue.Ticks) throw Invalid();
+                result.Add(new(id!, parent!, content, tags.ToArray(),created));
             }
             return result;
         }
@@ -74,4 +77,3 @@ internal static class ProjectMemoryWire
             FormatException or KeyNotFoundException or OverflowException) { throw Invalid(); }
     }
 }
-

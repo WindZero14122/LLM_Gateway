@@ -12,20 +12,29 @@ public class ProjectMemoryWireTests
 
     [Fact] public void LiveAndTombstoneHaveDifferentRequiredFields()
     {
-        var live = Assert.Single(ProjectMemoryWire.Decode(Envelope(Row("\"state\":\"live\",\"content\":\"example\",\"tags\":[]"))));
+        var live = Assert.Single(ProjectMemoryWire.Decode(Envelope(Row("\"state\":\"live\",\"createdUtcTicks\":1,\"content\":\"example\",\"tags\":[]"))));
         Assert.False(live.IsTombstone);
         Assert.True(Assert.Single(ProjectMemoryWire.Decode(Envelope(Row("\"state\":\"archived\"")))).IsTombstone);
         Assert.Empty(ProjectMemoryWire.Decode(Envelope()));
     }
 
     [Theory]
-    [InlineData("\"state\":\"live\",\"content\":\"example\",\"tags\":[\"DEVELOPMENT- Standard\"]")]
+    [InlineData("\"state\":\"live\",\"createdUtcTicks\":1,\"content\":\"example\",\"tags\":[\"DEVELOPMENT- Standard\"]")]
     [InlineData("\"state\":\"archived\",\"tags\":[]")]
     [InlineData("\"state\":\"archived\",\"state\":\"archived\"")]
-    [InlineData("\"state\":\"live\",\"content\":\"example\",\"tags\":[],\"workspaceId\":null")]
+    [InlineData("\"state\":\"live\",\"createdUtcTicks\":1,\"content\":\"example\",\"tags\":[],\"workspaceId\":null")]
     public void MalformedOrProtectedRowRejectsEntireEnvelope(string fields) =>
         Assert.Throws<InvalidDataException>(() => ProjectMemoryWire.Decode(Envelope(Row(fields))));
 
+    [Fact] public void ProductContentByteAndTagCharacterLimitsAreIndependent()
+    {
+        static byte[] Live(string content,string tag) => Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(
+            new {version=1,records=new[]{new {state="live",createdUtcTicks=1L,id=Id,projectId=Id,content,tags=new[]{tag}}}}));
+        Assert.Single(ProjectMemoryWire.Decode(Live(new string('x',16384),new string('中',64))));
+        Assert.Throws<InvalidDataException>(()=>ProjectMemoryWire.Decode(Live(new string('x',16385),"ok")));
+        Assert.Throws<InvalidDataException>(()=>ProjectMemoryWire.Decode(Live(new string('中',5462),"ok")));
+        Assert.Throws<InvalidDataException>(()=>ProjectMemoryWire.Decode(Live("ok",new string('a',65))));
+    }
     [Fact] public void DuplicateIdsMalformedUtf8FutureVersionAndOversizeRejected()
     {
         var row = Row("\"state\":\"archived\"");
@@ -34,4 +43,3 @@ public class ProjectMemoryWireTests
             Assert.Throws<InvalidDataException>(() => ProjectMemoryWire.Decode(bytes));
     }
 }
-
