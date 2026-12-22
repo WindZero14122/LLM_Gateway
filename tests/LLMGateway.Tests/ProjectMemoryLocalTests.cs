@@ -9,7 +9,7 @@ namespace LLMGateway.Tests;
 public sealed partial class ProjectMemoryLocalTests
 {
     const string P="11111111111111111111111111111111", Q="22222222222222222222222222222222", Id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    static readonly string Space=SqliteSyncRepository.GetLocalSpaceKey("https://fixture.invalid/dav\nuser","fixture");
+    static readonly string Space=WebDavSyncTransport.GetSelectedMemorySpaceKey("https://fixture.invalid/dav","user","fixture")!;
     static Task<(ProjectMemoryLocal.PrepareResult Status,IReadOnlyList<ProjectMemoryLocal.Choice> Conflicts)> Prep(GatewayDbContext db,ProjectMemoryLocal.Batch b)
     {
         var h=b.ObservedHead==null ? new ProjectMemoryLocal.History(Space,null,[]) : new(Space,b.ObservedHead,[new(b.ObservedHead,b.ObservedHead==b.Base?null:b.Base)]);

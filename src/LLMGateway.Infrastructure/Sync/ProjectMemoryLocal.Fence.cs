@@ -32,6 +32,7 @@ internal static partial class ProjectMemoryLocal
         if(!upload.Success)
         {
             if(upload.StatusCode!=HttpStatusCode.PreconditionFailed)return false;
+            if(!await EnabledAsync(db,space,ct))return false;
             var existing=await dav.GetFileAsync(manifestPath,WebDavObjectKind.Head,ct);
             if(!existing.Success || existing.Content==null || ParseManifest(SyncVaultCrypto.DecryptBytes(existing.Content,key,Aad(vault,"commit/"+f.Id)))!=info)return false;
         }

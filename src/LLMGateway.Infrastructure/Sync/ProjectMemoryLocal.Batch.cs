@@ -11,7 +11,7 @@ internal static partial class ProjectMemoryLocal
     internal enum PrepareResult { Ready, Conflict, Ineligible }
     internal enum AllowedChoice { Both, LocalOnly, RemoteOnly }
     internal sealed record Choice(string Space,string Parent,string Id,string Base,string Head,long Clock,long Revision,string Local,string Remote,AllowedChoice Allowed=AllowedChoice.Both);
-    internal static string SpaceKey(WebDavSyncTransport transport,string vault) => SqliteSyncRepository.GetLocalSpaceKey(transport.ServerIdentity,vault);
+    internal static string SpaceKey(WebDavSyncTransport transport,string vault) => transport.MemorySpaceKey(vault);
     static void CheckSpace(string space)
     {
         if(space.Length!=71 || !space.StartsWith("webdav:",StringComparison.Ordinal) || !space.AsSpan(7).ToString().All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f'))

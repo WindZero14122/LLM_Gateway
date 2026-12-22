@@ -40,12 +40,21 @@ internal static partial class ProjectMemoryLocal
         return new(p,h,data,r.GetProperty("fence").GetBoolean());
     }
 
+    sealed class ConsentRevokedException : Exception {}
     internal static async Task<Cycle> RunTransportAsync(GatewayDbContext db,WebDavSyncTransport dav,string vault,byte[] key,CancellationToken ct=default)
+    {try{return await RunAuthorizedAsync(db,dav,vault,key,ct);}catch(ConsentRevokedException){return new("disabled",[]);}}
+    static async Task<Cycle> RunAuthorizedAsync(GatewayDbContext db,WebDavSyncTransport dav,string vault,byte[] key,CancellationToken ct=default)
     {
         vault=SyncScopePolicy.ValidateSpaceId(vault);var space=SpaceKey(dav,vault);
         if(!await EnabledAsync(db,space,ct))return new("disabled",[]);
         var dir=$"LLMGateway/{vault}/{Domain}";var headPath=dir+"/head.bin";
         var baseline=await Baseline(db,space,ct);var intent=await InspectIntentAsync(db,space,ct);
+        foreach(var parent in new[]{$"LLMGateway/{vault}/extensions",dir})
+        {
+            if(!await EnabledAsync(db,space,ct))return new("disabled",[]);
+            if(!await dav.CreateDirectoryAsync(parent,ct))throw new IOException("Cannot create project memory directory.");
+        }
+        if(!await EnabledAsync(db,space,ct))return new("disabled",[]);
         var headResp=await dav.GetFileAsync(headPath,WebDavObjectKind.Head,ct);
         string? head=null,etag=null;
         if(headResp.Success && headResp.Content!=null)
@@ -88,6 +97,7 @@ internal static partial class ProjectMemoryLocal
             if(snapshots.TryGetValue(id,out var hit)) return hit;
             if(!manifests.TryGetValue(id,out var m))throw new InvalidDataException("Unproven snapshot.");
             if(m.DataId==null)return new(StringComparer.Ordinal);
+            if(!await EnabledAsync(db,space,ct))throw new ConsentRevokedException();
             var obj=await dav.GetFileAsync($"{dir}/records/{m.DataId}.bin",WebDavObjectKind.ProjectMemories,ct);
             if(!obj.Success||obj.Content==null)throw new IOException("Cannot read project memory snapshot.");
             var plain=SyncVaultCrypto.DecryptBytes(obj.Content,key,Aad(vault,"records/"+m.DataId));
@@ -108,6 +118,7 @@ internal static partial class ProjectMemoryLocal
                 var entries=manifests.ContainsKey(intent.Target)?(await Snapshot(intent.Target)).Values.ToArray():null;
                 if(intent.Target==intent.Observed && head==intent.Target)
                 {
+                    if(!await EnabledAsync(db,space,ct))return new("disabled",[]);
                     var check=await dav.GetFileAsync(headPath,WebDavObjectKind.Head,ct);
                     if(!check.Success || check.Content==null || check.ETag!=etag || Encoding.ASCII.GetString(SyncVaultCrypto.DecryptBytes(check.Content,key,Aad(vault,"head")))!=head)return new("remote-changed-during-pull",[]);
                 }
@@ -169,7 +180,7 @@ internal static partial class ProjectMemoryLocal
             if(await AuthorizeWriteAsync(db,space,digest,isHead,ct,isHead?etag??"*":null))return true;
             await AbandonUnsentAsync(db,space,digest,ct);return false;
         }
-        foreach(var segment in new[]{$"LLMGateway/{vault}/extensions",dir,dir+"/records",dir+"/commits"})
+        foreach(var segment in new[]{dir+"/records",dir+"/commits"})
         {
             if(!await EnabledAsync(db,space,ct))return new("disabled",[]);
             if(!await dav.CreateDirectoryAsync(segment,ct))throw new IOException("Cannot create project memory directory.");

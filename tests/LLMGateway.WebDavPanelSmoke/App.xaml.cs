@@ -99,7 +99,7 @@ public sealed partial class App : Application
             var states=await coordinator.ListConflictsAsync();
             Check(states.Single(c=>c.ConflictId=="test-b").Resolution==SyncConflictResolution.UseRemote &&
                 states.Single(c=>c.ConflictId=="test-a").Resolution==null,"actual conflict button applies only to selected account");
-            string Space(string account,string name="test") => WebDavSyncTransport.GetSelectedLocalSpaceKey(server,account,name)!;
+            string Space(string account,string name="test") => WebDavSyncTransport.GetSelectedMemorySpaceKey(server,account,name)!;
             async Task UntilScope(string space,bool expected)
             {
                 for(var i=0;i<120;i++) { if(await coordinator.GetProjectMemoryScopeAsync(space)==expected)return; await Task.Delay(50); }

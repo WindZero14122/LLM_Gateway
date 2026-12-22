@@ -16,7 +16,8 @@ public sealed partial class ProjectMemoryLocalTests
         internal List<(string Method,string Path)> Calls {get;}=[];
         internal Func<string,string,Task>? Before;
         internal Func<string,Task>? After;
-        internal bool DropNextHeadReply,DelayNextHead;
+        internal bool DropNextHeadReply,DelayNextHead,RejectMissingParent,ForceConflict;
+        readonly HashSet<string> dirs=new(StringComparer.Ordinal);
         (string Path,byte[] Data,bool Create,string Expected)? delayed;
         internal bool DeliverDelayed()
         {
@@ -30,7 +31,8 @@ public sealed partial class ProjectMemoryLocalTests
             var path=req.RequestUri!.AbsolutePath;var method=req.Method.Method;Calls.Add((method,path));
             if(Before!=null)await Before(method,path);
             var exists=Files.TryGetValue(path,out var o);string etag=$"\"{o.Revision}\"";
-            if(method=="MKCOL")return new(HttpStatusCode.Created);
+            if(method=="MKCOL"){dirs.Add(path.TrimEnd('/'));return new(HttpStatusCode.Created);}
+            if(method=="GET" && path.EndsWith("/head.bin") && (ForceConflict || RejectMissingParent&&!dirs.Contains(path[..path.LastIndexOf('/')])))return new(HttpStatusCode.Conflict);
             if(method=="GET")
             {
                 if(!exists)return new(HttpStatusCode.NotFound);
@@ -57,6 +59,24 @@ public sealed partial class ProjectMemoryLocalTests
         await using var db=d.Db();db.ProjectContextMemories.Add(new(){Id=id,ProjectId=P,Content=text,WorkspaceId=workspace,
             TagsJson=System.Text.Json.JsonSerializer.Serialize(tags??[]),CreatedAtUtc=DateTime.UnixEpoch});
         await db.SaveChangesAsync();
+    }
+    [Fact] public async Task FreshStrictCollectionsAndUnrelatedHeadConflict()
+    {
+        await using var d=new Device();await d.Start();await Add(d,Id,"test");
+        var mock=new MockDav{RejectMissingParent=true};using var dav=mock.Transport();
+        Assert.Equal("applied",(await Cycle(d,dav)).Status);
+        var count=mock.Calls.Count;mock.ForceConflict=true;
+        await Assert.ThrowsAsync<IOException>(()=>Cycle(d,dav));
+        Assert.DoesNotContain(mock.Calls.Skip(count),x=>x.Method=="PUT");
+    }
+    [Fact] public async Task NoBodyReadAfterManifestResponseRevokesConsent()
+    {
+        await using var a=new Device();await using var b=new Device();await a.Start();await b.Start();
+        await Add(a,Id,"test");var mock=new MockDav();using var dav=mock.Transport();await Cycle(a,dav);
+        var count=mock.Calls.Count;
+        mock.Before=async (method,path)=>{if(method=="GET"&&path.Contains("/commits/")){await using var db=b.Db();await ProjectMemoryLocal.SetEnabledAsync(db,Space,false);}};
+        Assert.Equal("disabled",(await Cycle(b,dav)).Status);
+        Assert.DoesNotContain(mock.Calls.Skip(count),x=>x.Path.Contains("/records/"));
     }
     [Fact] public async Task DisabledHasNoRemoteTrafficAndTwoSQLiteDevicesMergeStableIds()
     {
