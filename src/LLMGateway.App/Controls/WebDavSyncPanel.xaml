@@ -41,6 +41,8 @@
                 <CheckBox x:Name="SyncProjectsCheckBox" Content="项目信息" IsChecked="True" />
                 <CheckBox x:Name="SyncInspirationsCheckBox" Content="灵感卡片" IsChecked="True" />
                 <CheckBox x:Name="SyncApiKeysCheckBox" Content="同步 API Key（加密后上传）" IsChecked="False" />
+                <CheckBox x:Name="SyncProjectMemoriesCheckBox" Content="同步普通项目记忆" IsEnabled="False" IsChecked="False" />
+                <TextBlock x:Name="ProjectMemoriesScopeDescription" Text="此选项立即生效，仅适用于当前 WebDAV 地址、账号和空间。同步项目级笔记及其遗忘状态；不同步开发规范、工作区笔记、文档、凭据和向量。关闭不会删除已有备份。" TextWrapping="Wrap" Opacity="0.8" />
             </StackPanel>
 
             <ToggleSwitch x:Name="AutoSyncSwitch" Header="自动同步（每 15 分钟）" />
@@ -57,6 +59,7 @@
                            TextWrapping="Wrap" Opacity="0.82" />
                 <StackPanel x:Name="ConflictItemsPanel" Spacing="8" />
             </StackPanel>
+            <StackPanel x:Name="MemoryConflictItemsPanel" Spacing="8" />
             <TextBlock x:Name="SyncStatusText" TextWrapping="Wrap" Opacity="0.8" Text="未同步" />
         </StackPanel>
     </Border>

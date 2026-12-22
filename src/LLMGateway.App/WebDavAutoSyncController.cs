@@ -71,6 +71,7 @@ internal sealed class WebDavAutoSyncController
     {
         try
         {
+            var generation=Coordinator.ConfigurationGeneration;
             if (!string.Equals(
                     await _repository.GetAppSettingAsync(WebDavSyncPanel.AutoSyncEnabledSettingKey),
                     "true",
@@ -111,12 +112,13 @@ internal sealed class WebDavAutoSyncController
             }
 
             using var transport = new WebDavSyncTransport(serverUrl, userName, password);
-            var result = await Coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope, _shutdown.Token);
+            var result = await Coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope, _shutdown.Token,generation);
+            if(generation!=Coordinator.ConfigurationGeneration)return;
             if (result.PortablePreferencesApplied) await ((App)Application.Current).ReloadPortablePreferencesAsync();
             if (result.Succeeded)
             {
                 await _repository.SetAppSettingAsync(
-                    WebDavSyncPanel.LastSyncTimeSettingKey,
+                    WebDavSyncPanel.LastSyncTimeSettingKey+"."+WebDavSyncTransport.GetSelectedMemorySpaceKey(serverUrl,userName,spaceId),
                     DateTime.UtcNow.ToString("O"));
             }
             else

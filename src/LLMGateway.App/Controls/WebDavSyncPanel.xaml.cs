@@ -32,9 +32,12 @@ public sealed partial class WebDavSyncPanel : UserControl
     public WebDavSyncPanel()
     {
         InitializeComponent();
+        SyncProjectMemoriesCheckBox.Checked += MemoryScopeChanged;
+        SyncProjectMemoriesCheckBox.Unchecked += MemoryScopeChanged;
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
+                if (!_initializing){ SyncStatusText.Text=string.Empty; SyncInfoBar.IsOpen=false; }
                 if (!_initializing) _ = UiAsyncEventGuard.RunSafeAsync(RefreshConflictListAsync, "WebDavSyncPanel.ScopeChanged");
             };
         TestConnectionButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await TestConnectionAsync();
@@ -100,7 +103,7 @@ public sealed partial class WebDavSyncPanel : UserControl
             var autoSync = string.Equals(await _repository.GetAppSettingAsync(AutoSyncEnabledSettingKey), "true", StringComparison.OrdinalIgnoreCase);
             AutoSyncSwitch.IsOn = autoSync;
 
-            var lastSync = await _repository.GetAppSettingAsync(LastSyncTimeSettingKey);
+            var lastSync = await _repository.GetAppSettingAsync(LastSyncTimeSettingKey+"."+SelectedMemorySpace());
             if (!string.IsNullOrWhiteSpace(lastSync) && DateTime.TryParse(lastSync, out var dt))
             {
                 SyncStatusText.Text = $"上次同步：{dt.ToLocalTime():yyyy-MM-dd HH:mm:ss}";
@@ -146,36 +149,31 @@ public sealed partial class WebDavSyncPanel : UserControl
         }
     }
 
-    private async Task<bool> SaveSettingsAsync(bool showInfo)
+    private async Task<long> SaveSettingsAsync(bool showInfo)
     {
-        if (_repository is null || _secretProtector is null) return false;
+        if (_repository is null || _secretProtector is null || _coordinator is null) return -1;
 
         var serverUrl = ServerUrlBox.Text.Trim();
-        var userName = UserNameBox.Text.Trim();
+        var userName = UserNameBox.Text;
         var password = PasswordBox.Password;
         var spaceId = string.IsNullOrWhiteSpace(SpaceIdBox.Text) ? "default" : SpaceIdBox.Text.Trim();
         var passphrase = PassphraseBox.Password;
 
-        await _repository.SetAppSettingAsync(ServerUrlSettingKey, serverUrl);
-        await _repository.SetAppSettingAsync(UserNameSettingKey, userName);
-        await _repository.SetAppSettingAsync(SpaceIdSettingKey, spaceId);
-
-        var protectedPassword = string.IsNullOrWhiteSpace(password) ? string.Empty : _secretProtector.Protect(password);
-        await _repository.SetAppSettingAsync(ProtectedPasswordSettingKey, protectedPassword);
-
-        var protectedPassphrase = string.IsNullOrWhiteSpace(passphrase) ? string.Empty : _secretProtector.Protect(passphrase);
-        await _repository.SetAppSettingAsync(ProtectedPassphraseSettingKey, protectedPassphrase);
-
-        var scope = GetScopeOptions();
-        await _repository.SetAppSettingAsync(ScopeOptionsSettingKey, JsonSerializer.Serialize(scope));
-        await _repository.SetAppSettingAsync(AutoSyncEnabledSettingKey, AutoSyncSwitch.IsOn ? "true" : "false");
+        var values=new Dictionary<string,string>
+        {
+            [ServerUrlSettingKey]=serverUrl,[UserNameSettingKey]=userName,[SpaceIdSettingKey]=spaceId,
+            [ProtectedPasswordSettingKey]=string.IsNullOrWhiteSpace(password)?string.Empty:_secretProtector.Protect(password),
+            [ProtectedPassphraseSettingKey]=string.IsNullOrWhiteSpace(passphrase)?string.Empty:_secretProtector.Protect(passphrase),
+            [ScopeOptionsSettingKey]=JsonSerializer.Serialize(GetScopeOptions()),[AutoSyncEnabledSettingKey]=AutoSyncSwitch.IsOn?"true":"false"
+        };
+        var savedGeneration=await _coordinator.SaveConfigurationAsync(()=>_repository.SetAppSettingsAsync(values));
         AutoSyncSettingsChanged?.Invoke(this, EventArgs.Empty);
 
         if (showInfo)
         {
             ShowInfoBar("同步配置已保存。", InfoBarSeverity.Success);
         }
-        return true;
+        return savedGeneration;
     }
 
     private SyncScopeOptions GetScopeOptions() => new(
@@ -188,7 +186,7 @@ public sealed partial class WebDavSyncPanel : UserControl
     private async Task TestConnectionAsync()
     {
         var serverUrl = ServerUrlBox.Text.Trim();
-        var userName = UserNameBox.Text.Trim();
+        var userName = UserNameBox.Text;
         var password = PasswordBox.Password;
 
         if (string.IsNullOrWhiteSpace(serverUrl) || !Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri))
@@ -226,7 +224,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         if (_coordinator is null || _repository is null || _secretProtector is null) return;
 
         var serverUrl = ServerUrlBox.Text.Trim();
-        var userName = UserNameBox.Text.Trim();
+        var userName = UserNameBox.Text;
         var password = PasswordBox.Password;
         var spaceId = string.IsNullOrWhiteSpace(SpaceIdBox.Text) ? "default" : SpaceIdBox.Text.Trim();
         var passphrase = PassphraseBox.Password;
@@ -237,28 +235,35 @@ public sealed partial class WebDavSyncPanel : UserControl
             return;
         }
 
+        var identity=SelectedMemorySpace();long execution=-1;
+        bool Current()=>execution==_coordinator.ConfigurationGeneration && identity==SelectedMemorySpace();
         SyncNowButton.IsEnabled = false;
         SyncStatusText.Text = "正在同步…";
         try
         {
-            await SaveSettingsAsync(showInfo: false);
+            execution=await SaveSettingsAsync(showInfo:false);
+            if(!Current())return;
             var scope = GetScopeOptions();
 
             using var transport = new WebDavSyncTransport(serverUrl, userName, password);
-            var result = await _coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope);
+            var result = await _coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope,expectedGeneration:execution);
+            if(!Current())return;
             if (result.PortablePreferencesApplied) await ((App)Application.Current).ReloadPortablePreferencesAsync();
             await RefreshConflictListAsync();
 
+            if(!Current())return;
             if (result.Succeeded)
             {
                 var now = DateTime.UtcNow;
-                await _repository.SetAppSettingAsync(LastSyncTimeSettingKey, now.ToString("O"));
+                await _repository.SetAppSettingAsync(LastSyncTimeSettingKey+"."+identity, now.ToString("O"));
+                if(!Current())return;
 
                 var summary = $"同步完成（版本 {result.CommitId?[..8]}）";
                 if (result.ConflictsCount > 0)
                 {
                     summary += $"，有 {result.ConflictsCount} 处冲突待处理";
                 }
+                if (result.ProjectMemoryNotice is {} memoryNotice) summary += " " + memoryNotice;
                 SyncStatusText.Text = $"{summary}（{now.ToLocalTime():yyyy-MM-dd HH:mm:ss}）";
                 ShowInfoBar(summary, result.ConflictsCount > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
             }
@@ -270,6 +275,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         }
         catch (Exception ex)
         {
+            if(!Current())return;
             SyncStatusText.Text = $"同步失败：{ex.Message}";
             ShowInfoBar($"同步失败：{ex.Message}", InfoBarSeverity.Error);
         }
@@ -279,7 +285,74 @@ public sealed partial class WebDavSyncPanel : UserControl
         }
     }
 
+    private int _memoryGeneration;
+    private bool _memoryLoading;
+    private string? _memoryBoundSpace;
+
+    private void MemoryScopeChanged(object sender, RoutedEventArgs args)
+    {
+        if (_initializing || _memoryLoading || _coordinator is null || !SyncProjectMemoriesCheckBox.IsEnabled) return;
+        var space = SelectedMemorySpace();
+        if (space is null || space != _memoryBoundSpace) return;
+        var enabled = SyncProjectMemoriesCheckBox.IsChecked == true;
+        SyncProjectMemoriesCheckBox.IsEnabled = false;
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            try { await _coordinator.SetProjectMemoryScopeAsync(space, enabled); }
+            finally { await RefreshMemoryUiAsync(); }
+        }, "WebDavSyncPanel.MemoryScope", _ => ShowInfoBar("未能保存项目记忆同步设置。", InfoBarSeverity.Error));
+    }
+
+    private async Task RefreshMemoryUiAsync()
+    {
+        var generation=++_memoryGeneration;
+        var space=SelectedMemorySpace();
+        _memoryLoading=true;
+        try
+        {
+            _memoryBoundSpace=null;SyncProjectMemoriesCheckBox.IsEnabled=false;SyncProjectMemoriesCheckBox.IsChecked=false;
+            MemoryConflictItemsPanel.Children.Clear();
+        }
+        finally { _memoryLoading=false; }
+        if(_coordinator is null || space is null)return;
+        var enabled=await _coordinator.GetProjectMemoryScopeAsync(space);
+        var choices=enabled?await _coordinator.GetProjectMemoryConflictsAsync(space):[];
+        if(generation!=_memoryGeneration || SelectedMemorySpace()!=space)return;
+        _memoryLoading=true;
+        try
+        {
+            _memoryBoundSpace=space;SyncProjectMemoriesCheckBox.IsChecked=enabled;SyncProjectMemoriesCheckBox.IsEnabled=true;
+            int number=0;
+            foreach(var choice in choices)
+            {
+                var group=new StackPanel{Spacing=4};
+                var text=choice.MayKeepLocal && choice.MayUseRemote?"两端都改过这条记忆。":
+                    (choice.MayKeepLocal?"本机已忘记，云端有修改。":"云端已忘记，本机有修改。")+"不能用旧记录恢复这个 ID。";
+                group.Children.Add(new TextBlock{Text=$"项目记忆冲突 {++number}：{text}",TextWrapping=TextWrapping.Wrap});
+                var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
+                void Add(string caption,bool local)
+                {
+                    var button=new Button{Content=caption,Padding=new Thickness(10,4,10,4)};
+                    button.Click+=(_,_)=>_=UiAsyncEventGuard.RunSafeAsync(async ()=>
+                    {
+                        if(_coordinator is null || SelectedMemorySpace()!=space || _memoryBoundSpace!=space)return;
+                        var recorded=await _coordinator.ResolveProjectMemoryConflictAsync(space,choice.Handle,local);
+                        await RefreshMemoryUiAsync();
+                        if(SelectedMemorySpace()==space)ShowInfoBar(recorded?"已记录选择，下次同步会先核对版本再应用。":"版本或同步状态已变化，请再次同步。",recorded?InfoBarSeverity.Informational:InfoBarSeverity.Warning);
+                    },"WebDavSyncPanel.MemoryChoice",_=>ShowInfoBar("未能保存项目记忆冲突选择。",InfoBarSeverity.Error));
+                    buttons.Children.Add(button);
+                }
+                if(choice.MayKeepLocal)Add("保留本机",true);
+                if(choice.MayUseRemote)Add("使用云端",false);
+                group.Children.Add(buttons);MemoryConflictItemsPanel.Children.Add(group);
+            }
+        }
+        finally {_memoryLoading=false;}
+    }
+
     private int _listGeneration;
+    private string? SelectedMemorySpace() => WebDavSyncTransport.GetSelectedMemorySpaceKey(ServerUrlBox.Text.Trim(), UserNameBox.Text,
+        string.IsNullOrWhiteSpace(SpaceIdBox.Text) ? "default" : SpaceIdBox.Text.Trim());
     private string? SelectedSpace() => WebDavSyncTransport.GetSelectedLocalSpaceKey(ServerUrlBox.Text.Trim(), UserNameBox.Text,
         string.IsNullOrWhiteSpace(SpaceIdBox.Text) ? "default" : SpaceIdBox.Text.Trim());
 
@@ -288,6 +361,8 @@ public sealed partial class WebDavSyncPanel : UserControl
         if (_coordinator is null) return;
 
         var generation = ++_listGeneration;
+        await RefreshMemoryUiAsync();
+        if(generation!=_listGeneration)return;
         var space = SelectedSpace();
         ConflictItemsPanel.Children.Clear();
         var all = await _coordinator.ListConflictsAsync();

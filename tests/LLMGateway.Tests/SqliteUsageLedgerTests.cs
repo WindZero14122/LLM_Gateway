@@ -49,16 +49,18 @@ public sealed class SqliteUsageLedgerTests : IDisposable
             .UseSqlite($"Data Source={directories.GetFilePath("gateway.db")}")
             .Options;
         const string previousMigration = "202612190060_UnboundMcpCredential";
-        const string latestMigration = "202612190061_CodexUsageServiceTiers";
+        const string tierMigration = "202612190061_CodexUsageServiceTiers";
         await using (var db = new GatewayDbContext(options))
         {
             var ids = db.Database.GetService<IMigrationsIdGenerator>();
             var migrator = db.Database.GetService<IMigrator>();
             var previous = ids.GetName(previousMigration);
-            var latest = ids.GetName(latestMigration);
-            Assert.Equal(latestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            var tier = ids.GetName(tierMigration);
+            // Exercise the tier migration itself, even when initialization applied newer migrations.
+            await migrator.MigrateAsync(tier);
+            Assert.Equal(tierMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
 
-            var downSql = migrator.GenerateScript(latest, previous);
+            var downSql = migrator.GenerateScript(tier, previous);
             Assert.Contains("ALTER TABLE upstream_attempts DROP COLUMN RequestedServiceTier;", downSql);
             Assert.Contains("ALTER TABLE upstream_attempts DROP COLUMN ReportedServiceTier;", downSql);
             await migrator.MigrateAsync(previous);
@@ -74,12 +76,38 @@ public sealed class SqliteUsageLedgerTests : IDisposable
             Assert.Equal(1L, await check.ExecuteScalarAsync());
             await db.Database.CloseConnectionAsync();
 
-            await migrator.MigrateAsync(latest);
-            Assert.Equal(latestMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+            await migrator.MigrateAsync(tier);
+            Assert.Equal(tierMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
         }
 
         var row = Assert.Single(Assert.Single(await new SqliteUsageLedger(directories).GetRecentAsync()).Attempts);
         Assert.Equal(before with { RequestedServiceTier = null, ReportedServiceTier = null }, row);
+    }
+
+    [Fact]
+    public async Task Latest_upgrade_from_tier_schema_initializes_project_memory_journal()
+    {
+        const string tierMigration = "202612190061_CodexUsageServiceTiers";
+        const string journalMigration = "202612220062_ProjectMemorySyncJournal";
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite(connection).Options;
+        await using var db = new GatewayDbContext(options);
+        var ids = db.Database.GetService<IMigrationsIdGenerator>();
+        await db.Database.GetService<IMigrator>().MigrateAsync(ids.GetName(tierMigration));
+        Assert.Equal(tierMigration, (await db.Database.GetAppliedMigrationsAsync()).Last());
+        await using var check = connection.CreateCommand();
+        check.CommandText = "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='memory_sync_clock'";
+        Assert.Equal(0L, await check.ExecuteScalarAsync());
+
+        await db.Database.MigrateAsync();
+        var applied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        Assert.Contains(journalMigration, applied);
+        Assert.Equal(db.Database.GetMigrations().ToArray(), applied);
+        check.CommandText = "SELECT rev FROM memory_sync_clock WHERE singleton=1";
+        Assert.Equal(1L, await check.ExecuteScalarAsync());
+        await db.Database.ExecuteSqlRawAsync("INSERT INTO memory_sync_scope(space,enabled) VALUES('fixture',1)");
+        Assert.Equal(2L, await check.ExecuteScalarAsync());
     }
 
     [Fact]
