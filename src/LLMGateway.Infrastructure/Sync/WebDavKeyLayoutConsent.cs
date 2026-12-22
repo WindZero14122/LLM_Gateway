@@ -91,10 +91,28 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
 
     internal void Revoke(Store.Scope scope)
     {
-        // Invalidate external authority first. A crashed/offline local DB can never revive it.
-        external.Locked(false,cell=>{cell.Write(scope.Id,null);local.Consent(scope,false);return true;},false);
-        // If no witness exists, stale local enabled state is inert; don't race a future grant by
-        // attempting a local cleanup outside the witness lock.
+        // Never report success while an unavailable witness might still contain an active grant.
+        // If the witness comes back, the durable local OFF still rejects the old grant; retrying
+        // Revoke removes the external half. Restoring BOTH halves before retry is outside this
+        // guarantee and is exactly why a partial revocation is surfaced as unsuccessful.
+        bool externalCleared=false;
+        try
+        {
+            var done=external.Locked(false,cell=>{
+                cell.Write(scope.Id,null);externalCleared=true;
+                local.Consent(scope,false);return true;
+            },false);
+            if(!done) throw new IOException("Layout authorization witness unavailable; retry revocation.");
+        }
+        catch(Exception failure) when(!externalCleared && failure is IOException or UnauthorizedAccessException or SqliteException)
+        {
+            try {local.Consent(scope,false);}
+            catch(Exception fallback)
+            {
+                throw new AggregateException("Revocation incomplete: both authorization stores unavailable. Retry before syncing.",failure,fallback);
+            }
+            throw new IOException("Local layout access denied; external revocation unconfirmed. Retry when witness is available.",failure);
+        }
     }
 
     private Lease? Read(KeyLayoutWitness.Cell cell,Store.Scope s)
@@ -139,9 +157,16 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
                     if(!Matches(saved,s,cfg,point)){cell.Write(s.Id,null);throw Denied();}
                     string? head=point.Head;
                     var v=run(delta=>head=apply(delta),saved);
-                    return (v,writeLocal?Stamp(cfg,point with {Head=head}):saved);
+                    if(writeLocal && head!=point.Head)
+                    {
+                        // Burn the old durable permit BEFORE the DB commit. Even if COMMIT or
+                        // replacement witness write fails, restoring the old DB cannot revive it.
+                        cell.Write(s.Id,null);
+                        return (v,Stamp(cfg,point with {Head=head}));
+                    }
+                    return (v,saved);
                 });
-                if(writeLocal)cell.Write(s.Id,JsonSerializer.Serialize(next));
+                if(next!=saved)cell.Write(s.Id,JsonSerializer.Serialize(next));
                 return (value,next);
             },default) is var result && result.Item2!=null ? result : throw Denied();
         });

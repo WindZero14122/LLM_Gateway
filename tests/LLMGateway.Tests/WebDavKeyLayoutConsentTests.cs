@@ -89,5 +89,38 @@ public sealed class WebDavKeyLayoutConsentTests : IDisposable
         Change(w,"UPDATE witness SET envelope='NOT A VALID ENVELOPE'");
         Assert.Null(Gate(s).Current(a));Assert.Throws<InvalidOperationException>(()=>g.Admit(a,fresh,()=>true));
     }
+    [Fact]public async Task UnavailableWitnessDuringRevocation_FailsAndPersistsLocalDenialAcrossRestart()
+    {
+        await Init();var selection=new Selection(a);var gate=Gate(selection);var lease=gate.ExplicitEnable(a);
+        var path=Path.Combine(External,"provider-key-layout-v1.witness.sqlite");
+        File.Move(path,path+".offline-test");
+        Assert.Throws<IOException>(()=>gate.Revoke(a));
+        var attempted=0;Assert.Throws<InvalidOperationException>(()=>gate.Admit(a,lease,()=>++attempted));
+        File.Move(path+".offline-test",path);
+        var restarted=Gate(selection);
+        Assert.Throws<InvalidOperationException>(()=>restarted.Admit(a,lease,()=>++attempted));
+        Assert.Null(restarted.Current(a));
+        restarted.Revoke(a);
+        Assert.Throws<InvalidOperationException>(()=>restarted.Admit(a,lease,()=>++attempted));
+        Assert.Equal(0,attempted);
+    }
+
+    [Theory][InlineData(true)][InlineData(false)]
+    public async Task CrashWindows_BeforeLocalCommitOrBeforeWitnessReplacement_NeverLeaveOldPermit(bool failLocalCommit)
+    {
+        await Init();var selection=new Selection(a);var gate=Gate(selection);var lease=gate.ExplicitEnable(a);
+        using var db=Db();using var old=new SqliteConnection("Data Source=:memory:");old.Open();db.BackupDatabase(old);
+        using var w=new SqliteConnection("Data Source="+Path.Combine(External,"provider-key-layout-v1.witness.sqlite"));w.Open();
+        if(failLocalCommit)
+        {
+            Change(db,"CREATE TABLE synthetic_missing_parent(id INTEGER PRIMARY KEY); CREATE TABLE synthetic_deferred(child INTEGER REFERENCES synthetic_missing_parent(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER synthetic_defer AFTER UPDATE OF head ON dav_key_layout_scope BEGIN INSERT INTO synthetic_deferred VALUES(91); END;");
+        }
+        else Change(w,"CREATE TRIGGER synthetic_fail_new_witness BEFORE INSERT ON witness BEGIN SELECT RAISE(ABORT,'after local commit'); END;");
+        Assert.Throws<SqliteException>(()=>gate.Apply(a,lease,new(a.Id,null,[new("test","slot",0)])));
+        using(var check=db.CreateCommand()){check.CommandText="SELECT count(*) FROM dav_key_layout_template";Assert.Equal(failLocalCommit?0L:1L,check.ExecuteScalar());}
+        old.BackupDatabase(db);
+        var reopened=Gate(selection);var started=0;
+        Assert.Null(reopened.Current(a));Assert.Throws<InvalidOperationException>(()=>reopened.Admit(a,lease,()=>++started));Assert.Equal(0,started);
+    }
     public void Dispose(){SqliteConnection.ClearAllPools();if(Directory.Exists(root))Directory.Delete(root,true);}
 }
