@@ -10,7 +10,7 @@ namespace LLMGateway.Infrastructure.Sync;
 
 // Not registered with the scheduler. Only a new explicit device enrollment can create this
 // record; its inputs are typed values from enrollment, never imported ordinary sync settings.
-internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
+internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
 {
     private const string Cell="key-layout-fixed-download/v1";
     private static readonly JsonSerializerOptions Strict=new(){UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,
@@ -19,6 +19,8 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
     // Deliberately not a record: diagnostics must not acquire generated ToString() with secrets.
     private sealed class Entry
     {
+        public InboxState? Inbox{get;set;}
+        public LocalPair[] PairedForInbox{get;set;}=[];
         public required Evidence Evidence{get;set;}
         public required string Domain{get;init;}
         public required Lease Lease{get;init;}
@@ -50,9 +52,9 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
         var lease=new Lease(installation.Installation,Guid.NewGuid(),scope,space);
         var entry=new Entry{Evidence=new([],null,Guid.Empty,false),Domain=Cell,Lease=lease,Address=address,User=user,Password=newlyEnteredPassword,
             Passphrase=newlyEnteredPassphrase,VaultFingerprint=vaultFingerprint};
-        return installation.Locked(true,c=>{c.Write(Cell,JsonSerializer.Serialize(entry));pending=null;return lease;},lease);
+        return installation.Locked(true,c=>{c.Write(Cell,JsonSerializer.Serialize(entry));pending=null;InvalidateBindings(installation.Installation);return lease;},lease);
     }
-    internal void Revoke()=>installation.Locked(false,c=>{c.Write(Cell,null);pending=null;return true;},false);
+    internal void Revoke()=>installation.Locked(false,c=>{c.Write(Cell,null);pending=null;InvalidateBindings(installation.Installation);return true;},false);
     private T Access<T>(Lease expected,Func<Entry,KeyLayoutWitness.Cell,T> admitted)
     {
         return installation.Locked<Func<T>?>(false,c=>{
@@ -75,19 +77,21 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
         e.Evidence=e.Evidence with{Pairs=[..e.Evidence.Pairs,pair],Ticket=Guid.Empty};Save(e,c);return pair;
     });
     internal Guid BeginManualObservation(Lease l)=>Access(l,(e,c)=>{
-        pending=null;var ticket=Guid.NewGuid();e.Evidence=e.Evidence with{Ticket=ticket};Save(e,c);return ticket;
+        pending=null;if(e.Inbox is {} box)e.Inbox=box with{Queued=null};InvalidateBindings(installation.Installation);var ticket=Guid.NewGuid();e.Evidence=e.Evidence with{Ticket=ticket};Save(e,c);return ticket;
     });
     // Only the actor that has just verified the current head can emit a one-shot callback,
     // under the same installation lock as local revoke/re-enrollment. No display data or raw
     // remote identifier is stored in the handle; copied handles cannot revive spent tickets.
     internal sealed record Handle(Guid Instance,Lease Lease,Guid Ticket,Guid Revision,string Digest);
     internal sealed record LocalSuggestion(int LocalSlotNumber,int? SuggestedOrder);
-    internal sealed record Display(bool UnverifiedHistory,IReadOnlyList<LocalSuggestion> Suggestions);
-    internal bool PresentManual(Handle h,Action<Display> present)=>Access(h.Lease,(e,c)=>{
+    internal readonly ref struct Display(bool unverified,LocalSuggestion[] suggestions) {
+        internal bool UnverifiedHistory=>unverified;internal ReadOnlySpan<LocalSuggestion> Suggestions=>suggestions; }
+    internal delegate void Paint(Display view);
+    internal bool PresentManual(Handle h,Paint present)=>Access(h.Lease,(e,c)=>{
         if(h.Instance!=instance||h.Ticket==Guid.Empty||e.Evidence.Ticket!=h.Ticket||e.Evidence.LastObserved!=h.Digest||
            pending is not {} p||p.Handle!=h)throw new InvalidOperationException("Stale preview.");
         e.Evidence=e.Evidence with{Ticket=Guid.Empty};Save(e,c);pending=null;
-        present(new(true,Array.AsReadOnly(p.Rows)));return true;
+        present(new(true,p.Rows));return true;
     });
     private (Handle Handle,LocalSuggestion[] Rows)? pending;
     private sealed class Admission(WebDavKeyLayoutFixedGrant owner,Lease lease):WebDavKeyLayoutLoopbackProof.IContext
@@ -97,10 +101,17 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
     }
     // Test-volume client only. Does not register a scheduler, accept redirects, write remotely,
     // process remote provider settings, or modify the local journal. Missing journal => preview only.
-    internal async Task<bool> PresentManualLoopback(Lease lease,Action<Display> present,
+    internal async Task<bool> PresentManualLoopback(Lease lease,Paint present,
         System.Security.Cryptography.X509Certificates.X509Certificate2 fixtureRoot,CancellationToken ct)
     {
-        var ticket=BeginManualObservation(lease);
+        if(!IsCurrent(lease))return false;using var gate=installation.HoldInboxRead();
+        var handle=await FetchLoopback(lease,BeginManualObservation(lease),null,fixtureRoot,ct);
+        return handle!=null && PresentManual(handle,present);
+    }
+    private async Task<Handle?> FetchLoopback(Lease lease,Guid ticket,Guid? inboxCycle,
+        System.Security.Cryptography.X509Certificates.X509Certificate2 fixtureRoot,CancellationToken ct)
+    {
+        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(15));ct=deadline.Token;
         var e=Checked(lease,stored=>stored);
         var address=new Uri(e.Address);var admission=new Admission(this,lease);Handle? preview=null;
         var scope=await WebDavKeyLayoutLoopbackProof.Verify(address,e.User,e.Password,lease.Space,e.Passphrase,
@@ -113,22 +124,23 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
                 if(response.StatusCode!=System.Net.HttpStatusCode.OK||response.Headers.ETag is not {} tag||tag.IsWeak||
                     response.Headers.Age>TimeSpan.Zero||response.Content.Headers.ContentLength>262144)throw new InvalidDataException("Unqualified authority head.");
                 await response.Content.LoadIntoBufferAsync(262144,ct);
-                preview=InspectManual(lease,ticket,vault,await response.Content.ReadAsByteArrayAsync(ct),tag.ToString());
+                preview=Inspect(lease,ticket,vault,await response.Content.ReadAsByteArrayAsync(ct),tag.ToString(),inboxCycle);
             });
-        return scope?.Id==lease.Scope && preview!=null && PresentManual(preview,present);
+        return scope?.Id==lease.Scope ? preview : null;
     }
     // Authenticated transport must supply the current combined head and vault key. No network
     // action, DB mutation or scheduler enrollment here. Preview is NEVER proof for auto-apply.
     internal sealed record Permit(Guid Device,Guid Generation,bool Revoked);
     internal sealed record Receipt(Guid Operation,Guid Device,Guid Generation,string Parent,string Payload);
     internal sealed record Head(int Version,string Scope,string Space,Guid Revision,string? Parent,Permit[] Permits,Store.Item[] Templates,Receipt[] Receipts);
-    internal Handle InspectManual(Lease lease,Guid ticket,VaultHeader verifiedHeader,byte[] encrypted,string etag)
+    internal Handle InspectManual(Lease lease,Guid ticket,VaultHeader verifiedHeader,byte[] encrypted,string etag)=>Inspect(lease,ticket,verifiedHeader,encrypted,etag,null);
+    private Handle Inspect(Lease lease,Guid ticket,VaultHeader verifiedHeader,byte[] encrypted,string etag,Guid? inboxCycle)
     {
         return Access(lease,(e,c)=>{
-            if(ticket==Guid.Empty||e.Evidence.Ticket!=ticket)throw new InvalidOperationException("Obsolete manual request.");
+            var current=ticket!=Guid.Empty && e.Evidence.Ticket==ticket;
             // Consume the network-attempt ticket even when authentication or schema validation
             // fails. Never let an earlier asynchronous response reopen a newer manual request.
-            e.Evidence=e.Evidence with{Ticket=Guid.Empty};Save(e,c);
+            if(current){e.Evidence=e.Evidence with{Ticket=Guid.Empty};Save(e,c);}
             var observed=e.Evidence.LastObserved;
             if(verifiedHeader.SpaceId!=lease.Space||Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(verifiedHeader)))!=e.VaultFingerprint||encrypted.Length is <1 or >262144||
                 !EntityTagHeaderValue.TryParse(etag,out var tag)||tag.IsWeak||tag.Tag=="*"||tag.Tag=="\"\"")throw new InvalidDataException("Unproven remote head.");
@@ -136,7 +148,7 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
             var key=SyncVaultCrypto.UnlockDataKey(verifiedHeader,e.Passphrase); byte[] bytes;
             try{bytes=SyncVaultCrypto.DecryptBytes(encrypted,key,aad);}finally{CryptographicOperations.ZeroMemory(key);}
             try{
-                var h=JsonSerializer.Deserialize<Head>(bytes,Strict);
+                Head? h;try{h=JsonSerializer.Deserialize<Head>(bytes,Strict);}catch(JsonException){Quarantine(e,c);throw;}
                 var digest=Convert.ToHexStringLower(SHA256.HashData(bytes));
                 if(h==null||h.Version!=1||h.Revision==Guid.Empty||h.Scope!=lease.Scope||h.Space!=lease.Space||
                     h.Parent!=null&&!Hash(h.Parent)||observed!=null&&observed!=digest&&observed!=h.Parent||
@@ -144,17 +156,24 @@ internal sealed class WebDavKeyLayoutFixedGrant(KeyLayoutWitness installation)
                     h.Permits.Select(p=>p.Device).Distinct().Count()!=h.Permits.Length||
                     h.Receipts is not {Length:0}||
                     !h.Permits.Contains(new Permit(lease.Device,lease.Generation,false))||h.Templates is not {Length:<=1024}||
-                    h.Templates.Any(r=>r==null||!e.Evidence.Pairs.Contains(new(r.Provider,r.Slot))||r.SuggestedOrder is <0 or >65535)||
+                    h.Templates.Any(r=>r==null||!e.Evidence.Pairs.Contains(new(r.Provider,r.Slot))||inboxCycle!=null&&!e.PairedForInbox.Contains(new(r.Provider,r.Slot))||r.SuggestedOrder is <0 or >65535)||
                     !h.Templates.Select(r=>r.Slot).SequenceEqual(h.Templates.Select(r=>r.Slot).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)))
                 {
                     // A once-observed revocation, conflicting branch, unrecognized receipt or
                     // invalid template cannot be undone by replaying a former remote head.
-                    e.Evidence=e.Evidence with{Quarantined=true,Ticket=Guid.Empty};Save(e,c);pending=null;
+                    Quarantine(e,c);
                     throw new InvalidDataException("Remote head is not authorized for this preview.");
                 }
+                if(!current)throw new InvalidOperationException("Obsolete positive response.");
                 var handle=new Handle(instance,lease,Guid.NewGuid(),h.Revision,digest);
-                e.Evidence=e.Evidence with{LastObserved=digest,Ticket=handle.Ticket};Save(e,c);
-                pending=(handle,h.Templates.Select(r=>new LocalSuggestion(1+Array.IndexOf(e.Evidence.Pairs,new LocalPair(r.Provider,r.Slot)),r.SuggestedOrder)).ToArray());
+                var rows=h.Templates.Select(r=>new LocalSuggestion(1+Array.IndexOf(e.Evidence.Pairs,new LocalPair(r.Provider,r.Slot)),r.SuggestedOrder)).ToArray();
+                if(inboxCycle is {} cycle){
+                    if(e.Inbox is not { } box || box.InFlight!=cycle)throw new InvalidOperationException("Read authorization expired.");
+                    var candidate=box.ReviewedDigest==digest?null:box.Queued is {} same && same.Digest==digest && same.LocalVersion==box.LocalVersion?
+                        same:new Suggestion(Guid.NewGuid(),digest,box.LocalVersion,rows);
+                    e.Inbox=box with{InFlight=null,Queued=candidate};pending=null;
+                }else pending=(handle,rows);
+                e.Evidence=e.Evidence with{LastObserved=digest,Ticket=inboxCycle==null?handle.Ticket:Guid.Empty};Save(e,c);
                 return handle;
             }finally{CryptographicOperations.ZeroMemory(bytes);}
         });

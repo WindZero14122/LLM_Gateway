@@ -7,7 +7,7 @@ using LLMGateway.Infrastructure.Sync;
 
 namespace LLMGateway.Tests;
 
-public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOutputHelper output)
+public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private sealed class Selection(int denyAt):WebDavKeyLayoutLoopbackProof.IContext
     {
@@ -32,7 +32,8 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
             def do_GET(self):
                 auth=self.headers.get("Authorization","")
                 with open("requests","a",encoding="utf8") as rows: print(self.path,int(bool(auth)),file=rows)
-                if scenario=="redirect" or (scenario=="authRedirect" and auth):
+                if scenario=="inboxTlsError": self.send_response(503)
+                elif scenario=="redirect" or (scenario=="authRedirect" and auth):
                     self.send_response(302)
                     self.send_header("Location","https://127.0.0.1:1/not-allowed")
                 elif not auth:
@@ -40,6 +41,9 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
                     self.send_header("WWW-Authenticate",'Digest realm="fixture"' if scenario=="digest" else 'Basic realm="fixture"')
                 elif auth!="Basic b3duZXI6Zml4ZWQ=": self.send_response(401)
                 elif self.path.endswith("/download-authority-v1.bin"):
+                    if scenario=="inboxRace":
+                        import time;Path("entered").write_text("1");n=0
+                        while not Path("release").exists() and n<200: time.sleep(.02);n+=1
                     self.send_response(200);self.send_header("ETag",'"head-1"');self.end_headers()
                     self.wfile.write(Path("head.bin").read_bytes());return
                 else:
@@ -56,7 +60,8 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
     private sealed class Fake:LLMGateway.Infrastructure.IReversibleSecretProtector {
         public string Protect(string v)=>Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(v));
         public string Unprotect(string s)=>System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(s)); }
-    [Theory][InlineData("combinedHead",3,true)][InlineData("combinedRevoked",3,false)]
+    [Theory][InlineData("inboxWorkflow",9,true)][InlineData("inboxQuarantine",6,true)][InlineData("inboxRace",3,true)][InlineData("inboxLocalCrash",0,true)][InlineData("inboxTlsError",1,true)][InlineData("inboxCommitFault",3,true)][InlineData("inboxRollback",6,true)][InlineData("inboxProcessDeath",3,true)][InlineData("inboxApprovalChanged",6,true)]
+    [InlineData("combinedHead",3,true)][InlineData("combinedRevoked",3,false)]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]
     [InlineData("redirect",1,false)][InlineData("authRedirect",2,false)][InlineData("proxy",1,false)]
     [InlineData("badRoot",0,false)][InlineData("badSan",0,false)]
@@ -96,7 +101,9 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
             var otherReq=new CertificateRequest("CN=Unrelated test CA",otherRsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
             otherReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
             using var other=otherReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
-            if(scenario.StartsWith("combined",StringComparison.Ordinal)){
+            if(scenario.StartsWith("inbox",StringComparison.Ordinal)){
+                await ExerciseInbox(scenario,dir,uri,ca,body,fingerprint);
+            }else if(scenario.StartsWith("combined",StringComparison.Ordinal)){
                 var g=new WebDavKeyLayoutFixedGrant(new KeyLayoutWitness(Path.Combine(dir,"fixture-authority"),Path.Combine(dir,"business"),Guid.NewGuid(),new Fake()));
                 var l=g.Enroll(uri.AbsoluteUri,"owner","fixed","fixture",fingerprint,"fixture passphrase");
                 var vault=JsonSerializer.Deserialize<VaultHeader>(body)!;
@@ -107,7 +114,7 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
                 var key=SyncVaultCrypto.UnlockDataKey(vault,"fixture passphrase");
                 File.WriteAllBytes(Path.Combine(dir,"head.bin"),SyncVaultCrypto.EncryptBytes(JsonSerializer.SerializeToUtf8Bytes(head),key,
                     System.Text.Encoding.UTF8.GetBytes("key-layout-fixed-download/v1/"+l.Scope+"/fixture/head")));
-                var shown=false;var read=g.PresentManualLoopback(l,p=>{Assert.True(p.UnverifiedHistory);Assert.Single(p.Suggestions);shown=true;},ca,CancellationToken.None);
+                var shown=false;var read=g.PresentManualLoopback(l,p=>{Assert.True(p.UnverifiedHistory);Assert.Single(p.Suggestions.ToArray());shown=true;},ca,CancellationToken.None);
                 if(accepted){Assert.True(await read);Assert.True(shown);}
                 else await Assert.ThrowsAsync<InvalidDataException>(()=>read);
                 Assert.Equal(new[]{"/root/LLMGateway/fixture/vault.json 0","/root/LLMGateway/fixture/vault.json 1",

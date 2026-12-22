@@ -72,7 +72,7 @@ internal sealed class WebDavKeyLayoutInstallation
     private void CheckPaths()
     {
         RejectReparse(databaseDirectory);RejectReparse(installPath);
-        foreach(var f in new[]{"installation.dat","provider-key-layout-v1.lock","provider-key-layout-v1.witness.sqlite",
+        foreach(var f in new[]{"installation.dat","provider-key-layout-v1.lock","provider-key-layout-v1.inbox-read.lock","provider-key-layout-v1.witness.sqlite",
             "provider-key-layout-v1.witness.sqlite-journal","provider-key-layout-v1.witness.sqlite-shm","provider-key-layout-v1.witness.sqlite-wal"})
             RejectReparse(Path.Combine(dir,f));
     }

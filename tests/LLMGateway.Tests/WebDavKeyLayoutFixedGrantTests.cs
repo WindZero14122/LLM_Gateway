@@ -57,7 +57,7 @@ public sealed class WebDavKeyLayoutFixedGrantTests:IDisposable
             Assert.True(g.PresentManual(handle,_=>{}));g=Grant();
         }
         G.Handle Run()=>g.InspectManual(l,g.BeginManualObservation(l),scenario=="OtherVault"?SyncVaultCrypto.CreateVault(Space,Pass):vault,Wrap(json),scenario=="weak-tag"?"W/\"v1\"":"\"v1\"");
-        if(scenario=="ok"){var handle=Run(); Assert.True(g.PresentManual(handle,p=>{Assert.True(p.UnverifiedHistory);Assert.Equal(new G.LocalSuggestion(1,1),Assert.Single(p.Suggestions));}));}
+        if(scenario=="ok"){var handle=Run(); Assert.True(g.PresentManual(handle,p=>{Assert.True(p.UnverifiedHistory);Assert.Equal(new G.LocalSuggestion(1,1),Assert.Single(p.Suggestions.ToArray()));}));}
         else Assert.ThrowsAny<Exception>(Run);
         Assert.False(Directory.Exists(Path.Combine(root,"business")));
     }
@@ -109,6 +109,19 @@ public sealed class WebDavKeyLayoutFixedGrantTests:IDisposable
         var dispatch=Task.Run(Paint);await ready.Task.WaitAsync(TimeSpan.FromSeconds(3));
         Grant().Revoke();go.SetResult();
         await Assert.ThrowsAsync<InvalidOperationException>(()=>dispatch);Assert.False(shown);
+    }
+    [Theory][InlineData("negative")][InlineData("incompatible")][InlineData("stale-positive")]
+    public void OutOfOrderEvidenceCannotResurrectOldTicket(string scenario)
+    {
+        var g=Grant();var vault=SyncVaultCrypto.CreateVault(Space,Pass);var l=g.Enroll(Url,User,"fixed",Space,Finger(vault),Pass);
+        var h=new G.Head(1,l.Scope,Space,Guid.NewGuid(),null,[new(device,l.Generation,scenario=="negative")],[],[]);
+        var data=scenario=="incompatible"?Encoding.UTF8.GetBytes("{\"FutureLayout\":1}"):JsonSerializer.SerializeToUtf8Bytes(h);
+        var bytes=SyncVaultCrypto.EncryptBytes(data,SyncVaultCrypto.UnlockDataKey(vault,Pass),Encoding.UTF8.GetBytes("key-layout-fixed-download/v1/"+l.Scope+"/"+Space+"/head"));
+        var slow=g.BeginManualObservation(l);var fast=g.BeginManualObservation(l);
+        Assert.ThrowsAny<Exception>(()=>g.InspectManual(l,slow,vault,bytes,"\"old\""));
+        if(scenario=="stale-positive"){
+            var preview=g.InspectManual(l,fast,vault,bytes,"\"new\"");Assert.True(g.PresentManual(preview,_=>{}));
+        }else Assert.Throws<InvalidDataException>(()=>Grant().BeginManualObservation(l));
     }
     public void Dispose(){if(Directory.Exists(root))Directory.Delete(root,true);}
 }

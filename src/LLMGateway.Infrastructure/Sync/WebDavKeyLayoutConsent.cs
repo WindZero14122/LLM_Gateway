@@ -31,7 +31,23 @@ internal sealed class KeyLayoutWitness
         Installation=installation;this.protector=protector;this.validateInstallation=validateInstallation;
     }
 
-    internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
+    // Hold across asynchronous network I/O, independently of the short local revoke/write lock.
+    // A competing reader fails closed without sending. OS closes this handle on process death.
+    internal IDisposable HoldInboxRead()
+    {
+        validateInstallation?.Invoke();
+        return new FileStream(Path.Combine(directory,"provider-key-layout-v1.inbox-read.lock"),
+            FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+    }    internal IDisposable ObserveInboxInvalidations(Action invalidate){
+        validateInstallation?.Invoke();
+        var watch=new FileSystemWatcher(directory,"*"){NotifyFilter=NotifyFilters.FileName|NotifyFilters.LastWrite|NotifyFilters.Size};
+        static bool Relevant(string? name)=>name=="installation.dat"||name=="provider-key-layout-v1.lock"||
+            name?.StartsWith("provider-key-layout-v1.witness.sqlite",StringComparison.Ordinal)==true;
+        void Changed(object _, FileSystemEventArgs e){if(Relevant(e.Name))invalidate();}
+        watch.Changed+=Changed;watch.Deleted+=Changed;watch.Created+=Changed;
+        watch.Renamed+=(_,e)=>{if(Relevant(e.Name)||Relevant(e.OldName))invalidate();};
+        watch.Error+=(_,_)=>invalidate();watch.EnableRaisingEvents=true;return watch;
+    }    internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
     {
         validateInstallation?.Invoke();
         if(!create && !Directory.Exists(directory)) return missing;
@@ -60,6 +76,28 @@ internal sealed class KeyLayoutWitness
     }
     internal sealed class Cell(SqliteConnection c,IReversibleSecretProtector protector)
     {
+        internal void AcceptSuggestion(string key,string expectedEnvelope,string nextEnvelope,string scope,long version,string? previousTemplateHash,string accepted)
+        {
+            using var tx=c.BeginTransaction(deferred:false);
+            using var q=c.CreateCommand();q.Transaction=tx;
+            q.CommandText="SELECT envelope FROM witness WHERE scope=$key";q.Parameters.AddWithValue("$key",key);
+            if(q.ExecuteScalar() is not string stored||protector.Unprotect(stored)!=expectedEnvelope)
+                throw new InvalidOperationException("Installation grant or inbox changed.");
+            q.CommandText="CREATE TABLE IF NOT EXISTS key_layout_suggestion_approved(scope TEXT PRIMARY KEY,version INTEGER NOT NULL,envelope TEXT NOT NULL)";q.ExecuteNonQuery();
+            q.CommandText="SELECT version FROM key_layout_suggestion_approved WHERE scope=$scope";q.Parameters.AddWithValue("$scope",scope);
+            var current=q.ExecuteScalar();
+            if((current is null?0:Convert.ToInt64(current))!=version)throw new InvalidOperationException("Approved local template changed.");
+            if(current!=null){
+                q.CommandText="SELECT envelope FROM key_layout_suggestion_approved WHERE scope=$scope";
+                var prior=protector.Unprotect((string)q.ExecuteScalar()!);
+                var actual=Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(prior)));
+                if(actual!=previousTemplateHash)throw new InvalidDataException("Approved local snapshot does not match its protected witness.");
+            }else if(previousTemplateHash!=null)throw new InvalidDataException("Missing approved local snapshot.");
+            q.CommandText="INSERT INTO key_layout_suggestion_approved VALUES($scope,$v,$approved) ON CONFLICT(scope) DO UPDATE SET version=excluded.version,envelope=excluded.envelope";
+            q.Parameters.AddWithValue("$v",checked(version+1));q.Parameters.AddWithValue("$approved",protector.Protect(accepted));q.ExecuteNonQuery();
+            q.CommandText="UPDATE witness SET envelope=$next WHERE scope=$key";q.Parameters.AddWithValue("$next",protector.Protect(nextEnvelope));q.ExecuteNonQuery();
+            tx.Commit();
+        }
         internal string? Read(string key)
         {
             using var q=c.CreateCommand();q.CommandText="SELECT envelope FROM witness WHERE scope=$s";
