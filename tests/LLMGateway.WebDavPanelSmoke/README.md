@@ -10,3 +10,5 @@ From the repository root on a Windows x64 desktop:
     $p.ExitCode
 
 Each run records checks in smoke-output/<run-id>/result.txt beside the executable. It exercises actual light/340-DIP and dark/900-DIP layout, the checkbox automation peer, account switching, and the conflict resolution button. Preference pulls, background/cache reloads, interrupted publications and draft reconciliation are covered independently by WebDavPreferencesTests with two temporary databases and an in-memory DAV transport.
+
+The same offline host also checks the default-off project memory scope, immediate persistence keyed by account and space, reload and revocation, and dedicated local-only/remote-only conflict options using synthetic pending decisions. It does not create or upload real notes.
