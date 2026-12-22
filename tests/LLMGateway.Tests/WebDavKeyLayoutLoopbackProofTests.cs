@@ -32,6 +32,9 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
             def do_GET(self):
                 auth=self.headers.get("Authorization","")
                 with open("requests","a",encoding="utf8") as rows: print(self.path,int(bool(auth)),file=rows)
+                if (((scenario.startswith("inboxChallenge") or scenario=="inboxManualUnaffected") and not auth) or (scenario.startswith("inboxVault") and auth and self.path.endswith("/vault.json"))) and not Path("released").exists():
+                    import time;Path("paused").write_text("1");n=0
+                    while not Path("released").exists() and n<400: time.sleep(.02);n+=1
                 if scenario=="inboxTlsError": self.send_response(503)
                 elif scenario=="redirect" or (scenario=="authRedirect" and auth):
                     self.send_response(302)
@@ -61,6 +64,8 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
         public string Protect(string v)=>Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(v));
         public string Unprotect(string s)=>System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(s)); }
     [Theory][InlineData("inboxWorkflow",9,true)][InlineData("inboxQuarantine",6,true)][InlineData("inboxRace",3,true)][InlineData("inboxLocalCrash",0,true)][InlineData("inboxTlsError",1,true)][InlineData("inboxCommitFault",3,true)][InlineData("inboxRollback",6,true)][InlineData("inboxProcessDeath",3,true)][InlineData("inboxApprovalChanged",6,true)]
+    [InlineData("inboxChallengeDisable",4,true)][InlineData("inboxChallengeRegrant",4,true)]
+    [InlineData("inboxVaultDisable",5,true)][InlineData("inboxVaultRevoke",2,true)][InlineData("inboxManualUnaffected",3,true)]
     [InlineData("combinedHead",3,true)][InlineData("combinedRevoked",3,false)]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]
     [InlineData("redirect",1,false)][InlineData("authRedirect",2,false)][InlineData("proxy",1,false)]

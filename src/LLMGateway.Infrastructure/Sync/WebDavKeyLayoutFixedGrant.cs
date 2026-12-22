@@ -55,19 +55,24 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
         return installation.Locked(true,c=>{c.Write(Cell,JsonSerializer.Serialize(entry));pending=null;InvalidateBindings(installation.Installation);return lease;},lease);
     }
     internal void Revoke()=>installation.Locked(false,c=>{c.Write(Cell,null);pending=null;InvalidateBindings(installation.Installation);return true;},false);
+    private Entry? ReadValidated(KeyLayoutWitness.Cell c)
+    {
+        if(c.Read(Cell) is not {} text)return null;
+        var e=JsonSerializer.Deserialize<Entry>(text,Strict);
+        if(e==null||e.Domain!=Cell||e.Lease.Device!=installation.Installation||e.Lease.Generation==Guid.Empty||
+            !Secret(e.Password)||!Secret(e.Passphrase)||Scope(e.Address,e.User,e.Lease.Space,e.VaultFingerprint)!=e.Lease.Scope)return null;
+        if(e.Evidence is not {} w||w.Quarantined||w.Pairs is not {Length:<=1024}||w.LastObserved!=null&&!Hash(w.LastObserved)||
+            w.Pairs.Any(p=>p==null||!Id(p.Provider)||!Id(p.Slot))||w.Pairs.Distinct().Count()!=w.Pairs.Length)
+            throw new InvalidDataException("Invalid protected local evidence.");
+        return e;
+    }
     private T Access<T>(Lease expected,Func<Entry,KeyLayoutWitness.Cell,T> admitted)
     {
         return installation.Locked<Func<T>?>(false,c=>{
-            if(c.Read(Cell) is not {} text)return null;
-            var e=JsonSerializer.Deserialize<Entry>(text,Strict);
-            if(e==null||e.Domain!=Cell||e.Lease!=expected||expected.Device!=installation.Installation||expected.Generation==Guid.Empty||
-                !Secret(e.Password)||!Secret(e.Passphrase)||Scope(e.Address,e.User,expected.Space,e.VaultFingerprint)!=expected.Scope)return null;
-            if(e.Evidence is not {} w||w.Quarantined||w.Pairs is not {Length:<=1024}||w.LastObserved!=null&&!Hash(w.LastObserved)||
-                w.Pairs.Any(p=>p==null||!Id(p.Provider)||!Id(p.Slot))||w.Pairs.Distinct().Count()!=w.Pairs.Length)throw new InvalidDataException("Invalid protected local evidence.");
+            if(ReadValidated(c) is not {} e||e.Lease!=expected)return null;
             var result=admitted(e,c);return ()=>result;
         },null) is {} get ? get() : throw new InvalidOperationException("No current fixed download grant.");
-    }
-    private T Checked<T>(Lease l,Func<Entry,T> f)=>Access(l,(e,c)=>f(e));
+    }    private T Checked<T>(Lease l,Func<Entry,T> f)=>Access(l,(e,c)=>f(e));
     internal bool IsCurrent(Lease l)=>Checked(l,_=>true);
     private static void Save(Entry e,KeyLayoutWitness.Cell c)=>c.Write(Cell,JsonSerializer.Serialize(e));
     internal LocalPair AllocateLocalPair(Lease l)=>Access(l,(e,c)=>{
@@ -94,12 +99,27 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
         present(new(true,p.Rows));return true;
     });
     private (Handle Handle,LocalSuggestion[] Rows)? pending;
-    private sealed class Admission(WebDavKeyLayoutFixedGrant owner,Lease lease):WebDavKeyLayoutLoopbackProof.IContext
+    private sealed class Admission(WebDavKeyLayoutFixedGrant owner,Lease lease,InboxGrant? auto,Guid cycle):WebDavKeyLayoutLoopbackProof.IContext
     {
-        public T Checked<T>(Guid generation,Func<T> action)=>generation==lease.Generation?
-            owner.Checked(lease,_=>action()):throw new InvalidOperationException("Stale grant.");
-    }
-    // Test-volume client only. Does not register a scheduler, accept redirects, write remotely,
+        // Start HttpClient.SendAsync itself inside the same installation lock as disable/regrant,
+        // not after checking a cached grant. Revocation cannot recall an already-issued request.
+        public T Checked<T>(Guid generation,Func<T> start)=>owner.Checked(lease,e=>{
+            if(generation!=lease.Generation)throw new InvalidOperationException("Stale grant.");
+            if(auto!=null){
+                RequireBox(e,auto);
+                if(cycle==Guid.Empty||e.Inbox!.InFlight!=cycle||e.Evidence.Ticket!=cycle)
+                    throw new InvalidOperationException("Stale automatic read cycle.");
+            }
+            return start();
+        });
+        public T Finish<T>(Guid generation,Func<T> result)=>owner.Checked(lease,e=>{
+            if(generation!=lease.Generation)throw new InvalidOperationException("Stale grant.");
+            // Inspect consumed InFlight while storing the isolated suggestion. No request can be
+            // sent through Finish. Recheck auto consent before returning even a content-free result.
+            if(auto!=null){RequireBox(e,auto);if(e.Inbox!.InFlight!=null)throw new InvalidOperationException("Incomplete read.");}
+            return result();
+        });
+    }    // Test-volume client only. Does not register a scheduler, accept redirects, write remotely,
     // process remote provider settings, or modify the local journal. Missing journal => preview only.
     internal async Task<bool> PresentManualLoopback(Lease lease,Paint present,
         System.Security.Cryptography.X509Certificates.X509Certificate2 fixtureRoot,CancellationToken ct)
@@ -108,12 +128,13 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
         var handle=await FetchLoopback(lease,BeginManualObservation(lease),null,fixtureRoot,ct);
         return handle!=null && PresentManual(handle,present);
     }
-    private async Task<Handle?> FetchLoopback(Lease lease,Guid ticket,Guid? inboxCycle,
+    private async Task<Handle?> FetchLoopback(Lease lease,Guid ticket,InboxGrant? auto,
         System.Security.Cryptography.X509Certificates.X509Certificate2 fixtureRoot,CancellationToken ct)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(15));ct=deadline.Token;
         var e=Checked(lease,stored=>stored);
-        var address=new Uri(e.Address);var admission=new Admission(this,lease);Handle? preview=null;
+        Guid? inboxCycle=auto==null?null:ticket;
+        var address=new Uri(e.Address);var admission=new Admission(this,lease,auto,ticket);Handle? preview=null;
         var scope=await WebDavKeyLayoutLoopbackProof.Verify(address,e.User,e.Password,lease.Space,e.Passphrase,
             e.VaultFingerprint,lease.Generation,admission,fixtureRoot,ct,verifiedLoopbackRead:async (http,auth,vault)=>{
                 var path=new Uri(address,$"LLMGateway/{lease.Space}/extensions/{Store.Extension}/download-authority-v1.bin");

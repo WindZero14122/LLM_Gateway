@@ -23,15 +23,39 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         if(g.AutoGrant==Guid.Empty||e.Lease!=g.Lease||e.Inbox==null||e.Inbox.AutoGrant!=g.AutoGrant)
             throw new InvalidOperationException("No explicit read-only inbox authorization.");
     }
-    internal InboxGrant EnableInboxForExplicitConsent(Lease lease)=>Access(lease,(e,c)=>{
+    // Cold-start lookup only. Never renew consent, provision files, clear interruption evidence,
+    // or adopt another grant on behalf of a scheduler job that already has a captured identity.
+    internal InboxGrant? RecoverExistingInboxGrant(InboxGrant? previouslyScheduled=null)
+    {
+        try{return installation.Locked<InboxGrant?>(false,c=>{
+            var e=ReadValidated(c);
+            if(e==null||e.Inbox is not {} b||b.AutoGrant==Guid.Empty||b.InFlight!=null||
+                e.PairedForInbox is not {Length:>0 and <=1024}||
+                e.PairedForInbox.Any(p=>p==null||!e.Evidence.Pairs.Contains(p))||
+                b.LocalVersion<0||(b.LocalVersion==0?(b.ReviewedDigest!=null||b.ApprovedLocalHash!=null):
+                    (!Hash(b.ReviewedDigest)||!Hash(b.ApprovedLocalHash))))return null;
+            var found=new InboxGrant(e.Lease,b.AutoGrant);
+            if(previouslyScheduled!=null && previouslyScheduled!=found)return null;
+            if(b.Queued is {} s)_=ValidateTicket(e,new(found,s.Ticket));
+            return found;
+        },null);}
+        catch(Exception e) when(e is InvalidDataException or JsonException or CryptographicException or FormatException or InvalidOperationException or ArgumentException){
+            // Lookup cannot repair, renew or enable absent/corrupt/quarantined authority.
+            return null;
+        }
+    }    internal InboxGrant EnableInboxForExplicitConsent(Lease lease)=>Access(lease,(e,c)=>{
         if(e.PairedForInbox.Length==0)throw new InvalidOperationException("Pair a local template slot first.");
         var token=Guid.NewGuid();
         e.Inbox=new(token,e.Inbox?.LocalVersion??0,e.Inbox?.ReviewedDigest,null,null,e.Inbox?.ApprovedLocalHash);Save(e,c);InvalidateBindings(installation.Installation);
         return new InboxGrant(lease,token);
     });
     internal void DisableInbox(Lease l)=>Access(l,(e,c)=>{
-        if(e.Inbox is {} box)e.Inbox=box with{AutoGrant=Guid.Empty,Queued=null,InFlight=null};
-        e.Evidence=e.Evidence with{Ticket=Guid.Empty};pending=null;Save(e,c);InvalidateBindings(installation.Installation);return true;
+        if(e.Inbox is {} box){
+            if(box.InFlight is {} cycle && e.Evidence.Ticket==cycle)e.Evidence=e.Evidence with{Ticket=Guid.Empty};
+            e.Inbox=box with{AutoGrant=Guid.Empty,Queued=null,InFlight=null};
+        }
+        // Auto-only opt-out must not cancel an explicit manual read/paint already in flight.
+        Save(e,c);InvalidateBindings(installation.Installation);return true;
     });
     private Guid StartRead(InboxGrant g)=>Access(g.Lease,(e,c)=>{
         RequireBox(e,g);
@@ -55,7 +79,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         // Do not clear tombstones on errors. A process interruption keeps the in-flight bit;
         // an ordinary connectivity failure creates no candidate and advances no observation.
         try{
-            var result=await FetchLoopback(grant.Lease,token,token,fixtureRoot,ct);
+            var result=await FetchLoopback(grant.Lease,token,grant,fixtureRoot,ct);
             if(result==null)AbandonRead(grant,token);
         }catch{
             try{AbandonRead(grant,token);}catch(InvalidOperationException){}catch(InvalidDataException){}

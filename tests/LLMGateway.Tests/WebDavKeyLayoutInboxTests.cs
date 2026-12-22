@@ -52,12 +52,44 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests
             },false);
             var restarted=Reopen(b);
             await Assert.ThrowsAsync<InvalidOperationException>(()=>restarted.ReceiveInboxLoopback(grant,ca,CancellationToken.None));
-            Assert.Throws<InvalidDataException>(()=>restarted.CurrentInboxTicket(grant));return;
+            Assert.Throws<InvalidDataException>(()=>restarted.CurrentInboxTicket(grant));Assert.Null(restarted.RecoverExistingInboxGrant());return;
         }
         if(scenario=="inboxTlsError"){
             Assert.Null(await receiver.ReceiveInboxLoopback(grant,ca,CancellationToken.None));Assert.Null(receiver.CurrentInboxTicket(grant));Assert.Equal(0,CountApproved());return;
         }
+        if(scenario=="inboxManualUnaffected"){
+            var shown=false;var manual=receiver.PresentManualLoopback(target,p=>shown=p.UnverifiedHistory,ca,CancellationToken.None);
+            for(int i=0;i<200&&!File.Exists(Path.Combine(dir,"paused"));i++)await Task.Delay(20);
+            Assert.True(File.Exists(Path.Combine(dir,"paused")));
+            Reopen(b).DisableInbox(target);File.WriteAllText(Path.Combine(dir,"released"),"1");
+            Assert.True(await manual);Assert.True(shown);Assert.Null(receiver.RecoverExistingInboxGrant());return;
+        }
         var read=receiver.ReceiveInboxLoopback(grant,ca,CancellationToken.None);
+        if(scenario.StartsWith("inboxChallenge",StringComparison.Ordinal)||scenario.StartsWith("inboxVault",StringComparison.Ordinal)){
+            for(int i=0;i<200&&!File.Exists(Path.Combine(dir,"paused"));i++)await Task.Delay(20);
+            Assert.True(File.Exists(Path.Combine(dir,"paused")));
+            var other=Reopen(b);Assert.Null(other.RecoverExistingInboxGrant()); // a read is outstanding
+            if(scenario=="inboxVaultRevoke")other.Revoke();
+            else{
+                other.DisableInbox(target);Assert.Null(other.RecoverExistingInboxGrant());
+                if(scenario=="inboxChallengeRegrant"){
+                    var next=other.EnableInboxForExplicitConsent(target);Assert.NotEqual(grant,next);
+                    Assert.Null(other.RecoverExistingInboxGrant(grant));Assert.Equal(next,other.RecoverExistingInboxGrant());
+                }
+            }
+            File.WriteAllText(Path.Combine(dir,"released"),"1");
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>read);
+            var lines=File.ReadAllLines(Path.Combine(dir,"requests"));
+            if(scenario.StartsWith("inboxChallenge",StringComparison.Ordinal))
+                Assert.Equal(new[]{"/root/LLMGateway/fixture/vault.json 0"},lines);
+            else Assert.Equal(new[]{"/root/LLMGateway/fixture/vault.json 0","/root/LLMGateway/fixture/vault.json 1"},lines);
+            if(scenario!="inboxVaultRevoke"){
+                // Disabling the automatic inbox must not revoke explicit manual inspection.
+                var shown=false;Assert.True(await receiver.PresentManualLoopback(target,p=>shown=p.UnverifiedHistory,ca,CancellationToken.None));
+                Assert.True(shown);
+            }else Assert.Null(other.RecoverExistingInboxGrant());
+            return;
+        }
         if(scenario=="inboxRace"){
             for(int i=0;i<150&&!File.Exists(Path.Combine(dir,"entered"));i++)await Task.Delay(25);
             Assert.True(File.Exists(Path.Combine(dir,"entered")));
@@ -65,7 +97,7 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests
             File.WriteAllText(Path.Combine(dir,"release"),"ok");
         }
         var ticket=Assert.IsType<G.InboxTicket>(await read);Assert.Equal(0,CountApproved());
-        var restartedReceiver=Reopen(b);Assert.Equal(ticket,restartedReceiver.CurrentInboxTicket(grant));
+        var restartedReceiver=Reopen(b);Assert.Equal(grant,restartedReceiver.RecoverExistingInboxGrant());Assert.Equal(ticket,restartedReceiver.CurrentInboxTicket(grant));
         if(scenario=="inboxRace"){
             var old=SynchronizationContext.Current;var dispatcher=new UiQueue();SynchronizationContext.SetSynchronizationContext(dispatcher);
             try{

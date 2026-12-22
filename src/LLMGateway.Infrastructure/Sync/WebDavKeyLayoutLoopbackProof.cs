@@ -17,6 +17,8 @@ internal static class WebDavKeyLayoutLoopbackProof
     {
         // Must validate expected local credential generation/intent under the same lock while starting the request.
         T Checked<T>(Guid generation,Func<T> action);
+        // Final scope verification only; this callback is never used to start I/O.
+        T Finish<T>(Guid generation,Func<T> action)=>Checked(generation,action);
     }
 
     internal sealed record CertificateDecision(SslPolicyErrors Policy,bool MatchedSan,bool Accepted);
@@ -64,6 +66,6 @@ internal static class WebDavKeyLayoutLoopbackProof
         catch(Exception ex) when(ex is CryptographicException or FormatException or ArgumentException){return null;}
         if(verifiedLoopbackRead!=null) await verifiedLoopbackRead(http,request.Headers.Authorization!,header);
         observedStage?.Invoke("final-admission");
-        return context.Checked(generation,()=>Store.Scope.FromVerifiedIdentity(address.AbsoluteUri,account,fingerprint));
+        return context.Finish(generation,()=>Store.Scope.FromVerifiedIdentity(address.AbsoluteUri,account,fingerprint));
     }
 }

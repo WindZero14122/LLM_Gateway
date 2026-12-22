@@ -123,5 +123,16 @@ public sealed class WebDavKeyLayoutFixedGrantTests:IDisposable
             var preview=g.InspectManual(l,fast,vault,bytes,"\"new\"");Assert.True(g.PresentManual(preview,_=>{}));
         }else Assert.Throws<InvalidDataException>(()=>Grant().BeginManualObservation(l));
     }
+    [Fact]public void ColdRecoveryIsReadOnly_AndNeverReplacesScheduledGeneration()
+    {
+        var g=Grant();Assert.Null(g.RecoverExistingInboxGrant());Assert.False(Directory.Exists(root));
+        var vault=SyncVaultCrypto.CreateVault(Space,Pass);var l=g.Enroll(Url,User,"fixed",Space,Finger(vault),Pass);
+        g.CreateExplicitPairingOffer(l,vault);Assert.Null(g.RecoverExistingInboxGrant());
+        var a=g.EnableInboxForExplicitConsent(l);var db=Path.Combine(root,"authority","provider-key-layout-v1.witness.sqlite");
+        var before=File.ReadAllBytes(db);Assert.Equal(a,Grant().RecoverExistingInboxGrant());Assert.Equal(before,File.ReadAllBytes(db));
+        g.DisableInbox(l);Assert.Null(Grant().RecoverExistingInboxGrant());Assert.True(g.IsCurrent(l));
+        var b=g.EnableInboxForExplicitConsent(l);Assert.NotEqual(a,b);Assert.Null(Grant().RecoverExistingInboxGrant(a));
+        Assert.Equal(b,Grant().RecoverExistingInboxGrant(b));g.Revoke();Assert.Null(Grant().RecoverExistingInboxGrant());
+    }
     public void Dispose(){if(Directory.Exists(root))Directory.Delete(root,true);}
 }
