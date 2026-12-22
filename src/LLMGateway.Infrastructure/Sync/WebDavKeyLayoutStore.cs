@@ -88,13 +88,13 @@ internal sealed class WebDavKeyLayoutStore(IDataDirectoryProvider directories)
         return q.ExecuteScalar() as string;
     }
 
-    internal Inventory Read(Scope scope,Grant grant)
+    internal Inventory Read(Scope scope,Grant grant,bool includeTombstones=false)
     {
         using var c=Open(); using var t=c.BeginTransaction(deferred:true);
         Require(t,scope,grant); var head=Head(t,scope);
-        using var q=Cmd(t,"SELECT provider,slot,suggested_order FROM dav_key_layout_template WHERE scope=$s AND suggested_order IS NOT NULL ORDER BY suggested_order,slot",("$s",scope.Id));
+        using var q=Cmd(t,"SELECT provider,slot,suggested_order FROM dav_key_layout_template WHERE scope=$s AND ($all=1 OR suggested_order IS NOT NULL) ORDER BY CASE WHEN $all=0 THEN suggested_order ELSE 0 END,slot",("$s",scope.Id),("$all",includeTombstones));
         using var r=q.ExecuteReader(); var items=new List<Item>();
-        while(r.Read()) items.Add(new(r.GetString(0),r.GetString(1),r.GetInt32(2)));
+        while(r.Read()) items.Add(new(r.GetString(0),r.GetString(1),r.IsDBNull(2)?null:r.GetInt32(2)));
         return new(head,items);
     }
 

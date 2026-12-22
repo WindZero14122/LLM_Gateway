@@ -139,13 +139,23 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
     // Revalidate immediately before each network operation (including HEAD PUT), not just per cycle.
     // Queue/start it synchronously; await its returned Task only after all locks are released.
     internal T Admit<T>(Store.Scope expected,Lease lease,Func<T> start)=>
-        Checked(expected,lease,(_,_)=>start(),false).value;
+        Checked(expected,lease,(_,_,_)=>start(),false).value;
 
     internal Lease Apply(Store.Scope expected,Lease lease,Store.Delta delta)=>
-        Checked(expected,lease,(apply,_)=>apply(delta),true).next;
+        Checked(expected,lease,(apply,_,_)=>apply(delta),true).next;
+
+    internal Store.Inventory Snapshot(Store.Scope s,Lease lease)=>
+        Admit(s,lease,()=>local.Read(s,lease.Database.Grant,includeTombstones:true));
+
+    internal string? Ledger(Store.Scope s,Lease lease)=>Checked(s,lease,(_,_,cell)=>cell.Read(s.Id+":journal"),false).value;
+    internal void CompareLedger(Store.Scope s,Lease lease,string? expected,string next)=>
+        Checked(s,lease,(_,_,cell)=>{
+            if(cell.Read(s.Id+":journal")!=expected)throw new InvalidOperationException("Layout journal changed.");
+            cell.Write(s.Id+":journal",next);return true;
+        },false);
 
     private (T value,Lease next) Checked<T>(Store.Scope expected,Lease lease,
-        Func<Func<Store.Delta,string>,Lease,T> run,bool writeLocal)=>
+        Func<Func<Store.Delta,string>,Lease,KeyLayoutWitness.Cell,T> run,bool writeLocal)=>
         selected.WithSelection((s,cfg)=>{
             if(expected!=s)throw Denied();
             return external.Locked<(T,Lease)>(false,cell=>{
@@ -156,7 +166,7 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
                 var (value,next)=local.Guarded(s,(point,apply)=>{
                     if(!Matches(saved,s,cfg,point)){cell.Write(s.Id,null);throw Denied();}
                     string? head=point.Head;
-                    var v=run(delta=>head=apply(delta),saved);
+                    var v=run(delta=>head=apply(delta),saved,cell);
                     if(writeLocal && head!=point.Head)
                     {
                         // Burn the old durable permit BEFORE the DB commit. Even if COMMIT or
