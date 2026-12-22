@@ -22,7 +22,8 @@ internal static class WebDavKeyLayoutLoopbackProof
     internal sealed record CertificateDecision(SslPolicyErrors Policy,bool MatchedSan,bool Accepted);
     internal static async Task<Store.Scope?> Verify(Uri address,string account,string password, string space,
         string passphrase,string expectedFingerprint,Guid generation,IContext context,X509Certificate2 testRoot,CancellationToken ct,
-        Action<CertificateDecision>? observedCertificate=null,Action<string>? observedStage=null)
+        Action<CertificateDecision>? observedCertificate=null,Action<string>? observedStage=null,
+        Func<HttpClient,AuthenticationHeaderValue,VaultHeader,Task>? verifiedLoopbackRead=null)
     {
         if(address.Scheme!="https" || !IPAddress.TryParse(address.IdnHost,out var ip) || !IPAddress.IsLoopback(ip)
             || address.UserInfo!="" || address.Query!="" || address.Fragment!="" || !address.AbsolutePath.EndsWith('/')
@@ -54,12 +55,14 @@ internal static class WebDavKeyLayoutLoopbackProof
         using var response=await context.Checked(generation,()=>http.SendAsync(request,ct));
         if(response.StatusCode!=HttpStatusCode.OK)return null;
         observedStage?.Invoke("verify-vault");
+        await response.Content.LoadIntoBufferAsync(16*1024,ct);
         var header=JsonSerializer.Deserialize<VaultHeader>(await response.Content.ReadAsByteArrayAsync(ct));
         if(header==null || header.SpaceId!=space)return null;
         var fingerprint=Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(header)));
         if(fingerprint!=expectedFingerprint)return null;
         try{var key=SyncVaultCrypto.UnlockDataKey(header,passphrase);CryptographicOperations.ZeroMemory(key);}
         catch(Exception ex) when(ex is CryptographicException or FormatException or ArgumentException){return null;}
+        if(verifiedLoopbackRead!=null) await verifiedLoopbackRead(http,request.Headers.Authorization!,header);
         observedStage?.Invoke("final-admission");
         return context.Checked(generation,()=>Store.Scope.FromVerifiedIdentity(address.AbsoluteUri,account,fingerprint));
     }

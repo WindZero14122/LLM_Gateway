@@ -39,6 +39,9 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
                     self.send_response({"public":200,"multi":207,"proxy":407}.get(scenario,401))
                     self.send_header("WWW-Authenticate",'Digest realm="fixture"' if scenario=="digest" else 'Basic realm="fixture"')
                 elif auth!="Basic b3duZXI6Zml4ZWQ=": self.send_response(401)
+                elif self.path.endswith("/download-authority-v1.bin"):
+                    self.send_response(200);self.send_header("ETag",'"head-1"');self.end_headers()
+                    self.wfile.write(Path("head.bin").read_bytes());return
                 else:
                     self.send_response(200); self.end_headers(); self.wfile.write(Path("vault.json").read_bytes()); return
                 self.end_headers()
@@ -50,7 +53,10 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
         print(s.server_port,flush=True); s.serve_forever(poll_interval=0.05); s.server_close()
         print(s.requests_seen,flush=True)
         """;
-    [Theory]
+    private sealed class Fake:LLMGateway.Infrastructure.IReversibleSecretProtector {
+        public string Protect(string v)=>Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(v));
+        public string Unprotect(string s)=>System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(s)); }
+    [Theory][InlineData("combinedHead",3,true)][InlineData("combinedRevoked",3,false)]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]
     [InlineData("redirect",1,false)][InlineData("authRedirect",2,false)][InlineData("proxy",1,false)]
     [InlineData("badRoot",0,false)][InlineData("badSan",0,false)]
@@ -90,6 +96,23 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
             var otherReq=new CertificateRequest("CN=Unrelated test CA",otherRsa,HashAlgorithmName.SHA256,RSASignaturePadding.Pkcs1);
             otherReq.CertificateExtensions.Add(new X509BasicConstraintsExtension(true,false,0,true));
             using var other=otherReq.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),DateTimeOffset.UtcNow.AddDays(1));
+            if(scenario.StartsWith("combined",StringComparison.Ordinal)){
+                var g=new WebDavKeyLayoutFixedGrant(new KeyLayoutWitness(Path.Combine(dir,"fixture-authority"),Path.Combine(dir,"business"),Guid.NewGuid(),new Fake()));
+                var l=g.Enroll(uri.AbsoluteUri,"owner","fixed","fixture",fingerprint,"fixture passphrase");
+                var vault=JsonSerializer.Deserialize<VaultHeader>(body)!;
+                var revision=Guid.NewGuid();
+                var head=new WebDavKeyLayoutFixedGrant.Head(1,l.Scope,"fixture",revision,null,
+                    [new(l.Device,l.Generation,scenario=="combinedRevoked")],[new("provider","slot",1)],[]);
+                var key=SyncVaultCrypto.UnlockDataKey(vault,"fixture passphrase");
+                File.WriteAllBytes(Path.Combine(dir,"head.bin"),SyncVaultCrypto.EncryptBytes(JsonSerializer.SerializeToUtf8Bytes(head),key,
+                    System.Text.Encoding.UTF8.GetBytes("key-layout-fixed-download/v1/"+l.Scope+"/fixture/head")));
+                var read=g.ReadLoopback(l,null,false,ca,CancellationToken.None);
+                if(accepted) Assert.Equal(revision,(await read)!.Revision);
+                else await Assert.ThrowsAsync<InvalidDataException>(()=>read);
+                Assert.Equal(new[]{"/root/LLMGateway/fixture/vault.json 0","/root/LLMGateway/fixture/vault.json 1",
+                        "/root/LLMGateway/fixture/extensions/provider-key-layout-v1/download-authority-v1.bin 1"},
+                    File.ReadAllLines(Path.Combine(dir,"requests")));
+            }else{
             var op=WebDavKeyLayoutLoopbackProof.Verify(uri,"owner",scenario=="wrongCredential"?"wrong":"fixed","fixture",
                 scenario=="wrongPassphrase"?"wrong":"fixture passphrase",scenario=="otherVault"?new string('f',64):fingerprint,
                 selection.Generation,selection,scenario=="badRoot"?other:ca,CancellationToken.None,certificates.Enqueue,value=>stage=value);
@@ -115,6 +138,7 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
                 Assert.Equal(expectedRequests,records.Length);Assert.Equal("/root/LLMGateway/fixture/vault.json 0",records[0]);
                 if(records.Length==2)Assert.Equal("/root/LLMGateway/fixture/vault.json 1",records[1]);
             }
+        }
         }
         catch(Exception e){failure=e;}
         finally
