@@ -43,6 +43,7 @@ internal static partial class ProjectMemoryLocal
         if(hold==Diverged)
         {
             if(!state.Eligible || state.Value==null || (!e.IsTombstone && state.Value.CreatedUtcTicks!=e.CreatedUtcTicks)) return (PrepareResult.Ineligible,null);
+            if(Fingerprint(state.Value)==Fingerprint(e) && await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_decision WHERE space={space} AND approved=2 AND id={e.Id} AND parent={e.ProjectId} AND base={b.Base??""} AND head={b.ObservedHead??""} AND clock={b.Clock} AND rev={state.Revision} AND local_fp={Fingerprint(e)}").AnyAsync(ct)) return (PrepareResult.Ready,null);
             var proof0=new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,Fingerprint(state.Value),Fingerprint(e));
             var k=Proof(proof0);
             if(!await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_decision WHERE proof={k} AND approved=1").AnyAsync(ct))return (PrepareResult.Conflict,proof0);
@@ -77,18 +78,20 @@ internal static partial class ProjectMemoryLocal
             if(r.Status==PrepareResult.Ineligible) return (r.Status,[]);
             if(r.Status==PrepareResult.Conflict) conflicts.Add(r.Choice!);
         }
-        foreach(var p in conflicts) await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO memory_sync_decision VALUES({Proof(p)},{space},0)",ct);
+        foreach(var p in conflicts) await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO memory_sync_decision VALUES({Proof(p)},{space},0,{p.Id},{p.Parent},{p.Base},{p.Head},{p.Clock},{p.Revision},{p.Local},{p.Remote})",ct);
         if(conflicts.Count==0 && pending==null)
             await SaveIntent(db,space,batch,digest,ct);
         await tx.CommitAsync(ct);return (conflicts.Count==0?PrepareResult.Ready:PrepareResult.Conflict,conflicts);
     }
 
-    internal static async Task<bool> ChooseRemoteAsync(GatewayDbContext db,Choice displayed,CancellationToken ct=default)
+    internal static Task<bool> ChooseRemoteAsync(GatewayDbContext db,Choice displayed,CancellationToken ct=default)=>ChooseAsync(db,displayed,false,ct);
+    internal static Task<bool> ChooseLocalAsync(GatewayDbContext db,Choice displayed,CancellationToken ct=default)=>ChooseAsync(db,displayed,true,ct);
+    static async Task<bool> ChooseAsync(GatewayDbContext db,Choice displayed,bool local,CancellationToken ct)
     {
         CheckSpace(displayed.Space);
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         if(await Clock(db,ct)!=displayed.Clock || (await Baseline(db,displayed.Space,ct)??"")!=displayed.Base) return false;
-        var count=await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE memory_sync_decision SET approved=1 WHERE space={displayed.Space} AND proof={Proof(displayed)} AND approved=0",ct);
+        var count=await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE memory_sync_decision SET approved={(local?2:1)} WHERE space={displayed.Space} AND proof={Proof(displayed)} AND approved=0",ct);
         await tx.CommitAsync(ct);return count==1;
     }
 

@@ -11,11 +11,12 @@ public sealed class ProjectMemorySyncJournal : Migration
     {
         m.Sql("""
           CREATE TABLE memory_sync_owner (space TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL,PRIMARY KEY(space,id));
+          CREATE TABLE memory_sync_scope (space TEXT PRIMARY KEY NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN(0,1)));
           CREATE TABLE memory_sync_baseline (space TEXT PRIMARY KEY NOT NULL,head TEXT NOT NULL);
           CREATE TABLE memory_sync_pending (space TEXT PRIMARY KEY NOT NULL,digest TEXT NOT NULL,target TEXT NOT NULL, base TEXT, observed TEXT, clock INTEGER NOT NULL, parent_clock INTEGER NOT NULL,sent INTEGER NOT NULL);
           CREATE TABLE memory_sync_capture (space TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL, rev INTEGER NOT NULL, before_fp TEXT NOT NULL, after_fp TEXT NOT NULL, kind INTEGER NOT NULL, PRIMARY KEY(space,id));
           CREATE TABLE memory_sync_hold (space TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL, fingerprint TEXT NOT NULL, head TEXT NOT NULL, reason INTEGER NOT NULL,PRIMARY KEY(space,id));
-          CREATE TABLE memory_sync_decision (proof TEXT PRIMARY KEY NOT NULL,space TEXT NOT NULL,approved INTEGER NOT NULL);
+          CREATE TABLE memory_sync_decision (proof TEXT PRIMARY KEY NOT NULL,space TEXT NOT NULL,approved INTEGER NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL,base TEXT NOT NULL,head TEXT NOT NULL,clock INTEGER NOT NULL,rev INTEGER NOT NULL,local_fp TEXT NOT NULL,remote_fp TEXT NOT NULL);
           CREATE TABLE memory_sync_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), rev INTEGER NOT NULL, parent_rev INTEGER NOT NULL);
           INSERT INTO memory_sync_clock VALUES(1,1,1);
           CREATE TABLE memory_sync_revision (id TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL, archived_from INTEGER NOT NULL,born INTEGER NOT NULL);
@@ -27,6 +28,7 @@ public sealed class ProjectMemorySyncJournal : Migration
         const string archive = "CASE WHEN OLD.Id=NEW.Id AND OLD.ProjectId=NEW.ProjectId AND OLD.WorkspaceId IS NULL AND NEW.WorkspaceId IS NULL AND OLD.WorkstreamId IS NULL AND NEW.WorkstreamId IS NULL AND OLD.IsArchived=0 AND NEW.IsArchived=1 AND OLD.Content=NEW.Content AND OLD.TagsJson=NEW.TagsJson THEN COALESCE((SELECT rev FROM memory_sync_revision WHERE id=OLD.Id),0) ELSE 0 END";
         foreach (var action in new[]{"INSERT","UPDATE","DELETE"})
         {
+            m.Sql($"CREATE TRIGGER memsync_scope_{action} AFTER {action} ON memory_sync_scope BEGIN {tick} END;");
             m.Sql($"CREATE TRIGGER memsync_receipt_{action} AFTER {action} ON memory_sync_receipt BEGIN {tick} END;");
             var body = tick;
             if(action=="UPDATE") body += $" INSERT OR REPLACE INTO memory_sync_revision SELECT OLD.Id,{now},0,{now} WHERE OLD.Id<>NEW.Id;";
@@ -43,8 +45,8 @@ public sealed class ProjectMemorySyncJournal : Migration
     protected override void Down(MigrationBuilder m)
     {
         foreach(var action in new[]{"INSERT","UPDATE","DELETE"})
-            foreach(var table in new[]{"note","receipt","inspiration_projects","inspiration_project_context_links","project_context_projects"})
+            foreach(var table in new[]{"note","scope","receipt","inspiration_projects","inspiration_project_context_links","project_context_projects"})
                 m.Sql($"DROP TRIGGER memsync_{table}_{action};");
-        m.Sql("DROP TABLE memory_sync_owner; DROP TABLE memory_sync_hold; DROP TABLE memory_sync_capture; DROP TABLE memory_sync_decision; DROP TABLE memory_sync_pending; DROP TABLE memory_sync_baseline; DROP TABLE memory_sync_receipt; DROP TABLE memory_sync_revision; DROP TABLE memory_sync_clock;");
+        m.Sql("DROP TABLE memory_sync_scope; DROP TABLE memory_sync_owner; DROP TABLE memory_sync_hold; DROP TABLE memory_sync_capture; DROP TABLE memory_sync_decision; DROP TABLE memory_sync_pending; DROP TABLE memory_sync_baseline; DROP TABLE memory_sync_receipt; DROP TABLE memory_sync_revision; DROP TABLE memory_sync_clock;");
     }
 }

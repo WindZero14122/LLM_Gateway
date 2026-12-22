@@ -6,7 +6,7 @@ using Xunit;
 
 namespace LLMGateway.Tests;
 
-public sealed class ProjectMemoryLocalTests
+public sealed partial class ProjectMemoryLocalTests
 {
     const string P="11111111111111111111111111111111", Q="22222222222222222222222222222222", Id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     static readonly string Space=SqliteSyncRepository.GetLocalSpaceKey("https://fixture.invalid/dav\nuser","fixture");
@@ -19,12 +19,12 @@ public sealed class ProjectMemoryLocalTests
     {
         internal readonly SqliteConnection Conn=new(connection);
         internal GatewayDbContext Db()=>new(new DbContextOptionsBuilder<GatewayDbContext>().UseSqlite(Conn).Options);
-        internal async Task Start(string parent=P)
+        internal async Task Start(string parent=P,bool enabled=true)
         {
             await Conn.OpenAsync(); await using var db=Db(); await db.Database.MigrateAsync();
             db.InspirationProjects.Add(new(){Id=parent,Name="same",NormalizedFolderPath=parent});
             db.ProjectContextProjects.Add(new(){Id=parent,Name="same"});
-            db.InspirationProjectContextLinks.Add(new(){InspirationProjectId=parent,ContextProjectId=parent});
+            db.InspirationProjectContextLinks.Add(new(){InspirationProjectId=parent,ContextProjectId=parent}); if(enabled) await ProjectMemoryLocal.SetEnabledAsync(db,Space,true);
             await db.SaveChangesAsync();
         }
         internal async Task<ProjectMemoryLocal.Capture> Capture(string parent=P,string? space=null)

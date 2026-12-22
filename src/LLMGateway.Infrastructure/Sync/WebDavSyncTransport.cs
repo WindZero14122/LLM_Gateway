@@ -11,7 +11,8 @@ internal enum WebDavObjectKind
     Head,
     Commit,
     Attachment,
-    Preferences
+    Preferences,
+    ProjectMemories
 }
 
 public sealed record WebDavFileResponse(
@@ -221,6 +222,7 @@ public sealed class WebDavSyncTransport : IDisposable
         {
             WebDavObjectKind.Vault or WebDavObjectKind.Preferences => MaximumVaultBytes,
             WebDavObjectKind.Head => MaximumHeadBytes,
+            WebDavObjectKind.ProjectMemories => ProjectMemoryWire.MaxBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes,
             WebDavObjectKind.Commit => MaximumCommitObjectBytes,
             WebDavObjectKind.Attachment => checked((int)SqliteInspirationRepository.MaximumAttachmentBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes),
             _ => throw new ArgumentOutOfRangeException(nameof(objectKind))

@@ -35,10 +35,30 @@ internal static partial class ProjectMemoryLocal
     }
     static Task<List<Mark>> Marks(GatewayDbContext db,string space,CancellationToken ct)=>
         db.Database.SqlQuery<Mark>($"SELECT id AS Id,parent AS Parent,rev AS Rev,before_fp AS Before,after_fp AS After,kind AS Kind FROM memory_sync_capture WHERE space={space}").ToListAsync(ct);
-    internal static async Task<bool> BeginHeadWriteAsync(GatewayDbContext db,string space,string digest,CancellationToken ct=default)
+    internal static Task<bool> EnabledAsync(GatewayDbContext db,string space,CancellationToken ct=default)
     {
-        CheckSpace(space); // Exactly one transition; never dispatch the same CAS twice after ambiguity.
-        return await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE memory_sync_pending SET sent=1 WHERE space={space} AND digest={digest} AND sent=0",ct)==1;
+        CheckSpace(space);return db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_scope WHERE space={space} AND enabled=1").AnyAsync(ct);
+    }
+    internal static Task<int> SetEnabledAsync(GatewayDbContext db,string space,bool enabled,CancellationToken ct=default)
+    {
+        CheckSpace(space);return db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO memory_sync_scope VALUES({space},{enabled}) ON CONFLICT(space) DO UPDATE SET enabled=excluded.enabled WHERE enabled<>excluded.enabled",ct);
+    }
+    internal static Task<bool> BeginHeadWriteAsync(GatewayDbContext db,string space,string digest,CancellationToken ct=default)=>
+        AuthorizeWriteAsync(db,space,digest,true,ct);
+    internal static async Task<bool> AuthorizeWriteAsync(GatewayDbContext db,string space,string digest,bool head,CancellationToken ct=default)
+    {
+        // Database is the authority, not a UI-captured bool. No await/work between successful authorization and dispatch.
+        await using var tx=await db.Database.BeginTransactionAsync(ct);
+        var i=await InspectIntentAsync(db,space,ct);
+        if(i?.Digest!=digest || i.Sent!=0 || !await EnabledAsync(db,space,ct) || await Clock(db,ct)!=i.Clock) return false;
+        foreach(var m in await Marks(db,space,ct))
+        {
+            var local=await Read(db,space,m.Parent,m.Id,ct);
+            if(await WrongOwner(db,space,m.Id,m.Parent,ct) || local.Revision!=m.Rev ||
+               (local.Value==null?"":Fingerprint(local.Value))!=m.Before) return false;
+        }
+        if(head && await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE memory_sync_pending SET sent=1 WHERE space={space} AND digest={digest} AND sent=0",ct)!=1) return false;
+        await tx.CommitAsync(ct);return true;
     }
     static async Task<int> HoldKind(GatewayDbContext db,string space,ProjectMemoryWire.Entry e,Capture state,CancellationToken ct)
     {
