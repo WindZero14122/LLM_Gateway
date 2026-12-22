@@ -6,7 +6,8 @@ public enum SyncUnitKind
     Setting = 1,
     Project = 2,
     Inspiration = 3,
-    Secret = 4
+    Secret = 4,
+    PortablePreference = 5
 }
 
 public enum SyncSecretDisposition

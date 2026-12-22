@@ -295,7 +295,7 @@ public sealed partial class WebDavSyncPanel : UserControl
             var content = new StackPanel { Spacing = 6 };
             content.Children.Add(new TextBlock
             {
-                Text = conflict.UnitKey,
+                Text = conflict.UnitKind == SyncUnitKind.PortablePreference ? "外观与侧栏偏好" : conflict.UnitKey,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 TextWrapping = TextWrapping.Wrap
             });

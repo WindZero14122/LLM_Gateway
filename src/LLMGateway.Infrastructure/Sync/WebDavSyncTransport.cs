@@ -10,7 +10,8 @@ internal enum WebDavObjectKind
     Vault,
     Head,
     Commit,
-    Attachment
+    Attachment,
+    Preferences
 }
 
 public sealed record WebDavFileResponse(
@@ -208,7 +209,7 @@ public sealed class WebDavSyncTransport : IDisposable
     internal static int GetMaximumBytes(WebDavObjectKind objectKind)
         => objectKind switch
         {
-            WebDavObjectKind.Vault => MaximumVaultBytes,
+            WebDavObjectKind.Vault or WebDavObjectKind.Preferences => MaximumVaultBytes,
             WebDavObjectKind.Head => MaximumHeadBytes,
             WebDavObjectKind.Commit => MaximumCommitObjectBytes,
             WebDavObjectKind.Attachment => checked((int)SqliteInspirationRepository.MaximumAttachmentBytes + SyncVaultCrypto.EncryptedPayloadOverheadBytes),

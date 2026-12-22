@@ -115,7 +115,7 @@ internal static class MainWindowBackgroundPolicy
     internal const string LiquidGlassStyleToken = "liquid-glass";
 
     internal const string SettingsHeader = "外观";
-    internal const string SettingsSubtitle = "自定义主窗口与侧边栏的主题、背景和材质。仅保存在当前设备，不参与云同步。";
+    internal const string SettingsSubtitle = "自定义主窗口与侧边栏的主题、背景和材质。开启 WebDAV 偏好同步后可在设备间共享；本地图片只保存在当前设备。";
     internal const string ThemeSelectorHeader = "主题";
     internal const string LightThemeLabel = "亮色";
     internal const string DarkThemeLabel = "暗色";
