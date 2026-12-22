@@ -12,6 +12,20 @@ internal static partial class ProjectMemoryLocal
     internal sealed record History(string Space,string? Head,IReadOnlyList<CommitLink> Links);
     internal enum Recovery { NoIntent, Uncertain, Abandoned, Applied, AppliedWithLocalEdits, AppliedWithHeldRecords }
     internal const int WaitingParent=1, RemoteTombstone=2, Diverged=3, DirtyAfterPublish=4;
+    static Task<bool> WrongOwner(GatewayDbContext db,string space,string id,string parent,CancellationToken ct)=>
+        db.Database.SqlQuery<int>($"""
+            SELECT 1 AS Value FROM (
+              SELECT parent FROM memory_sync_owner WHERE space={space} AND id={id} UNION ALL
+              SELECT parent FROM memory_sync_capture WHERE space={space} AND id={id} UNION ALL
+              SELECT parent FROM memory_sync_receipt WHERE space={space} AND id={id} UNION ALL
+              SELECT parent FROM memory_sync_hold WHERE space={space} AND id={id}
+            ) WHERE parent<>{parent}
+            """).AnyAsync(ct);
+    static async Task BindOwner(GatewayDbContext db,string space,string id,string parent,CancellationToken ct)
+    {
+        if(await WrongOwner(db,space,id,parent,ct)) throw new InvalidDataException("Memory identity does not match its established parent.");
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO memory_sync_owner VALUES({space},{id},{parent})",ct);
+    }
     static Task<long> ParentClock(GatewayDbContext db,CancellationToken ct)=>
         db.Database.SqlQueryRaw<long>("SELECT parent_rev AS Value FROM memory_sync_clock").SingleAsync(ct);
     internal static Task<Intent?> InspectIntentAsync(GatewayDbContext db,string space,CancellationToken ct=default)
@@ -68,6 +82,18 @@ internal static partial class ProjectMemoryLocal
         if(intent?.Digest!=digest || intent.Sent!=0 || intent.Target==intent.Observed) return false;
         await ClearIntent(db,space,ct);await tx.CommitAsync(ct);return true;
     }
+    static bool Descends(History h,string? child,string? ancestor)
+    {
+        if(child==null) return ancestor==null;
+        if(child==ancestor) return true;
+        bool started=false;
+        foreach(var l in h.Links)
+        {
+            started|=l.Id==child;
+            if(started && l.Parent==ancestor) return true;
+        }
+        return false;
+    }
     static void ValidateChain(History h,string space)
     {
         if(h.Space!=space || h.Links.Count>4096 || h.Head!=h.Links.FirstOrDefault()?.Id) throw new InvalidDataException("Invalid history.");
@@ -89,7 +115,7 @@ internal static partial class ProjectMemoryLocal
         var intent=await InspectIntentAsync(db,space,ct);
         if(intent==null)return Recovery.NoIntent;
         if(await Baseline(db,space,ct)!=intent.Base)return Recovery.Uncertain;
-        if(intent.Base!=null && !history.Links.Any(l=>l.Id==intent.Base || l.Parent==intent.Base)) return Recovery.Uncertain;
+        if(!Descends(history,intent.Observed,intent.Base)) return Recovery.Uncertain;
         var link=history.Links.FirstOrDefault(l=>l.Id==intent.Target);
         if(link==null)
         {
@@ -113,6 +139,8 @@ internal static partial class ProjectMemoryLocal
         var parentChanged=await ParentClock(db,ct)!=intent.ParentClock;var dirty=false;var held=false;
         foreach(var m in marks)
         {
+            if(await WrongOwner(db,space,m.Id,m.Parent,ct))return Recovery.Uncertain;
+            await BindOwner(db,space,m.Id,m.Parent,ct);
             var e=byId[m.Id];var s=await Read(db,space,m.Parent,m.Id,ct);
             var hold=m.Kind;
             if(hold==0 && parentChanged)hold=Diverged;

@@ -10,6 +10,11 @@ public sealed class ProjectMemoryLocalTests
 {
     const string P="11111111111111111111111111111111", Q="22222222222222222222222222222222", Id="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     static readonly string Space=SqliteSyncRepository.GetLocalSpaceKey("https://fixture.invalid/dav\nuser","fixture");
+    static Task<(ProjectMemoryLocal.PrepareResult Status,IReadOnlyList<ProjectMemoryLocal.Choice> Conflicts)> Prep(GatewayDbContext db,ProjectMemoryLocal.Batch b)
+    {
+        var h=b.ObservedHead==null ? new ProjectMemoryLocal.History(Space,null,[]) : new(Space,b.ObservedHead,[new(b.ObservedHead,b.ObservedHead==b.Base?null:b.Base)]);
+        return ProjectMemoryLocal.PrepareAsync(db,Space,b,h);
+    }
     sealed class Device(string connection="Data Source=:memory:") : IAsyncDisposable
     {
         internal readonly SqliteConnection Conn=new(connection);
@@ -30,7 +35,7 @@ public sealed class ProjectMemoryLocalTests
             await using var db=Db();
             var head=Guid.NewGuid().ToString("N");
             var b=new ProjectMemoryLocal.Batch(Base,head,head,clock,[e]);
-            if((await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status!=ProjectMemoryLocal.PrepareResult.Ready) return false;
+            if((await Prep(db,b)).Status!=ProjectMemoryLocal.PrepareResult.Ready) return false;
             if(!await ProjectMemoryLocal.FinalizeAsync(db,Space,b,head)) return false;
             Base=head;return true;
         }
@@ -95,7 +100,7 @@ public sealed class ProjectMemoryLocalTests
         ProjectMemoryLocal.Choice choice;
         await using(var db=a.Db())
         {
-            var preparation=await ProjectMemoryLocal.PrepareAsync(db,Space,b);
+            var preparation=await Prep(db,b);
             Assert.Equal(ProjectMemoryLocal.PrepareResult.Conflict,preparation.Status);choice=Assert.Single(preparation.Conflicts);
             Assert.Single(await db.ProjectContextMemories.AsNoTracking().ToListAsync());
             Assert.False(await ProjectMemoryLocal.ChooseRemoteAsync(db,choice with {Head=Guid.NewGuid().ToString("N")}));
@@ -104,9 +109,9 @@ public sealed class ProjectMemoryLocalTests
         await using(var db=a.Db())
         {
             var differentHead=Guid.NewGuid().ToString("N");
-            var stale=await ProjectMemoryLocal.PrepareAsync(db,Space,b with {ObservedHead=differentHead,Target=differentHead});
+            var stale=await Prep(db,b with {ObservedHead=differentHead,Target=differentHead});
             Assert.Equal(ProjectMemoryLocal.PrepareResult.Conflict,stale.Status);
-            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
         }
         await using(var db=a.Db())
         {
@@ -124,7 +129,7 @@ public sealed class ProjectMemoryLocalTests
         var e=new ProjectMemoryWire.Entry(Id,P,"base",[],DateTime.UnixEpoch.Ticks);
         var head=Guid.NewGuid().ToString("N");var clock=(await d.Capture()).Clock;
         var b=new ProjectMemoryLocal.Batch(null,head,head,clock,[e]);
-        await using(var db=d.Db())Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+        await using(var db=d.Db())Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
         await d.Set("UPDATE project_context_projects SET IsArchived=1;UPDATE project_context_projects SET IsArchived=0");
         await using(var db=d.Db())
         {
@@ -143,7 +148,7 @@ public sealed class ProjectMemoryLocalTests
         var b=new ProjectMemoryLocal.Batch(d.Base,d.Base,head,captured.Clock,[desired]);
         await using(var db=d.Db())
         {
-            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
             var pending=(await ProjectMemoryLocal.InspectIntentAsync(db,Space))!;
             Assert.True(await ProjectMemoryLocal.BeginHeadWriteAsync(db,Space,pending.Digest));
             Assert.False(await ProjectMemoryLocal.BeginHeadWriteAsync(db,Space,pending.Digest));
@@ -171,7 +176,7 @@ public sealed class ProjectMemoryLocalTests
         var b=new ProjectMemoryLocal.Batch(expected,expected,losing,(await d.Capture()).Clock,[e]);
         await using(var db=d.Db())
         {
-            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
             Assert.True(await ProjectMemoryLocal.BeginHeadWriteAsync(db,Space,(await ProjectMemoryLocal.InspectIntentAsync(db,Space))!.Digest));
         }
         await using(var db=d.Db())
@@ -181,7 +186,7 @@ public sealed class ProjectMemoryLocalTests
             Assert.Equal(ProjectMemoryLocal.Recovery.Abandoned,await ProjectMemoryLocal.RecoverAsync(db,Space,new(Space,winner,[new(winner,expected)]),null));
             Assert.Null(await ProjectMemoryLocal.InspectIntentAsync(db,Space));
             var newPlan=b with {ObservedHead=winner,Target=winner};
-            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,newPlan)).Status);
+            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,newPlan)).Status);
             Assert.True(await ProjectMemoryLocal.FinalizeAsync(db,Space,newPlan,winner));
         }
     }
@@ -194,7 +199,7 @@ public sealed class ProjectMemoryLocalTests
         var head=Guid.NewGuid().ToString("N");var b=new ProjectMemoryLocal.Batch(null,head,head,(await d.Capture()).Clock,[live,held,tomb]);
         await using(var db=d.Db())
         {
-            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+            Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
             Assert.True(await ProjectMemoryLocal.FinalizeAsync(db,Space,b,head));
             Assert.Equal(Id,(await db.ProjectContextMemories.SingleAsync()).Id);
             Assert.Equal(2,await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS Value FROM memory_sync_hold").SingleAsync());
@@ -215,7 +220,7 @@ public sealed class ProjectMemoryLocalTests
             {
                 await first.Start();Assert.True(await first.Apply(original,(await first.Capture()).Clock));
                 var b=new ProjectMemoryLocal.Batch(first.Base,head,head,(await first.Capture()).Clock,[remote]);
-                await using(var db=first.Db())Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+                await using(var db=first.Db())Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
                 await first.Set("UPDATE project_context_memories SET Content='local after prepare'");
             }
             await using(var reopened=new Device(cs))
@@ -226,14 +231,39 @@ public sealed class ProjectMemoryLocalTests
                 Assert.Equal(ProjectMemoryLocal.Recovery.AppliedWithHeldRecords,await ProjectMemoryLocal.RecoverAsync(db,Space,h,[remote]));
                 Assert.Equal("local after prepare",(await db.ProjectContextMemories.AsNoTracking().SingleAsync()).Content);
                 var b=new ProjectMemoryLocal.Batch(head,head,head,(await reopened.Capture()).Clock,[remote]);
-                var conflict=await ProjectMemoryLocal.PrepareAsync(db,Space,b);
+                var conflict=await Prep(db,b);
                 Assert.Equal(ProjectMemoryLocal.PrepareResult.Conflict,conflict.Status);
                 Assert.True(await ProjectMemoryLocal.ChooseRemoteAsync(db,Assert.Single(conflict.Conflicts)));
-                Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await ProjectMemoryLocal.PrepareAsync(db,Space,b)).Status);
+                Assert.Equal(ProjectMemoryLocal.PrepareResult.Ready,(await Prep(db,b)).Status);
                 Assert.True(await ProjectMemoryLocal.FinalizeAsync(db,Space,b,head));
                 Assert.Equal("incoming",(await db.ProjectContextMemories.AsNoTracking().SingleAsync()).Content);
             }
         }
         finally {File.Delete(file);}
+    }
+    [Fact] public async Task AncientObservedTargetCannotRollBackwardAcrossKnownBaseline()
+    {
+        await using var d=new Device();await d.Start();
+        var e=new ProjectMemoryWire.Entry(Id,P,"old",[],DateTime.UnixEpoch.Ticks);Assert.True(await d.Apply(e,(await d.Capture()).Clock));
+        var a=d.Base!;var newer=e with {Content="newer"};Assert.True(await d.Apply(newer,(await d.Capture()).Clock));var b=d.Base!;var c=Guid.NewGuid().ToString("N");
+        await using var db=d.Db();var plan=new ProjectMemoryLocal.Batch(b,a,a,(await d.Capture()).Clock,[e]);
+        var history=new ProjectMemoryLocal.History(Space,c,[new(c,b),new(b,a),new(a,null)]);
+        await Assert.ThrowsAsync<InvalidDataException>(()=>ProjectMemoryLocal.PrepareAsync(db,Space,plan,history));
+        await Assert.ThrowsAsync<InvalidDataException>(()=>ProjectMemoryLocal.PrepareAsync(db,Space,plan,new(Space,a,[new(a,null)])));
+        // Simulate an old pre-fix journal that admitted B→A.
+        await db.Database.ExecuteSqlInterpolatedAsync($"INSERT INTO memory_sync_pending VALUES({Space},{"old"},{a},{b},{a},{plan.Clock},1,0)");
+        Assert.Equal(ProjectMemoryLocal.Recovery.Uncertain,await ProjectMemoryLocal.RecoverAsync(db,Space,history,[e]));
+        Assert.Equal(b,await db.Database.SqlQueryRaw<string>("SELECT head AS Value FROM memory_sync_baseline").SingleAsync());
+        Assert.Equal("newer",(await db.ProjectContextMemories.SingleAsync()).Content);
+    }
+    [Fact] public async Task NeverMaterializedUnknownParentIsStickyAcrossLaterRemoteRemapping()
+    {
+        await using var d=new Device();await d.Start(Q);
+        var e=new ProjectMemoryWire.Entry(Id,P,"held",[],DateTime.UnixEpoch.Ticks);
+        Assert.True(await d.Apply(e,(await d.Capture()).Clock));
+        Assert.False(await d.Apply(e with {ProjectId=Q},(await d.Capture(Q)).Clock));
+        await using var db=d.Db();Assert.Empty(await db.ProjectContextMemories.ToListAsync());
+        Assert.Equal(P,await db.Database.SqlQueryRaw<string>("SELECT parent AS Value FROM memory_sync_hold").SingleAsync());
+        Assert.Equal(P,await db.Database.SqlQueryRaw<string>("SELECT parent AS Value FROM memory_sync_owner").SingleAsync());
     }
 }

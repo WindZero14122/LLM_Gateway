@@ -36,6 +36,7 @@ internal static partial class ProjectMemoryLocal
     static async Task<(PrepareResult Status,Choice? Choice)> CheckEntry(GatewayDbContext db,string space,Batch b,ProjectMemoryWire.Entry e,CancellationToken ct)
     {
         var state=await Read(db,space,e.ProjectId,e.Id,ct);
+        if(await WrongOwner(db,space,e.Id,e.ProjectId,ct)) return (PrepareResult.Ineligible,null);
         var hold=await db.Database.SqlQuery<int>($"SELECT reason AS Value FROM memory_sync_hold WHERE space={space} AND id={e.Id}").SingleOrDefaultAsync(ct);
         if(hold==RemoteTombstone && !e.IsTombstone) return (PrepareResult.Ineligible,null);
         if(await HoldKind(db,space,e,state,ct)!=0) return (PrepareResult.Ready,null);
@@ -62,9 +63,9 @@ internal static partial class ProjectMemoryLocal
     }
 
     // Called after an authenticated remote read. No remote writes are allowed before Ready.
-    internal static async Task<(PrepareResult Status,IReadOnlyList<Choice> Conflicts)> PrepareAsync(GatewayDbContext db,string space,Batch batch,CancellationToken ct=default)
+    internal static async Task<(PrepareResult Status,IReadOnlyList<Choice> Conflicts)> PrepareAsync(GatewayDbContext db,string space,Batch batch,History history,CancellationToken ct=default)
     {
-        CheckSpace(space);CheckBatch(batch);
+        CheckSpace(space);CheckBatch(batch);ValidateChain(history,space); if(history.Head!=batch.ObservedHead || !Descends(history,batch.ObservedHead,batch.Base)) throw new InvalidDataException("Unproven or stale remote head.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         if(await Clock(db,ct)!=batch.Clock || await Baseline(db,space,ct)!=batch.Base) throw new InvalidOperationException("Local snapshot changed.");
         var digest=PlanHash(batch);var pending=await Pending(db,space,ct);
@@ -108,7 +109,7 @@ internal static partial class ProjectMemoryLocal
         }
         foreach(var e in writes) await ApplyRow(db,e,ct);
         await db.SaveChangesAsync(ct);
-        foreach(var e in batch.Entries) {if(held.TryGetValue(e.Id,out var kind))await SetHold(db,space,e,batch.Target,kind,ct);else {await Receipt(db,space,e,await Revision(db,e.Id,ct),ct);await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_hold WHERE space={space} AND id={e.Id}",ct);}}
+        foreach(var e in batch.Entries) {await BindOwner(db,space,e.Id,e.ProjectId,ct);if(held.TryGetValue(e.Id,out var kind))await SetHold(db,space,e,batch.Target,kind,ct);else {await Receipt(db,space,e,await Revision(db,e.Id,ct),ct);await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_hold WHERE space={space} AND id={e.Id}",ct);}}
         await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR REPLACE INTO memory_sync_baseline VALUES({space},{batch.Target})",ct);
         await ClearIntent(db,space,ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_decision WHERE space={space}",ct);
