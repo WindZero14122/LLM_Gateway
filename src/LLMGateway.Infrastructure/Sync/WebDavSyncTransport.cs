@@ -36,6 +36,12 @@ public sealed class WebDavSyncTransport : IDisposable
     private readonly string _baseUrl;
     public string ServerIdentity { get; }
     private readonly string _actualUsername;
+    // Actual constructor inputs; this does NOT attest that the server authenticated this account.
+    internal bool MatchesKeyLayoutCandidate(string selectedAddress,string exactConfiguredAccount)
+    {
+        try {return _baseUrl==CanonicalUrl(selectedAddress) && _actualUsername==exactConfiguredAccount;}
+        catch(ArgumentException){return false;}
+    }
     internal string MemorySpaceKey(string vault) => MakeMemorySpaceKey(_baseUrl,_actualUsername,vault);
     private static string MakeMemorySpaceKey(string url,string user,string vault)
     {

@@ -19,19 +19,21 @@ internal sealed class KeyLayoutWitness
 {
     private readonly string directory;
     private readonly IReversibleSecretProtector protector;
+    private readonly Action? validateInstallation;
     internal readonly Guid Installation;
     internal KeyLayoutWitness(string directory, string dbDirectory, Guid installation,
-        IReversibleSecretProtector protector)
+        IReversibleSecretProtector protector,Action? validateInstallation=null)
     {
         this.directory=Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         var rel=Path.GetRelativePath(Path.GetFullPath(dbDirectory),this.directory);
         if (installation==Guid.Empty || !(Path.IsPathRooted(rel) || rel==".." || rel.StartsWith(".."+Path.DirectorySeparatorChar)))
             throw new ArgumentException("Independent installation witness storage required.");
-        Installation=installation;this.protector=protector;
+        Installation=installation;this.protector=protector;this.validateInstallation=validateInstallation;
     }
 
     internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
     {
+        validateInstallation?.Invoke();
         if(!create && !Directory.Exists(directory)) return missing;
         if(create) Directory.CreateDirectory(directory);
         var path=Path.Combine(directory,"provider-key-layout-v1.witness.sqlite");
@@ -39,6 +41,7 @@ internal sealed class KeyLayoutWitness
         // database operation, and an explicit re-consent cannot interleave between the two writes.
         using var gate = new FileStream(Path.Combine(directory,"provider-key-layout-v1.lock"),
             FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);
+        validateInstallation?.Invoke();
         if(!create && !File.Exists(path)) return missing;
         using var c=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=path,
             Mode=create?SqliteOpenMode.ReadWriteCreate:SqliteOpenMode.ReadWrite, Pooling=false}.ToString());c.Open();
@@ -108,7 +111,7 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
             },false);
             if(!done) throw new IOException("Layout authorization witness unavailable; retry revocation.");
         }
-        catch(Exception failure) when(!externalCleared && failure is IOException or UnauthorizedAccessException or SqliteException)
+        catch(Exception failure) when(!externalCleared && failure is IOException or UnauthorizedAccessException or SqliteException or InvalidDataException or CryptographicException or FormatException or JsonException or System.ComponentModel.Win32Exception or System.Text.DecoderFallbackException)
         {
             try {local.Consent(scope,false);}
             catch(Exception fallback)
