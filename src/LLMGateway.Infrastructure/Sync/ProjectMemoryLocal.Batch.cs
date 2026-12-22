@@ -9,7 +9,8 @@ internal static partial class ProjectMemoryLocal
 {
     internal sealed record Batch(string? Base, string? ObservedHead, string Target, long Clock, IReadOnlyList<ProjectMemoryWire.Entry> Entries);
     internal enum PrepareResult { Ready, Conflict, Ineligible }
-    internal sealed record Choice(string Space,string Parent,string Id,string Base,string Head,long Clock,long Revision,string Local,string Remote);
+    internal enum AllowedChoice { Both, LocalOnly, RemoteOnly }
+    internal sealed record Choice(string Space,string Parent,string Id,string Base,string Head,long Clock,long Revision,string Local,string Remote,AllowedChoice Allowed=AllowedChoice.Both);
     internal static string SpaceKey(WebDavSyncTransport transport,string vault) => SqliteSyncRepository.GetLocalSpaceKey(transport.ServerIdentity,vault);
     static void CheckSpace(string space)
     {
@@ -40,11 +41,16 @@ internal static partial class ProjectMemoryLocal
         var hold=await db.Database.SqlQuery<int>($"SELECT reason AS Value FROM memory_sync_hold WHERE space={space} AND id={e.Id}").SingleOrDefaultAsync(ct);
         if(hold==RemoteTombstone && !e.IsTombstone) return (PrepareResult.Ineligible,null);
         if(await HoldKind(db,space,e,state,ct)!=0) return (PrepareResult.Ready,null);
+        if(state.Value is { IsTombstone:true } localTomb && !e.IsTombstone)
+        {
+            // The local row is terminal. Accepting remote would revive it. Only permit publishing the tombstone.
+            return (PrepareResult.Conflict,new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,Fingerprint(localTomb),Fingerprint(e),AllowedChoice.LocalOnly));
+        }
         if(hold==Diverged)
         {
             if(!state.Eligible || state.Value==null || (!e.IsTombstone && state.Value.CreatedUtcTicks!=e.CreatedUtcTicks)) return (PrepareResult.Ineligible,null);
             if(Fingerprint(state.Value)==Fingerprint(e) && await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_decision WHERE space={space} AND approved=2 AND id={e.Id} AND parent={e.ProjectId} AND base={b.Base??""} AND head={b.ObservedHead??""} AND clock={b.Clock} AND rev={state.Revision} AND local_fp={Fingerprint(e)}").AnyAsync(ct)) return (PrepareResult.Ready,null);
-            var proof0=new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,Fingerprint(state.Value),Fingerprint(e));
+            var proof0=new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,Fingerprint(state.Value),Fingerprint(e),e.IsTombstone?AllowedChoice.RemoteOnly:AllowedChoice.Both);
             var k=Proof(proof0);
             if(!await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_decision WHERE proof={k} AND approved=1").AnyAsync(ct))return (PrepareResult.Conflict,proof0);
             return (PrepareResult.Ready,null);
@@ -57,7 +63,7 @@ internal static partial class ProjectMemoryLocal
         if(previous==null) return (PrepareResult.Ineligible,null); // Unproven identity collision.
         var fp=Fingerprint(state.Value);
         if(previous==fp && await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_receipt WHERE space={space} AND id={e.Id} AND rev={state.Revision}").AnyAsync(ct)) return (PrepareResult.Ready,null);
-        var proof=new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,fp,Fingerprint(e));
+        var proof=new Choice(space,e.ProjectId,e.Id,b.Base??"",b.ObservedHead??"",b.Clock,state.Revision,fp,Fingerprint(e),e.IsTombstone?AllowedChoice.RemoteOnly:AllowedChoice.Both);
         var key=Proof(proof);
         var ok=await db.Database.SqlQuery<int>($"SELECT 1 AS Value FROM memory_sync_decision WHERE proof={key} AND approved=1").AnyAsync(ct);
         return (ok?PrepareResult.Ready:PrepareResult.Conflict,proof);
@@ -89,6 +95,7 @@ internal static partial class ProjectMemoryLocal
     static async Task<bool> ChooseAsync(GatewayDbContext db,Choice displayed,bool local,CancellationToken ct)
     {
         CheckSpace(displayed.Space);
+        if((local && displayed.Allowed==AllowedChoice.RemoteOnly) || (!local && displayed.Allowed==AllowedChoice.LocalOnly))return false;
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         if(await Clock(db,ct)!=displayed.Clock || (await Baseline(db,displayed.Space,ct)??"")!=displayed.Base) return false;
         var count=await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE memory_sync_decision SET approved={(local?2:1)} WHERE space={displayed.Space} AND proof={Proof(displayed)} AND approved=0",ct);
@@ -102,7 +109,7 @@ internal static partial class ProjectMemoryLocal
         CheckSpace(space);CheckBatch(batch);
         if(db.ChangeTracker.Entries().Any()) throw new InvalidOperationException("Fresh sync context required.");
         await using var tx=await db.Database.BeginTransactionAsync(ct);
-        if(confirmedHead!=batch.Target || await Clock(db,ct)!=batch.Clock || await Baseline(db,space,ct)!=batch.Base || await Pending(db,space,ct)!=PlanHash(batch)) return false;
+        if(!await EnabledAsync(db,space,ct) || confirmedHead!=batch.Target || await Clock(db,ct)!=batch.Clock || await Baseline(db,space,ct)!=batch.Base || await Pending(db,space,ct)!=PlanHash(batch)) return false;
         var writes=new List<ProjectMemoryWire.Entry>();var held=new Dictionary<string,int>();
         foreach(var e in batch.Entries)
         {

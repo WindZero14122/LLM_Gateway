@@ -11,6 +11,9 @@ public sealed class ProjectMemorySyncJournal : Migration
     {
         m.Sql("""
           CREATE TABLE memory_sync_owner (space TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL,PRIMARY KEY(space,id));
+          CREATE TABLE memory_sync_fence (space TEXT PRIMARY KEY NOT NULL,id TEXT NOT NULL,parent TEXT,condition TEXT NOT NULL,digest TEXT NOT NULL);
+          CREATE TABLE memory_sync_condition (space TEXT PRIMARY KEY NOT NULL,condition TEXT NOT NULL);
+          CREATE TABLE memory_sync_ancestry (space TEXT NOT NULL,id TEXT NOT NULL,manifest BLOB NOT NULL,PRIMARY KEY(space,id));
           CREATE TABLE memory_sync_scope (space TEXT PRIMARY KEY NOT NULL,enabled INTEGER NOT NULL CHECK(enabled IN(0,1)));
           CREATE TABLE memory_sync_baseline (space TEXT PRIMARY KEY NOT NULL,head TEXT NOT NULL);
           CREATE TABLE memory_sync_pending (space TEXT PRIMARY KEY NOT NULL,digest TEXT NOT NULL,target TEXT NOT NULL, base TEXT, observed TEXT, clock INTEGER NOT NULL, parent_clock INTEGER NOT NULL,sent INTEGER NOT NULL);
@@ -47,6 +50,6 @@ public sealed class ProjectMemorySyncJournal : Migration
         foreach(var action in new[]{"INSERT","UPDATE","DELETE"})
             foreach(var table in new[]{"note","scope","receipt","inspiration_projects","inspiration_project_context_links","project_context_projects"})
                 m.Sql($"DROP TRIGGER memsync_{table}_{action};");
-        m.Sql("DROP TABLE memory_sync_scope; DROP TABLE memory_sync_owner; DROP TABLE memory_sync_hold; DROP TABLE memory_sync_capture; DROP TABLE memory_sync_decision; DROP TABLE memory_sync_pending; DROP TABLE memory_sync_baseline; DROP TABLE memory_sync_receipt; DROP TABLE memory_sync_revision; DROP TABLE memory_sync_clock;");
+        m.Sql("DROP TABLE memory_sync_ancestry; DROP TABLE memory_sync_fence; DROP TABLE memory_sync_condition; DROP TABLE memory_sync_scope; DROP TABLE memory_sync_owner; DROP TABLE memory_sync_hold; DROP TABLE memory_sync_capture; DROP TABLE memory_sync_decision; DROP TABLE memory_sync_pending; DROP TABLE memory_sync_baseline; DROP TABLE memory_sync_receipt; DROP TABLE memory_sync_revision; DROP TABLE memory_sync_clock;");
     }
 }

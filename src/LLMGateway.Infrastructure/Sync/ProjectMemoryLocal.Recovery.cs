@@ -5,7 +5,7 @@ namespace LLMGateway.Infrastructure.Sync;
 
 internal static partial class ProjectMemoryLocal
 {
-    internal sealed record Intent(string Digest,string Target,string? Base,string? Observed,long Clock,long ParentClock,int Sent);
+    internal sealed record Intent(string Digest,string Target,string? Base,string? Observed,long Clock,long ParentClock,int Sent,string? Condition);
     internal sealed record Mark(string Id,string Parent,long Rev,string Before,string After,int Kind);
     // Each link must be authenticated/decrypted in this exact extension and space by the transport.
     internal sealed record CommitLink(string Id,string? Parent);
@@ -31,7 +31,7 @@ internal static partial class ProjectMemoryLocal
     internal static Task<Intent?> InspectIntentAsync(GatewayDbContext db,string space,CancellationToken ct=default)
     {
         CheckSpace(space);
-        return db.Database.SqlQuery<Intent>($"SELECT digest AS Digest,target AS Target,base AS Base,observed AS Observed,clock AS Clock,parent_clock AS ParentClock,sent AS Sent FROM memory_sync_pending WHERE space={space}").SingleOrDefaultAsync(ct);
+        return db.Database.SqlQuery<Intent>($"SELECT digest AS Digest,target AS Target,base AS Base,observed AS Observed,clock AS Clock,parent_clock AS ParentClock,sent AS Sent,(SELECT condition FROM memory_sync_condition WHERE space={space}) AS Condition FROM memory_sync_pending WHERE space={space}").SingleOrDefaultAsync(ct);
     }
     static Task<List<Mark>> Marks(GatewayDbContext db,string space,CancellationToken ct)=>
         db.Database.SqlQuery<Mark>($"SELECT id AS Id,parent AS Parent,rev AS Rev,before_fp AS Before,after_fp AS After,kind AS Kind FROM memory_sync_capture WHERE space={space}").ToListAsync(ct);
@@ -45,7 +45,7 @@ internal static partial class ProjectMemoryLocal
     }
     internal static Task<bool> BeginHeadWriteAsync(GatewayDbContext db,string space,string digest,CancellationToken ct=default)=>
         AuthorizeWriteAsync(db,space,digest,true,ct);
-    internal static async Task<bool> AuthorizeWriteAsync(GatewayDbContext db,string space,string digest,bool head,CancellationToken ct=default)
+    internal static async Task<bool> AuthorizeWriteAsync(GatewayDbContext db,string space,string digest,bool head,CancellationToken ct=default,string? condition=null)
     {
         // Database is the authority, not a UI-captured bool. No await/work between successful authorization and dispatch.
         await using var tx=await db.Database.BeginTransactionAsync(ct);
@@ -57,6 +57,7 @@ internal static partial class ProjectMemoryLocal
             if(await WrongOwner(db,space,m.Id,m.Parent,ct) || local.Revision!=m.Rev ||
                (local.Value==null?"":Fingerprint(local.Value))!=m.Before) return false;
         }
+        if(head && condition!=null) await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR REPLACE INTO memory_sync_condition VALUES({space},{condition})",ct);
         if(head && await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE memory_sync_pending SET sent=1 WHERE space={space} AND digest={digest} AND sent=0",ct)!=1) return false;
         await tx.CommitAsync(ct);return true;
     }
@@ -91,6 +92,8 @@ internal static partial class ProjectMemoryLocal
     }
     static async Task ClearIntent(GatewayDbContext db,string space,CancellationToken ct)
     {
+        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_fence WHERE space={space}",ct);
+        await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_condition WHERE space={space}",ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_capture WHERE space={space}",ct);
         await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_pending WHERE space={space}",ct);
     }
@@ -116,7 +119,7 @@ internal static partial class ProjectMemoryLocal
     }
     static void ValidateChain(History h,string space)
     {
-        if(h.Space!=space || h.Links.Count>4096 || h.Head!=h.Links.FirstOrDefault()?.Id) throw new InvalidDataException("Invalid history.");
+        if(h.Space!=space || h.Head!=h.Links.FirstOrDefault()?.Id) throw new InvalidDataException("Invalid history.");
         var next=h.Head;var seen=new HashSet<string>(StringComparer.Ordinal);
         static bool Id(string s)=>s.Length==32 && s.All(c=>c is >= '0' and <= '9' or >= 'a' and <= 'f');
         foreach(var l in h.Links)
@@ -134,8 +137,14 @@ internal static partial class ProjectMemoryLocal
         await using var tx=await db.Database.BeginTransactionAsync(ct);
         var intent=await InspectIntentAsync(db,space,ct);
         if(intent==null)return Recovery.NoIntent;
+        if(!await EnabledAsync(db,space,ct))return Recovery.Uncertain;
         if(await Baseline(db,space,ct)!=intent.Base)return Recovery.Uncertain;
         if(!Descends(history,intent.Observed,intent.Base)) return Recovery.Uncertain;
+        if(intent.Target==intent.Observed && intent.Sent==0 && history.Head!=intent.Target && Descends(history,history.Head,intent.Target))
+        {
+            // A read-only adoption has no remote write to recover. Do not apply an obsolete user choice.
+            await ClearIntent(db,space,ct);await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM memory_sync_decision WHERE space={space}",ct);await tx.CommitAsync(ct);return Recovery.Abandoned;
+        }
         var link=history.Links.FirstOrDefault(l=>l.Id==intent.Target);
         if(link==null)
         {
