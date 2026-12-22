@@ -19,7 +19,7 @@ public sealed class ProjectMemorySyncJournal : Migration
           CREATE TABLE memory_sync_pending (space TEXT PRIMARY KEY NOT NULL,digest TEXT NOT NULL,target TEXT NOT NULL, base TEXT, observed TEXT, clock INTEGER NOT NULL, parent_clock INTEGER NOT NULL,sent INTEGER NOT NULL);
           CREATE TABLE memory_sync_capture (space TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL, rev INTEGER NOT NULL, before_fp TEXT NOT NULL, after_fp TEXT NOT NULL, kind INTEGER NOT NULL, PRIMARY KEY(space,id));
           CREATE TABLE memory_sync_hold (space TEXT NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL, fingerprint TEXT NOT NULL, head TEXT NOT NULL, reason INTEGER NOT NULL,PRIMARY KEY(space,id));
-          CREATE TABLE memory_sync_decision (proof TEXT PRIMARY KEY NOT NULL,space TEXT NOT NULL,approved INTEGER NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL,base TEXT NOT NULL,head TEXT NOT NULL,clock INTEGER NOT NULL,rev INTEGER NOT NULL,local_fp TEXT NOT NULL,remote_fp TEXT NOT NULL);
+          CREATE TABLE memory_sync_decision (proof TEXT PRIMARY KEY NOT NULL,space TEXT NOT NULL,approved INTEGER NOT NULL,id TEXT NOT NULL,parent TEXT NOT NULL,base TEXT NOT NULL,head TEXT NOT NULL,clock INTEGER NOT NULL,rev INTEGER NOT NULL,local_fp TEXT NOT NULL,remote_fp TEXT NOT NULL,allowed INTEGER NOT NULL);
           CREATE TABLE memory_sync_clock (singleton INTEGER PRIMARY KEY CHECK(singleton=1), rev INTEGER NOT NULL, parent_rev INTEGER NOT NULL);
           INSERT INTO memory_sync_clock VALUES(1,1,1);
           CREATE TABLE memory_sync_revision (id TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL, archived_from INTEGER NOT NULL,born INTEGER NOT NULL);

@@ -84,7 +84,7 @@ internal static partial class ProjectMemoryLocal
             if(r.Status==PrepareResult.Ineligible) return (r.Status,[]);
             if(r.Status==PrepareResult.Conflict) conflicts.Add(r.Choice!);
         }
-        foreach(var p in conflicts) await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO memory_sync_decision VALUES({Proof(p)},{space},0,{p.Id},{p.Parent},{p.Base},{p.Head},{p.Clock},{p.Revision},{p.Local},{p.Remote})",ct);
+        foreach(var p in conflicts) await db.Database.ExecuteSqlInterpolatedAsync($"INSERT OR IGNORE INTO memory_sync_decision VALUES({Proof(p)},{space},0,{p.Id},{p.Parent},{p.Base},{p.Head},{p.Clock},{p.Revision},{p.Local},{p.Remote},{(int)p.Allowed})",ct);
         if(conflicts.Count==0 && pending==null)
             await SaveIntent(db,space,batch,digest,ct);
         await tx.CommitAsync(ct);return (conflicts.Count==0?PrepareResult.Ready:PrepareResult.Conflict,conflicts);

@@ -32,6 +32,8 @@ public sealed partial class WebDavSyncPanel : UserControl
     public WebDavSyncPanel()
     {
         InitializeComponent();
+        SyncProjectMemoriesCheckBox.Checked += MemoryScopeChanged;
+        SyncProjectMemoriesCheckBox.Unchecked += MemoryScopeChanged;
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
@@ -259,6 +261,7 @@ public sealed partial class WebDavSyncPanel : UserControl
                 {
                     summary += $"，有 {result.ConflictsCount} 处冲突待处理";
                 }
+                if (result.ProjectMemoryNotice is {} memoryNotice) summary += " " + memoryNotice;
                 SyncStatusText.Text = $"{summary}（{now.ToLocalTime():yyyy-MM-dd HH:mm:ss}）";
                 ShowInfoBar(summary, result.ConflictsCount > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
             }
@@ -279,6 +282,71 @@ public sealed partial class WebDavSyncPanel : UserControl
         }
     }
 
+    private int _memoryGeneration;
+    private bool _memoryLoading;
+    private string? _memoryBoundSpace;
+
+    private void MemoryScopeChanged(object sender, RoutedEventArgs args)
+    {
+        if (_initializing || _memoryLoading || _coordinator is null || !SyncProjectMemoriesCheckBox.IsEnabled) return;
+        var space = SelectedSpace();
+        if (space is null || space != _memoryBoundSpace) return;
+        var enabled = SyncProjectMemoriesCheckBox.IsChecked == true;
+        SyncProjectMemoriesCheckBox.IsEnabled = false;
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            try { await _coordinator.SetProjectMemoryScopeAsync(space, enabled); }
+            finally { await RefreshMemoryUiAsync(); }
+        }, "WebDavSyncPanel.MemoryScope", _ => ShowInfoBar("未能保存项目记忆同步设置。", InfoBarSeverity.Error));
+    }
+
+    private async Task RefreshMemoryUiAsync()
+    {
+        var generation=++_memoryGeneration;
+        var space=SelectedSpace();
+        _memoryLoading=true;
+        try
+        {
+            _memoryBoundSpace=null;SyncProjectMemoriesCheckBox.IsEnabled=false;SyncProjectMemoriesCheckBox.IsChecked=false;
+            MemoryConflictItemsPanel.Children.Clear();
+        }
+        finally { _memoryLoading=false; }
+        if(_coordinator is null || space is null)return;
+        var enabled=await _coordinator.GetProjectMemoryScopeAsync(space);
+        var choices=enabled?await _coordinator.GetProjectMemoryConflictsAsync(space):[];
+        if(generation!=_memoryGeneration || SelectedSpace()!=space)return;
+        _memoryLoading=true;
+        try
+        {
+            _memoryBoundSpace=space;SyncProjectMemoriesCheckBox.IsChecked=enabled;SyncProjectMemoriesCheckBox.IsEnabled=true;
+            int number=0;
+            foreach(var choice in choices)
+            {
+                var group=new StackPanel{Spacing=4};
+                var text=choice.MayKeepLocal && choice.MayUseRemote?"两端都改过这条记忆。":
+                    (choice.MayKeepLocal?"本机已忘记，云端有修改。":"云端已忘记，本机有修改。")+"不能用旧记录恢复这个 ID。";
+                group.Children.Add(new TextBlock{Text=$"项目记忆冲突 {++number}：{text}",TextWrapping=TextWrapping.Wrap});
+                var buttons=new StackPanel{Orientation=Orientation.Horizontal,Spacing=8};
+                void Add(string caption,bool local)
+                {
+                    var button=new Button{Content=caption,Padding=new Thickness(10,4,10,4)};
+                    button.Click+=(_,_)=>_=UiAsyncEventGuard.RunSafeAsync(async ()=>
+                    {
+                        if(_coordinator is null || SelectedSpace()!=space || _memoryBoundSpace!=space)return;
+                        var recorded=await _coordinator.ResolveProjectMemoryConflictAsync(space,choice.Handle,local);
+                        await RefreshMemoryUiAsync();
+                        if(SelectedSpace()==space)ShowInfoBar(recorded?"已记录选择，下次同步会先核对版本再应用。":"版本或同步状态已变化，请再次同步。",recorded?InfoBarSeverity.Informational:InfoBarSeverity.Warning);
+                    },"WebDavSyncPanel.MemoryChoice",_=>ShowInfoBar("未能保存项目记忆冲突选择。",InfoBarSeverity.Error));
+                    buttons.Children.Add(button);
+                }
+                if(choice.MayKeepLocal)Add("保留本机",true);
+                if(choice.MayUseRemote)Add("使用云端",false);
+                group.Children.Add(buttons);MemoryConflictItemsPanel.Children.Add(group);
+            }
+        }
+        finally {_memoryLoading=false;}
+    }
+
     private int _listGeneration;
     private string? SelectedSpace() => WebDavSyncTransport.GetSelectedLocalSpaceKey(ServerUrlBox.Text.Trim(), UserNameBox.Text,
         string.IsNullOrWhiteSpace(SpaceIdBox.Text) ? "default" : SpaceIdBox.Text.Trim());
@@ -288,6 +356,8 @@ public sealed partial class WebDavSyncPanel : UserControl
         if (_coordinator is null) return;
 
         var generation = ++_listGeneration;
+        await RefreshMemoryUiAsync();
+        if(generation!=_listGeneration)return;
         var space = SelectedSpace();
         ConflictItemsPanel.Children.Clear();
         var all = await _coordinator.ListConflictsAsync();

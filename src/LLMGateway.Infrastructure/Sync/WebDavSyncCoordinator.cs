@@ -12,9 +12,10 @@ public sealed record SyncCycleResult(
     IReadOnlyList<SyncConflictRecord>? Conflicts = null)
 {
     public bool PortablePreferencesApplied { get; init; }
+    public string? ProjectMemoryNotice { get; init; }
 }
 
-public sealed class WebDavSyncCoordinator
+public sealed partial class WebDavSyncCoordinator
 {
     private readonly SqliteSyncRepository _syncRepository;
     private readonly IDataDirectoryProvider _dataDirectories;
@@ -135,7 +136,8 @@ public sealed class WebDavSyncCoordinator
                     catch (Exception e) when (e is not OperationCanceledException)
                     { return new(false, commitId, 0, "基础同步已完成，外观与侧栏偏好尚未同步：" + e.Message); }
                 }
-                return new(true, commitId, conflicts, null) { PortablePreferencesApplied = imported > 0 };
+                await using var memoryDb = new GatewayDbContext(options);
+                return await FinishProjectMemoriesAsync(commitId, conflicts, imported > 0, memoryDb, transport, spaceId, dataKey, cancellationToken);
             }
             var localSnapshot = await SyncSnapshotReader.ReadSnapshotAsync(db, scope, _secretProtector, cancellationToken, _dataDirectories).ConfigureAwait(false);
 
