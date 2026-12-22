@@ -25,6 +25,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private MainWindow? _window;
     private InspirationWindow? _inspirationWindow;
 
+    internal async Task ReloadPortablePreferencesAsync()
+    {
+        await MainWindowBackgroundPreferences.ReloadAfterSyncAsync();
+        if (_inspirationWindow is { } window) await window.ReloadPortablePreferencesAsync();
+        if (_window?.CurrentPage is { } page) await page.ReloadPortableSidebarSettingsAsync();
+    }
+
     internal void ApplySidebarTabVisibility(string value)
         => _inspirationWindow?.ApplySidebarTabVisibility(value, fromSettings: true);
     private WebApplication? _gateway;

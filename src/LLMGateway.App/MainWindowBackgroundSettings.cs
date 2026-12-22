@@ -33,6 +33,21 @@ internal sealed class MainWindowBackgroundSettings(
 
     internal event Action? Changed;
 
+    // All calls originate on the UI dispatcher. Wait for an edit or an earlier load to
+    // finish before re-reading; no cached appearance value is written by a refresh.
+    internal async Task ReloadAfterSyncAsync()
+    {
+        while (_loading || IsSaving)
+        {
+            var idle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            void OnChange() { if (!_loading && !IsSaving) idle.TrySetResult(); }
+            Changed += OnChange;
+            try { OnChange(); await idle.Task; } finally { Changed -= OnChange; }
+        }
+        IsLoaded = false;
+        await LoadAsync();
+    }
+
     internal async Task LoadAsync()
     {
         if (_loading || IsLoaded)
@@ -163,7 +178,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(mode, MaterialStyle, ImageFileName, ImageDisplayName));
+            await _writeSettings(new Dictionary<string,string> { [MainWindowBackgroundPolicy.ModeSettingKey] = MainWindowBackgroundPolicy.SerializeMode(mode) });
             return true;
         }
         catch (Exception exception)
@@ -205,7 +220,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(Mode, materialStyle, ImageFileName, ImageDisplayName));
+            await _writeSettings(new Dictionary<string,string> { [MainWindowBackgroundPolicy.MaterialStyleSettingKey] = MainWindowBackgroundPolicy.SerializeMaterialStyle(materialStyle) });
             return true;
         }
         catch (Exception exception)
@@ -281,7 +296,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(Mode, MaterialStyle, ImageFileName, ImageDisplayName));
+            await _writeSettings(ImageEdits(Mode, ImageFileName, ImageDisplayName));
             try
             {
                 await Task.Run(() => _imageStore.CleanupUnusedFiles(imported.FileName), CancellationToken.None);
@@ -339,7 +354,7 @@ internal sealed class MainWindowBackgroundSettings(
 
         try
         {
-            await _writeSettings(BuildSnapshot(MainWindowBackgroundMode.Default, MaterialStyle, null, null));
+            await _writeSettings(ImageEdits(MainWindowBackgroundMode.Default, null, null));
             try
             {
                 await Task.Run(() => _imageStore.CleanupUnusedFiles(null), CancellationToken.None);
@@ -404,16 +419,14 @@ internal sealed class MainWindowBackgroundSettings(
         Changed?.Invoke();
     }
 
-    private static IReadOnlyDictionary<string, string> BuildSnapshot(
+    private static IReadOnlyDictionary<string, string> ImageEdits(
         MainWindowBackgroundMode mode,
-        WindowMaterialStyle materialStyle,
         string? imageFileName,
         string? imageDisplayName)
     {
         return new Dictionary<string, string>(StringComparer.Ordinal)
         {
             [MainWindowBackgroundPolicy.ModeSettingKey] = MainWindowBackgroundPolicy.SerializeMode(mode),
-            [MainWindowBackgroundPolicy.MaterialStyleSettingKey] = MainWindowBackgroundPolicy.SerializeMaterialStyle(materialStyle),
             [MainWindowBackgroundPolicy.ImageFileSettingKey] = imageFileName ?? string.Empty,
             [MainWindowBackgroundPolicy.ImageDisplayNameSettingKey] = imageDisplayName ?? string.Empty
         };

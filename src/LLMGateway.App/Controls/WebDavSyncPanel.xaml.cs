@@ -32,6 +32,11 @@ public sealed partial class WebDavSyncPanel : UserControl
     public WebDavSyncPanel()
     {
         InitializeComponent();
+        foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
+            box.TextChanged += (_, _) =>
+            {
+                if (!_initializing) _ = UiAsyncEventGuard.RunSafeAsync(RefreshConflictListAsync, "WebDavSyncPanel.ScopeChanged");
+            };
         TestConnectionButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await TestConnectionAsync();
         }, "WebDavSyncPanel.TestConnectionButton", _ => ShowInfoBar("操作未能完成，请重试。", InfoBarSeverity.Error));
         SaveSettingsButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await SaveSettingsAsync(showInfo: true);
@@ -241,6 +246,7 @@ public sealed partial class WebDavSyncPanel : UserControl
 
             using var transport = new WebDavSyncTransport(serverUrl, userName, password);
             var result = await _coordinator.ExecuteSyncAsync(transport, spaceId, passphrase, scope);
+            if (result.PortablePreferencesApplied) await ((App)Application.Current).ReloadPortablePreferencesAsync();
             await RefreshConflictListAsync();
 
             if (result.Succeeded)
@@ -273,11 +279,20 @@ public sealed partial class WebDavSyncPanel : UserControl
         }
     }
 
+    private int _listGeneration;
+    private string? SelectedSpace() => WebDavSyncTransport.GetSelectedLocalSpaceKey(ServerUrlBox.Text.Trim(), UserNameBox.Text,
+        string.IsNullOrWhiteSpace(SpaceIdBox.Text) ? "default" : SpaceIdBox.Text.Trim());
+
     private async Task RefreshConflictListAsync()
     {
         if (_coordinator is null) return;
 
-        var conflicts = await _coordinator.ListConflictsAsync();
+        var generation = ++_listGeneration;
+        var space = SelectedSpace();
+        ConflictItemsPanel.Children.Clear();
+        var all = await _coordinator.ListConflictsAsync();
+        if (generation != _listGeneration || space != SelectedSpace()) return;
+        var conflicts = all.Where(c => WebDavSyncCoordinator.MatchesSelectedSpace(c, space)).ToList();
         ConflictItemsPanel.Children.Clear();
         foreach (var conflict in conflicts.OrderByDescending(static item => item.CreatedAtUtc))
         {
@@ -295,7 +310,7 @@ public sealed partial class WebDavSyncPanel : UserControl
             var content = new StackPanel { Spacing = 6 };
             content.Children.Add(new TextBlock
             {
-                Text = conflict.UnitKey,
+                Text = conflict.UnitKind == SyncUnitKind.PortablePreference ? "外观与侧栏偏好" : conflict.UnitKey,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 TextWrapping = TextWrapping.Wrap
             });
@@ -356,6 +371,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         if (_coordinator is null) return;
         try
         {
+            if (!WebDavSyncCoordinator.MatchesSelectedSpace(conflict, SelectedSpace())) { await RefreshConflictListAsync(); return; }
             await _coordinator.ResolveConflictAsync(conflict.ConflictId, resolution);
             await RefreshConflictListAsync();
             ShowInfoBar($"已选择“{GetResolutionLabel(resolution)}”，点击“立即同步”生效。", InfoBarSeverity.Informational);

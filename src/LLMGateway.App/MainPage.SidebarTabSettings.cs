@@ -52,7 +52,27 @@ public sealed partial class MainPage
             toggle.IsEnabled = true;
         }
     }
+    private HashSet<SidebarTab> _shownHiddenBaseline = [];
+    private bool _savingTabChoices;
+    internal async Task ReloadPortableSidebarSettingsAsync()
+    {
+        await LoadSidebarQuotaVisibilityAsync();
+        if (SettingsSidebarTabChoices is not { IsLoaded: true } choices || _savingTabChoices) return;
+        var raw = await _repository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
+        if (!ReferenceEquals(choices,SettingsSidebarTabChoices) || _savingTabChoices) return;
+        var toggles = choices.Children.OfType<ToggleSwitch>().ToArray();
+        if (toggles.Length != SidebarTabStripLogic.DefaultOrder.Count) return;
+        var fresh = SidebarTabStripLogic.ParseHidden(raw);
+        var draft = toggles.Where(t => !t.IsOn).Select(t => (SidebarTab)t.Tag).ToHashSet();
+        var rebased = SidebarTabStripLogic.RebaseHiddenEdits(_shownHiddenBaseline,draft,fresh);
+        _shownHiddenBaseline = fresh;
+        foreach (var t in toggles) t.IsOn = !rebased.Contains((SidebarTab)t.Tag);
+    }
+
     private async void SettingsSidebarPanel_Loaded(object sender, RoutedEventArgs e)
+        => await LoadPortableSidebarChoicesAsync();
+
+    private async Task LoadPortableSidebarChoicesAsync()
     {
         var choices = SettingsSidebarTabChoices;
         if (choices is null || choices.Children.Count != 0) return;
@@ -61,6 +81,7 @@ public sealed partial class MainPage
             var raw = await _repository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
             if (!ReferenceEquals(choices, SettingsSidebarTabChoices) || choices.Children.Count != 0) return;
             var hidden = SidebarTabStripLogic.ParseHidden(raw);
+            _shownHiddenBaseline = hidden;
             foreach (var tab in SidebarTabStripLogic.DefaultOrder)
             {
                 var toggle = new ToggleSwitch
@@ -94,13 +115,22 @@ public sealed partial class MainPage
         var choices = SettingsSidebarTabChoices;
         var toggles = choices.Children.OfType<ToggleSwitch>().ToArray();
         if (toggles.Length != SidebarTabStripLogic.DefaultOrder.Count || !toggles.Any(item => item.IsOn)) return;
-        var hidden = string.Join(",", toggles.Where(item => !item.IsOn)
-            .Select(item => SidebarTabStripLogic.ToId((SidebarTab)item.Tag)));
+        var draft = toggles.Where(t => !t.IsOn).Select(t => (SidebarTab)t.Tag).ToHashSet();
+        var baseline = _shownHiddenBaseline;
+        _savingTabChoices = true;
         SaveSidebarTabSettingsButton.IsEnabled = false;
         foreach (var item in toggles) item.IsEnabled = false;
         try
         {
-            await _repository.SetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey, hidden);
+            var key = SidebarTabStripLogic.HiddenSettingKey;
+            var current = await _repository.GetAppSettingAsync(key);
+            var rebased = SidebarTabStripLogic.RebaseHiddenEdits(baseline,draft,SidebarTabStripLogic.ParseHidden(current));
+            if (rebased.Count == toggles.Length) throw new InvalidOperationException("至少要开启一个标签页。");
+            var hidden = string.Join(",",SidebarTabStripLogic.DefaultOrder.Where(rebased.Contains).Select(SidebarTabStripLogic.ToId));
+            if (!await _repository.TrySetAppSettingsAsync(new Dictionary<string,string?> { [key] = current }, new Dictionary<string,string> { [key] = hidden }))
+                throw new InvalidOperationException("侧栏设置刚有变动，请重试。");
+            _shownHiddenBaseline = rebased;
+            foreach (var t in toggles) t.IsOn = !rebased.Contains((SidebarTab)t.Tag);
             ((App)Application.Current).ApplySidebarTabVisibility(hidden);
             if (ReferenceEquals(choices, SettingsSidebarTabChoices)) SidebarTabSettingsStatus.Text = "侧边栏设置已保存。";
         }
@@ -110,6 +140,7 @@ public sealed partial class MainPage
         }
         finally
         {
+            _savingTabChoices = false;
             foreach (var item in toggles) item.IsEnabled = true;
             if (ReferenceEquals(choices, SettingsSidebarTabChoices)) SaveSidebarTabSettingsButton.IsEnabled = true;
         }
