@@ -23,8 +23,8 @@ internal sealed class WebDavKeyLayoutJournal : IDisposable
         UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow,AllowDuplicateProperties=false,
         RespectRequiredConstructorParameters=true,RespectNullableAnnotations=true,MaxDepth=8};
     private sealed record Manifest(int Version,string Attempt,string? Parent,Store.Item[] Rows);
-    private sealed record Ledger(int Version,string Scope,Guid Device,string AuthorizationGeneration,string? Remote,string? Local,
-        string? Pending,string? PendingLocal);
+    internal sealed record Ledger(int Version,string Scope,Guid Device,string AuthorizationGeneration,string? Remote,string? Local,
+        string? Pending,string? PendingLocal,bool UnknownHistory,string? ApprovedLocal);
     private sealed record Remote(string? Id,string? Tag,Manifest? Manifest);
     internal sealed record Result(string Status,IReadOnlyList<Store.Item> Local,IReadOnlyList<Store.Item> Remote);
 
@@ -73,22 +73,41 @@ internal sealed class WebDavKeyLayoutJournal : IDisposable
         Validate(m);return new(id,h.ETag,m);
     }
 
+    internal static string SeedLedger(Gate.Lease l)=>JsonSerializer.Serialize(new Ledger(1,l.Database.Grant.Space,
+        l.Installation,l.Database.Grant.Generation,null,l.Database.Head,null,null,l.Database.Head!=null,null));
+    private Ledger ParseLedger(string raw,Gate.Lease l)
+    {
+        var j=JsonSerializer.Deserialize<Ledger>(raw,Strict)??throw new InvalidDataException("Invalid receipt.");
+        if(j.Version!=1||j.Scope!=Scope.Id||j.Device!=l.Installation||
+           new[]{j.Remote,j.Local,j.Pending,j.PendingLocal,j.ApprovedLocal}.Any(x=>x!=null&&!HashId(x)) ||
+           (j.Pending==null)!=(j.PendingLocal==null))
+            throw new InvalidDataException("Layout receipt belongs to a different installation or scope.");
+        return j;
+    }
+    // Separate user decision bound to the exact preview, verified scope, effective grant and head.
+    // Not exposed to production. Unknown local history / in-flight receipts cannot be approved here.
+    internal void ConfirmPublication(Gate.Lease shownGrant,string shownHead)
+    {
+        if(shownGrant.Database.Head!=shownHead||!HashId(shownHead))throw new InvalidOperationException("Stale layout preview.");
+        var raw=gate.Ledger(Scope,shownGrant)??throw new InvalidOperationException("Layout history is unknown.");
+        var j=ParseLedger(raw,shownGrant);
+        if(j.UnknownHistory || j.Pending!=null || j.Local==shownHead || j.AuthorizationGeneration!=shownGrant.Database.Grant.Generation)
+            throw new InvalidOperationException("Publication requires a new edit against known history.");
+        gate.CompareLedger(Scope,shownGrant,raw,JsonSerializer.Serialize(j with{ApprovedLocal=shownHead}));
+    }
     internal async Task<Result> Cycle(CancellationToken ct=default)
     {
         var l=gate.Current(Scope);
         if(l==null)return new("off",[],[]);
         var state=gate.Snapshot(Scope,l);var rows=state.UnboundTemplates.ToArray();
         string? raw=gate.Ledger(Scope,l);
-        var j=raw==null?new Ledger(1,Scope.Id,l.Installation,l.Database.Grant.Generation,null,null,null,null):
-            JsonSerializer.Deserialize<Ledger>(raw,Strict)??throw new InvalidDataException("Invalid receipt.");
-        if(j.Version!=1||j.Scope!=Scope.Id||j.Device!=l.Installation||
-           new[]{j.Remote,j.Local,j.Pending,j.PendingLocal}.Any(x=>x!=null&&!HashId(x)) ||
-           (j.Pending==null)!=(j.PendingLocal==null))
-            throw new InvalidDataException("Layout receipt belongs to a different installation or scope.");
+        if(raw==null)return new("journal-missing",rows,[]);
+        var j=ParseLedger(raw,l);
         void Save(Ledger next){var encoded=JsonSerializer.Serialize(next);gate.CompareLedger(Scope,l,raw,encoded);raw=encoded;j=next;}
         // Re-consenting after restoration is not a request to publish the restored data. Never discard
         // an earlier pending receipt or silently rebaseline the older local head under a new grant.
         if(j.AuthorizationGeneration!=l.Database.Grant.Generation)return new("review-after-reconsent",rows,[]);
+        if(j.UnknownHistory)return new("review-unknown-local-history",rows,[]);
         if(j.Pending==null)
         {
             // An authenticated base vault is a prerequisite. Create each extension parent in order.
@@ -106,7 +125,7 @@ internal sealed class WebDavKeyLayoutJournal : IDisposable
             if(remote.Id==j.Pending && remote.Manifest?.Parent==j.Remote && state.Head==j.PendingLocal &&
                rows.SequenceEqual(other))
             {
-                Save(j with{Remote=remote.Id,Local=state.Head,Pending=null,PendingLocal=null});return Done("recovered");
+                Save(j with{Remote=remote.Id,Local=state.Head,Pending=null,PendingLocal=null,ApprovedLocal=null});return Done("recovered");
             }
             return Done(remote.Id==j.Remote?"pending-unknown":"conflict-pending");
         }
@@ -124,12 +143,15 @@ internal sealed class WebDavKeyLayoutJournal : IDisposable
             if(confirmed.Id!=remote.Id || confirmed.Tag!=remote.Tag)
                 return new("conflict",rows,confirmed.Manifest?.Rows??[]);
             l=gate.Apply(Scope,l,new(Scope.Id,state.Head,other));
-            Save(j with{Remote=remote.Id,Local=l.Database.Head});
+            Save(j with{Remote=remote.Id,Local=l.Database.Head,ApprovedLocal=null});
             return new("pulled",other,other);
         }
         if(state.Head==null || rows.Length==0 || rows.Length>MaxSlots ||
            other.Any(o=>!rows.Any(r=>r.Slot==o.Slot && r.Provider==o.Provider)))
             return Done("conflict");
+        // A nonempty local head or fresh authorization is NOT publication intent. In particular,
+        // a remote pull not yet acknowledged in the ledger can never masquerade as a user edit.
+        if(j.ApprovedLocal!=state.Head)return Done("awaiting-publication-confirmation");
         var manifest=new Manifest(1,Guid.NewGuid().ToString("N"),remote.Id,rows);
         Validate(manifest);
         var plain=JsonSerializer.SerializeToUtf8Bytes(manifest,Strict);
@@ -151,7 +173,7 @@ internal sealed class WebDavKeyLayoutJournal : IDisposable
         }
         var observed=await Read(l,ct);
         if(observed.Id!=id||!rows.SequenceEqual(observed.Manifest!.Rows))return Done("conflict-pending");
-        Save(j with{Remote=id,Local=state.Head,Pending=null,PendingLocal=null});
+        Save(j with{Remote=id,Local=state.Head,Pending=null,PendingLocal=null,ApprovedLocal=null});
         return new("published",rows,rows);
     }
     public void Dispose(){dav.Dispose();CryptographicOperations.ZeroMemory(key);}

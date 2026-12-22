@@ -47,7 +47,8 @@ public sealed class WebDavKeyLayoutJournalTests:IDisposable
     private static void Enable(Device d)=>d.Gate.ExplicitEnable(d.Journal.Scope);
     private static void Edit(Device d,params Store.Item[] items)
     {
-        var s=d.Journal.Scope;var g=d.Gate.Current(s)!;d.Gate.Apply(s,g,new(s.Id,g.Database.Head,items));
+        var s=d.Journal.Scope;var g=d.Gate.Current(s)!;var edited=d.Gate.Apply(s,g,new(s.Id,g.Database.Head,items));
+        d.Journal.ConfirmPublication(edited,edited.Database.Head!);
     }
 
     private sealed class FakeServer:HttpMessageHandler
@@ -210,6 +211,42 @@ public sealed class WebDavKeyLayoutJournalTests:IDisposable
         var a=await Open("a");Enable(a);
         using var wrong=new WebDavKeyLayoutJournal(a.Gate,Url,User,SyncVaultCrypto.CreateVault("syntheticspace",Pass),Pass,server);
         Assert.Equal("off",(await wrong.Cycle()).Status);Assert.Empty(server.Requests);
+    }
+    [Theory][InlineData(false)][InlineData(true)]
+    public async Task BeforeFirstCycle_RestoreAAfterB_ReconsentDoesNotSendExistingOrLostHistory(bool loseLedger)
+    {
+        var a=await Open("a");Enable(a);Edit(a,new Store.Item("p","s",1));
+        using var db=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=a.D.GetFilePath("gateway.db")}.ToString());db.Open();
+        using var snap=new SqliteConnection("Data Source=:memory:");snap.Open();db.BackupDatabase(snap);
+        Edit(a,new Store.Item("p","s",2));snap.BackupDatabase(db);
+        if(loseLedger)
+        {
+            using var w=new SqliteConnection("Data Source="+Path.Combine(a.External,"provider-key-layout-v1.witness.sqlite"));
+            w.Open();using var remove=w.CreateCommand();remove.CommandText="DELETE FROM witness WHERE scope LIKE '%:journal'";Assert.Equal(1,remove.ExecuteNonQuery());
+        }
+        Assert.Equal("off",(await a.Journal.Cycle()).Status);
+        Enable(a);var current=a.Gate.Current(a.Journal.Scope)!;
+        Assert.Throws<InvalidOperationException>(()=>a.Journal.ConfirmPublication(current,current.Database.Head!));
+        var r=await ReopenTransport(a).Cycle();Assert.Equal(loseLedger?"review-unknown-local-history":"review-after-reconsent",r.Status);
+        Assert.Equal(1,Assert.Single(r.Local).SuggestedOrder);Assert.Empty(server.Requests);Assert.Equal(0,server.Writes);
+    }
+
+    [Fact]public async Task LostReceiptCannotImplicitlyRecreateHistoryAndNewEditsNeedExplicitVersionBoundApproval()
+    {
+        var a=await Open("a");Enable(a);
+        var s=a.Journal.Scope;var g=a.Gate.Current(s)!;
+        var preview=a.Gate.Apply(s,g,new(s.Id,null,[new("p","s",1)]));
+        Assert.Equal("awaiting-publication-confirmation",(await a.Journal.Cycle()).Status);Assert.Equal(0,server.Writes);
+        a.Journal.ConfirmPublication(preview,preview.Database.Head!);
+        var edited=a.Gate.Apply(s,preview,new(s.Id,preview.Database.Head,[new("p","s",2)]));
+        Assert.Throws<InvalidOperationException>(()=>a.Journal.ConfirmPublication(preview,preview.Database.Head!));
+        Assert.Equal("awaiting-publication-confirmation",(await a.Journal.Cycle()).Status);Assert.Equal(0,server.Writes);
+        using var w=new SqliteConnection("Data Source="+Path.Combine(a.External,"provider-key-layout-v1.witness.sqlite"));
+        w.Open();using var remove=w.CreateCommand();remove.CommandText="DELETE FROM witness WHERE scope LIKE '%:journal'";Assert.Equal(1,remove.ExecuteNonQuery());
+        var requests=server.Requests.Count;
+        Assert.Equal("journal-missing",(await a.Journal.Cycle()).Status);
+        Assert.Throws<InvalidOperationException>(()=>a.Journal.ConfirmPublication(edited,edited.Database.Head!));
+        Assert.Equal(requests,server.Requests.Count);Assert.Equal(0,server.Writes);
     }
     public void Dispose(){foreach(var j in opened)j.Dispose();SqliteConnection.ClearAllPools();if(Directory.Exists(root))Directory.Delete(root,true);}
 }

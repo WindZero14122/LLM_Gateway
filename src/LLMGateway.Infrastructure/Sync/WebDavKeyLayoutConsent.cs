@@ -84,7 +84,11 @@ internal sealed class WebDavKeyLayoutConsent(Store local,KeyLayoutWitness extern
                 cell.Write(s.Id,null); // if any later step fails, old consent is already dead
                 local.Consent(s,false);local.Consent(s,true);  // fresh, not inherited from restored DB
                 return local.Guarded(s,(point,_)=>{
-                    var stamp=Stamp(cfg,point);cell.Write(s.Id,JsonSerializer.Serialize(stamp));return stamp;
+                    var stamp=Stamp(cfg,point);
+                    // Persist the starting baseline BEFORE making this grant usable. Never recreate
+                    // a missing ledger during sync; nonempty pre-existing history is parked.
+                    if(cell.Read(s.Id+":journal")==null)cell.Write(s.Id+":journal",WebDavKeyLayoutJournal.SeedLedger(stamp));
+                    cell.Write(s.Id,JsonSerializer.Serialize(stamp));return stamp;
                 });
             },null!);
         });
