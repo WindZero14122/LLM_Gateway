@@ -101,13 +101,14 @@ public sealed class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions.ITestOu
                 var l=g.Enroll(uri.AbsoluteUri,"owner","fixed","fixture",fingerprint,"fixture passphrase");
                 var vault=JsonSerializer.Deserialize<VaultHeader>(body)!;
                 var revision=Guid.NewGuid();
+                var pair=g.AllocateLocalPair(l);
                 var head=new WebDavKeyLayoutFixedGrant.Head(1,l.Scope,"fixture",revision,null,
-                    [new(l.Device,l.Generation,scenario=="combinedRevoked")],[new("provider","slot",1)],[]);
+                    [new(l.Device,l.Generation,scenario=="combinedRevoked")],[new(pair.Provider,pair.Slot,1)],[]);
                 var key=SyncVaultCrypto.UnlockDataKey(vault,"fixture passphrase");
                 File.WriteAllBytes(Path.Combine(dir,"head.bin"),SyncVaultCrypto.EncryptBytes(JsonSerializer.SerializeToUtf8Bytes(head),key,
                     System.Text.Encoding.UTF8.GetBytes("key-layout-fixed-download/v1/"+l.Scope+"/fixture/head")));
-                var read=g.ReadLoopback(l,null,false,ca,CancellationToken.None);
-                if(accepted) Assert.Equal(revision,(await read)!.Revision);
+                var shown=false;var read=g.PresentManualLoopback(l,p=>{Assert.True(p.UnverifiedHistory);Assert.Single(p.Suggestions);shown=true;},ca,CancellationToken.None);
+                if(accepted){Assert.True(await read);Assert.True(shown);}
                 else await Assert.ThrowsAsync<InvalidDataException>(()=>read);
                 Assert.Equal(new[]{"/root/LLMGateway/fixture/vault.json 0","/root/LLMGateway/fixture/vault.json 1",
                         "/root/LLMGateway/fixture/extensions/provider-key-layout-v1/download-authority-v1.bin 1"},
