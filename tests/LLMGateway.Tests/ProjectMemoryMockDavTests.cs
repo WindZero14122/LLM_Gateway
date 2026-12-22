@@ -211,4 +211,25 @@ public sealed partial class ProjectMemoryLocalTests
         Assert.Equal(4,slices);await using var after=d.Db();
         Assert.Equal(parent,await after.Database.SqlQueryRaw<string>("SELECT head AS Value FROM memory_sync_baseline").SingleAsync());
     }
+    [Theory] [InlineData(false)] [InlineData(true)]
+    public async Task FirstAcceptedLostReplyThenForgetOnlyBackfillsAContinuousCapturedLiveRevision(bool replaced)
+    {
+        await using var a=new Device();await using var b=new Device();await a.Start();await b.Start();
+        var remote=new MockDav{DropNextHeadReply=true};using var dav=remote.Transport();await Add(a,Id,"source");
+        var captured=await a.Capture();
+        Assert.Equal("publication-needs-reconciliation",(await Cycle(a,dav)).Status);Assert.Equal("applied",(await Cycle(b,dav)).Status);
+        if(replaced){await a.Set("DELETE FROM project_context_memories");await Add(a,Id,"source");}
+        await a.Set("UPDATE project_context_memories SET Content='unpublished edit';UPDATE project_context_memories SET IsArchived=1");
+        Assert.Equal(replaced?"AppliedWithHeldRecords":"AppliedWithLocalEdits",(await Cycle(a,dav)).Status);
+        await using(var db=a.Db())
+        {
+            var receipts=await db.Database.SqlQueryRaw<long>("SELECT rev AS Value FROM memory_sync_receipt").ToListAsync();
+            if(replaced){Assert.Empty(receipts);Assert.Null((await a.Capture()).Value);return;}
+            Assert.Equal(captured.Revision,Assert.Single(receipts));
+            var after=await a.Capture();Assert.True(after.Value!.IsTombstone);Assert.True(after.Revision>captured.Revision);
+            Assert.Equal("unpublished edit",(await db.ProjectContextMemories.SingleAsync()).Content);
+        }
+        Assert.Equal("applied",(await Cycle(a,dav)).Status);Assert.Equal("applied",(await Cycle(b,dav)).Status);
+        await using var peer=b.Db();Assert.True((await peer.ProjectContextMemories.SingleAsync()).IsArchived);
+    }
 }

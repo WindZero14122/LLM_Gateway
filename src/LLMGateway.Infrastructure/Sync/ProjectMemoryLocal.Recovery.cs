@@ -175,6 +175,20 @@ internal static partial class ProjectMemoryLocal
             if(hold==0 && parentChanged)hold=Diverged;
             if(hold==0 && (s.Revision!=m.Rev || (s.Value==null?"":Fingerprint(s.Value))!=m.Before))
                 hold=m.Before==m.After && s.Eligible && s.Value!=null ? DirtyAfterPublish : Diverged;
+            if(hold==Diverged && !parentChanged && m.Kind==0 && intent.Sent==1 && intent.Target!=intent.Observed &&
+                m.Before==m.After && !e.IsTombstone && await Known(db,e.ProjectId,ct))
+            {
+                // First publication may win remotely before any live receipt exists locally.
+                // Only a continuous generation with an explicit later archive can borrow the
+                // *captured live revision*, never the later local revision or body.
+                var continuity=await db.Database.SqlQuery<int>($"""
+                    SELECT 1 AS Value FROM project_context_memories n JOIN memory_sync_revision r ON r.id=n.Id
+                    WHERE n.Id={m.Id} AND n.ProjectId={m.Parent} AND n.WorkspaceId IS NULL AND n.WorkstreamId IS NULL
+                    AND n.IsArchived=1 AND r.born<={m.Rev} AND r.archived_from>={m.Rev}
+                    AND r.archived_from<r.rev AND r.rev>{m.Rev}
+                    """).AnyAsync(ct);
+                if(continuity)hold=DirtyAfterPublish;
+            }
             if(hold!=0)
             {
                 // Record precisely what reached remote and which old generation it represented; never
