@@ -10766,7 +10766,6 @@ private void UpdateGatewayStatus()
                     }
 
                     statusText.Text = imported == 0 ? "所选模型已全部存在，未重复导入。" : $"已导入 {imported} 个模型（重复项已跳过）。";
-                    await AfterSaveAsync();
                     completeOutcome = new ModelImportOutcome(ModelImportCloseReason.Completed, ModelImportSession.Empty);
                 }
                 finally
@@ -10798,6 +10797,10 @@ private void UpdateGatewayStatus()
             await FetchIntoListAsync();
         }
         await showTask;
+        if (completeOutcome?.Reason == ModelImportCloseReason.Completed)
+        {
+            await AfterSaveAsync();
+        }
         return completeOutcome ?? new ModelImportOutcome(ModelImportCloseReason.Canceled, CaptureSession() with { RecoveryAction = OAuthModelCatalogRecoveryAction.None });
     }
     private void ProviderModelCard_Tapped(object sender, TappedRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -11148,17 +11151,16 @@ private void UpdateGatewayStatus()
             };
         }
 
-        var savingBasaltModel = false;
-        var savedBasaltModel = false;
+        var basaltSaveFlow = new BasaltModelEditSaveFlow();
         if (basaltModelSession is not null)
         {
-            dialog.Closing += (_, args) => args.Cancel = savingBasaltModel;
+            dialog.Closing += (_, args) => args.Cancel = basaltSaveFlow.IsSaving;
             dialog.PrimaryButtonClick += (sender, args) =>
             {
                 Action? completeDeferral = null;
                 _ = UiAsyncEventGuard.RunSafeAsync(async () =>
                 {
-                    if (savingBasaltModel || savedBasaltModel)
+                    if (basaltSaveFlow.IsSaving || basaltSaveFlow.IsSaved)
                     {
                         args.Cancel = true;
                         return;
@@ -11181,63 +11183,38 @@ private void UpdateGatewayStatus()
                         deferral.Complete();
                     };
 
-                    savingBasaltModel = true;
-                    dialog.IsPrimaryButtonEnabled = false;
-                    basaltModelSession.SetError("");
-                    try
-                    {
-                        var saveResult = await basaltModelSession.SaveAsync();
-                        if (!saveResult.Succeeded)
-                        {
-                            basaltModelSession.SetError(saveResult.ErrorMessage ?? "模型配置未保存，请检查参数后重试。");
-                            args.Cancel = true;
-                            return;
-                        }
-
-                        try
+                    await basaltSaveFlow.TrySaveAsync(
+                        basaltModelSession.SaveAsync,
+                        saveResult =>
                         {
                             var updated = BuildUpdatedModel(displayName, saveResult.SavedAlias, saveResult.SavedContextTokens);
-                            await _repository.UpsertProviderModelAsync(updated);
-                        }
-                        catch
-                        {
-                            if (saveResult.RevertSaveAsync is not null) await saveResult.RevertSaveAsync();
-                            throw;
-                        }
-                        savedBasaltModel = true;
-                        await ReloadAsync();
-                        await RefreshCodexCatalogAfterModelSaveAsync();
-                    }
-                    catch (Exception exception)
-                    {
-                        if (savedBasaltModel)
-                        {
-                            ShowAsyncEventFailure(exception); // The save committed; do not roll back a refresh failure.
-                        }
-                        else
-                        {
-                            basaltModelSession.SetError("配置未保存，请重试。");
-                            args.Cancel = true;
-                        }
-                    }
-                    finally
-                    {
-                        savingBasaltModel = false;
-                        dialog.IsPrimaryButtonEnabled = !savedBasaltModel;
-                        completeDeferral();
-                    }
+                            return _repository.UpsertProviderModelAsync(updated);
+                        },
+                        basaltModelSession.SetError,
+                        enabled => dialog.IsPrimaryButtonEnabled = enabled,
+                        () => args.Cancel = true,
+                        completeDeferral);
                 }, "MainPage.BasaltModelEditPrimaryClick", exception =>
                 {
                     args.Cancel = true;
-                    savingBasaltModel = false;
-                    dialog.IsPrimaryButtonEnabled = true;
+                    dialog.IsPrimaryButtonEnabled = !basaltSaveFlow.IsSaved;
                     completeDeferral?.Invoke();
                     ShowAsyncEventFailure(exception);
                 });
             };
         }
 
-        if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary || savedBasaltModel)
+        var dialogResult = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);
+        if (basaltSaveFlow.IsSaved)
+        {
+            await basaltSaveFlow.RunPostCloseRefreshAsync(
+                ReloadAsync,
+                () => RefreshCodexCatalogAfterModelSaveAsync(),
+                ShowAsyncEventFailure);
+            return;
+        }
+
+        if (dialogResult != ContentDialogResult.Primary)
         {
             return;
         }

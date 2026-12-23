@@ -542,7 +542,15 @@ public sealed partial class MainPage
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
-        return await SynchronizeCodexIntegrationAsync(applyConfiguration: false, origin: origin,
+        if (origin == CodexCatalogSyncOrigin.Normal && !SubagentConfiguration.IsLoaded)
+        {
+            await SubagentConfiguration.LoadAsync();
+        }
+
+        return await SynchronizeCodexIntegrationAsync(
+            applyConfiguration: false,
+            interactiveDialogs: origin != CodexCatalogSyncOrigin.Normal,
+            origin: origin,
             confirmedSubagentSelection: confirmedSubagentSelection);
     }
 
@@ -655,6 +663,8 @@ public sealed partial class MainPage
         {
             if (interactiveDialogs)
                 await ShowMessageAsync("无法同步子代理配置", "请选择有效的子代理模型和思考强度。", exception);
+            else
+                CodexIntegrationStatusText.Text = "模型设置已保存，但无法读取子代理设置，未同步模型目录。请在连接页检查后手动同步。";
             return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
@@ -691,6 +701,11 @@ public sealed partial class MainPage
             var sync = await SubagentConfiguration.ApplyIntegrationAndRefreshAsync(
                 protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested, async () =>
                 {
+                    if (!_codexConnectionControlsInitialized)
+                    {
+                        return;
+                    }
+
                     await LoadCodexNativeContextAsync();
                     await RefreshCodexSubagentStatusAsync();
                     await RefreshCodexModelOrderListAsync().ConfigureAwait(true);

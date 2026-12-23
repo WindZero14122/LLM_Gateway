@@ -441,4 +441,227 @@ public sealed class BasaltDeploymentCoordinatorTests
 
     private int SavedSupplierContext() =>
         JsonNode.Parse(_saved.ConfigurationJson)!["engine"]!["max-context"]!.GetValue<int>();
+
+    [Fact]
+    public async Task BasaltModelEditClosesAndReleasesDialogGateBeforePostSaveRefreshShowsDialog()
+    {
+        var gate = new DialogSerialGateCoordinator();
+        var xamlRootKey = new object();
+        var flow = new BasaltModelEditSaveFlow();
+        var events = new List<string>();
+        var primaryButtonEnabled = true;
+        var cancelRequested = false;
+        var editDialogClosed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nestedDialogShown = false;
+
+        // Simulate GatewayDialog.ShowWorkAsync holding the per-XamlRoot serial gate while the modal is open.
+        var editDialogTask = gate.RunAsync(xamlRootKey, async () =>
+        {
+            // Simulate PrimaryButtonClick running in a fresh UI event context (no AsyncLocal HeldGate).
+            var clickTask = Task.Run(() => flow.TrySaveAsync(
+                saveDraftAsync: () =>
+                {
+                    events.Add("saveDraft");
+                    return Task.FromResult(new BasaltModelSaveResult(true, SavedAlias: "qwen", SavedContextTokens: 65536));
+                },
+                upsertModelAsync: _ =>
+                {
+                    events.Add("upsertModel");
+                    return Task.CompletedTask;
+                },
+                setError: message =>
+                {
+                    if (!string.IsNullOrEmpty(message)) events.Add("error:" + message);
+                },
+                setPrimaryButtonEnabled: enabled => primaryButtonEnabled = enabled,
+                cancelClose: () => cancelRequested = true,
+                completeDeferral: () =>
+                {
+                    events.Add("completeDeferral");
+                    editDialogClosed.SetResult(true);
+                }));
+
+            var saved = await clickTask.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.True(saved);
+            await editDialogClosed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(cancelRequested);
+            Assert.False(flow.IsSaving);
+            Assert.True(flow.IsSaved);
+            Assert.False(primaryButtonEnabled);
+            return "closed";
+        });
+
+        Assert.Equal("closed", await editDialogTask.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.False(gate.HasActive(xamlRootKey));
+
+        // Now run post-close refresh after the edit dialog has fully closed and released the gate.
+        Exception? reportedRefreshFailure = null;
+        await flow.RunPostCloseRefreshAsync(
+            reloadAsync: () =>
+            {
+                events.Add("reload");
+                return Task.CompletedTask;
+            },
+            refreshCodexCatalogAsync: async () =>
+            {
+                events.Add("refreshCodex");
+                // Simulates SynchronizeCodexIntegrationAsync triggering ShowMessageAsync via GatewayDialog.
+                nestedDialogShown = await gate.RunAsync(xamlRootKey, () =>
+                {
+                    events.Add("nestedDialog");
+                    return Task.FromResult(true);
+                });
+            },
+            onRefreshFailure: ex => reportedRefreshFailure = ex).WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(nestedDialogShown);
+        Assert.Null(reportedRefreshFailure);
+        Assert.False(gate.HasActive(xamlRootKey));
+        Assert.Equal(["saveDraft", "upsertModel", "completeDeferral", "reload", "refreshCodex", "nestedDialog"], events);
+    }
+
+    [Fact]
+    public async Task BasaltModelEditPostCloseRefreshFailureDoesNotRollbackOrThrow()
+    {
+        var flow = new BasaltModelEditSaveFlow();
+        var reverted = false;
+        Exception? reported = null;
+
+        var saved = await flow.TrySaveAsync(
+            saveDraftAsync: () => Task.FromResult(new BasaltModelSaveResult(
+                true,
+                RevertSaveAsync: () =>
+                {
+                    reverted = true;
+                    return Task.CompletedTask;
+                })),
+            upsertModelAsync: _ => Task.CompletedTask,
+            setError: _ => { },
+            setPrimaryButtonEnabled: _ => { },
+            cancelClose: () => { },
+            completeDeferral: () => { });
+
+        Assert.True(saved);
+        await flow.RunPostCloseRefreshAsync(
+            reloadAsync: () => Task.CompletedTask,
+            refreshCodexCatalogAsync: () => Task.FromException(new InvalidOperationException("refresh boom")),
+            onRefreshFailure: ex => reported = ex);
+
+        Assert.False(reverted);
+        Assert.True(flow.IsSaved);
+        Assert.IsType<InvalidOperationException>(reported);
+    }
+
+    [Fact]
+    public async Task BasaltModelEditDraftFailureKeepsDialogOpenRestoresButtonAndAllowsCancel()
+    {
+        var flow = new BasaltModelEditSaveFlow();
+        var events = new List<string>();
+        var buttonStates = new List<bool>();
+        string? lastError = null;
+        var upsertCalled = false;
+
+        var saved = await flow.TrySaveAsync(
+            saveDraftAsync: () => Task.FromResult(new BasaltModelSaveResult(false, "别名重复。")),
+            upsertModelAsync: _ =>
+            {
+                upsertCalled = true;
+                return Task.CompletedTask;
+            },
+            setError: message =>
+            {
+                if (!string.IsNullOrEmpty(message)) lastError = message;
+            },
+            setPrimaryButtonEnabled: enabled => buttonStates.Add(enabled),
+            cancelClose: () => events.Add("cancelClose"),
+            completeDeferral: () => events.Add("completeDeferral"));
+
+        Assert.False(saved);
+        Assert.False(upsertCalled);
+        Assert.False(flow.IsSaved);
+        Assert.False(flow.IsSaving); // Closing handler allows clicking Cancel.
+        Assert.Equal("别名重复。", lastError);
+        Assert.Equal([false, true], buttonStates);
+        Assert.Equal(["cancelClose", "completeDeferral"], events);
+    }
+
+    [Fact]
+    public async Task BasaltModelEditUpsertExceptionRevertsDraftRestoresButtonAndAllowsCancel()
+    {
+        var flow = new BasaltModelEditSaveFlow();
+        var events = new List<string>();
+        var buttonStates = new List<bool>();
+        string? lastError = null;
+
+        var saved = await flow.TrySaveAsync(
+            saveDraftAsync: () => Task.FromResult(new BasaltModelSaveResult(
+                true,
+                RevertSaveAsync: () =>
+                {
+                    events.Add("revertDraft");
+                    return Task.CompletedTask;
+                })),
+            upsertModelAsync: _ =>
+            {
+                events.Add("upsertThrow");
+                return Task.FromException(new IOException("db locked"));
+            },
+            setError: message =>
+            {
+                if (!string.IsNullOrEmpty(message)) lastError = message;
+            },
+            setPrimaryButtonEnabled: enabled => buttonStates.Add(enabled),
+            cancelClose: () => events.Add("cancelClose"),
+            completeDeferral: () => events.Add("completeDeferral"));
+
+        Assert.False(saved);
+        Assert.False(flow.IsSaved);
+        Assert.False(flow.IsSaving); // Closing handler allows clicking Cancel.
+        Assert.Equal("配置未保存，请重试。", lastError);
+        Assert.Equal([false, true], buttonStates);
+        Assert.Equal(["upsertThrow", "revertDraft", "cancelClose", "completeDeferral"], events);
+    }
+
+    [Fact]
+    public void DialogDeferralsDoNotInvokeReloadOrModalHelpers()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var mainPage = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var codexIntegration = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.CodexIntegration.cs"));
+
+        var basaltHandlerStart = mainPage.IndexOf("var basaltSaveFlow = new BasaltModelEditSaveFlow();", StringComparison.Ordinal);
+        Assert.True(basaltHandlerStart >= 0);
+        var basaltShowDialog = mainPage.IndexOf("var dialogResult = await GatewayDialog.ShowWorkAsync(dialog, XamlRoot);", basaltHandlerStart, StringComparison.Ordinal);
+        Assert.True(basaltShowDialog > basaltHandlerStart);
+        var basaltDeferralBlock = mainPage[basaltHandlerStart..basaltShowDialog];
+
+        Assert.DoesNotContain("ReloadAsync(", basaltDeferralBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("RefreshCodexCatalogAfterModelSaveAsync(", basaltDeferralBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("AfterSaveAsync(", basaltDeferralBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShowMessageAsync(", basaltDeferralBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("GatewayDialog.Show", basaltDeferralBlock, StringComparison.Ordinal);
+
+        var importHandlerStart = mainPage.IndexOf("dialog.Closed += (_, _) => dialogClosed = true;", StringComparison.Ordinal);
+        Assert.True(importHandlerStart >= 0);
+        var importShowDialog = mainPage.IndexOf("var showTask = GatewayDialog.ShowWorkAsync(dialog, XamlRoot);", importHandlerStart, StringComparison.Ordinal);
+        Assert.True(importShowDialog > importHandlerStart);
+        var importDeferralBlock = mainPage[importHandlerStart..importShowDialog];
+
+        Assert.DoesNotContain("AfterSaveAsync(", importDeferralBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("ReloadAsync(", importDeferralBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("ShowMessageAsync(", importDeferralBlock, StringComparison.Ordinal);
+
+        Assert.Contains("interactiveDialogs: origin != CodexCatalogSyncOrigin.Normal", codexIntegration, StringComparison.Ordinal);
+        Assert.Contains("if (origin == CodexCatalogSyncOrigin.Normal && !SubagentConfiguration.IsLoaded)", codexIntegration, StringComparison.Ordinal);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "LLMGateway.slnx")))
+        {
+            dir = dir.Parent;
+        }
+        return dir?.FullName ?? throw new DirectoryNotFoundException("Could not locate repository root.");
+    }
 }

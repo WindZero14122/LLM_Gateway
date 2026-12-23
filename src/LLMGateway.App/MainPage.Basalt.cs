@@ -26,12 +26,6 @@ public sealed partial class MainPage
         string GpuMode = "",
         string GpuShare = "");
 
-    private sealed record BasaltModelSaveResult(
-        bool Succeeded,
-        string? ErrorMessage = null,
-        string? SavedAlias = null,
-        int? SavedContextTokens = null, Func<Task>? RevertSaveAsync = null);
-
     private sealed class BasaltModelEditSession(
         UIElement root,
         Action<string, bool> setStatus,

@@ -6,6 +6,97 @@ namespace LLMGateway.App;
 
 internal enum BasaltRuntimeAction { None, Deploy, Unload }
 
+internal sealed record BasaltModelSaveResult(
+    bool Succeeded,
+    string? ErrorMessage = null,
+    string? SavedAlias = null,
+    int? SavedContextTokens = null,
+    Func<Task>? RevertSaveAsync = null);
+
+// Coordinates Basalt model-edit modal saves so deferral completion never waits on ReloadAsync or nested dialogs.
+internal sealed class BasaltModelEditSaveFlow
+{
+    public bool IsSaving { get; private set; }
+    public bool IsSaved { get; private set; }
+
+    public async Task<bool> TrySaveAsync(
+        Func<Task<BasaltModelSaveResult>> saveDraftAsync,
+        Func<BasaltModelSaveResult, Task> upsertModelAsync,
+        Action<string> setError,
+        Action<bool> setPrimaryButtonEnabled,
+        Action cancelClose,
+        Action completeDeferral)
+    {
+        if (IsSaving || IsSaved)
+        {
+            cancelClose();
+            return false;
+        }
+
+        IsSaving = true;
+        setPrimaryButtonEnabled(false);
+        setError("");
+        try
+        {
+            var saveResult = await saveDraftAsync();
+            if (!saveResult.Succeeded)
+            {
+                setError(saveResult.ErrorMessage ?? "模型配置未保存，请检查参数后重试。");
+                cancelClose();
+                return false;
+            }
+
+            try
+            {
+                await upsertModelAsync(saveResult);
+            }
+            catch
+            {
+                if (saveResult.RevertSaveAsync is not null)
+                    await saveResult.RevertSaveAsync();
+                throw;
+            }
+
+            IsSaved = true;
+            return true;
+        }
+        catch (Exception)
+        {
+            setError("配置未保存，请重试。");
+            cancelClose();
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            setPrimaryButtonEnabled(!IsSaved);
+            completeDeferral();
+        }
+    }
+
+    public async Task RunPostCloseRefreshAsync(
+        Func<Task> reloadAsync,
+        Func<Task> refreshCodexCatalogAsync,
+        Action<Exception> onRefreshFailure)
+    {
+        if (!IsSaved)
+        {
+            return;
+        }
+
+        try
+        {
+            await reloadAsync();
+            await refreshCodexCatalogAsync();
+        }
+        catch (Exception exception)
+        {
+            // The save already committed; do not roll back or report "not saved" on a refresh failure.
+            onRefreshFailure(exception);
+        }
+    }
+}
+
 // Called on the UI thread. Never hold the editor's busy flag while the user is typing.
 internal sealed class BasaltDeploymentCoordinator(
     Func<BasaltManagedConfiguration> currentSetup,
