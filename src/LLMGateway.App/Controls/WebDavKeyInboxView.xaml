@@ -1,0 +1,35 @@
+<UserControl
+    x:Class="LLMGateway.App.Controls.WebDavKeyInboxView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:app="using:LLMGateway.App">
+    <Border x:Name="Surface" app:ContentCard.IsSurface="True"
+            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+            CornerRadius="{ThemeResource ControlCornerRadius}" Padding="12">
+        <StackPanel Spacing="8">
+            <TextBlock Text="多 Key 模板建议" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+            <TextBlock Text="从配对的空间接收槽位排序建议。不传真实 Key、用量或统计，不改变正在使用的 Key 顺序。" TextWrapping="Wrap" />
+            <TextBlock x:Name="Target" TextWrapping="Wrap" />
+            <TextBlock x:Name="Hint" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="Pair" Content="配对此空间" />
+            <StackPanel x:Name="PairReview" Spacing="4" Visibility="Collapsed">
+                <TextBlock Text="只配对上面显示的固定空间。配对不会开启自动收件。" TextWrapping="Wrap" />
+                <Button x:Name="PairYes" Content="确认配对" />
+                <Button x:Name="PairNo" Content="取消" />
+            </StackPanel>
+            <StackPanel x:Name="PairedActions" Spacing="6" Visibility="Collapsed">
+                <Button x:Name="Fetch" Content="手动获取建议" />
+                <CheckBox x:Name="Auto" Content="允许自动收取建议" IsChecked="False"/>
+                <TextBlock Text="自动收件是独立授权，不会自动应用。远端历史未经验证，不保证是最新顺序。" TextWrapping="Wrap"/>
+                <Button x:Name="Revoke" Content="撤销配对" />
+            </StackPanel>
+            <StackPanel x:Name="Review" Spacing="6" Visibility="Collapsed">
+                <TextBlock x:Name="ReviewTitle" Text="待确认的排序差异" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="Diff" TextWrapping="Wrap" IsTextSelectionEnabled="False"/>
+                <Button x:Name="Approve" Content="确认更新独立模板" />
+            </StackPanel>
+            <TextBlock x:Name="Result" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        </StackPanel>
+    </Border>
+</UserControl>

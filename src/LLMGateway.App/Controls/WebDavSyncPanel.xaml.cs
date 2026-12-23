@@ -29,11 +29,32 @@ public sealed partial class WebDavSyncPanel : UserControl
     public const string AutoSyncEnabledSettingKey = "Sync.WebDav.AutoSyncEnabled";
     public const string LastSyncTimeSettingKey = "Sync.WebDav.LastSyncTimeUtc";
 
+    // No production caller until fixed-scope transport/authority and session hosting are reviewed.
+    // Editing the target never transfers a grant or an existing suggestion to another account.
+    internal void SetKeyInboxHost(Window owner, IWebDavKeyInboxPort? selected)
+    {
+        DetachKeyInbox();
+        if (selected is null) return;
+        KeyInboxHost.Content = new WebDavKeyInboxView(owner, selected);
+        KeyInboxHost.Visibility = Visibility.Visible;
+    }
+    private void DetachKeyInbox()
+    {
+        var old = KeyInboxHost.Content as WebDavKeyInboxView;
+        KeyInboxHost.Content = null;
+        KeyInboxHost.Visibility = Visibility.Collapsed;
+        old?.Dispose();
+    }
+
     public WebDavSyncPanel()
     {
         InitializeComponent();
         SyncProjectMemoriesCheckBox.Checked += MemoryScopeChanged;
         SyncProjectMemoriesCheckBox.Unchecked += MemoryScopeChanged;
+        foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
+            box.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) => DetachKeyInbox());
+        foreach (var pw in new[] { PasswordBox, PassphraseBox })
+            pw.RegisterPropertyChangedCallback(PasswordBox.PasswordProperty, (_, _) => DetachKeyInbox());
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
@@ -62,6 +83,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        DetachKeyInbox();
 
         _initializing = true;
         try
