@@ -139,6 +139,7 @@ public sealed partial class App : Application
             Check(await coordinator.GetProjectMemoryScopeAsync(a),"revoking B's consent leaves A's consent unchanged");
             await CheckKeyInbox(panel, scroller);
             await CheckKeyPublisher(panel, scroller);
+            await CheckKeyEnrollment(panel, scroller);
             Finish(null);
         }
         catch(Exception ex){ Finish(ex); }

@@ -46,7 +46,9 @@ internal sealed class KeyLayoutWitness
         void Changed(object _, FileSystemEventArgs e){if(Relevant(e.Name))invalidate();}
         watch.Changed+=Changed;watch.Deleted+=Changed;watch.Created+=Changed;
         watch.Renamed+=(_,e)=>{if(Relevant(e.Name)||Relevant(e.OldName))invalidate();};
-        watch.Error+=(_,_)=>invalidate();watch.EnableRaisingEvents=true;return watch;
+        watch.Error+=(_,_)=>invalidate();
+        try{watch.EnableRaisingEvents=true;return watch;}
+        catch{watch.Dispose();throw;}
     }    internal T Locked<T>(bool create, Func<Cell,T> action, T missing)
     {
         validateInstallation?.Invoke();

@@ -47,6 +47,12 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
             throw new InvalidDataException("Invalid fixed download destination.");
         return Store.Scope.FromVerifiedIdentity(address,user,fingerprint).Id;
     }
+    internal static void ValidateEnrollmentInputs(string address, string user, string newlyEnteredPassword, string space, string vaultFingerprint, string newlyEnteredPassphrase)
+    {
+        _ = Scope(address, user, space, vaultFingerprint);
+        if (!Secret(newlyEnteredPassword) || !Secret(newlyEnteredPassphrase))
+            throw new InvalidDataException("Explicit independent credentials required.");
+    }
     internal Lease Enroll(string address,string user,string newlyEnteredPassword,string space,string vaultFingerprint,string newlyEnteredPassphrase)
     {
         var scope=Scope(address,user,space,vaultFingerprint);
@@ -75,6 +81,38 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
             var result=admitted(e,c);return ()=>result;
         },null) is {} get ? get() : throw new InvalidOperationException("No current fixed download grant.");
     }    private T Checked<T>(Lease l,Func<Entry,T> f)=>Access(l,(e,c)=>f(e));
+    internal async Task<T> WithVerifiedVaultAsync<T>(Lease lease, IWebDavKeyLayoutTransport transport, Func<VaultHeader, T> useVault, CancellationToken ct)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
+        var e = Checked(lease, stored => stored);
+        var address = new Uri(e.Address);
+        var admission = new Admission(this, lease, null, Guid.Empty);
+        T result = default!;
+        var scope = await transport.VerifyAsync(address, e.User, e.Password, lease.Space, e.Passphrase,
+            e.VaultFingerprint, lease.Generation, admission, deadline.Token,
+            verifiedOperation: (_, _, vault) =>
+            {
+                result = useVault(vault);
+                return Task.CompletedTask;
+            });
+        if (scope?.Id != lease.Scope)
+            throw new InvalidOperationException("Fixed vault verification failed.");
+        return result;
+    }
+    internal Lease? RecoverExistingLease()
+    {
+        try
+        {
+            return installation.Locked<Lease?>(false, c => ReadValidated(c)?.Lease, null);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or System.Text.Json.JsonException or CryptographicException or FormatException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+        {
+            return null;
+        }
+    }
+    internal bool HasActivePublisher(Lease lease) => Access(lease, (e, _) => e.Publishing is { Reader: not null });
+    internal bool IsInboxAutoEnabled(Lease lease) => RecoverExistingInboxGrant() is { } g && g.Lease == lease;
     internal bool IsCurrent(Lease l)=>Checked(l,_=>true);
     private static void Save(Entry e,KeyLayoutWitness.Cell c)=>c.Write(Cell,JsonSerializer.Serialize(e));
     internal LocalPair AllocateLocalPair(Lease l)=>Access(l,(e,c)=>{

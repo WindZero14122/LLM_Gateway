@@ -45,6 +45,7 @@
                 <TextBlock x:Name="ProjectMemoriesScopeDescription" Text="此选项立即生效，仅适用于当前 WebDAV 地址、账号和空间。同步项目级笔记及其遗忘状态；不同步开发规范、工作区笔记、文档、凭据和向量。关闭不会删除已有备份。" TextWrapping="Wrap" Opacity="0.8" />
             </StackPanel>
 
+            <ContentControl x:Name="KeyEnrollmentHost" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" />
             <ContentControl x:Name="KeyInboxHost" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" />
             <ContentControl x:Name="KeyPublisherHost" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" />
             <ToggleSwitch x:Name="AutoSyncSwitch" Header="自动同步（每 15 分钟）" />

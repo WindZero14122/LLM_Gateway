@@ -90,6 +90,15 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         var ack=PeerPacket(e,vault,"ack",new Acknowledgement(2,o,new(g.Lease.Device,g.Lease.Generation,false)));
         e.TrustedPublisher=new(o.Writer,o.Slots);Save(e,c);return ack;
     });
+    internal void ConfirmPendingAudienceExplicitly(Lease l,VaultHeader vault,byte[] acknowledgement)=>Access(l,(e,c)=>{
+        if(e.Publishing is not {} pub||!ValidWriter(pub.Writer)||pub.Writer.Device!=l.Device||pub.Writer.LeaseGeneration!=l.Generation)
+            throw new InvalidOperationException("No pending publication offer.");
+        var a=OpenPeer<Acknowledgement>(e,vault,"ack",acknowledgement);
+        if(a.Version!=2||a.Offer.Version!=2||a.Offer.Writer!=pub.Writer||a.Reader.Device==Guid.Empty||a.Reader.Device==l.Device||
+            a.Reader.Generation==Guid.Empty||a.Reader.Revoked||!a.Offer.Slots.SequenceEqual(pub.Slots)||
+            pub.Reader!=null&&pub.Reader!=a.Reader)throw new InvalidDataException("Invalid receiver acknowledgement.");
+        e.Publishing=pub with{Reader=a.Reader};Save(e,c);return true;
+    });
     internal void ConfirmAudienceExplicitly(PublicationGrant g,VaultHeader vault,byte[] acknowledgement)=>Access(g.Lease,(e,c)=>{
         GuardWriter(e,g);var a=OpenPeer<Acknowledgement>(e,vault,"ack",acknowledgement);
         if(a.Version!=2||a.Offer.Version!=2||a.Offer.Writer!=g.Writer||a.Reader.Device==Guid.Empty||a.Reader.Device==g.Lease.Device||
@@ -225,7 +234,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
                 return true;
             });
         }
-        catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
+        catch(Exception ex) when(ex is IOException or InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
         {
             return false;
         }

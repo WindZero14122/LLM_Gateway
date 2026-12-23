@@ -31,6 +31,13 @@ public sealed partial class WebDavSyncPanel : UserControl
 
     // No production caller until fixed-scope transport/authority and session hosting are reviewed.
     // Editing the target never transfers a grant or an existing suggestion to another account.
+    internal void SetKeyEnrollmentHost(IWebDavKeyEnrollmentPort? selected, Action? onStateChanged = null)
+    {
+        DetachKeyEnrollment();
+        if (selected is null) return;
+        KeyEnrollmentHost.Content = new WebDavKeyEnrollmentView(selected, onStateChanged);
+        KeyEnrollmentHost.Visibility = Visibility.Visible;
+    }
     internal void SetKeyInboxHost(Window owner, IWebDavKeyInboxPort? selected)
     {
         DetachKeyInbox();
@@ -59,8 +66,16 @@ public sealed partial class WebDavSyncPanel : UserControl
         KeyPublisherHost.Visibility = Visibility.Collapsed;
         old?.Dispose();
     }
+    private void DetachKeyEnrollment()
+    {
+        var old = KeyEnrollmentHost.Content as WebDavKeyEnrollmentView;
+        KeyEnrollmentHost.Content = null;
+        KeyEnrollmentHost.Visibility = Visibility.Collapsed;
+        old?.Dispose();
+    }
     private void DetachKeyLayoutHosts()
     {
+        DetachKeyEnrollment();
         DetachKeyInbox();
         DetachKeyPublisher();
     }

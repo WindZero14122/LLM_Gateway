@@ -61,18 +61,28 @@ public sealed class WebDavKeyLayoutInboxSession : IDisposable
         invalidationWatch = grant.ObserveInvalidations(() =>
         {
             if (disposed) return;
-            // Suppress only the OS notification matching the exact digest written when we just
-            // consumed a one-shot manual preview; any external or subsequent change still invalidates.
-            string? expectedDigest;
-            lock (ticketGate) expectedDigest = lastManualBindDigest;
-            if (expectedDigest is not null && grant.CaptureAuthorityDigest(lease) == expectedDigest)
-                return;
+            try
+            {
+                // Suppress only the OS notification matching the exact digest written when we just
+                // consumed a one-shot manual preview; any external or subsequent change still invalidates.
+                string? expectedDigest;
+                lock (ticketGate) expectedDigest = lastManualBindDigest;
+                if (expectedDigest is not null && grant.CaptureAuthorityDigest(lease) == expectedDigest)
+                    return;
+            }
+            catch (Exception)
+            {
+                // Fail closed below without ever crashing the FileSystemWatcher threadpool thread.
+            }
             lock (ticketGate)
             {
                 lastManualBindDigest = null;
                 manualHandles.Clear();
             }
-            if (!disposed) Invalidated?.Invoke();
+            if (!disposed)
+            {
+                try { Invalidated?.Invoke(); } catch (Exception) { }
+            }
         });
     }
 
@@ -217,34 +227,78 @@ public sealed class WebDavKeyLayoutInboxSession : IDisposable
         }
     }
 
+    internal enum AutoCycleOutcome { Delivered, NoSuggestion, UnauthorizedOrFailed }
     // Executes a single automatic read cycle using ONLY the captured grant identity.
     // Never re-enables, repairs, or substitutes a newer grant if revoked or stopped.
     public async Task<bool> RunAutomaticCycleAsync(CancellationToken ct)
+        => await RunAutomaticCycleCoreAsync(ct).ConfigureAwait(false) == AutoCycleOutcome.Delivered;
+
+    internal async Task<AutoCycleOutcome> RunAutomaticCycleCoreAsync(CancellationToken ct)
     {
-        if (disposed) return false;
+        if (disposed) return AutoCycleOutcome.UnauthorizedOrFailed;
         WebDavKeyLayoutFixedGrant.InboxGrant? captured;
         lock (ticketGate) captured = capturedAutoGrant;
-        if (captured is null) return false;
-        var verified = grant.RecoverExistingInboxGrant(captured);
+        if (captured is null) return AutoCycleOutcome.UnauthorizedOrFailed;
+        WebDavKeyLayoutFixedGrant.InboxGrant? verified;
+        try
+        {
+            verified = grant.RecoverExistingInboxGrant(captured);
+        }
+        catch (IOException)
+        {
+            // Transient lock contention with UI/watcher: skip this tick without falsely revoking.
+            return AutoCycleOutcome.NoSuggestion;
+        }
         if (verified is null || verified != captured)
         {
             lock (ticketGate)
             {
                 if (capturedAutoGrant == captured) capturedAutoGrant = null;
             }
-            return false;
+            return AutoCycleOutcome.UnauthorizedOrFailed;
         }
         try
         {
             var ticket = await grant.ReceiveInboxAsync(captured, ct, transport).ConfigureAwait(false);
             if (ticket is not null)
+            {
                 Invalidated?.Invoke();
-            return ticket is not null;
+                return AutoCycleOutcome.Delivered;
+            }
+            // Distinguish a healthy 200 OK "already reviewed / no new suggestion" cycle from a revoke.
+            try
+            {
+                var stillAuthorized = grant.RecoverExistingInboxGrant(captured);
+                return stillAuthorized == captured
+                    ? AutoCycleOutcome.NoSuggestion
+                    : AutoCycleOutcome.UnauthorizedOrFailed;
+            }
+            catch (IOException)
+            {
+                return AutoCycleOutcome.NoSuggestion;
+            }
         }
-        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or HttpRequestException or IOException or OperationCanceledException or CryptographicException)
+        catch (IOException)
         {
             Invalidated?.Invoke();
-            return false;
+            // Transient lock contention or socket I/O failure must not permanently kill an
+            // authorized scheduler; re-check live grant and halt if revoked or quarantined.
+            try
+            {
+                var stillAuthorized = grant.RecoverExistingInboxGrant(captured);
+                return stillAuthorized == captured
+                    ? AutoCycleOutcome.NoSuggestion
+                    : AutoCycleOutcome.UnauthorizedOrFailed;
+            }
+            catch (IOException)
+            {
+                return AutoCycleOutcome.NoSuggestion;
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException or HttpRequestException or OperationCanceledException or CryptographicException)
+        {
+            Invalidated?.Invoke();
+            return AutoCycleOutcome.UnauthorizedOrFailed;
         }
     }
 
@@ -309,18 +363,28 @@ public sealed class WebDavKeyLayoutPublisherSession : IDisposable
         invalidationWatch = grant.ObserveInvalidations(() =>
         {
             if (disposed) return;
-            // Suppress self-emitted notifications while the prepared DisplayNonce/plan is still
-            // valid in the witness; clear and notify immediately on any external/revoking change.
             (Guid Id, WebDavKeyLayoutFixedGrant.ApprovalTicket Ticket)? current;
             lock (gate) current = pendingApproval;
-            if (current is { } pending && grant.IsApprovalTicketCurrent(pending.Ticket))
-                return;
+            try
+            {
+                // Suppress self-emitted notifications while the prepared DisplayNonce/plan is still
+                // valid in the witness; clear and notify immediately on any external/revoking change.
+                if (current is { } pending && grant.IsApprovalTicketCurrent(pending.Ticket))
+                    return;
+            }
+            catch (Exception)
+            {
+                // Fail closed below without ever crashing the FileSystemWatcher threadpool thread.
+            }
             lock (gate)
             {
                 if (current is { } expected && pendingApproval is { } live && live.Id == expected.Id)
                     pendingApproval = null;
             }
-            if (!disposed) Invalidated?.Invoke();
+            if (!disposed)
+            {
+                try { Invalidated?.Invoke(); } catch (Exception) { }
+            }
         });
     }
 

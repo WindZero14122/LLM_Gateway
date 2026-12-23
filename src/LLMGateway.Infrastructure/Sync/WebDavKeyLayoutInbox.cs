@@ -27,21 +27,28 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
     // or adopt another grant on behalf of a scheduler job that already has a captured identity.
     internal InboxGrant? RecoverExistingInboxGrant(InboxGrant? previouslyScheduled=null)
     {
-        try{return installation.Locked<InboxGrant?>(false,c=>{
-            var e=ReadValidated(c);
-            if(e==null||e.Inbox is not {} b||b.AutoGrant==Guid.Empty||b.InFlight!=null||
-                e.PairedForInbox is not {Length:>0 and <=1024}||
-                e.PairedForInbox.Any(p=>p==null||!e.Evidence.Pairs.Contains(p))||
-                b.LocalVersion<0||(b.LocalVersion==0?(b.ReviewedDigest!=null||b.ApprovedLocalHash!=null):
-                    (!Hash(b.ReviewedDigest)||!Hash(b.ApprovedLocalHash))))return null;
-            var found=new InboxGrant(e.Lease,b.AutoGrant);
-            if(previouslyScheduled!=null && previouslyScheduled!=found)return null;
-            if(b.Queued is {} s)_=ValidateTicket(e,new(found,s.Ticket));
-            return found;
-        },null);}
-        catch(Exception e) when(e is InvalidDataException or JsonException or CryptographicException or FormatException or InvalidOperationException or ArgumentException){
-            // Lookup cannot repair, renew or enable absent/corrupt/quarantined authority.
-            return null;
+        for(var attempt=0;;attempt++)
+        {
+            try{return installation.Locked<InboxGrant?>(false,c=>{
+                var e=ReadValidated(c);
+                if(e==null||e.Inbox is not {} b||b.AutoGrant==Guid.Empty||b.InFlight!=null||
+                    e.PairedForInbox is not {Length:>0 and <=1024}||
+                    e.PairedForInbox.Any(p=>p==null||!e.Evidence.Pairs.Contains(p))||
+                    b.LocalVersion<0||(b.LocalVersion==0?(b.ReviewedDigest!=null||b.ApprovedLocalHash!=null):
+                        (!Hash(b.ReviewedDigest)||!Hash(b.ApprovedLocalHash))))return null;
+                var found=new InboxGrant(e.Lease,b.AutoGrant);
+                if(previouslyScheduled!=null && previouslyScheduled!=found)return null;
+                if(b.Queued is {} s)_=ValidateTicket(e,new(found,s.Ticket));
+                return found;
+            },null);}
+            catch(IOException) when(attempt<15)
+            {
+                Thread.Sleep(10);
+            }
+            catch(Exception e) when(e is InvalidDataException or JsonException or CryptographicException or FormatException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException){
+                // Lookup cannot repair, renew or enable absent/corrupt/quarantined authority.
+                return null;
+            }
         }
     }    internal InboxGrant EnableInboxForExplicitConsent(Lease lease)=>Access(lease,(e,c)=>{
         if(e.PairedForInbox.Length==0)throw new InvalidOperationException("Pair a local template slot first.");
@@ -165,7 +172,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             {
                 Thread.Sleep(10);
             }
-            catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
+            catch(Exception ex) when(ex is IOException or InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
             {
                 return null;
             }
@@ -174,7 +181,12 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
     }
     internal void BindInboxSession(Lease lease,Guid? expectedId,bool? expectedPending,Handle? expectedManual,InboxSessionPaint paint,Action<string?>? onConsumedDigest=null)
     {
-        var entered=installation.Locked<bool>(false,c=>{
+        bool entered=false;
+        for(var attempt=0;;attempt++)
+        {
+            try
+            {
+                entered=installation.Locked<bool>(false,c=>{
             var e=ReadValidated(c);
             if(e==null||e.Lease!=lease)
             {
@@ -227,6 +239,13 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             paint(paired,auto,null,false,[]);
             return true;
         },false);
+                break;
+            }
+            catch(IOException) when(attempt<15)
+            {
+                Thread.Sleep(10);
+            }
+        }
         if(!entered&&expectedId.HasValue)throw new InvalidOperationException("Fixed grant is no longer current.");
     }
     private static OrderDiff[] BuildDiffs(Dictionary<int,int?> currentOrders,LocalSuggestion[] suggested)

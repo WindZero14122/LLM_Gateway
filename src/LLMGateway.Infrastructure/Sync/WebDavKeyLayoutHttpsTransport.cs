@@ -66,8 +66,9 @@ internal sealed class WebDavKeyLayoutHttpsTransport : IWebDavKeyLayoutTransport
             reason = "URL must be a canonical trailing-slash directory path.";
             return false;
         }
-        if (string.Equals(address.IdnHost, "localhost", StringComparison.OrdinalIgnoreCase) ||
-            address.IdnHost.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+        var hostName = address.IdnHost.TrimEnd('.');
+        if (string.Equals(hostName, "localhost", StringComparison.OrdinalIgnoreCase) ||
+            hostName.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
         {
             reason = "Localhost addresses require the isolated loopback test proof, not production transport.";
             return false;
