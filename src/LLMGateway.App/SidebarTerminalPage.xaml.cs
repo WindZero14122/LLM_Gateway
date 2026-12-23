@@ -64,6 +64,46 @@ public sealed partial class SidebarTerminalPage : UserControl
         TerminalBox.Focus(FocusState.Programmatic);
     }
 
+    internal void OpenDirectory(string directoryPath)
+    {
+        if (_closed || string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+            return;
+
+        if (_session is null)
+        {
+            _projectPrimaryFolder = directoryPath;
+            _startupFailed = false;
+            TryStartSession();
+            TerminalBox.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        if (_waitingForCommand)
+            return;
+
+        var escaped = directoryPath.Replace("'", "''", StringComparison.Ordinal);
+        var command = $"Set-Location -LiteralPath '{escaped}'";
+        var session = _session;
+        _history.Record(command);
+        _waitingForCommand = true;
+        _transcript += command + Environment.NewLine;
+        RenderTerminal(string.Empty);
+        UpdateTerminalEditability();
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            try
+            {
+                await session.SendAsync(command);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or IOException)
+            {
+                if (_session == session)
+                    EndSession("命令未发送，PowerShell 会话已断开。", isError: true);
+            }
+        }, "SidebarTerminalPage.OpenDirectory");
+        TerminalBox.Focus(FocusState.Programmatic);
+    }
+
     internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
     {
         _appearanceState = state;

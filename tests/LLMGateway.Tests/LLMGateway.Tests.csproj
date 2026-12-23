@@ -73,6 +73,9 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarPageContracts.cs" Link="Sidebar\SidebarPageContracts.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTabStripLogic.cs" Link="Sidebar\SidebarTabStripLogic.cs" />
     <Compile Include="..\..\src\LLMGateway.App\Controls\SidebarTabChoiceLayout.cs" Link="Sidebar\SidebarTabChoiceLayout.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarGitModels.cs" Link="Sidebar\SidebarGitModels.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarGitCliService.cs" Link="Sidebar\SidebarGitCliService.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarGitDandelionLayout.cs" Link="Sidebar\SidebarGitDandelionLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectCatalogEditorState.cs" Link="Sidebar\ProjectCatalogEditorState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTerminalLogic.cs" Link="Sidebar\SidebarTerminalLogic.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
