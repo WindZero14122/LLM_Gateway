@@ -299,7 +299,6 @@ public sealed record BasaltManagedConfiguration(string ExecutablePath, string Co
             return false;
 
         var changed = false;
-        Put("max-context", 8192);
         Put("max-running", 1);
         Put("kv", "int8");
         Put("spec", 0);

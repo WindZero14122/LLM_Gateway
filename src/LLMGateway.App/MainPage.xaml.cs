@@ -11058,6 +11058,11 @@ private void UpdateGatewayStatus()
         reasoningPolicyCombo.Items.Add("缺省补充（客户端未指定时加默认档）");
         reasoningPolicyCombo.Items.Add("强制覆盖（总是用配置档）");
         reasoningPolicyCombo.SelectedIndex = (int)GatewayConfigurationJson.DeserializeReasoningHandling(model.ReasoningHandlingJson).Policy;
+        if (provider?.Kind == ProviderKind.Basalt)
+        {
+            // Basalt uses its own engine/model reasoning-effort defaults; ChatCompletionProxy passes requests through unchanged.
+            reasoningPolicyCombo.Visibility = Visibility.Collapsed;
+        }
 
         var dialogChildren = new StackPanel
         {
@@ -11119,7 +11124,9 @@ private void UpdateGatewayStatus()
                         audioInputSwitch.IsOn, videoInputSwitch.IsOn)),
                 PricingJson = GatewayConfigurationJson.SerializePricing(ReadPricingEditor(pricingPanel)),
                 ReasoningEffortsJson = GatewayConfigurationJson.SerializeReasoningEfforts(efforts),
-                ReasoningHandlingJson = GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
+                ReasoningHandlingJson = provider?.Kind == ProviderKind.Basalt
+                    ? model.ReasoningHandlingJson
+                    : GatewayConfigurationJson.SerializeReasoningHandling(policy, defaultEffort),
                 ContextWindowTokens = provider?.Kind == ProviderKind.Basalt
                     ? (savedContextTokens ?? model.ContextWindowTokens)
                     : ReadContextWindow(capabilityEditor),

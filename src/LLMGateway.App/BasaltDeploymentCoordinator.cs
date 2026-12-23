@@ -13,14 +13,17 @@ internal sealed class BasaltDeploymentCoordinator(
     Func<JsonObject?> stageSupplier,
     Action markSupplierSaved,
     Func<BasaltManagedConfiguration, Task<bool>> persist,
-    Action<string> reportError)
+    Action<string> reportError,
+    Func<bool>? hasServerEdits = null,
+    Func<JsonObject?>? stageServer = null,
+    Action? markServerSaved = null)
 {
     private readonly SemaphoreSlim _writer = new(1, 1);
     private long _revision;
     private long _savedRevision;
     private long? _failedRevision;
 
-    public bool HasPendingChanges => _revision != _savedRevision || hasSupplierEdits();
+    public bool HasPendingChanges => _revision != _savedRevision || hasSupplierEdits() || hasServerEdits?.Invoke() == true;
 
     private TaskCompletionSource? _actionFinished;
 
@@ -91,16 +94,17 @@ internal sealed class BasaltDeploymentCoordinator(
             while (HasPendingChanges)
             {
                 var revision = _revision;
-                var saved = await TrySaveSupplierSetupAsync(currentSetup());
+                var outcome = await TrySaveSupplierSetupAsync(currentSetup(), serverOnly: false);
                 // Never overwrite a later edit, even one reverting to the original value.
                 if (revision != _revision) continue;
-                if (saved is null)
+                if (outcome is null)
                 {
                     _failedRevision = revision;
                     return false;
                 }
                 _failedRevision = null;
-                markSupplierSaved();
+                if (outcome.SavedSupplier) markSupplierSaved();
+                if (outcome.SavedServer) markServerSaved?.Invoke();
                 _savedRevision = revision;
             }
             return true;
@@ -111,19 +115,68 @@ internal sealed class BasaltDeploymentCoordinator(
         }
     }
 
-    private async Task<BasaltManagedConfiguration?> TrySaveSupplierSetupAsync(BasaltManagedConfiguration setup)
+    private async Task<bool> FlushServerOnlyAsync()
     {
-        var engine = stageSupplier();
-        if (engine is null) return null;
+        await _writer.WaitAsync();
+        try
+        {
+            if (stageServer is null || hasServerEdits?.Invoke() != true) return true;
+            var revision = _revision;
+            var outcome = await TrySaveSupplierSetupAsync(currentSetup(), serverOnly: true);
+            if (outcome is null)
+            {
+                _failedRevision = revision;
+                return false;
+            }
+            if (outcome.SavedServer) markServerSaved?.Invoke();
+            if (!hasSupplierEdits() && hasServerEdits?.Invoke() != true && revision == _revision)
+            {
+                _failedRevision = null;
+                _savedRevision = revision;
+            }
+            return true;
+        }
+        finally
+        {
+            _writer.Release();
+        }
+    }
+
+    private sealed record SaveOutcome(bool SavedSupplier, bool SavedServer);
+
+    private async Task<SaveOutcome?> TrySaveSupplierSetupAsync(BasaltManagedConfiguration setup, bool serverOnly)
+    {
+        var saveSupplier = !serverOnly && (stageServer is null || hasSupplierEdits());
+        var saveServer = stageServer is not null && hasServerEdits?.Invoke() == true;
+        if (!saveSupplier && !saveServer)
+        {
+            return new SaveOutcome(SavedSupplier: false, SavedServer: false);
+        }
+
+        JsonObject? engine = null;
+        if (saveSupplier)
+        {
+            engine = stageSupplier();
+            if (engine is null) return null;
+        }
+
+        JsonObject? server = null;
+        if (saveServer)
+        {
+            server = stageServer!();
+            if (server is null) return null;
+        }
+
         if (!BasaltManagedConfiguration.TryReadDraft(setup.ConfigurationJson, out var root))
         {
             reportError("无法读取现有配置结构，供应商配置未保存。");
             return null;
         }
 
-        root["engine"] = engine;
+        if (engine is not null) root["engine"] = engine;
+        if (server is not null) root["server"] = server;
         var candidate = setup with { ConfigurationJson = root.ToJsonString() };
-        return await persist(candidate) ? candidate : null;
+        return await persist(candidate) ? new SaveOutcome(saveSupplier, saveServer) : null;
     }
 
     // Do not publish optimistic card/snapshot changes before both stores accept the selection.
@@ -181,6 +234,11 @@ internal sealed class BasaltDeploymentCoordinator(
         if (setup.UseModelConfiguration != true && HasPendingChanges)
         {
             if (!await FlushAsync()) return;
+            setup = currentSetup();
+        }
+        else if (setup.UseModelConfiguration == true && hasServerEdits?.Invoke() == true)
+        {
+            if (!await FlushServerOnlyAsync()) return;
             setup = currentSetup();
         }
         else if (!await persist(setup))

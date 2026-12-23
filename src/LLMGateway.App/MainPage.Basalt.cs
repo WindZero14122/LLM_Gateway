@@ -22,7 +22,9 @@ public sealed partial class MainPage
         string VisionGpu,
         string Running,
         string Spec,
-        string Advanced);
+        string Advanced,
+        string GpuMode = "",
+        string GpuShare = "");
 
     private sealed record BasaltModelSaveResult(
         bool Succeeded,
@@ -47,6 +49,8 @@ public sealed partial class MainPage
 
         private readonly ComboBox _context;
         private readonly ComboBox _gpu;
+        private readonly ComboBox _gpuMode;
+        private readonly TextBox _gpuShare;
         private readonly ComboBox _kv;
         private readonly ComboBox _vision;
         private readonly NumberBox _visionGpu;
@@ -55,6 +59,7 @@ public sealed partial class MainPage
         private readonly Control[] _structuredFields;
         private readonly int _contextChoices;
         private readonly int _gpuChoices;
+        private readonly int _gpuModeChoices;
         private readonly int _kvChoices;
         private readonly int _visionChoices;
         private readonly Action _onChanged;
@@ -63,7 +68,7 @@ public sealed partial class MainPage
         private bool _jsonValid = true;
         private string _baselineJson = "{}";
         private string _loadedJson = "{}";
-        private (string Context, string Kv, string Gpu, string Vision, double Slots, double Spec) _loadedFields;
+        private (string Context, string Kv, string Gpu, string GpuMode, string GpuShare, string Vision, double Slots, double Spec) _loadedFields;
 
         public BasaltParameterForm(
             string advancedHeader,
@@ -84,7 +89,20 @@ public sealed partial class MainPage
 
             _gpu = CreateChoice("GPU", ("", "默认"), ("0", "GPU 0"), ("1", "GPU 1"),
                 ("0,1", "GPU 0 和 1"), ("all", "所有 GPU"));
-            ToolTipService.SetToolTip(_gpu, "编号以 Basalt 为准。其他组合可在高级 JSON 中设置。");
+            ToolTipService.SetToolTip(_gpu, "编号以 Basalt 为准。选择多张 GPU 时需设置分工模式；其他组合可在高级 JSON 中设置。");
+
+            _gpuMode = CreateChoice("GPU 分工模式", ("", "默认（单卡无需设置）"), ("peer", "对等（peer）"),
+                ("split", "分层切分（split）"), ("tensor", "张量并行（tensor）"), ("pool", "多实例池（pool）"));
+            _gpuMode.Visibility = Visibility.Collapsed;
+            ToolTipService.SetToolTip(_gpuMode, "指定多张 GPU 时必填；单张 GPU 时应留空。");
+
+            _gpuShare = new TextBox
+            {
+                Header = "GPU 权重比例（可选，如 3,1）",
+                PlaceholderText = "留空按模式默认分配",
+                Visibility = Visibility.Collapsed
+            };
+            ToolTipService.SetToolTip(_gpuShare, "每张 GPU 对应一个正数权重，以逗号分隔（或在高级 JSON 中使用数组）。");
 
             _vision = CreateChoice("视觉模式", ("", "默认"), ("off", "关闭（off）"),
                 ("dynamic", "动态（dynamic）"), ("cpu", "CPU"), (VisionGpuChoice, "指定 GPU"));
@@ -120,6 +138,10 @@ public sealed partial class MainPage
 
             AutomationProperties.SetAutomationId(_context, ids.Context);
             AutomationProperties.SetAutomationId(_gpu, ids.Gpu);
+            if (!string.IsNullOrEmpty(ids.GpuMode))
+                AutomationProperties.SetAutomationId(_gpuMode, ids.GpuMode);
+            if (!string.IsNullOrEmpty(ids.GpuShare))
+                AutomationProperties.SetAutomationId(_gpuShare, ids.GpuShare);
             AutomationProperties.SetAutomationId(_kv, ids.Kv);
             AutomationProperties.SetAutomationId(_vision, ids.Vision);
             AutomationProperties.SetAutomationId(_visionGpu, ids.VisionGpu);
@@ -127,20 +149,35 @@ public sealed partial class MainPage
             AutomationProperties.SetAutomationId(_spec, ids.Spec);
             AutomationProperties.SetAutomationId(AdvancedBox, ids.Advanced);
 
-            _structuredFields = [_context, _gpu, _kv, _vision, _visionGpu, _running, _spec];
+            _structuredFields = [_context, _gpu, _gpuMode, _gpuShare, _kv, _vision, _visionGpu, _running, _spec];
             _contextChoices = _context.Items.Count;
             _gpuChoices = _gpu.Items.Count;
+            _gpuModeChoices = _gpuMode.Items.Count;
             _kvChoices = _kv.Items.Count;
             _visionChoices = _vision.Items.Count;
 
             FieldsPanel = new StackPanel
             {
                 Spacing = 8,
-                Children = { _context, _gpu, _kv, _vision, _visionGpu, _running, _spec }
+                Children = { _context, _gpu, _gpuMode, _gpuShare, _kv, _vision, _visionGpu, _running, _spec }
             };
 
             _context.SelectionChanged += (_, _) => HandleFieldsChanged();
-            _gpu.SelectionChanged += (_, _) => HandleFieldsChanged();
+            _gpu.SelectionChanged += (_, _) =>
+            {
+                UpdateMultiGpuVisibility();
+                HandleFieldsChanged();
+            };
+            _gpuMode.SelectionChanged += (_, _) =>
+            {
+                UpdateMultiGpuVisibility();
+                HandleFieldsChanged();
+            };
+            _gpuShare.TextChanged += (_, _) =>
+            {
+                UpdateMultiGpuVisibility();
+                HandleFieldsChanged();
+            };
             _kv.SelectionChanged += (_, _) => HandleFieldsChanged();
             _vision.SelectionChanged += (_, _) =>
             {
@@ -238,13 +275,15 @@ public sealed partial class MainPage
                 var edited = ReadFields();
                 if (edited.Context != _loadedFields.Context)
                 {
-                    if (edited.Context.Length == 0) root.Remove("max-context");
-                    else root["max-context"] = int.Parse(edited.Context, CultureInfo.InvariantCulture);
+                    if (edited.Context.Length == 0) RemoveProperty(root, "max-context");
+                    else SetProperty(root, "max-context", int.Parse(edited.Context, CultureInfo.InvariantCulture));
                 }
                 if (!edited.Slots.Equals(_loadedFields.Slots)) PutNumber("max-running", edited.Slots);
                 if (!edited.Spec.Equals(_loadedFields.Spec)) PutNumber("spec", edited.Spec);
                 if (edited.Kv != _loadedFields.Kv) PutText("kv", edited.Kv);
                 if (edited.Gpu != _loadedFields.Gpu) PutText("gpu", edited.Gpu);
+                if (edited.GpuMode != _loadedFields.GpuMode) PutText("gpu-mode", edited.GpuMode);
+                if (edited.GpuShare != _loadedFields.GpuShare) PutGpuShare(root, edited.GpuShare);
                 if (edited.Vision != _loadedFields.Vision)
                 {
                     if (edited.Vision == VisionGpuChoice)
@@ -253,7 +292,7 @@ public sealed partial class MainPage
                         return false;
                     }
                     if (int.TryParse(edited.Vision, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue))
-                        root["vision"] = indexValue;
+                        SetProperty(root, "vision", indexValue);
                     else
                         PutText("vision", edited.Vision);
                 }
@@ -264,13 +303,13 @@ public sealed partial class MainPage
 
                 void PutText(string name, string value)
                 {
-                    if (string.IsNullOrWhiteSpace(value)) root.Remove(name);
-                    else root[name] = value.Trim();
+                    if (string.IsNullOrWhiteSpace(value)) RemoveProperty(root, name);
+                    else SetProperty(root, name, value.Trim());
                 }
 
                 void PutNumber(string name, double value)
                 {
-                    if (double.IsNaN(value)) root.Remove(name);
+                    if (double.IsNaN(value)) RemoveProperty(root, name);
                     else if (!double.IsInteger(value) || value < int.MinValue || value > int.MaxValue)
                     {
                         var explanation = name switch
@@ -282,7 +321,7 @@ public sealed partial class MainPage
                         throw new BasaltParameterException($"配置参数 {sectionName}.{name} 无效：{explanation}");
                     }
                     else
-                        root[name] = checked((int)value);
+                        SetProperty(root, name, checked((int)value));
                 }
             }
             catch (BasaltParameterException ex)
@@ -312,42 +351,52 @@ public sealed partial class MainPage
             var edited = ReadFields();
             if (edited.Context != _loadedFields.Context)
             {
-                if (edited.Context.Length == 0) copy.Remove("max-context");
+                if (edited.Context.Length == 0) RemoveProperty(copy, "max-context");
                 else if (int.TryParse(edited.Context, NumberStyles.None, CultureInfo.InvariantCulture, out var ctx))
-                    copy["max-context"] = ctx;
+                    SetProperty(copy, "max-context", ctx);
             }
             if (!edited.Slots.Equals(_loadedFields.Slots))
             {
-                if (double.IsNaN(edited.Slots)) copy.Remove("max-running");
+                if (double.IsNaN(edited.Slots)) RemoveProperty(copy, "max-running");
                 else if (double.IsInteger(edited.Slots) && edited.Slots is >= int.MinValue and <= int.MaxValue)
-                    copy["max-running"] = checked((int)edited.Slots);
+                    SetProperty(copy, "max-running", checked((int)edited.Slots));
                 else return false;
             }
             if (!edited.Spec.Equals(_loadedFields.Spec))
             {
-                if (double.IsNaN(edited.Spec)) copy.Remove("spec");
+                if (double.IsNaN(edited.Spec)) RemoveProperty(copy, "spec");
                 else if (double.IsInteger(edited.Spec) && edited.Spec is >= int.MinValue and <= int.MaxValue)
-                    copy["spec"] = checked((int)edited.Spec);
+                    SetProperty(copy, "spec", checked((int)edited.Spec));
                 else return false;
             }
             if (edited.Kv != _loadedFields.Kv)
             {
-                if (string.IsNullOrWhiteSpace(edited.Kv)) copy.Remove("kv");
-                else copy["kv"] = edited.Kv.Trim();
+                if (string.IsNullOrWhiteSpace(edited.Kv)) RemoveProperty(copy, "kv");
+                else SetProperty(copy, "kv", edited.Kv.Trim());
             }
             if (edited.Gpu != _loadedFields.Gpu)
             {
-                if (string.IsNullOrWhiteSpace(edited.Gpu)) copy.Remove("gpu");
-                else copy["gpu"] = edited.Gpu.Trim();
+                if (string.IsNullOrWhiteSpace(edited.Gpu)) RemoveProperty(copy, "gpu");
+                else SetProperty(copy, "gpu", edited.Gpu.Trim());
+            }
+            if (edited.GpuMode != _loadedFields.GpuMode)
+            {
+                if (string.IsNullOrWhiteSpace(edited.GpuMode)) RemoveProperty(copy, "gpu-mode");
+                else SetProperty(copy, "gpu-mode", edited.GpuMode.Trim());
+            }
+            if (edited.GpuShare != _loadedFields.GpuShare)
+            {
+                try { PutGpuShare(copy, edited.GpuShare); }
+                catch (JsonException) { return false; }
             }
             if (edited.Vision != _loadedFields.Vision)
             {
                 if (edited.Vision == VisionGpuChoice) return false;
-                if (string.IsNullOrWhiteSpace(edited.Vision)) copy.Remove("vision");
+                if (string.IsNullOrWhiteSpace(edited.Vision)) RemoveProperty(copy, "vision");
                 else if (int.TryParse(edited.Vision, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue))
-                    copy["vision"] = indexValue;
+                    SetProperty(copy, "vision", indexValue);
                 else
-                    copy["vision"] = edited.Vision.Trim();
+                    SetProperty(copy, "vision", edited.Vision.Trim());
             }
 
             preview = copy;
@@ -366,21 +415,24 @@ public sealed partial class MainPage
             _loading = true;
             try
             {
-                var contextValue = row["max-context"];
+                var contextValue = FindPropertyValue(row, "max-context");
                 SelectChoice(_context, double.IsNaN(ReadNumber(contextValue))
                     ? ""
                     : ReadNumber(contextValue).ToString(CultureInfo.InvariantCulture), _contextChoices);
-                SelectChoice(_kv, ReadScalarOrJson(row["kv"]), _kvChoices);
-                SelectChoice(_gpu, ReadScalarOrJson(row["gpu"]), _gpuChoices);
+                SelectChoice(_kv, ReadScalarOrJson(FindPropertyValue(row, "kv")), _kvChoices);
+                SelectChoice(_gpu, ReadScalarOrJson(FindPropertyValue(row, "gpu")), _gpuChoices);
+                SelectChoice(_gpuMode, ReadScalarOrJson(FindPropertyValue(row, "gpu-mode")), _gpuModeChoices);
+                _gpuShare.Text = ReadScalarOrJson(FindPropertyValue(row, "gpu-share"));
 
-                var visionValue = ReadScalarOrJson(row["vision"]);
+                var visionValue = ReadScalarOrJson(FindPropertyValue(row, "vision"));
                 var hasIndex = int.TryParse(visionValue, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue);
                 _visionGpu.Value = hasIndex ? indexValue : double.NaN;
                 SelectChoice(_vision, hasIndex ? VisionGpuChoice : visionValue, _visionChoices);
                 _visionGpu.Visibility = hasIndex ? Visibility.Visible : Visibility.Collapsed;
 
-                _running.Value = ReadNumber(row["max-running"]);
-                _spec.Value = ReadNumber(row["spec"]);
+                _running.Value = ReadNumber(FindPropertyValue(row, "max-running"));
+                _spec.Value = ReadNumber(FindPropertyValue(row, "spec"));
+                UpdateMultiGpuVisibility();
                 _loadedFields = ReadFields();
                 AdvancedBox.IsReadOnly = false;
             }
@@ -390,7 +442,14 @@ public sealed partial class MainPage
             }
 
             static double ReadNumber(JsonNode? node)
-                => node is JsonValue value && value.TryGetValue<int>(out var number) ? number : double.NaN;
+            {
+                if (node is not JsonValue value) return double.NaN;
+                if (value.TryGetValue<int>(out var number)) return number;
+                if (value.TryGetValue<string>(out var text) &&
+                    int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                    return parsed;
+                return double.NaN;
+            }
 
             static string ReadScalarOrJson(JsonNode? node)
             {
@@ -404,8 +463,63 @@ public sealed partial class MainPage
             }
         }
 
-        private (string Context, string Kv, string Gpu, string Vision, double Slots, double Spec) ReadFields()
-            => (ChoiceValue(_context), ChoiceValue(_kv), ChoiceValue(_gpu), ReadVisionValue(), _running.Value, _spec.Value);
+        private void UpdateMultiGpuVisibility()
+        {
+            var gpu = ChoiceValue(_gpu).Trim();
+            var isMulti = string.Equals(gpu, "all", StringComparison.OrdinalIgnoreCase) ||
+                gpu.Contains(',', StringComparison.Ordinal);
+            var visibility = isMulti ||
+                !string.IsNullOrEmpty(ChoiceValue(_gpuMode)) ||
+                !string.IsNullOrWhiteSpace(_gpuShare.Text)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            _gpuMode.Visibility = visibility;
+            _gpuShare.Visibility = visibility;
+        }
+
+        private static string? FindPropertyKey(JsonObject obj, string name)
+            => obj.Select(pair => pair.Key)
+                .FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
+
+        private static JsonNode? FindPropertyValue(JsonObject obj, string name)
+            => FindPropertyKey(obj, name) is { } key ? obj[key] : null;
+
+        private static void RemoveProperty(JsonObject obj, string name)
+        {
+            var keys = obj.Select(pair => pair.Key)
+                .Where(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            foreach (var key in keys) obj.Remove(key);
+        }
+
+        private static void SetProperty(JsonObject obj, string canonicalName, JsonNode value)
+        {
+            RemoveProperty(obj, canonicalName);
+            obj[canonicalName] = value;
+        }
+
+        private static void PutGpuShare(JsonObject obj, string raw)
+        {
+            var trimmed = raw.Trim();
+            if (trimmed.Length == 0)
+            {
+                RemoveProperty(obj, "gpu-share");
+                return;
+            }
+            if (trimmed.StartsWith('['))
+            {
+                if (JsonNode.Parse(trimmed) is JsonArray array)
+                {
+                    SetProperty(obj, "gpu-share", array);
+                    return;
+                }
+                throw new JsonException("gpu-share JSON 格式无效。");
+            }
+            SetProperty(obj, "gpu-share", trimmed);
+        }
+
+        private (string Context, string Kv, string Gpu, string GpuMode, string GpuShare, string Vision, double Slots, double Spec) ReadFields()
+            => (ChoiceValue(_context), ChoiceValue(_kv), ChoiceValue(_gpu), ChoiceValue(_gpuMode), _gpuShare.Text.Trim(), ReadVisionValue(), _running.Value, _spec.Value);
 
         private string ReadVisionValue()
         {
@@ -446,7 +560,8 @@ public sealed partial class MainPage
         private static void SelectChoice(ComboBox box, string value, int knownChoices)
         {
             while (box.Items.Count > knownChoices) box.Items.RemoveAt(box.Items.Count - 1);
-            var index = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == value);
+            var index = box.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                string.Equals((string)item.Tag, value, StringComparison.OrdinalIgnoreCase));
             if (index is null)
             {
                 index = new ComboBoxItem { Content = "当前自定义值：" + value, Tag = value };
@@ -704,6 +819,15 @@ public sealed partial class MainPage
             return new JsonObject();
         }
 
+        static JsonObject ExtractServer(string configJson)
+        {
+            if (BasaltManagedConfiguration.TryReadDraft(configJson, out var parsed) && parsed["server"] is JsonObject srv)
+                return srv.DeepClone().AsObject();
+            if (TryParseJsonObject(configJson, out var fallbackRoot) && fallbackRoot["server"] is JsonObject fallbackSrv)
+                return fallbackSrv.DeepClone().AsObject();
+            return new JsonObject();
+        }
+
         static JsonObject ExtractModelParameters(JsonObject entry)
         {
             var copy = new JsonObject();
@@ -761,9 +885,51 @@ public sealed partial class MainPage
                 VisionGpu: "BasaltVisionGpuIndex",
                 Running: "BasaltMaxRunning",
                 Spec: "BasaltSpeculativeSteps",
-                Advanced: "BasaltAdvancedConfiguration"),
+                Advanced: "BasaltAdvancedConfiguration",
+                GpuMode: "BasaltGpuMode",
+                GpuShare: "BasaltGpuShare"),
             onChanged: () => supplierChanged());
         supplierForm.Load(ExtractEngine(lastSavedJson), resetBaseline: true);
+
+        var serverLoading = false;
+        var serverBaselineJson = "{}";
+        var serverAdvancedBox = new TextBox
+        {
+            Header = "Basalt 服务 JSON（server，全局共享）",
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 100,
+            MaxHeight = 220,
+            MaxLength = 262_144
+        };
+        AutomationProperties.SetAutomationId(serverAdvancedBox, "BasaltServerAdvancedConfiguration");
+        void LoadServerBox(JsonObject serverObj, bool resetBaseline)
+        {
+            var formatted = serverObj.ToJsonString(json);
+            serverLoading = true;
+            try { serverAdvancedBox.Text = formatted; }
+            finally { serverLoading = false; }
+            if (resetBaseline) serverBaselineJson = formatted;
+        }
+        LoadServerBox(ExtractServer(lastSavedJson), resetBaseline: true);
+        serverAdvancedBox.TextChanged += (_, _) =>
+        {
+            if (!serverLoading) supplierChanged();
+        };
+        var serverHint = new TextBlock
+        {
+            Text = "用于设置 Basalt 的 server 专属参数（如 lazy、max-payload-mib、gbnf-grammar、more-samplers、session-headers、force-call-on-reopen 及扩展采样默认值）。host、port、image-remote-only、totals-file 及保留项由网关强制管理。",
+            Opacity = 0.72,
+            TextWrapping = TextWrapping.Wrap
+        };
+        var serverExpander = new Expander
+        {
+            Header = "高级 JSON（server，全局共享）",
+            Content = new StackPanel { Spacing = 6, Children = { serverHint, serverAdvancedBox } },
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            IsExpanded = false
+        };
 
         BasaltManagedConfiguration CurrentSetup() =>
             new(executable.Text, lastSavedJson, activeAlias, useModelConfig, migratedEngineScopes);
@@ -807,15 +973,33 @@ public sealed partial class MainPage
             return null;
         }
 
+        JsonObject? StageServer()
+        {
+            if (TryParseJsonObject(serverAdvancedBox.Text, out var parsedServer))
+                return parsedServer;
+
+            ReportSupplierError("高级 JSON（server）格式无效，请修正后再保存。");
+            return null;
+        }
+
         void MarkSupplierSaved()
         {
             supplierForm.MarkSaved();
-            supplierError.Visibility = Visibility.Collapsed;
+            if (!HasServerEdits()) supplierError.Visibility = Visibility.Collapsed;
+        }
+
+        bool HasServerEdits() => serverAdvancedBox.Text != serverBaselineJson;
+
+        void MarkServerSaved()
+        {
+            serverBaselineJson = serverAdvancedBox.Text;
+            if (!supplierForm.HasUnsavedEdits()) supplierError.Visibility = Visibility.Collapsed;
         }
 
         var deployment = new BasaltDeploymentCoordinator(
             CurrentSetup, supplierForm.HasUnsavedEdits, StageSupplier, MarkSupplierSaved,
-            candidate => PersistCandidateAsync(candidate, ReportSupplierError), ReportSupplierError);
+            candidate => PersistCandidateAsync(candidate, ReportSupplierError), ReportSupplierError,
+            HasServerEdits, StageServer, MarkServerSaved);
         var body = new StackPanel { Spacing = 14 };
         supplierChanged = () =>
         {
@@ -1044,7 +1228,9 @@ public sealed partial class MainPage
                     VisionGpu: "BasaltModelVisionGpuIndex",
                     Running: "BasaltModelMaxRunning",
                     Spec: "BasaltModelSpeculativeSteps",
-                    Advanced: "BasaltModelAdvancedConfiguration"),
+                    Advanced: "BasaltModelAdvancedConfiguration",
+                    GpuMode: "BasaltModelGpuMode",
+                    GpuShare: "BasaltModelGpuShare"),
                 onChanged: static () => { },
                 advancedMinHeight: 120,
                 advancedMaxHeight: 220);
@@ -1388,6 +1574,7 @@ public sealed partial class MainPage
         body.Children.Add(progress);
         body.Children.Add(Section("供应商配置", supplierForm.FieldsPanel));
         body.Children.Add(supplierForm.AdvancedExpander);
+        body.Children.Add(serverExpander);
         body.Children.Add(Section("Basalt 程序", executableRow));
 
         async Task RunEditorActionAsync(Func<Task> action, BasaltRuntimeAction requestedAction = BasaltRuntimeAction.None)
@@ -1496,6 +1683,7 @@ public sealed partial class MainPage
 
             browse.IsEnabled = ready;
             supplierForm.SetEnabled(ready);
+            serverAdvancedBox.IsEnabled = ready;
             BasaltAddModelButton.IsEnabled = ready;
 
             BasaltSourceProviderButton.IsEnabled = ready;
@@ -1534,7 +1722,11 @@ public sealed partial class MainPage
         _basaltDiscardDraft = () =>
         {
             executable.Text = baselinePath;
-            deployment.DiscardPendingChanges(savedJson => supplierForm.Load(ExtractEngine(savedJson), resetBaseline: true));
+            deployment.DiscardPendingChanges(savedJson =>
+            {
+                supplierForm.Load(ExtractEngine(savedJson), resetBaseline: true);
+                LoadServerBox(ExtractServer(savedJson), resetBaseline: true);
+            });
             supplierError.Visibility = Visibility.Collapsed;
             updateButtons();
         };

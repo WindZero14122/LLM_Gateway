@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.7
+
+- Basalt 托管配置新增独立折叠的「高级 JSON（server，全局共享）」编辑器，支持自动保存和部署前单独刷盘 `server` 段参数（如 `lazy`、`max-payload-mib`、`gbnf-grammar`、`more-samplers`、`session-headers` 等）；`host`、`port`、`image-remote-only`、`totals-file` 及保留项仍由网关管理。
+- Basalt 表单在多卡或 `all` 时自动展开 GPU 分工模式（`gpu-mode`）与可选权重（`gpu-share`）；兼容 JSON 字符串整数与混合大小写键回显/覆盖，避免重复键冲突；放宽 `kv`/`drafter`/`ple-io`/`gpu-mode` 枚举校验的大小写限制。
+- Basalt 模型编辑弹窗隐藏不生效的网关级「Reasoning 参数处理」选项并保留既有存储值；移除 `FillStarterDefaults` 中已被 128K 默认覆盖的 8192 死分支；同步更新 `docs/basalt-managed-provider.md`。
+
 ## 1.12.6
 
 - WebDAV 新增独立的项目记忆同步选项，按账号和同步空间明确开启，默认关闭。只同步可移植的普通项目记忆，不包括本机工作区、会话、凭据或受保护的开发规则。

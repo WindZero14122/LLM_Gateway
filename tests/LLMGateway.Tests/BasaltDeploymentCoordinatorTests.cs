@@ -366,6 +366,79 @@ public sealed class BasaltDeploymentCoordinatorTests
         Assert.Equal(rows[1], db["b"]);
     }
 
+    [Fact]
+    public async Task ServerEditsSaveWithModelProfileEvenWhenSupplierDraftIsInvalid()
+    {
+        var serverDirty = true;
+        var serverSaved = false;
+        var serverValue = "on";
+        var saved = _saved with { UseModelConfiguration = true };
+        var flow = new BasaltDeploymentCoordinator(
+            () => saved,
+            hasSupplierEdits: () => true,
+            stageSupplier: () => throw new InvalidOperationException("Should not stage unused invalid engine draft"),
+            markSupplierSaved: () => throw new InvalidOperationException("Should not mark supplier saved"),
+            persist: candidate =>
+            {
+                saved = candidate;
+                return Task.FromResult(true);
+            },
+            reportError: _ => _events.Add("invalid"),
+            hasServerEdits: () => serverDirty,
+            stageServer: () => new JsonObject { ["more-samplers"] = serverValue },
+            markServerSaved: () =>
+            {
+                serverDirty = false;
+                serverSaved = true;
+            });
+
+        await flow.ToggleAsync(
+            running: false,
+            unload: () => Task.CompletedTask,
+            preflight: () => Task.FromResult(true),
+            apply: setup =>
+            {
+                var launch = setup.CreateLaunchConfiguration(18082, checkFiles: false);
+                Assert.Equal("on", launch["server"]!["more-samplers"]!.GetValue<string>());
+                Assert.Equal(262144, launch["models"]![0]!["max-context"]!.GetValue<int>());
+                return Task.CompletedTask;
+            });
+
+        Assert.True(serverSaved);
+        Assert.False(serverDirty);
+        Assert.True(flow.HasPendingChanges); // Unused engine draft remains dirty.
+    }
+
+    [Fact]
+    public async Task ServerAndSupplierEditsFlushTogetherAndDoNotOverwriteEachOther()
+    {
+        var supplierDirty = true;
+        var serverDirty = true;
+        var saved = _saved;
+        var flow = new BasaltDeploymentCoordinator(
+            () => saved,
+            hasSupplierEdits: () => supplierDirty,
+            stageSupplier: () => new JsonObject { ["max-context"] = 65536 },
+            markSupplierSaved: () => supplierDirty = false,
+            persist: candidate =>
+            {
+                saved = candidate;
+                return Task.FromResult(true);
+            },
+            reportError: _ => _events.Add("invalid"),
+            hasServerEdits: () => serverDirty,
+            stageServer: () => new JsonObject { ["lazy"] = true },
+            markServerSaved: () => serverDirty = false);
+
+        Assert.True(await flow.FlushAsync());
+        Assert.False(supplierDirty);
+        Assert.False(serverDirty);
+        Assert.False(flow.HasPendingChanges);
+        var root = JsonNode.Parse(saved.ConfigurationJson)!;
+        Assert.Equal(65536, root["engine"]!["max-context"]!.GetValue<int>());
+        Assert.True(root["server"]!["lazy"]!.GetValue<bool>());
+    }
+
     private int SavedSupplierContext() =>
         JsonNode.Parse(_saved.ConfigurationJson)!["engine"]!["max-context"]!.GetValue<int>();
 }

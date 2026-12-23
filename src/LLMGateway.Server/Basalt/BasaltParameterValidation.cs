@@ -76,18 +76,17 @@ internal static class BasaltParameterValidation
                     ? null : "应为整数，Windows 至少 256 MiB，Linux 至少 128 MiB。",
                 "idle-unload" or "idle-sleep" => DecimalInRange(value, 0, double.MaxValue) ? null : "应为非负秒数。",
                 "adapt-decay" => DecimalInRange(value, 0, 1) ? null : "应为 0–1 的数字。",
-                "kv" => OneOf(value, "fp16", "int8", "fp8", "nvfp4", "q4_0", "k8v4", "k8v5")
+                "kv" => OneOfIgnoreCase(value, "fp16", "int8", "fp8", "nvfp4", "q4_0", "k8v4", "k8v5")
                     ? null : "应为 FP16、INT8、FP8、NVFP4、Q4_0、K8V4 或 K8V5。",
-                "drafter" => OneOf(value, "mtp", "dflash2") ? null : "应为 mtp 或 dflash2。",
-                "ple-io" => OneOf(value, "direct", "ram") ? null : "应为 direct 或 ram。",
-                "gpu-mode" => OneOf(value, "peer", "split", "tensor", "pool") ? null : "应为 peer、split、tensor 或 pool。",
+                "drafter" => OneOfIgnoreCase(value, "mtp", "dflash2") ? null : "应为 mtp 或 dflash2。",
+                "ple-io" => OneOfIgnoreCase(value, "direct", "ram") ? null : "应为 direct 或 ram。",
+                "gpu-mode" => OneOfIgnoreCase(value, "peer", "split", "tensor", "pool") ? null : "应为 peer、split、tensor 或 pool。",
                 "gpu-share" => GpuShares(value, out _) ? null : "应为多个正数，以数组或逗号分隔。",
                 "gpu" => Gpu(value) ? null : "应为 GPU 编号、无重复的逗号分隔编号，或 all。",
                 "vision" => InRange(value, 0) || OneOfServer(value, "off", "dynamic", "cpu") ||
                     (String(value) is { } vision && GpuIndex(vision.Trim(), out _))
                     ? null : "应为 off、dynamic、cpu 或非负 GPU 编号。",
-                "reasoning-effort" => OneOf(value, "none", "low", "medium", "high", "xhigh", "max") ||
-                    (String(value) is { } effort && OneOf(JsonValue.Create(effort.ToLowerInvariant()), "none", "low", "medium", "high", "xhigh", "max"))
+                "reasoning-effort" => OneOfIgnoreCase(value, "none", "low", "medium", "high", "xhigh", "max")
                     ? null : "应为 none、low、medium、high、xhigh 或 max。",
                 "resident-experts" or "fit-max-tokens" or "kv-pool" or "lazy" =>
                     value is JsonValue flag && flag.TryGetValue<bool>(out _) ? null : "应为 true 或 false。",
@@ -132,8 +131,8 @@ internal static class BasaltParameterValidation
     private static string? String(JsonNode? node)
         => node is JsonValue scalar && scalar.TryGetValue<string>(out var text) ? text : null;
 
-    private static bool OneOf(JsonNode? node, params string[] choices)
-        => String(node) is { } text && choices.Contains(text, StringComparer.Ordinal);
+    private static bool OneOfIgnoreCase(JsonNode? node, params string[] choices)
+        => String(node) is { } text && choices.Contains(text, StringComparer.OrdinalIgnoreCase);
 
     private static bool OneOfServer(JsonNode? node, params string[] choices)
         => String(node) is { } text && choices.Contains(text.Trim(), StringComparer.OrdinalIgnoreCase);

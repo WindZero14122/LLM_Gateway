@@ -237,10 +237,48 @@ public sealed class BasaltManagedProviderTests
     {
         var root = Setup();
         root["engine"]!["gpu"] = " all ";
+        root["engine"]!["kv"] = "INT8";
+        root["engine"]!["drafter"] = "MTP";
+        root["engine"]!["ple-io"] = "Direct";
         root["models"]![0]!["reasoning-effort"] = "High";
         root["models"]![0]!["vision"] = "Dynamic";
         root["models"]![0]!["max-running"] = "2";
         _ = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+    }
+
+    [Fact]
+    public void ServerSectionSettingsPassThroughWhileForcedBoundaryKeysStayProtected()
+    {
+        var root = Setup();
+        root["server"]!["lazy"] = true;
+        root["server"]!["more-samplers"] = "on";
+        root["server"]!["gbnf-grammar"] = "on";
+        root["server"]!["max-payload-mib"] = 64;
+        var launch = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+        Assert.True(launch["server"]!["lazy"]!.GetValue<bool>());
+        Assert.Equal("on", launch["server"]!["more-samplers"]!.GetValue<string>());
+        Assert.Equal("on", launch["server"]!["gbnf-grammar"]!.GetValue<string>());
+        Assert.Equal(64, launch["server"]!["max-payload-mib"]!.GetValue<int>());
+        Assert.Equal("127.0.0.1", launch["server"]!["host"]!.GetValue<string>());
+        Assert.Equal(18082, launch["server"]!["port"]!.GetValue<int>());
+        Assert.True(launch["server"]!["image-remote-only"]!.GetValue<bool>());
+        Assert.Equal("none", launch["server"]!["totals-file"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void FillStarterDefaultsDoesNotSetStale8KContextOnBlankEntry()
+    {
+        var root = BasaltManagedConfiguration.ReadDraft(BasaltManagedConfiguration.InitialJson);
+        var entry = new JsonObject
+        {
+            ["alias"] = "qwen4-35b-a3b",
+            ["model"] = Path.Combine(Root, "Qwen4-35B-A3B.basalt")
+        };
+        Assert.True(BasaltManagedConfiguration.FillStarterDefaults(root, entry));
+        Assert.False(entry.ContainsKey("max-context"));
+        Assert.Equal(1, entry["max-running"]!.GetValue<int>());
+        Assert.Equal("int8", entry["kv"]!.GetValue<string>());
+        Assert.Equal(0, entry["spec"]!.GetValue<int>());
     }
 
 

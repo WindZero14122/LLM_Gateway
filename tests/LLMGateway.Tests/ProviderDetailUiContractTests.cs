@@ -169,6 +169,17 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("_gpu = CreateChoice(", code, StringComparison.Ordinal);
         Assert.Contains("Tag = value", code, StringComparison.Ordinal);
         Assert.Contains("if (edited.Vision != _loadedFields.Vision)", code, StringComparison.Ordinal);
+        Assert.Contains("_gpuMode = CreateChoice(", code, StringComparison.Ordinal);
+        Assert.Contains("_gpuShare = new TextBox", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltServerAdvancedConfiguration", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltGpuMode", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltGpuShare", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltModelGpuMode", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltModelGpuShare", code, StringComparison.Ordinal);
+        Assert.Contains("FindPropertyValue(", code, StringComparison.Ordinal);
+        Assert.Contains("SetProperty(", code, StringComparison.Ordinal);
+        var main = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        Assert.Contains("reasoningPolicyCombo.Visibility = Visibility.Collapsed;", main, StringComparison.Ordinal);
     }
 
     [Fact]
