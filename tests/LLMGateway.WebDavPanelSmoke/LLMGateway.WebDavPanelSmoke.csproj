@@ -18,8 +18,20 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2526" />
     <ProjectReference Include="../../src/LLMGateway.Core/LLMGateway.Core.csproj" />
     <ProjectReference Include="../../src/LLMGateway.Server/LLMGateway.Server.csproj" />
+    <Compile Include="../../src/LLMGateway.App/MaterialSurface.cs" Link="Appearance/MaterialSurface.cs" />
+    <Compile Include="../../src/LLMGateway.App/LiquidGlassSurface.cs" Link="Appearance/LiquidGlassSurface.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundPolicy.cs" Link="Appearance/MainWindowBackgroundPolicy.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundSettings.cs" Link="Appearance/MainWindowBackgroundSettings.cs" />
+    <Compile Include="../../src/LLMGateway.App/MainWindowBackgroundImageStore.cs" Link="Appearance/MainWindowBackgroundImageStore.cs" />
+    <Compile Include="../../src/LLMGateway.App/LiquidRainbowFieldModel.cs" Link="Appearance/LiquidRainbowFieldModel.cs" />
+    <Compile Include="../../src/LLMGateway.App/Controls/MainWindowBackgroundSurface.cs" Link="Appearance/MainWindowBackgroundSurface.cs" />
+    <Compile Include="../../src/LLMGateway.App/WindowBackdropCoordinator.cs" Link="Appearance/WindowBackdropCoordinator.cs" />
+    <Compile Include="../../src/LLMGateway.App/DialogAppearancePolicy.cs" Link="Appearance/DialogAppearancePolicy.cs" />
+    <Compile Include="../../src/LLMGateway.App/AppearanceSettingsSubscriptions.cs" Link="Appearance/AppearanceSettingsSubscriptions.cs" />
     <Compile Include="../../src/LLMGateway.App/ContentCard.cs" Link="ContentCard.cs" />
     <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="UiAsyncEventGuard.cs" />
+    <Page Include="../../src/LLMGateway.App/Controls/WebDavKeyInboxView.xaml" Link="Controls/WebDavKeyInboxView.xaml" />
+    <Compile Include="../../src/LLMGateway.App/Controls/WebDavKeyInbox*.cs" Link="Controls/%(Filename)%(Extension)" />
     <Page Include="../../src/LLMGateway.App/Controls/WebDavSyncPanel.xaml" Link="Controls/WebDavSyncPanel.xaml" />
     <Compile Include="../../src/LLMGateway.App/Controls/WebDavSyncPanel.xaml.cs" Link="Controls/WebDavSyncPanel.xaml.cs" />
   </ItemGroup>

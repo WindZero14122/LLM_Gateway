@@ -137,6 +137,7 @@ public sealed partial class App : Application
                 "memory decision removed only B's pending card; A's remains");
             ToggleMemory();await UntilScope(b,false); await Wait(()=>memoryScope.IsChecked==false);
             Check(await coordinator.GetProjectMemoryScopeAsync(a),"revoking B's consent leaves A's consent unchanged");
+            await CheckKeyInbox(panel, scroller);
             Finish(null);
         }
         catch(Exception ex){ Finish(ex); }

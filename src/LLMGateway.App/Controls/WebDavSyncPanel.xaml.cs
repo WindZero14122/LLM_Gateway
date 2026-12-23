@@ -29,11 +29,31 @@ public sealed partial class WebDavSyncPanel : UserControl
     public const string AutoSyncEnabledSettingKey = "Sync.WebDav.AutoSyncEnabled";
     public const string LastSyncTimeSettingKey = "Sync.WebDav.LastSyncTimeUtc";
 
+    // No production caller until fixed-scope transport/authority and session hosting are reviewed.
+    // Editing the target never transfers a grant or an existing suggestion to another account.
+    internal void SetKeyInboxHost(Window owner, IWebDavKeyInboxPort? selected)
+    {
+        DetachKeyInbox();
+        if (selected is null) return;
+        KeyInboxHost.Content = new WebDavKeyInboxView(owner, selected);
+        KeyInboxHost.Visibility = Visibility.Visible;
+    }
+    private void DetachKeyInbox()
+    {
+        (KeyInboxHost.Content as WebDavKeyInboxView)?.Dispose();
+        KeyInboxHost.Content = null;
+        KeyInboxHost.Visibility = Visibility.Collapsed;
+    }
+
     public WebDavSyncPanel()
     {
         InitializeComponent();
         SyncProjectMemoriesCheckBox.Checked += MemoryScopeChanged;
         SyncProjectMemoriesCheckBox.Unchecked += MemoryScopeChanged;
+        foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
+            box.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) => DetachKeyInbox());
+        PasswordBox.PasswordChanged += (_, _) => DetachKeyInbox();
+        PassphraseBox.PasswordChanged += (_, _) => DetachKeyInbox();
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
