@@ -90,6 +90,14 @@
                                            AutomationProperties.AccessibilityView="Raw" />
                             </StackPanel>
                         </ToggleButton>
+                        <ToggleButton x:Name="GitTabButton" Content="Git" IsChecked="False"
+                                      Click="GitTabButton_Click"
+                                      Width="62" Height="32" MinWidth="62" MaxWidth="62" Padding="4,0"
+                                      HorizontalAlignment="Left" VerticalAlignment="Center"
+                                      HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                      ToolTipService.ToolTip="Git 工作树（长按拖动可调整顺序）"
+                                      AutomationProperties.AutomationId="SidebarGitTabButton"
+                                      AutomationProperties.Name="Git" />
                     </StackPanel>
                     <Border x:Name="TabDropIndicator" Width="2" Height="24"
                             HorizontalAlignment="Left" VerticalAlignment="Center" CornerRadius="1"
@@ -120,6 +128,7 @@
                 <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
                 <local:SidebarBrowserPage x:Name="BrowserPageContent" Visibility="Collapsed" />
                 <local:SidebarTerminalPage x:Name="TerminalPageContent" Visibility="Collapsed" />
+                <local:SidebarGitPage x:Name="GitPageContent" Visibility="Collapsed" />
                 <ScrollViewer x:Name="AgentProgressScroll" Visibility="Collapsed"
                               HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled"
                               HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"

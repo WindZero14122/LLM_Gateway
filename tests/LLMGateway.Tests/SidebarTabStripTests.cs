@@ -14,7 +14,7 @@ public sealed class SidebarTabStripTests
     {
         Assert.Empty(SidebarTabStripLogic.ParseHidden(null));
         Assert.Empty(SidebarTabStripLogic.ParseHidden("unknown"));
-        Assert.Empty(SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal,tasks"));
+        Assert.Empty(SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal,tasks,git"));
         var order = new[] { SidebarTab.Terminal, SidebarTab.Browser, SidebarTab.Inspiration, SidebarTab.Files, SidebarTab.Cost };
         var hidden = SidebarTabStripLogic.ParseHidden("browser, terminal,unknown");
         Assert.Equal(2, hidden.Count);
@@ -23,7 +23,7 @@ public sealed class SidebarTabStripTests
         Assert.Equal(SidebarTab.Terminal, SidebarTabStripLogic.ResolveVisibleTab(order, new HashSet<SidebarTab>(), SidebarTab.Terminal));
         Assert.Equal(SidebarTab.Terminal, order[0]);
         var moved = SidebarTabStripLogic.MoveVisibleAdjacent(order, SidebarTabStripLogic.ParseHidden("browser"), SidebarTab.Terminal, 1);
-        Assert.Equal(new[] { SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Terminal, SidebarTab.Files, SidebarTab.Cost, SidebarTab.Tasks }, moved);
+        Assert.Equal(new[] { SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Terminal, SidebarTab.Files, SidebarTab.Cost, SidebarTab.Tasks, SidebarTab.Git }, moved);
         Assert.Null(SidebarTabStripLogic.MoveVisibleAdjacent(order, hidden, SidebarTab.Browser, 1));
     }
 
@@ -55,31 +55,32 @@ public sealed class SidebarTabStripTests
         var resolved = SidebarTabStripLogic.ParseOrder(" terminal | legacy-tab | COST | terminal | files ");
 
         Assert.Equal(
-            [SidebarTab.Terminal, SidebarTab.Cost, SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Tasks],
+            [SidebarTab.Terminal, SidebarTab.Cost, SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Browser, SidebarTab.Tasks, SidebarTab.Git],
             resolved);
 
         var serialized = SidebarTabStripLogic.SerializeOrder(resolved);
-        Assert.Equal("terminal|cost|files|inspiration|browser|tasks", serialized);
+        Assert.Equal("terminal|cost|files|inspiration|browser|tasks|git", serialized);
         Assert.Equal(resolved, SidebarTabStripLogic.ParseOrder(serialized));
     }
 
     [Fact]
-    public void Legacy_order_appends_tasks_without_reordering_existing_tabs()
+    public void Legacy_order_appends_tasks_and_git_without_reordering_existing_tabs()
     {
         var order = SidebarTabStripLogic.ParseOrder("terminal|cost|browser|files|inspiration");
         Assert.Equal([SidebarTab.Terminal, SidebarTab.Cost, SidebarTab.Browser,
-            SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Tasks], order);
+            SidebarTab.Files, SidebarTab.Inspiration, SidebarTab.Tasks, SidebarTab.Git], order);
         Assert.DoesNotContain(SidebarTab.Tasks, SidebarTabStripLogic.ParseHidden("terminal,cost"));
+        Assert.DoesNotContain(SidebarTab.Git, SidebarTabStripLogic.ParseHidden("terminal,cost"));
     }
 
     [Fact]
     public void Hiding_selected_tasks_falls_back_and_settings_allow_tasks_as_the_only_tab()
     {
-        var order = SidebarTabStripLogic.ParseOrder("tasks|browser|inspiration|files|cost|terminal");
+        var order = SidebarTabStripLogic.ParseOrder("tasks|browser|inspiration|files|cost|terminal|git");
         var hiddenTasks = SidebarTabStripLogic.ParseHidden("tasks,browser");
         Assert.Equal(SidebarTab.Inspiration,
             SidebarTabStripLogic.ResolveVisibleTab(order, hiddenTasks, SidebarTab.Tasks));
-        var onlyTasks = SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal");
+        var onlyTasks = SidebarTabStripLogic.ParseHidden("inspiration,files,cost,browser,terminal,git");
         Assert.Equal(SidebarTab.Tasks,
             SidebarTabStripLogic.ResolveVisibleTab(order, onlyTasks, SidebarTab.Inspiration));
         Assert.Equal(SidebarTab.Tasks,
@@ -87,7 +88,7 @@ public sealed class SidebarTabStripTests
 
         var moved = SidebarTabStripLogic.MoveVisibleAdjacent(order, new HashSet<SidebarTab>(), SidebarTab.Tasks, 1);
         Assert.NotNull(moved);
-        Assert.Equal("browser|tasks|inspiration|files|cost|terminal", SidebarTabStripLogic.SerializeOrder(moved));
+        Assert.Equal("browser|tasks|inspiration|files|cost|terminal|git", SidebarTabStripLogic.SerializeOrder(moved));
     }
 
     [Fact]
@@ -107,6 +108,7 @@ public sealed class SidebarTabStripTests
                 SidebarTab.Inspiration,
                 SidebarTab.Cost,
                 SidebarTab.Tasks,
+                SidebarTab.Git,
                 SidebarTab.Files
             };
 
@@ -136,10 +138,10 @@ public sealed class SidebarTabStripTests
     {
         var count = SidebarTabStripLogic.DefaultOrder.Count;
         var stripWidth = SidebarTabStripLogic.ComputeStripWidth(count);
-        Assert.Equal(6 * SidebarTabStripLogic.FixedTabWidthDip + 5 * SidebarTabStripLogic.TabSpacingDip, stripWidth);
+        Assert.Equal(7 * SidebarTabStripLogic.FixedTabWidthDip + 6 * SidebarTabStripLogic.TabSpacingDip, stripWidth);
 
         Assert.True(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 272, tabCount: count));
-        Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 472, tabCount: count));
+        Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: 520, tabCount: count));
         Assert.False(SidebarTabStripLogic.NeedsHorizontalScroll(viewportWidthDip: stripWidth, tabCount: count));
     }
 
@@ -222,7 +224,8 @@ public sealed class SidebarTabStripTests
     {
         var order = SidebarTabStripLogic.NormalizeOrder(null);
         var state = new SidebarTabDragStateMachine();
-        Assert.True(state.OnPointerPressed(SidebarTab.Tasks, order.Length - 1, 22, 360, 16));
+        var tasksIndex = Array.IndexOf(order, SidebarTab.Tasks);
+        Assert.True(state.OnPointerPressed(SidebarTab.Tasks, tasksIndex, 22, 360, 16));
         Assert.True(state.OnHoldElapsed());
         Assert.Equal(SidebarTabMoveAction.UpdateDrag, state.OnPointerMoved(22, 2, 16, 2, order.Length));
         var release = state.OnPointerReleased(22);
@@ -253,7 +256,7 @@ public sealed class SidebarTabStripTests
         Assert.Equal("Horizontal", (string?)stripPanel.Attribute("Orientation"));
 
         var tabs = stripPanel.Elements(ns + "ToggleButton").ToList();
-        Assert.Equal(["灵感", "文件", "成本", "浏览器", "终端", "任务"],
+        Assert.Equal(["灵感", "文件", "成本", "浏览器", "终端", "任务", "Git"],
             tabs.Select(t => (string?)t.Attribute("Content") ?? (string?)t.Attribute("AutomationProperties.Name")));
         foreach (var tab in tabs)
         {

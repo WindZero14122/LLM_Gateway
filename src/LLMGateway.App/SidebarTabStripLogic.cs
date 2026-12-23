@@ -87,7 +87,8 @@ public static class SidebarTabStripLogic
         SidebarTab.Cost,
         SidebarTab.Browser,
         SidebarTab.Terminal,
-        SidebarTab.Tasks
+        SidebarTab.Tasks,
+        SidebarTab.Git
     ];
 
     internal static double PageSlideOffset(
@@ -108,6 +109,7 @@ public static class SidebarTabStripLogic
         SidebarTab.Browser => "browser",
         SidebarTab.Terminal => "terminal",
         SidebarTab.Tasks => "tasks",
+        SidebarTab.Git => "git",
         _ => throw new ArgumentOutOfRangeException(nameof(tab), tab, "Unknown sidebar tab.")
     };
 
@@ -135,6 +137,9 @@ public static class SidebarTabStripLogic
                 case "tasks":
                     tab = SidebarTab.Tasks;
                     return true;
+                case "git":
+                    tab = SidebarTab.Git;
+                    return true;
             }
         }
 
@@ -150,6 +155,7 @@ public static class SidebarTabStripLogic
         SidebarTab.Browser => "浏览器",
         SidebarTab.Terminal => "终端",
         SidebarTab.Tasks => "任务",
+        SidebarTab.Git => "Git",
         _ => string.Empty
     };
 

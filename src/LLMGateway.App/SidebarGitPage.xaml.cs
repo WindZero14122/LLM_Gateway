@@ -1,0 +1,861 @@
+using System.Diagnostics;
+using LLMGateway.Core.Inspirations;
+using Microsoft.UI;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Text;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.UI;
+
+namespace LLMGateway.App;
+
+public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
+{
+    private readonly SidebarGitCliService _gitService = new();
+    private readonly SidebarFilesRootState _rootState = new();
+    private readonly DispatcherQueueTimer _watcherDebounceTimer;
+    private readonly List<FileSystemWatcher> _gitWatchers = [];
+
+    private CancellationTokenSource? _loadCts;
+    private bool _isActive;
+    private bool _dirtyWhileInactive;
+    private bool _includePrunable;
+    private bool _updatingRootSelector;
+    private bool _shutdown;
+
+    private string? _watchedCommonGitDir;
+    private GitDandelionSnapshot? _snapshot;
+    private string? _selectedWorktreePath;
+    private string? _selectedCommitSha;
+
+    public SidebarGitPage()
+    {
+        InitializeComponent();
+        _watcherDebounceTimer = DispatcherQueue.CreateTimer();
+        _watcherDebounceTimer.Interval = TimeSpan.FromMilliseconds(320);
+        _watcherDebounceTimer.IsRepeating = false;
+        _watcherDebounceTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (_shutdown) return;
+            if (_isActive)
+                _ = RefreshSnapshotAsync();
+            else
+                _dirtyWhileInactive = true;
+        }, "SidebarGitPage.WatcherDebounce");
+
+        ActualThemeChanged += (_, _) =>
+        {
+            if (!_shutdown && _snapshot is not null)
+                RenderDandelion();
+        };
+    }
+
+    public SidebarPageLevel PageLevel => SidebarPageLevel.Primary;
+    event Action<SidebarPageLevel>? ISidebarPageNavigation.PageLevelChanged { add { } remove { } }
+    public event Action<string>? OpenTerminalDirectoryRequested;
+
+    public Task NavigateToPrimaryPageAsync()
+    {
+        ClearSelection();
+        return Task.CompletedTask;
+    }
+
+    internal void SetProject(InspirationProject? project)
+    {
+        if (_shutdown) return;
+        var change = _rootState.ApplyProject(project);
+        SyncRootSelectorUi();
+
+        if (!change.RootChanged && _snapshot is not null)
+            return;
+
+        ClearSelection();
+        if (_isActive)
+            _ = RefreshSnapshotAsync();
+        else
+            _dirtyWhileInactive = true;
+    }
+
+    internal void SetActive(bool active)
+    {
+        if (_shutdown) return;
+        var becameActive = active && !_isActive;
+        _isActive = active;
+
+        if (becameActive && (_snapshot is null || _dirtyWhileInactive))
+        {
+            _dirtyWhileInactive = false;
+            _ = RefreshSnapshotAsync();
+        }
+    }
+
+    internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
+    {
+        if (_shutdown) return;
+        MaterialSurface.Apply(HeaderCard, state, floating: false);
+        MaterialSurface.Apply(CanvasCard, state, floating: false);
+        MaterialSurface.Apply(InspectorCard, state, floating: false);
+    }
+
+    internal void Shutdown()
+    {
+        _shutdown = true;
+        _isActive = false;
+        _watcherDebounceTimer.Stop();
+        DisposeWatchers();
+        CancelInFlightLoad();
+    }
+
+    private void SyncRootSelectorUi()
+    {
+        _updatingRootSelector = true;
+        try
+        {
+            RootSelectorCombo.ItemsSource = _rootState.Roots;
+            RootSelectorCombo.SelectedItem = _rootState.SelectedRoot;
+            RootSelectorCombo.Visibility = _rootState.Roots.Count > 1
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+        finally
+        {
+            _updatingRootSelector = false;
+        }
+    }
+
+    private void RootSelectorCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingRootSelector || _shutdown) return;
+        if (RootSelectorCombo.SelectedItem is SidebarFileRootOption option)
+        {
+            var change = _rootState.SelectRoot(option.FolderPath);
+            if (change.RootChanged)
+            {
+                ClearSelection();
+                _ = RefreshSnapshotAsync();
+            }
+        }
+    }
+
+    private void RefreshButton_Click(object sender, RoutedEventArgs e)
+        => _ = UiAsyncEventGuard.RunSafeAsync(RefreshSnapshotAsync, "SidebarGitPage.Refresh");
+
+    private void ShowPrunableToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _includePrunable = ShowPrunableToggle.IsChecked == true;
+        _ = UiAsyncEventGuard.RunSafeAsync(RefreshSnapshotAsync, "SidebarGitPage.TogglePrunable");
+    }
+
+    private void DandelionScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (!_shutdown && _snapshot is not null && Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 2.0)
+            RenderDandelion();
+    }
+
+    private void CloseInspectorButton_Click(object sender, RoutedEventArgs e) => ClearSelection();
+
+    private void ClearSelection()
+    {
+        _selectedWorktreePath = null;
+        _selectedCommitSha = null;
+        InspectorCard.Visibility = Visibility.Collapsed;
+        if (_snapshot is not null)
+            RenderDandelion();
+    }
+
+    private async Task RefreshSnapshotAsync()
+    {
+        if (_shutdown) return;
+        CancelInFlightLoad();
+        var cts = new CancellationTokenSource();
+        _loadCts = cts;
+
+        var activeFolder = _rootState.SelectedRoot?.FolderPath;
+        if (string.IsNullOrWhiteSpace(activeFolder))
+        {
+            _snapshot = null;
+            DisposeWatchers();
+            ShowEmptyState("当前项目未绑定本地目录。请在主窗口“项目”页绑定 Git 仓库目录。");
+            return;
+        }
+
+        SetLoading(true);
+        try
+        {
+            var snapshot = await _gitService.LoadSnapshotAsync(
+                activeFolder,
+                includePrunable: _includePrunable,
+                maxTrunkCommits: 24,
+                cancellationToken: cts.Token);
+
+            if (cts.IsCancellationRequested || _shutdown)
+                return;
+
+            _snapshot = snapshot;
+            if (!string.IsNullOrWhiteSpace(snapshot.ErrorMessage))
+            {
+                DisposeWatchers();
+                ShowEmptyState(snapshot.ErrorMessage);
+                return;
+            }
+
+            ConfigureGitWatchers(snapshot.CommonGitDir);
+            UpdateHeader(snapshot);
+            EmptyStatePanel.Visibility = Visibility.Collapsed;
+            RenderDandelion();
+            RefreshInspectorIfSelected();
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by a newer refresh.
+        }
+        catch (Exception ex)
+        {
+            if (!cts.IsCancellationRequested && !_shutdown)
+                ShowEmptyState("读取 Git 仓库失败：" + ex.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(_loadCts, cts))
+                SetLoading(false);
+        }
+    }
+
+    private void UpdateHeader(GitDandelionSnapshot snapshot)
+    {
+        var repoName = System.IO.Path.GetFileName(snapshot.RepositoryRoot.TrimEnd('\\', '/'));
+        RepoTitleText.Text = string.IsNullOrWhiteSpace(repoName) ? snapshot.MainBranchName : $"{repoName} · {snapshot.MainBranchName}";
+
+        var activeCount = snapshot.Worktrees.Count(wt => !wt.IsBare);
+        var dirtyCount = snapshot.Worktrees.Count(wt => wt.IsDirty);
+        RepoSummaryText.Text = dirtyCount > 0
+            ? $"{activeCount} 个工作树 · {dirtyCount} 个有未提交改动"
+            : $"{activeCount} 个工作树 · 主干 {snapshot.TrunkCommits.Count} 条记录";
+
+        if (snapshot.HiddenPrunableCount > 0 || _includePrunable)
+        {
+            ShowPrunableToggle.Visibility = Visibility.Visible;
+            ShowPrunableToggle.IsChecked = _includePrunable;
+            ShowPrunableToggle.Content = _includePrunable
+                ? "隐藏失效"
+                : $"+{snapshot.HiddenPrunableCount} 失效";
+        }
+        else
+        {
+            ShowPrunableToggle.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void ShowEmptyState(string message)
+    {
+        DandelionCanvas.Children.Clear();
+        DandelionCanvas.Height = 0;
+        InspectorCard.Visibility = Visibility.Collapsed;
+        EmptyStateText.Text = message;
+        EmptyStatePanel.Visibility = Visibility.Visible;
+        RepoTitleText.Text = "Git 蒲公英视图";
+        RepoSummaryText.Text = "未检测到 Git 仓库";
+        ShowPrunableToggle.Visibility = Visibility.Collapsed;
+    }
+
+    private void SetLoading(bool loading)
+    {
+        LoadingRing.IsActive = loading;
+        LoadingRing.Visibility = loading ? Visibility.Visible : Visibility.Collapsed;
+        RefreshButton.IsEnabled = !loading;
+    }
+
+    private void RenderDandelion()
+    {
+        if (_snapshot is null || !string.IsNullOrWhiteSpace(_snapshot.ErrorMessage))
+            return;
+
+        var viewportWidth = DandelionScrollViewer.ActualWidth > 40
+            ? DandelionScrollViewer.ActualWidth - 8
+            : 340.0;
+        var layout = SidebarGitDandelionLayout.Compute(_snapshot, viewportWidth);
+
+        DandelionCanvas.Children.Clear();
+        DandelionCanvas.Width = layout.CanvasWidth;
+        DandelionCanvas.Height = layout.CanvasHeight;
+
+        var isLight = ActualTheme == ElementTheme.Light;
+        var stemBrush = new SolidColorBrush(isLight ? Color.FromArgb(220, 74, 80, 88) : Color.FromArgb(210, 176, 182, 192));
+        var accentColor = isLight ? Color.FromArgb(255, 37, 117, 252) : Color.FromArgb(255, 130, 194, 255);
+        var accentBrush = new SolidColorBrush(accentColor);
+        var accentSoftBrush = new SolidColorBrush(Color.FromArgb(isLight ? (byte)38 : (byte)55, accentColor.R, accentColor.G, accentColor.B));
+        var dirtyBrush = new SolidColorBrush(isLight ? Color.FromArgb(255, 202, 114, 16) : Color.FromArgb(255, 245, 192, 78));
+        var conflictBrush = new SolidColorBrush(isLight ? Color.FromArgb(255, 214, 48, 44) : Color.FromArgb(255, 255, 102, 96));
+        var staleBrush = new SolidColorBrush(isLight ? Color.FromArgb(210, 128, 134, 144) : Color.FromArgb(200, 148, 154, 166));
+        var primaryTextBrush = new SolidColorBrush(isLight ? Color.FromArgb(255, 24, 26, 30) : Color.FromArgb(255, 232, 235, 240));
+        var secondaryTextBrush = new SolidColorBrush(isLight ? Color.FromArgb(255, 96, 102, 112) : Color.FromArgb(255, 152, 160, 172));
+        var surfaceFillBrush = new SolidColorBrush(isLight ? Color.FromArgb(255, 248, 248, 250) : Color.FromArgb(255, 26, 28, 34));
+
+        // 1. Soft halo around main HEAD receptacle.
+        var halo = new Ellipse
+        {
+            Width = 56,
+            Height = 56,
+            Fill = accentSoftBrush,
+            IsHitTestVisible = false
+        };
+        Canvas.SetLeft(halo, layout.ReceptacleX - 28);
+        Canvas.SetTop(halo, layout.ReceptacleY - 28);
+        DandelionCanvas.Children.Add(halo);
+
+        // 2. Vertical historical main stem.
+        if (layout.TrunkNodes.Count > 1)
+        {
+            var first = layout.TrunkNodes[0];
+            var last = layout.TrunkNodes[^1];
+            var stem = new Line
+            {
+                X1 = first.X,
+                Y1 = first.Y + 11,
+                X2 = last.X,
+                Y2 = last.Y,
+                Stroke = stemBrush,
+                StrokeThickness = 2.0,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                IsHitTestVisible = false
+            };
+            DandelionCanvas.Children.Add(stem);
+        }
+
+        // 3. Worktree dandelion rays + ahead commit dots + seed heads.
+        foreach (var ray in layout.WorktreeRays)
+        {
+            var wt = ray.Worktree;
+            var isSelected = string.Equals(_selectedWorktreePath, wt.Path, StringComparison.OrdinalIgnoreCase);
+            var rayBrush = wt.HasConflicts
+                ? conflictBrush
+                : wt.IsDirty
+                    ? dirtyBrush
+                    : ray.IsCrown
+                        ? accentBrush
+                        : staleBrush;
+
+            var figure = new PathFigure { StartPoint = new Point(ray.Start.X, ray.Start.Y), IsClosed = false };
+            figure.Segments.Add(new QuadraticBezierSegment
+            {
+                Point1 = new Point(ray.Control.X, ray.Control.Y),
+                Point2 = new Point(ray.End.X, ray.End.Y)
+            });
+            var geometry = new PathGeometry();
+            geometry.Figures.Add(figure);
+
+            var rayPath = new Microsoft.UI.Xaml.Shapes.Path
+            {
+                Data = geometry,
+                Stroke = rayBrush,
+                StrokeThickness = isSelected ? 2.4 : 1.5,
+                StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Opacity = wt.IsPrunable ? 0.45 : 0.9,
+                IsHitTestVisible = false
+            };
+            if (ray.IsOffWindowBase || wt.IsPrunable)
+                rayPath.StrokeDashArray = [3, 3];
+
+            DandelionCanvas.Children.Add(rayPath);
+
+            // Ahead commit beads along the ray.
+            foreach (var dot in ray.AheadDots)
+            {
+                var bead = new Ellipse
+                {
+                    Width = 5,
+                    Height = 5,
+                    Fill = rayBrush,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(bead, dot.X - 2.5);
+                Canvas.SetTop(bead, dot.Y - 2.5);
+                DandelionCanvas.Children.Add(bead);
+            }
+
+            // Outer dandelion tuft ring.
+            var tuftRadius = isSelected ? 13.0 : 10.5;
+            var tuft = new Ellipse
+            {
+                Width = tuftRadius * 2,
+                Height = tuftRadius * 2,
+                Fill = isSelected ? accentSoftBrush : new SolidColorBrush(Colors.Transparent),
+                Stroke = rayBrush,
+                StrokeThickness = isSelected ? 1.5 : 0.9,
+                StrokeDashArray = isSelected ? null : [2, 2.5],
+                Opacity = wt.IsPrunable ? 0.45 : 0.9,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(tuft, ray.End.X - tuftRadius);
+            Canvas.SetTop(tuft, ray.End.Y - tuftRadius);
+            DandelionCanvas.Children.Add(tuft);
+
+            // Seed head core.
+            var seed = new Ellipse
+            {
+                Width = 10,
+                Height = 10,
+                Fill = wt.IsDirty || wt.HasConflicts ? rayBrush : surfaceFillBrush,
+                Stroke = rayBrush,
+                StrokeThickness = 1.6,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(seed, ray.End.X - 5);
+            Canvas.SetTop(seed, ray.End.Y - 5);
+            DandelionCanvas.Children.Add(seed);
+
+            // Label cleanly placed ABOVE the seed head so it never overlaps the dot or ray.
+            var halfLaneWidth = Math.Max(92.0, (layout.CanvasWidth * 0.5) - 24.0);
+            var maxLabelWidth = ray.IsCrown ? 116.0 : halfLaneWidth;
+            var shortName = TruncateLabel(wt.Label, ray.IsCrown ? 16 : 20);
+            var badge = BuildWorktreeShortBadge(wt);
+            var labelPanel = new StackPanel
+            {
+                Spacing = 0,
+                MaxWidth = maxLabelWidth,
+                IsHitTestVisible = false
+            };
+            var textAlign = ray.LabelCentered
+                ? HorizontalAlignment.Center
+                : ray.LabelAlignRight ? HorizontalAlignment.Right : HorizontalAlignment.Left;
+            var nameBlock = new TextBlock
+            {
+                Text = shortName,
+                FontSize = 11.5,
+                FontWeight = isSelected || wt.IsMain ? FontWeights.SemiBold : FontWeights.Normal,
+                Foreground = primaryTextBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = textAlign
+            };
+            labelPanel.Children.Add(nameBlock);
+
+            if (!string.IsNullOrEmpty(badge))
+            {
+                labelPanel.Children.Add(new TextBlock
+                {
+                    Text = badge,
+                    FontSize = 10,
+                    Foreground = wt.HasConflicts ? conflictBrush : wt.IsDirty ? dirtyBrush : secondaryTextBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    HorizontalAlignment = textAlign
+                });
+            }
+
+            labelPanel.Measure(new Size(maxLabelWidth, 40));
+            var labelW = labelPanel.DesiredSize.Width;
+            var labelH = labelPanel.DesiredSize.Height;
+            double labelLeft;
+            if (ray.LabelCentered)
+            {
+                labelLeft = Math.Clamp(ray.LabelAnchor.X - labelW * 0.5, 8, layout.CanvasWidth - labelW - 8);
+            }
+            else if (ray.LabelAlignRight)
+            {
+                labelLeft = Math.Max(layout.ReceptacleX + 16, layout.CanvasWidth - labelW - 10);
+            }
+            else
+            {
+                labelLeft = 10;
+            }
+
+            var labelTop = Math.Max(4, ray.LabelAnchor.Y - labelH);
+
+            Canvas.SetLeft(labelPanel, labelLeft);
+            Canvas.SetTop(labelPanel, labelTop);
+            DandelionCanvas.Children.Add(labelPanel);
+
+            // Interactive hit target button over the seed head.
+            var hitButton = new Button
+            {
+                Width = 28,
+                Height = 28,
+                Padding = new Thickness(0),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(14)
+            };
+            ToolTipService.SetToolTip(hitButton, $"{wt.Label}\n{wt.Path}");
+            AutomationProperties.SetName(hitButton, $"工作树 {wt.Label}");
+            hitButton.Click += (_, _) => SelectWorktree(wt);
+            Canvas.SetLeft(hitButton, ray.End.X - 14);
+            Canvas.SetTop(hitButton, ray.End.Y - 14);
+            DandelionCanvas.Children.Add(hitButton);
+        }
+
+        // 4. Historical main trunk nodes + clickable commit rows.
+        foreach (var node in layout.TrunkNodes)
+        {
+            var isSelected = string.Equals(_selectedCommitSha, node.Commit.Sha, StringComparison.OrdinalIgnoreCase);
+            var radius = node.IsMainHead ? 11.0 : 5.0;
+
+            if (node.IsMainHead)
+            {
+                // Opaque base so rays stop cleanly at the receptacle rim.
+                var baseMask = new Ellipse
+                {
+                    Width = radius * 2,
+                    Height = radius * 2,
+                    Fill = surfaceFillBrush,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(baseMask, node.X - radius);
+                Canvas.SetTop(baseMask, node.Y - radius);
+                DandelionCanvas.Children.Add(baseMask);
+            }
+
+            var dot = new Ellipse
+            {
+                Width = radius * 2,
+                Height = radius * 2,
+                Fill = node.IsMainHead ? accentSoftBrush : (isSelected ? accentBrush : surfaceFillBrush),
+                Stroke = node.IsMainHead || isSelected ? accentBrush : stemBrush,
+                StrokeThickness = node.IsMainHead ? 1.8 : 1.4,
+                IsHitTestVisible = false
+            };
+            Canvas.SetLeft(dot, node.X - radius);
+            Canvas.SetTop(dot, node.Y - radius);
+            DandelionCanvas.Children.Add(dot);
+
+            if (node.IsMainHead)
+            {
+                var core = new Ellipse
+                {
+                    Width = 8,
+                    Height = 8,
+                    Fill = accentBrush,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(core, node.X - 4);
+                Canvas.SetTop(core, node.Y - 4);
+                DandelionCanvas.Children.Add(core);
+            }
+
+            // Trunk commit label: centered pill below when both sides have worktrees; otherwise on the free side.
+            if (node.LabelCenteredBelow)
+            {
+                var pill = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Background = surfaceFillBrush,
+                    BorderBrush = stemBrush,
+                    BorderThickness = new Thickness(0.8),
+                    Opacity = 0.94,
+                    IsHitTestVisible = false,
+                    Child = new TextBlock
+                    {
+                        Text = $"{node.Commit.ShortSha} · {TruncateLabel(node.Commit.Subject, 16)}",
+                        FontSize = 10.5,
+                        Foreground = secondaryTextBrush,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = Math.Max(110.0, layout.CanvasWidth - 110.0)
+                    }
+                };
+                pill.Measure(new Size(layout.CanvasWidth - 40, 28));
+                Canvas.SetLeft(pill, Math.Clamp(node.X - pill.DesiredSize.Width * 0.5, 8, layout.CanvasWidth - pill.DesiredSize.Width - 8));
+                Canvas.SetTop(pill, node.Y + 12);
+                DandelionCanvas.Children.Add(pill);
+            }
+            else
+            {
+                var maxLabelW = Math.Max(80.0, (layout.CanvasWidth * 0.5) - 24.0);
+                var commitText = new StackPanel
+                {
+                    Spacing = 0,
+                    MaxWidth = maxLabelW,
+                    IsHitTestVisible = false
+                };
+                commitText.Children.Add(new TextBlock
+                {
+                    Text = node.IsMainHead ? $"{_snapshot.MainBranchName} · {node.Commit.ShortSha}" : node.Commit.ShortSha,
+                    FontSize = 10.5,
+                    FontWeight = node.IsMainHead || isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = node.IsMainHead ? accentBrush : secondaryTextBrush,
+                    HorizontalAlignment = node.LabelOnLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left
+                });
+                commitText.Children.Add(new TextBlock
+                {
+                    Text = TruncateLabel(node.Commit.Subject, 22),
+                    FontSize = 11.5,
+                    Foreground = primaryTextBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    HorizontalAlignment = node.LabelOnLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left
+                });
+                commitText.Measure(new Size(maxLabelW, 38));
+                var textLeft = node.LabelOnLeft
+                    ? Math.Max(8, node.X - 18 - commitText.DesiredSize.Width)
+                    : node.X + 18;
+                Canvas.SetLeft(commitText, textLeft);
+                Canvas.SetTop(commitText, node.Y - commitText.DesiredSize.Height * 0.5);
+                DandelionCanvas.Children.Add(commitText);
+            }
+
+            var hit = new Button
+            {
+                Width = 26,
+                Height = 26,
+                Padding = new Thickness(0),
+                Background = new SolidColorBrush(Colors.Transparent),
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(13)
+            };
+            ToolTipService.SetToolTip(hit, $"{node.Commit.ShortSha} {node.Commit.Subject}");
+            AutomationProperties.SetName(hit, $"提交 {node.Commit.ShortSha}");
+            hit.Click += (_, _) => SelectCommit(node.Commit);
+            Canvas.SetLeft(hit, node.X - 13);
+            Canvas.SetTop(hit, node.Y - 13);
+            DandelionCanvas.Children.Add(hit);
+        }
+    }
+
+    private void SelectWorktree(GitWorktreeEntry wt)
+    {
+        _selectedWorktreePath = wt.Path;
+        _selectedCommitSha = null;
+        RenderDandelion();
+        ShowWorktreeInspector(wt);
+    }
+
+    private void SelectCommit(GitCommitNode commit)
+    {
+        _selectedCommitSha = commit.Sha;
+        _selectedWorktreePath = null;
+        RenderDandelion();
+        ShowCommitInspector(commit);
+    }
+
+    private void RefreshInspectorIfSelected()
+    {
+        if (_snapshot is null)
+        {
+            InspectorCard.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_selectedWorktreePath))
+        {
+            var wt = _snapshot.Worktrees.FirstOrDefault(w =>
+                string.Equals(w.Path, _selectedWorktreePath, StringComparison.OrdinalIgnoreCase));
+            if (wt is not null)
+            {
+                ShowWorktreeInspector(wt);
+                return;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_selectedCommitSha))
+        {
+            var commit = _snapshot.TrunkCommits.FirstOrDefault(c =>
+                string.Equals(c.Sha, _selectedCommitSha, StringComparison.OrdinalIgnoreCase));
+            if (commit is not null)
+            {
+                ShowCommitInspector(commit);
+                return;
+            }
+        }
+
+        InspectorCard.Visibility = Visibility.Collapsed;
+    }
+
+    private void ShowWorktreeInspector(GitWorktreeEntry wt)
+    {
+        InspectorTitleText.Text = wt.IsMain ? $"{wt.Label}（主工作树）" : wt.Label;
+        InspectorSubtitleText.Text = wt.Path;
+
+        var metaParts = new List<string> { $"HEAD {wt.ShortSha}" };
+        if (wt.AheadCount > 0) metaParts.Add($"领先 {wt.AheadCount}");
+        if (wt.BehindCount > 0) metaParts.Add($"落后 {wt.BehindCount}");
+        if (wt.HasConflicts) metaParts.Add("存在合并冲突");
+        else if (wt.IsDirty) metaParts.Add($"{wt.ChangedFileCount} 处未提交改动");
+        else metaParts.Add("工作区干净");
+        if (wt.IsPrunable) metaParts.Add("目录已失效");
+        InspectorMetaText.Text = string.Join(" · ", metaParts);
+
+        InspectorCommitsPanel.Children.Clear();
+        if (wt.AheadCommits.Count > 0)
+        {
+            foreach (var commit in wt.AheadCommits.Take(3))
+            {
+                InspectorCommitsPanel.Children.Add(new TextBlock
+                {
+                    Text = $"• {commit.ShortSha} {commit.Subject}",
+                    FontSize = 11,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"]
+                });
+            }
+            InspectorCommitsPanel.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            InspectorCommitsPanel.Visibility = Visibility.Collapsed;
+        }
+
+        var dirExists = Directory.Exists(wt.Path);
+        OpenExplorerButton.Visibility = dirExists ? Visibility.Visible : Visibility.Collapsed;
+        OpenTerminalButton.Visibility = dirExists ? Visibility.Visible : Visibility.Collapsed;
+        CopyPathOrShaButton.Content = "复制路径";
+        InspectorCard.Visibility = Visibility.Visible;
+    }
+
+    private void ShowCommitInspector(GitCommitNode commit)
+    {
+        InspectorTitleText.Text = commit.ShortSha;
+        InspectorSubtitleText.Text = commit.Subject;
+        var timeText = commit.UnixTimestamp > 0
+            ? DateTimeOffset.FromUnixTimeSeconds(commit.UnixTimestamp).ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+            : string.Empty;
+        InspectorMetaText.Text = string.IsNullOrWhiteSpace(timeText)
+            ? commit.Author
+            : $"{commit.Author} · {timeText}";
+
+        InspectorCommitsPanel.Children.Clear();
+        InspectorCommitsPanel.Visibility = Visibility.Collapsed;
+        OpenExplorerButton.Visibility = Visibility.Collapsed;
+        OpenTerminalButton.Visibility = Visibility.Collapsed;
+        CopyPathOrShaButton.Content = "复制 SHA";
+        InspectorCard.Visibility = Visibility.Visible;
+    }
+
+    private void OpenExplorerButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_selectedWorktreePath) || !Directory.Exists(_selectedWorktreePath))
+            return;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{_selectedWorktreePath}\"",
+                UseShellExecute = true
+            });
+        }
+        catch
+        {
+            // Ignore shell launch errors.
+        }
+    }
+
+    private void CopyPathOrShaButton_Click(object sender, RoutedEventArgs e)
+    {
+        var text = !string.IsNullOrWhiteSpace(_selectedWorktreePath)
+            ? _selectedWorktreePath
+            : _selectedCommitSha;
+        if (string.IsNullOrWhiteSpace(text))
+            return;
+
+        var package = new DataPackage();
+        package.SetText(text);
+        Clipboard.SetContent(package);
+    }
+
+    private void OpenTerminalButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_selectedWorktreePath) || !Directory.Exists(_selectedWorktreePath))
+            return;
+        OpenTerminalDirectoryRequested?.Invoke(_selectedWorktreePath);
+    }
+
+    private void ConfigureGitWatchers(string commonGitDir)
+    {
+        if (string.Equals(_watchedCommonGitDir, commonGitDir, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        DisposeWatchers();
+        if (string.IsNullOrWhiteSpace(commonGitDir) || !Directory.Exists(commonGitDir))
+            return;
+
+        _watchedCommonGitDir = commonGitDir;
+        TryAddWatcher(commonGitDir, "HEAD", includeSubdirectories: false);
+        TryAddWatcher(System.IO.Path.Combine(commonGitDir, "refs", "heads"), "*", includeSubdirectories: true);
+        TryAddWatcher(System.IO.Path.Combine(commonGitDir, "worktrees"), "*", includeSubdirectories: true);
+    }
+
+    private void TryAddWatcher(string directory, string filter, bool includeSubdirectories)
+    {
+        if (!Directory.Exists(directory))
+            return;
+
+        try
+        {
+            var watcher = new FileSystemWatcher(directory, filter)
+            {
+                IncludeSubdirectories = includeSubdirectories,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite
+            };
+            watcher.Changed += OnGitMetadataChanged;
+            watcher.Created += OnGitMetadataChanged;
+            watcher.Deleted += OnGitMetadataChanged;
+            watcher.Renamed += OnGitMetadataChanged;
+            watcher.EnableRaisingEvents = true;
+            _gitWatchers.Add(watcher);
+        }
+        catch
+        {
+            // Watcher registration is best-effort; manual refresh remains available.
+        }
+    }
+
+    private void OnGitMetadataChanged(object sender, FileSystemEventArgs e)
+    {
+        if (_shutdown) return;
+        DispatcherQueue?.TryEnqueue(() =>
+        {
+            if (_shutdown) return;
+            _watcherDebounceTimer.Stop();
+            _watcherDebounceTimer.Start();
+        });
+    }
+
+    private void DisposeWatchers()
+    {
+        _watchedCommonGitDir = null;
+        foreach (var watcher in _gitWatchers)
+        {
+            try
+            {
+                watcher.EnableRaisingEvents = false;
+                watcher.Dispose();
+            }
+            catch
+            {
+                // Best-effort cleanup.
+            }
+        }
+        _gitWatchers.Clear();
+    }
+
+    private void CancelInFlightLoad()
+    {
+        if (_loadCts is null) return;
+        try { _loadCts.Cancel(); } catch { }
+        _loadCts.Dispose();
+        _loadCts = null;
+    }
+
+    private static string BuildWorktreeShortBadge(GitWorktreeEntry wt)
+    {
+        if (wt.HasConflicts) return "冲突";
+        if (wt.IsPrunable) return "已失效";
+        var parts = new List<string>(3);
+        if (wt.AheadCount > 0) parts.Add($"+{wt.AheadCount}");
+        if (wt.BehindCount > 0) parts.Add($"-{wt.BehindCount}");
+        if (wt.IsDirty) parts.Add($"*{wt.ChangedFileCount}");
+        return string.Join(" ", parts);
+    }
+
+    private static string TruncateLabel(string text, int maxLength)
+    {
+        if (string.IsNullOrEmpty(text) || text.Length <= maxLength)
+            return text;
+        return text[..(maxLength - 1)] + "…";
+    }
+}

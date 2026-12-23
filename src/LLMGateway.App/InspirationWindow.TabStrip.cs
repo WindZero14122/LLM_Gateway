@@ -237,6 +237,7 @@ public sealed partial class InspirationWindow
         SidebarTab.Browser => BrowserTabButton,
         SidebarTab.Terminal => TerminalTabButton,
         SidebarTab.Tasks => AgentProgressTabButton,
+        SidebarTab.Git => GitTabButton,
         _ => throw new ArgumentOutOfRangeException(nameof(tab), tab, "Unknown sidebar tab.")
     };
 
@@ -248,6 +249,7 @@ public sealed partial class InspirationWindow
         BrowserTabButton.IsChecked = _selectedTab == SidebarTab.Browser;
         TerminalTabButton.IsChecked = _selectedTab == SidebarTab.Terminal;
         AgentProgressTabButton.IsChecked = _selectedTab == SidebarTab.Tasks;
+        GitTabButton.IsChecked = _selectedTab == SidebarTab.Git;
     }
 
     private void HandleTabButtonClick(SidebarTab tab)

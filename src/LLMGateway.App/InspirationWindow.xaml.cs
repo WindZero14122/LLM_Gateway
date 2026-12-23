@@ -138,6 +138,12 @@ public sealed partial class InspirationWindow : Window
             if (_selectedTab == SidebarTab.Files) OnPageLevelChanged(level);
         };
         FilesPageContent.OpenMainWindowRequested += OpenMainWindow;
+        GitPageContent.OpenTerminalDirectoryRequested += path =>
+        {
+            if (_hiddenSidebarTabs.Contains(SidebarTab.Terminal)) return;
+            SelectTab(SidebarTab.Terminal);
+            TerminalPageContent.OpenDirectory(path);
+        };
         OnPageLevelChanged(_navigationPage.PageLevel);
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(WindowTitleBar);
@@ -270,7 +276,9 @@ public sealed partial class InspirationWindow : Window
             FilesPageContent.Shutdown();
             BrowserPageContent.Shutdown();
             TerminalPageContent.Shutdown();
+            GitPageContent.Shutdown();
             FilesPageContent.SetActive(false);
+            GitPageContent.SetActive(false);
         };
         PageContent.AlwaysOnTopChanged += value =>
         {
@@ -410,6 +418,7 @@ public sealed partial class InspirationWindow : Window
         FilesPageContent.Shutdown();
         BrowserPageContent.Shutdown();
         TerminalPageContent.Shutdown();
+        GitPageContent.Shutdown();
         await PersistWindowSettingsAsync(CaptureCurrentBoundsSnapshot());
         _allowClose = true;
         Close();
@@ -421,6 +430,7 @@ public sealed partial class InspirationWindow : Window
         BrowserPageContent.NotifySidebarHidden("sidebar_closing");
         CostPageContent.SetActive(false);
         FilesPageContent.SetActive(false);
+        GitPageContent.SetActive(false);
         _boundsDebounceTimer.Stop();
         if (_allowClose) return;
         args.Cancel = true;
@@ -448,6 +458,7 @@ public sealed partial class InspirationWindow : Window
         TerminalPageContent.ApplyAppearanceState(state);
         PageContent.ApplyAppearanceState(state);
         CostPageContent.ApplyAppearanceState(state);
+        GitPageContent.ApplyAppearanceState(state);
         ApplyAgentProgressCardMaterials(state);
         MaterialSurface.Apply(TabHeaderSurface, state, topLeftEdgeOnly: true);
         MaterialSurface.Apply(ProjectPickerBorder, state, drawCardEdge: false);
@@ -491,6 +502,7 @@ public sealed partial class InspirationWindow : Window
     private void BrowserTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Browser);
     private void TerminalTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Terminal);
     private void AgentProgressTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Tasks);
+    private void GitTabButton_Click(object sender, RoutedEventArgs e) => HandleTabButtonClick(SidebarTab.Git);
 
     private void SelectTab(SidebarTab tab)
     {
@@ -509,6 +521,7 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
         BrowserPageContent.Visibility = tab == SidebarTab.Browser ? Visibility.Visible : Visibility.Collapsed;
         TerminalPageContent.Visibility = tab == SidebarTab.Terminal ? Visibility.Visible : Visibility.Collapsed;
+        GitPageContent.Visibility = tab == SidebarTab.Git ? Visibility.Visible : Visibility.Collapsed;
         UpdateAgentProgressPage(tab == SidebarTab.Tasks);
         if (previousTab != tab) SlideToPage(previousTab, tab);
         _navigationPage = tab switch
@@ -516,6 +529,7 @@ public sealed partial class InspirationWindow : Window
             SidebarTab.Files => FilesPageContent,
             SidebarTab.Cost => CostPageContent,
             SidebarTab.Inspiration => PageContent,
+            SidebarTab.Git => GitPageContent,
             _ => null
         };
         OnPageLevelChanged(_navigationPage?.PageLevel ?? SidebarPageLevel.Primary);
@@ -594,6 +608,7 @@ public sealed partial class InspirationWindow : Window
                       !IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this));
         CostPageContent.SetActive(_selectedTab == SidebarTab.Cost && visible);
         FilesPageContent.SetActive(_selectedTab == SidebarTab.Files && visible);
+        GitPageContent.SetActive(_selectedTab == SidebarTab.Git && visible);
         BrowserPageContent.NotifyPaneActiveChanged(_selectedTab == SidebarTab.Browser && visible);
     }
 
@@ -1937,6 +1952,7 @@ public sealed partial class InspirationWindow : Window
                     UpdateProjectIdentity(updated.Name);
                     FilesPageContent.SetProject(updated);
                     TerminalPageContent.SetProject(updated);
+                    GitPageContent.SetProject(updated);
                     PageContent.Refresh();
                 }
                 else
@@ -2011,6 +2027,7 @@ public sealed partial class InspirationWindow : Window
 
             FilesPageContent.SetProject(project);
             TerminalPageContent.SetProject(project);
+            GitPageContent.SetProject(project);
             _selectedProjectId = project?.Id;
             BrowserPageContent.SetProjectContext(_selectedProjectId);
             if (_selectedTab == SidebarTab.Browser)
