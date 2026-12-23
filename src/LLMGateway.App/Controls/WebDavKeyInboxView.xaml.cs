@@ -120,66 +120,94 @@ public sealed partial class WebDavKeyInboxView : UserControl, IDisposable
         Forget();
         if (!CanShow) return false;
         var painted = false;
+        var paintOk = false;
+        var paintFailed = false;
         var insideBind = true;
         try
         {
             port.BindCurrent(expected, (state, ticket, rows) =>
             {
-                if (!insideBind || painted || !CanShow || bindVersion != myBindVersion || !queue.HasThreadAccess)
-                    throw new InvalidOperationException();
-                painted = true;
-                if (expected is {} wanted && ticket != wanted ||
-                    ticket is {} typed && (!Enum.IsDefined(typed.Kind) ||
-                        typed.Kind == InboxTicketKind.PendingSuggestion && state != InboxPairState.Automatic) ||
-                    ticket is { Id: var id } && id == Guid.Empty ||
-                    !Enum.IsDefined(state) || rows.Length > 1024 ||
-                    (state == InboxPairState.Unpaired || ticket == null) && rows.Length != 0 ||
-                    state == InboxPairState.Unpaired && ticket != null)
-                    throw new InvalidOperationException();
-                var displayName = port.LocalDisplayName;
-                if (string.IsNullOrWhiteSpace(displayName) || displayName.Length > 128 || displayName.Any(char.IsControl) ||
-                    port.SelectedTemplateSlot is < 1 or > 1024)
-                    throw new InvalidOperationException();
-                Target.Text = $"固定空间：{displayName} · 模板槽位 {port.SelectedTemplateSlot}";
-                bool paired = state != InboxPairState.Unpaired;
-                if (paired) confirmingPair = false;
-                Hint.Text = !paired ? "尚未配对" : state == InboxPairState.Automatic ? "已配对 · 允许自动收件" : "已配对 · 仅手动收件";
-                Pair.Visibility = !paired && !confirmingPair ? Visibility.Visible : Visibility.Collapsed;
-                PairReview.Visibility = !paired && confirmingPair ? Visibility.Visible : Visibility.Collapsed;
-                PairedActions.Visibility = paired ? Visibility.Visible : Visibility.Collapsed;
-                ShowAuto(state == InboxPairState.Automatic);
-                Fetch.IsEnabled = reading == null;
-                if (ticket == null || reading != null || !includeSuggestions ||
-                    ticket.Value.Kind == InboxTicketKind.ManualPreview && expected != ticket) return;
-                var lines = new List<string>(rows.Length);
-                var slots = new HashSet<int>();
-                foreach (var row in rows)
+                if (!insideBind || painted || paintFailed || !CanShow || bindVersion != myBindVersion || !queue.HasThreadAccess)
                 {
-                    if (row.Slot is < 1 or > 1024 || !slots.Add(row.Slot) ||
-                        row.CurrentOrder is < 0 or > 65535 || row.SuggestedOrder is < 0 or > 65535)
-                        throw new InvalidOperationException();
-                    if (row.CurrentOrder != row.SuggestedOrder)
-                        lines.Add($"槽位 {row.Slot}：{Order(row.CurrentOrder)} → {Order(row.SuggestedOrder)}");
+                    paintFailed = true;
+                    throw new InvalidOperationException();
                 }
-                if (lines.Count == 0) { Result.Text = "没有需要确认的排序差异。"; return; }
-                Diff.Text = string.Join(Environment.NewLine, lines);
-                bool pending = ticket.Value.Kind == InboxTicketKind.PendingSuggestion;
-                shown = pending ? ticket : null;
-                ReviewTitle.Text = pending ? "待确认的排序差异" : "手动预览 · 不会更改模板";
-                Review.Visibility = Visibility.Visible;
-                Approve.IsEnabled = pending;
-                Approve.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+                painted = true;
+                try
+                {
+                    if (expected is {} wanted && ticket != wanted ||
+                        ticket is {} typed && (!Enum.IsDefined(typed.Kind) ||
+                            typed.Kind == InboxTicketKind.PendingSuggestion && state != InboxPairState.Automatic) ||
+                        ticket is { Id: var id } && id == Guid.Empty ||
+                        !Enum.IsDefined(state) || rows.Length > 1024 ||
+                        (state == InboxPairState.Unpaired || ticket == null) && rows.Length != 0 ||
+                        state == InboxPairState.Unpaired && ticket != null)
+                        throw new InvalidOperationException();
+                    var displayName = port.LocalDisplayName;
+                    var selectedSlot = port.SelectedTemplateSlot;
+                    if (string.IsNullOrWhiteSpace(displayName) || displayName.Length > 128 || displayName.Any(char.IsControl) ||
+                        selectedSlot is < 1 or > 1024)
+                        throw new InvalidOperationException();
+
+                    var computeRows = ticket != null && reading == null && includeSuggestions &&
+                        !(ticket.Value.Kind == InboxTicketKind.ManualPreview && expected != ticket);
+                    List<string>? lines = null;
+                    if (computeRows)
+                    {
+                        lines = new List<string>(rows.Length);
+                        var slots = new HashSet<int>();
+                        foreach (var row in rows)
+                        {
+                            if (row.Slot is < 1 or > 1024 || !slots.Add(row.Slot) ||
+                                row.CurrentOrder is < 0 or > 65535 || row.SuggestedOrder is < 0 or > 65535)
+                                throw new InvalidOperationException();
+                            if (row.CurrentOrder != row.SuggestedOrder)
+                                lines.Add($"槽位 {row.Slot}：{Order(row.CurrentOrder)} → {Order(row.SuggestedOrder)}");
+                        }
+                    }
+
+                    // All validation passed; mutate UI only now.
+                    Target.Text = $"固定空间：{displayName} · 模板槽位 {selectedSlot}";
+                    bool paired = state != InboxPairState.Unpaired;
+                    if (paired) confirmingPair = false;
+                    Hint.Text = !paired ? "尚未配对" : state == InboxPairState.Automatic ? "已配对 · 允许自动收件" : "已配对 · 仅手动收件";
+                    Pair.Visibility = !paired && !confirmingPair ? Visibility.Visible : Visibility.Collapsed;
+                    PairReview.Visibility = !paired && confirmingPair ? Visibility.Visible : Visibility.Collapsed;
+                    PairedActions.Visibility = paired ? Visibility.Visible : Visibility.Collapsed;
+                    ShowAuto(state == InboxPairState.Automatic);
+                    Fetch.IsEnabled = reading == null;
+                    if (lines != null)
+                    {
+                        if (lines.Count == 0) { Result.Text = "没有需要确认的排序差异。"; }
+                        else
+                        {
+                            Diff.Text = string.Join(Environment.NewLine, lines);
+                            bool pending = ticket!.Value.Kind == InboxTicketKind.PendingSuggestion;
+                            shown = pending ? ticket : null;
+                            ReviewTitle.Text = pending ? "待确认的排序差异" : "手动预览 · 不会更改模板";
+                            Review.Visibility = Visibility.Visible;
+                            Approve.IsEnabled = pending;
+                            Approve.Visibility = pending ? Visibility.Visible : Visibility.Collapsed;
+                        }
+                    }
+                    paintOk = true;
+                }
+                catch
+                {
+                    paintFailed = true;
+                    throw;
+                }
             });
-            if (!painted)
+            if (!painted || !paintOk || paintFailed)
             {
-                if (CanShow) { Forget(); Result.Text = StaleMessage; }
+                if (CanShow) { Forget(); Fetch.IsEnabled = reading == null; Result.Text = StaleMessage; }
                 return false;
             }
             return true;
         }
         catch (Exception)
         {
-            if (CanShow) { Forget(); Result.Text = StaleMessage; }
+            if (CanShow) { Forget(); Fetch.IsEnabled = reading == null; Result.Text = StaleMessage; }
             return false;
         }
         finally

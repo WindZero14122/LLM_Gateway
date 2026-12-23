@@ -112,13 +112,13 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             GuardWriter(e,g);if(generation!=g.Writer.WriterGrant)throw new InvalidOperationException();return issue();});
     }
     private sealed record Channel(HttpClient Http,AuthenticationHeaderValue Auth,VaultHeader Vault,Uri Path);
-    private async Task<T> WithWriter<T>(PublicationGrant g,X509Certificate2 ca,CancellationToken ct,Func<Channel,CancellationToken,Task<T>> work)
+    private async Task<T> WithWriter<T>(PublicationGrant g,IWebDavKeyLayoutTransport transport,CancellationToken ct,Func<Channel,CancellationToken,Task<T>> work)
     {
         var e=Access(g.Lease,(v,c)=>{GuardWriter(v,g);if(v.Publishing!.Reader==null)throw new InvalidOperationException("Receiver not paired.");return v;});
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(ct);limit.CancelAfter(TimeSpan.FromSeconds(15));
         var uri=new Uri(e.Address);T result=default!;var ctx=new WriterAdmission(this,g);
-        var verified=await WebDavKeyLayoutLoopbackProof.Verify(uri,e.User,e.Password,e.Lease.Space,e.Passphrase,e.VaultFingerprint,g.Writer.WriterGrant,ctx,ca,limit.Token,
-            verifiedLoopbackRead:async (http,auth,vault)=>result=await work(new(http,auth,vault,new Uri(uri,$"LLMGateway/{g.Lease.Space}/extensions/{Store.Extension}/download-authority-v1.bin")),limit.Token));
+        var verified=await transport.VerifyAsync(uri,e.User,e.Password,e.Lease.Space,e.Passphrase,e.VaultFingerprint,g.Writer.WriterGrant,ctx,limit.Token,
+            verifiedOperation:async (http,auth,vault)=>result=await work(new(http,auth,vault,new Uri(uri,$"LLMGateway/{g.Lease.Space}/extensions/{Store.Extension}/download-authority-v1.bin")),limit.Token));
         if(verified?.Id!=g.Lease.Scope)throw new InvalidOperationException("Fixed publisher vault is not authenticated.");
         return result;
     }
@@ -176,14 +176,16 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             return null;
         }
     }
-    internal Task<Proposal> PreparePublicationLoopback(PublicationGrant g,LocalSuggestion[] chosen,X509Certificate2 ca,CancellationToken ct)=>PrepareWriter(g,chosen,false,ca,ct);
-    internal Task<Proposal> PrepareRecipientRevocationLoopback(PublicationGrant g,X509Certificate2 ca,CancellationToken ct)=>PrepareWriter(g,[],true,ca,ct);
-    private async Task<Proposal> PrepareWriter(PublicationGrant g,LocalSuggestion[] chosen,bool revoke,X509Certificate2 ca,CancellationToken ct)
+    internal Task<Proposal> PreparePublicationLoopback(PublicationGrant g,LocalSuggestion[] chosen,X509Certificate2 ca,CancellationToken ct)=>PrepareWriter(g,chosen,false,new LoopbackTransport(ca),ct);
+    internal Task<Proposal> PrepareRecipientRevocationLoopback(PublicationGrant g,X509Certificate2 ca,CancellationToken ct)=>PrepareWriter(g,[],true,new LoopbackTransport(ca),ct);
+    internal Task<Proposal> PreparePublicationAsync(PublicationGrant g,LocalSuggestion[] chosen,CancellationToken ct,IWebDavKeyLayoutTransport? transport=null)=>PrepareWriter(g,chosen,false,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct);
+    internal Task<Proposal> PrepareRecipientRevocationAsync(PublicationGrant g,CancellationToken ct,IWebDavKeyLayoutTransport? transport=null)=>PrepareWriter(g,[],true,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct);
+    private async Task<Proposal> PrepareWriter(PublicationGrant g,LocalSuggestion[] chosen,bool revoke,IWebDavKeyLayoutTransport transport,CancellationToken ct)
     {
         // Copy plain local slot numbers and desired sort orders before awaiting. No upload occurs.
         var proposed=chosen.ToArray();
         var catalog=Access(g.Lease,(e,c)=>{GuardWriter(e,g);if(ReadLedger(c,g.Lease).Uncertain!=null)throw new InvalidOperationException("Resolve outstanding publication; never replay.");if(!revoke)ProjectRows(e,proposed);return Catalog(e);});
-        return await WithWriter(g,ca,ct,async (ch,stop)=>{
+        return await WithWriter(g,transport,ct,async (ch,stop)=>{
             var remote=await ReadAuthoritative(g,ch,stop);
             return Access(g.Lease,(e,c)=>{
                 GuardWriter(e,g);var j=ReadLedger(c,g.Lease);
@@ -209,6 +211,25 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             throw new InvalidOperationException("The reviewed publication no longer matches.");
         return plan;
     }
+    internal bool IsApprovalTicketCurrent(ApprovalTicket ticket)
+    {
+        try
+        {
+            if(ticket.Instance!=instance||ticket.Nonce==Guid.Empty)return false;
+            var g=ticket.Exact.Grant;
+            return Access(g.Lease,(e,c)=>{
+                GuardWriter(e,g);
+                var j=ReadLedger(c,g.Lease);
+                if(j.DisplayNonce!=ticket.Nonce)return false;
+                _=RequirePlan(e,j,ticket.Exact);
+                return true;
+            });
+        }
+        catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
+        {
+            return false;
+        }
+    }
     // UI presents exact target/account, peer, create vs update, CAS base and rows. This method
     // does not approve. Only an explicit user action may call ConfirmPublicationLoopback.
     internal ApprovalTicket ShowExactProposal(Proposal p,ShowPublication show)=>Access(p.Grant.Lease,(e,c)=>{
@@ -217,11 +238,13 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         show(new(e.Address,e.User,p,rows));var token=Guid.NewGuid();WriteLedger(c,p.Grant.Lease,j with{DisplayNonce=token});return new ApprovalTicket(instance,token,p);
     });
     internal Task<PublishStatus> ConfirmPublicationLoopback(ApprovalTicket ticket,X509Certificate2 ca,CancellationToken ct)
+        => ConfirmPublicationAsync(ticket, ct, new LoopbackTransport(ca));
+    internal Task<PublishStatus> ConfirmPublicationAsync(ApprovalTicket ticket,CancellationToken ct,IWebDavKeyLayoutTransport? transport=null)
     {
         var approval=ticket.Exact;var g=approval.Grant;
         Plan Reviewed(Entry e,Ledger j){if(ticket.Instance!=instance||ticket.Nonce==Guid.Empty||ticket.Nonce!=j.DisplayNonce)throw new InvalidOperationException("Review the exact proposal before confirming.");return RequirePlan(e,j,approval);}
         Access(g.Lease,(e,c)=>{GuardWriter(e,g);return Reviewed(e,ReadLedger(c,g.Lease)).TargetDigest;});
-        return WithWriter(g,ca,ct,async (ch,stop)=>{
+        return WithWriter(g,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct,async (ch,stop)=>{
             using var request=new HttpRequestMessage(HttpMethod.Put,ch.Path);request.Headers.Authorization=ch.Auth;
             // Exact state, authorization and durable uncertainty before starting the one and only
             // write. A crash in between can strand uncertainty but cannot trigger a retry.
@@ -262,8 +285,10 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             WriteLedger(c,g.Lease,j with{Uncertain=null,Confirmed=remote.Digest,ConfirmedTag=remote.Tag});return PublishStatus.Confirmed;
         });
     }
-    internal Task<PublishStatus> ReconcilePublicationLoopback(PublicationGrant g,X509Certificate2 ca,CancellationToken ct){
+    internal Task<PublishStatus> ReconcilePublicationLoopback(PublicationGrant g,X509Certificate2 ca,CancellationToken ct)
+        => ReconcilePublicationAsync(g, ct, new LoopbackTransport(ca));
+    internal Task<PublishStatus> ReconcilePublicationAsync(PublicationGrant g,CancellationToken ct,IWebDavKeyLayoutTransport? transport=null){
         Access(g.Lease,(e,c)=>{GuardWriter(e,g);if(ReadLedger(c,g.Lease).Uncertain?.Proposal.Grant!=g)throw new InvalidOperationException("No matching uncertain publication.");return true;});
-        return WithWriter(g,ca,ct,(ch,stop)=>ReconcileOnChannel(g,ch,stop));
+        return WithWriter(g,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct,(ch,stop)=>ReconcileOnChannel(g,ch,stop));
     }
 }

@@ -123,22 +123,32 @@ internal sealed partial class WebDavKeyLayoutFixedGrant(KeyLayoutWitness install
         });
     }    // Test-volume client only. Does not register a scheduler, accept redirects, write remotely,
     // process remote provider settings, or modify the local journal. Missing journal => preview only.
-    internal async Task<bool> PresentManualLoopback(Lease lease,Paint present,
+    private sealed class LoopbackTransport(System.Security.Cryptography.X509Certificates.X509Certificate2 testRoot) : IWebDavKeyLayoutTransport
+    {
+        public Task<Store.Scope?> VerifyAsync(Uri address, string account, string password, string space, string passphrase,
+            string expectedFingerprint, Guid generation, WebDavKeyLayoutLoopbackProof.IContext context, CancellationToken ct,
+            Func<HttpClient, AuthenticationHeaderValue, VaultHeader, Task>? verifiedOperation = null)
+            => WebDavKeyLayoutLoopbackProof.Verify(address, account, password, space, passphrase, expectedFingerprint,
+                generation, context, testRoot, ct, verifiedLoopbackRead: verifiedOperation);
+    }
+    internal Task<bool> PresentManualLoopback(Lease lease,Paint present,
         System.Security.Cryptography.X509Certificates.X509Certificate2 fixtureRoot,CancellationToken ct)
+        => PresentManualAsync(lease, present, ct, new LoopbackTransport(fixtureRoot));
+    internal async Task<bool> PresentManualAsync(Lease lease, Paint present, CancellationToken ct, IWebDavKeyLayoutTransport? transport = null)
     {
         if(!IsCurrent(lease))return false;using var gate=installation.HoldInboxRead();
-        var handle=await FetchLoopback(lease,BeginManualObservation(lease),null,fixtureRoot,ct);
+        var handle=await FetchAsync(lease,BeginManualObservation(lease),null,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct);
         return handle!=null && PresentManual(handle,present);
     }
-    private async Task<Handle?> FetchLoopback(Lease lease,Guid ticket,InboxGrant? auto,
-        System.Security.Cryptography.X509Certificates.X509Certificate2 fixtureRoot,CancellationToken ct)
+    private async Task<Handle?> FetchAsync(Lease lease,Guid ticket,InboxGrant? auto,
+        IWebDavKeyLayoutTransport transport,CancellationToken ct)
     {
         using var deadline=CancellationTokenSource.CreateLinkedTokenSource(ct);deadline.CancelAfter(TimeSpan.FromSeconds(15));ct=deadline.Token;
         var e=Checked(lease,stored=>stored);
         Guid? inboxCycle=auto==null?null:ticket;
         var address=new Uri(e.Address);var admission=new Admission(this,lease,auto,ticket);Handle? preview=null;
-        var scope=await WebDavKeyLayoutLoopbackProof.Verify(address,e.User,e.Password,lease.Space,e.Passphrase,
-            e.VaultFingerprint,lease.Generation,admission,fixtureRoot,ct,verifiedLoopbackRead:async (http,auth,vault)=>{
+        var scope=await transport.VerifyAsync(address,e.User,e.Password,lease.Space,e.Passphrase,
+            e.VaultFingerprint,lease.Generation,admission,ct,verifiedOperation:async (http,auth,vault)=>{
                 var path=new Uri(address,$"LLMGateway/{lease.Space}/extensions/{Store.Extension}/download-authority-v1.bin");
                 using var req=new HttpRequestMessage(HttpMethod.Get,path);
                 req.Headers.Authorization=auth;

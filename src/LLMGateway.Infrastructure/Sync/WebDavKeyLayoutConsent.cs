@@ -98,6 +98,34 @@ internal sealed class KeyLayoutWitness
             q.CommandText="UPDATE witness SET envelope=$next WHERE scope=$key";q.Parameters.AddWithValue("$next",protector.Protect(nextEnvelope));q.ExecuteNonQuery();
             tx.Commit();
         }
+        internal string? ReadApprovedSuggestion(string scope,long expectedVersion,string? expectedHash)
+        {
+            if(expectedVersion<0)throw new InvalidDataException("Invalid approved template version.");
+            using var exists=c.CreateCommand();
+            exists.CommandText="SELECT 1 FROM sqlite_master WHERE type='table' AND name='key_layout_suggestion_approved'";
+            if(exists.ExecuteScalar() is null)
+            {
+                if(expectedVersion!=0||expectedHash!=null)throw new InvalidDataException("Missing approved local snapshot.");
+                return null;
+            }
+            using var q=c.CreateCommand();
+            q.CommandText="SELECT version,envelope FROM key_layout_suggestion_approved WHERE scope=$scope";
+            q.Parameters.AddWithValue("$scope",scope);
+            using var reader=q.ExecuteReader();
+            if(!reader.Read())
+            {
+                if(expectedVersion!=0||expectedHash!=null)throw new InvalidDataException("Missing approved local snapshot.");
+                return null;
+            }
+            var version=reader.GetInt64(0);
+            if(version!=expectedVersion||expectedHash is null)
+                throw new InvalidDataException("Approved local template version mismatch.");
+            var plain=protector.Unprotect(reader.GetString(1));
+            var actual=Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(plain)));
+            if(actual!=expectedHash)
+                throw new InvalidDataException("Approved local snapshot does not match its protected witness.");
+            return plain;
+        }
         internal string? Read(string key)
         {
             using var q=c.CreateCommand();q.CommandText="SELECT envelope FROM witness WHERE scope=$s";

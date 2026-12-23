@@ -46,6 +46,7 @@
             </StackPanel>
 
             <ContentControl x:Name="KeyInboxHost" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" />
+            <ContentControl x:Name="KeyPublisherHost" Visibility="Collapsed" IsTabStop="False" HorizontalContentAlignment="Stretch" />
             <ToggleSwitch x:Name="AutoSyncSwitch" Header="自动同步（每 15 分钟）" />
 
             <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">

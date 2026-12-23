@@ -32,6 +32,8 @@
     <Compile Include="../../src/LLMGateway.App/UiAsyncEventGuard.cs" Link="UiAsyncEventGuard.cs" />
     <Page Include="../../src/LLMGateway.App/Controls/WebDavKeyInboxView.xaml" Link="Controls/WebDavKeyInboxView.xaml" />
     <Compile Include="../../src/LLMGateway.App/Controls/WebDavKeyInbox*.cs" Link="Controls/%(Filename)%(Extension)" />
+    <Page Include="../../src/LLMGateway.App/Controls/WebDavKeyPublisherView.xaml" Link="Controls/WebDavKeyPublisherView.xaml" />
+    <Compile Include="../../src/LLMGateway.App/Controls/WebDavKeyPublisher*.cs" Link="Controls/%(Filename)%(Extension)" />
     <Page Include="../../src/LLMGateway.App/Controls/WebDavSyncPanel.xaml" Link="Controls/WebDavSyncPanel.xaml" />
     <Compile Include="../../src/LLMGateway.App/Controls/WebDavSyncPanel.xaml.cs" Link="Controls/WebDavSyncPanel.xaml.cs" />
   </ItemGroup>

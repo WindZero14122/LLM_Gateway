@@ -72,14 +72,16 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         }
         return true;
     });
-    internal async Task<InboxTicket?> ReceiveInboxLoopback(InboxGrant grant,X509Certificate2 fixtureRoot,CancellationToken ct)
+    internal Task<InboxTicket?> ReceiveInboxLoopback(InboxGrant grant,X509Certificate2 fixtureRoot,CancellationToken ct)
+        => ReceiveInboxAsync(grant, ct, new LoopbackTransport(fixtureRoot));
+    internal async Task<InboxTicket?> ReceiveInboxAsync(InboxGrant grant, CancellationToken ct, IWebDavKeyLayoutTransport? transport = null)
     {
         Access(grant.Lease,(e,c)=>{RequireBox(e,grant);return true;});
         using var read=installation.HoldInboxRead();var token=StartRead(grant);
         // Do not clear tombstones on errors. A process interruption keeps the in-flight bit;
         // an ordinary connectivity failure creates no candidate and advances no observation.
         try{
-            var result=await FetchLoopback(grant.Lease,token,grant,fixtureRoot,ct);
+            var result=await FetchAsync(grant.Lease,token,grant,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct);
             if(result==null)AbandonRead(grant,token);
         }catch{
             try{AbandonRead(grant,token);}catch(InvalidOperationException){}catch(InvalidDataException){}
@@ -143,6 +145,109 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         b.watch=installation.ObserveInboxInvalidations(b.QueueClear);
         lock(UiMutex)Bindings.Add(new(b));return b;
     }
+    internal readonly record struct OrderDiff(int Slot,int? CurrentOrder,int? SuggestedOrder);
+    private sealed record ApprovedSnapshot(string SourceDigest,bool UnverifiedHistory,LocalSuggestion[] Rows);
+    internal delegate void InboxSessionPaint(bool paired,bool autoEnabled,Guid? ticketId,bool isPendingSuggestion,ReadOnlySpan<OrderDiff> rows);
+    internal string? CaptureAuthorityDigest(Lease lease)
+    {
+        for(var attempt=0;attempt<3;attempt++)
+        {
+            try
+            {
+                return installation.Locked<string?>(false,c=>{
+                    var e=ReadValidated(c);
+                    if(e==null||e.Lease!=lease)return null;
+                    var raw=c.Read(Cell);
+                    return raw==null?null:Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
+                },null);
+            }
+            catch(IOException) when(attempt<2)
+            {
+                Thread.Sleep(10);
+            }
+            catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+    internal void BindInboxSession(Lease lease,Guid? expectedId,bool? expectedPending,Handle? expectedManual,InboxSessionPaint paint,Action<string?>? onConsumedDigest=null)
+    {
+        var entered=installation.Locked<bool>(false,c=>{
+            var e=ReadValidated(c);
+            if(e==null||e.Lease!=lease)
+            {
+                if(expectedId.HasValue)throw new InvalidOperationException("Fixed grant is no longer current.");
+                paint(false,false,null,false,[]);
+                return true;
+            }
+            var paired=e.PairedForInbox.Length>0;
+            var auto=paired&&e.Inbox is {AutoGrant: var ag} && ag!=Guid.Empty && e.Inbox.InFlight==null;
+            var currentOrders=new Dictionary<int,int?>();
+            if(e.Inbox is {} box && box.LocalVersion>0)
+            {
+                var ns=e.Lease.Scope+"/"+e.Lease.Device.ToString("N")+"/"+e.Lease.Generation.ToString("N");
+                var json=c.ReadApprovedSuggestion(ns,box.LocalVersion,box.ApprovedLocalHash);
+                if(json!=null)
+                {
+                    var approved=JsonSerializer.Deserialize<ApprovedSnapshot>(json,Strict);
+                    if(approved?.Rows!=null)
+                        foreach(var row in approved.Rows)
+                            if(row!=null)currentOrders[row.LocalSlotNumber]=row.SuggestedOrder;
+                }
+            }
+            // Manual one-shot preview strictly requires the exact expected handle and consumes it.
+            if(expectedPending==false)
+            {
+                if(expectedId is not {} want || expectedManual is not {} h ||
+                    h.Instance!=instance || h.Lease!=lease || h.Ticket==Guid.Empty ||
+                    e.Evidence.Ticket!=h.Ticket || e.Evidence.LastObserved!=h.Digest ||
+                    pending is not {} p || p.Handle!=h)
+                    throw new InvalidOperationException("Stale manual preview.");
+                e.Evidence=e.Evidence with{Ticket=Guid.Empty};
+                var expectedAfter=JsonSerializer.Serialize(e);
+                onConsumedDigest?.Invoke(Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(expectedAfter))));
+                c.Write(Cell,expectedAfter);pending=null;
+                var diffs=BuildDiffs(currentOrders,p.Rows);
+                paint(paired,auto,want,false,diffs);
+                return true;
+            }
+            if(auto && e.Inbox?.Queued is {} queued)
+            {
+                var grant=new InboxGrant(e.Lease,e.Inbox.AutoGrant);
+                _=ValidateTicket(e,new(grant,queued.Ticket));
+                if(expectedPending==true && expectedId!=queued.Ticket)
+                    throw new InvalidOperationException("Stale suggestion ticket.");
+                var diffs=BuildDiffs(currentOrders,queued.Rows);
+                paint(paired,true,queued.Ticket,true,diffs);
+                return true;
+            }
+            if(expectedId.HasValue)throw new InvalidOperationException("No matching suggestion ticket.");
+            paint(paired,auto,null,false,[]);
+            return true;
+        },false);
+        if(!entered&&expectedId.HasValue)throw new InvalidOperationException("Fixed grant is no longer current.");
+    }
+    private static OrderDiff[] BuildDiffs(Dictionary<int,int?> currentOrders,LocalSuggestion[] suggested)
+    {
+        var diffs=new OrderDiff[suggested.Length];
+        for(var i=0;i<suggested.Length;i++)
+        {
+            var s=suggested[i];
+            currentOrders.TryGetValue(s.LocalSlotNumber,out var current);
+            diffs[i]=new OrderDiff(s.LocalSlotNumber,current,s.SuggestedOrder);
+        }
+        return diffs;
+    }
+    internal async Task<Handle?> FetchManualHandleAsync(Lease lease,CancellationToken ct,IWebDavKeyLayoutTransport? transport=null)
+    {
+        if(!IsCurrent(lease))return null;
+        using var gate=installation.HoldInboxRead();
+        return await FetchAsync(lease,BeginManualObservation(lease),null,transport??WebDavKeyLayoutHttpsTransport.SystemDefault,ct);
+    }
+    internal bool HasPairedSlots(Lease lease)=>Checked(lease,e=>e.PairedForInbox.Length>0);
+    internal IDisposable ObserveInvalidations(Action onInvalidated)=>installation.ObserveInboxInvalidations(onInvalidated);
     internal void ApproveTemplateExplicitly(InboxTicket t)=>Access(t.Grant.Lease,(e,c)=>{
         var s=ValidateTicket(e,t);var before=c.Read(Cell)??throw new InvalidOperationException();
         var b=e.Inbox!;var accepted=JsonSerializer.Serialize(new{SourceDigest=s.Digest,UnverifiedHistory=true,Rows=s.Rows});

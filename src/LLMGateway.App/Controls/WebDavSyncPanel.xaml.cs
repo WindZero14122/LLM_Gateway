@@ -38,12 +38,31 @@ public sealed partial class WebDavSyncPanel : UserControl
         KeyInboxHost.Content = new WebDavKeyInboxView(owner, selected);
         KeyInboxHost.Visibility = Visibility.Visible;
     }
+    internal void SetKeyPublisherHost(Window owner, IWebDavKeyPublisherPort? selected)
+    {
+        DetachKeyPublisher();
+        if (selected is null) return;
+        KeyPublisherHost.Content = new WebDavKeyPublisherView(owner, selected);
+        KeyPublisherHost.Visibility = Visibility.Visible;
+    }
     private void DetachKeyInbox()
     {
         var old = KeyInboxHost.Content as WebDavKeyInboxView;
         KeyInboxHost.Content = null;
         KeyInboxHost.Visibility = Visibility.Collapsed;
         old?.Dispose();
+    }
+    private void DetachKeyPublisher()
+    {
+        var old = KeyPublisherHost.Content as WebDavKeyPublisherView;
+        KeyPublisherHost.Content = null;
+        KeyPublisherHost.Visibility = Visibility.Collapsed;
+        old?.Dispose();
+    }
+    private void DetachKeyLayoutHosts()
+    {
+        DetachKeyInbox();
+        DetachKeyPublisher();
     }
 
     public WebDavSyncPanel()
@@ -52,9 +71,12 @@ public sealed partial class WebDavSyncPanel : UserControl
         SyncProjectMemoriesCheckBox.Checked += MemoryScopeChanged;
         SyncProjectMemoriesCheckBox.Unchecked += MemoryScopeChanged;
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
-            box.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) => DetachKeyInbox());
+            box.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) => DetachKeyLayoutHosts());
         foreach (var pw in new[] { PasswordBox, PassphraseBox })
-            pw.RegisterPropertyChangedCallback(PasswordBox.PasswordProperty, (_, _) => DetachKeyInbox());
+        {
+            pw.RegisterPropertyChangedCallback(PasswordBox.PasswordProperty, (_, _) => DetachKeyLayoutHosts());
+            pw.PasswordChanging += (_, args) => { if (args.IsContentChanging) DetachKeyLayoutHosts(); };
+        }
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
@@ -83,7 +105,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
-        DetachKeyInbox();
+        DetachKeyLayoutHosts();
 
         _initializing = true;
         try
