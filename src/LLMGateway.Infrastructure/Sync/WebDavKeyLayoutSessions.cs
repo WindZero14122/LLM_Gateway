@@ -67,8 +67,13 @@ public sealed class WebDavKeyLayoutInboxSession : IDisposable
                 // consumed a one-shot manual preview; any external or subsequent change still invalidates.
                 string? expectedDigest;
                 lock (ticketGate) expectedDigest = lastManualBindDigest;
-                if (expectedDigest is not null && grant.CaptureAuthorityDigest(lease) == expectedDigest)
-                    return;
+                if (expectedDigest is not null)
+                {
+                    if (!grant.TryCaptureAuthorityDigest(lease, out var liveDigest))
+                        return; // Lock transiently busy; never emit false invalidation or drop expectedDigest.
+                    if (liveDigest == expectedDigest)
+                        return;
+                }
             }
             catch (Exception)
             {

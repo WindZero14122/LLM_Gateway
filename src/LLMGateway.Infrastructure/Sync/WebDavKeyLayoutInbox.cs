@@ -73,12 +73,26 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         var token=Guid.NewGuid();e.Inbox=e.Inbox with{InFlight=token};
         e.Evidence=e.Evidence with{Ticket=token};pending=null;Save(e,c);InvalidateBindings(installation.Installation);return token;
     });
-    private void AbandonRead(InboxGrant g,Guid cycle)=>Access(g.Lease,(e,c)=>{
-        if(e.Inbox is {} box && box.AutoGrant==g.AutoGrant && box.InFlight==cycle){
-            e.Inbox=box with{InFlight=null,Queued=null};e.Evidence=e.Evidence with{Ticket=Guid.Empty};Save(e,c);
+    private void AbandonRead(InboxGrant g,Guid cycle)
+    {
+        for(var attempt=0;;attempt++)
+        {
+            try
+            {
+                Access(g.Lease,(e,c)=>{
+                    if(e.Inbox is {} box && box.AutoGrant==g.AutoGrant && box.InFlight==cycle){
+                        e.Inbox=box with{InFlight=null,Queued=null};e.Evidence=e.Evidence with{Ticket=Guid.Empty};Save(e,c);
+                    }
+                    return true;
+                });
+                return;
+            }
+            catch(IOException) when(attempt<20)
+            {
+                Thread.Sleep(10);
+            }
         }
-        return true;
-    });
+    }
     internal Task<InboxTicket?> ReceiveInboxLoopback(InboxGrant grant,X509Certificate2 fixtureRoot,CancellationToken ct)
         => ReceiveInboxAsync(grant, ct, new LoopbackTransport(fixtureRoot));
     internal async Task<InboxTicket?> ReceiveInboxAsync(InboxGrant grant, CancellationToken ct, IWebDavKeyLayoutTransport? transport = null)
@@ -155,30 +169,39 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
     internal readonly record struct OrderDiff(int Slot,int? CurrentOrder,int? SuggestedOrder);
     private sealed record ApprovedSnapshot(string SourceDigest,bool UnverifiedHistory,LocalSuggestion[] Rows);
     internal delegate void InboxSessionPaint(bool paired,bool autoEnabled,Guid? ticketId,bool isPendingSuggestion,ReadOnlySpan<OrderDiff> rows);
-    internal string? CaptureAuthorityDigest(Lease lease)
+    internal bool TryCaptureAuthorityDigest(Lease lease,out string? digest)
     {
-        for(var attempt=0;attempt<3;attempt++)
+        for(var attempt=0;attempt<5;attempt++)
         {
             try
             {
-                return installation.Locked<string?>(false,c=>{
+                digest=installation.Locked<string?>(false,c=>{
                     var e=ReadValidated(c);
                     if(e==null||e.Lease!=lease)return null;
                     var raw=c.Read(Cell);
                     return raw==null?null:Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(raw)));
                 },null);
+                return true;
             }
-            catch(IOException) when(attempt<2)
+            catch(IOException) when(attempt<4)
             {
                 Thread.Sleep(10);
             }
-            catch(Exception ex) when(ex is IOException or InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException)
+            catch(IOException)
             {
-                return null;
+                digest=null;
+                return false;
+            }
+            catch(Exception ex) when(ex is InvalidOperationException or InvalidDataException or CryptographicException or JsonException or FormatException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                digest=null;
+                return true;
             }
         }
-        return null;
+        digest=null;
+        return false;
     }
+    internal string? CaptureAuthorityDigest(Lease lease)=>TryCaptureAuthorityDigest(lease,out var digest)?digest:null;
     internal void BindInboxSession(Lease lease,Guid? expectedId,bool? expectedPending,Handle? expectedManual,InboxSessionPaint paint,Action<string?>? onConsumedDigest=null)
     {
         bool entered=false;
