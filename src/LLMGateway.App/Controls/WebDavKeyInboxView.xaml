@@ -5,9 +5,10 @@
     xmlns:app="using:LLMGateway.App">
     <Border x:Name="Surface" app:ContentCard.IsSurface="True"
             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1" CornerRadius="8" Padding="12">
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+            CornerRadius="{ThemeResource ControlCornerRadius}" Padding="12">
         <StackPanel Spacing="8">
-            <TextBlock Text="多 Key 模板建议" FontWeight="SemiBold" TextWrapping="Wrap" />
+            <TextBlock Text="多 Key 模板建议" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
             <TextBlock Text="从配对的空间接收槽位排序建议。不传真实 Key、用量或统计，不改变正在使用的 Key 顺序。" TextWrapping="Wrap" />
             <TextBlock x:Name="Target" TextWrapping="Wrap" />
             <TextBlock x:Name="Hint" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
@@ -24,7 +25,7 @@
                 <Button x:Name="Revoke" Content="撤销配对" />
             </StackPanel>
             <StackPanel x:Name="Review" Spacing="6" Visibility="Collapsed">
-                <TextBlock x:Name="ReviewTitle" Text="待确认的排序差异" FontWeight="SemiBold" />
+                <TextBlock x:Name="ReviewTitle" Text="待确认的排序差异" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
                 <TextBlock x:Name="Diff" TextWrapping="Wrap" IsTextSelectionEnabled="False"/>
                 <Button x:Name="Approve" Content="确认更新独立模板" />
             </StackPanel>

@@ -18,7 +18,10 @@ public sealed partial class App
         internal InboxPairState State;
         internal InboxUiTicket? Current;
         internal int Slot = 7, Accepted, Reads;
-        internal bool RejectApproval;
+        internal bool RejectApproval, RejectAuto, CancelThrows, EmitZeroPaint, EmitDoublePaint, CaptureLatePaint;
+        internal InboxUiPaint? CapturedPaint;
+        internal InboxUiTicket? ForcedFetchTicket;
+        internal InboxUiResult? ForcedFetchResult;
         internal TaskCompletionSource<(InboxUiResult, InboxUiTicket?)>? Delay;
 
         internal void Deliver()
@@ -27,8 +30,11 @@ public sealed partial class App
             Current = new InboxUiTicket(Guid.NewGuid(), InboxTicketKind.PendingSuggestion);
             Invalidated?.Invoke();
         }
+        internal void FireInvalidatedOffThread() => Task.Run(() => Invalidated?.Invoke()).GetAwaiter().GetResult();
         public void BindCurrent(InboxUiTicket? expected, InboxUiPaint paint)
         {
+            if (CaptureLatePaint) CapturedPaint = paint;
+            if (EmitZeroPaint) return;
             if (expected != null && Current != expected) throw new InvalidOperationException();
             var exact = Current;
             if (exact is { Kind: InboxTicketKind.ManualPreview })
@@ -37,13 +43,14 @@ public sealed partial class App
                 Current = null; // One-shot just like PresentManual in the real fixed grant.
             }
             paint(State, exact, exact == null ? [] : [new InboxOrderDiff(Slot, 2, 8)]);
+            if (EmitDoublePaint) paint(InboxPairState.ManualOnly, null, []);
         }
         public InboxUiResult Edit(InboxEdit op, InboxUiTicket? expected = null)
         {
             if (op == InboxEdit.PairSelectedOffer && State == InboxPairState.Unpaired) State = InboxPairState.ManualOnly;
             else if (op == InboxEdit.RevokePair) { Current = null; State = InboxPairState.Unpaired; }
             else if (State == InboxPairState.Unpaired) return InboxUiResult.Conflict;
-            else if (op == InboxEdit.AllowAutomatic) State = InboxPairState.Automatic;
+            else if (op == InboxEdit.AllowAutomatic) { if (RejectAuto) return InboxUiResult.Conflict; State = InboxPairState.Automatic; }
             else if (op == InboxEdit.StopAutomatic) { State = InboxPairState.ManualOnly; Current = null; }
             else if (op == InboxEdit.ApproveIndependentTemplate && expected is { Kind: InboxTicketKind.PendingSuggestion } && expected == Current && State == InboxPairState.Automatic)
             {
@@ -58,7 +65,9 @@ public sealed partial class App
         public Task<(InboxUiResult Result, InboxUiTicket? Ticket)> FetchManualAsync(CancellationToken token)
         {
             Reads++;
+            if (CancelThrows) token.Register(() => throw new InvalidOperationException("cancel callback boom"));
             if (State == InboxPairState.Unpaired) throw new InvalidOperationException();
+            if (ForcedFetchResult is {} forced) return Task.FromResult((forced, ForcedFetchTicket));
             if (Delay != null) return Delay.Task; // Deliberately late result, ignores cancellation.
             Current = new InboxUiTicket(Guid.NewGuid(), InboxTicketKind.ManualPreview);
             return Task.FromResult((InboxUiResult.Success, Current));
@@ -109,7 +118,10 @@ public sealed partial class App
                     $"{width} {theme}: real LiquidGlass material registration and upper-left edge");
                 var buttons = Tree(inbox).OfType<Button>().Where(b => b.ActualWidth>0 && b.Visibility==Visibility.Visible).ToArray();
                 Check(buttons.All(b => b.TransformToVisual(inbox).TransformPoint(new()).X+b.ActualWidth <= inbox.ActualWidth+1)
-                    && !N<TextBlock>("Diff").IsTextTrimmed, $"{width} {theme}: commands and wrapped difference fit");
+                    && !N<TextBlock>("Diff").IsTextTrimmed
+                    && !N<TextBlock>("ReviewTitle").IsTextTrimmed
+                    && !N<TextBlock>("Target").IsTextTrimmed
+                    && !N<TextBlock>("Hint").IsTextTrimmed, $"{width} {theme}: commands and wrapped text fit");
                 Check(N<Button>("Approve").Focus(FocusState.Keyboard) && N<Button>("Approve").FocusState == FocusState.Keyboard,
                     $"{width} {theme}: confirmation reachable by keyboard focus");
             }
@@ -145,9 +157,61 @@ public sealed partial class App
             port.Delay = null;
             Click("Pair"); await Wait(() => Seen("PairReview")); Click("PairYes"); await Wait(() => Seen("PairedActions"));
             Click("Fetch"); await Wait(() => Seen("Review"));
-            // Changing the selected account synchronously detaches the view and any old actions.
-            ((TextBox)panel.FindName("UserNameBox")).Text = "fixture-inbox-c";
-            Check(host.Content==null && host.Visibility==Visibility.Collapsed && Text("Diff")=="","changing account detaches the old fixed-space port");
+            // Verify CancelThrows does not block RevokePair.
+            port.CancelThrows = true;
+            port.Delay = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            Click("Fetch"); await Wait(() => !N<Button>("Fetch").IsEnabled);
+            Click("Revoke"); await Wait(() => port.State == InboxPairState.Unpaired && Seen("Pair"));
+            port.Delay.SetResult((InboxUiResult.Success, previous));
+            await Task.Delay(80);
+            Check(Text("Diff") == "" && !Seen("Review") && port.State == InboxPairState.Unpaired, "throwing cancel callback does not abort revoke");
+            port.CancelThrows = false; port.Delay = null;
+            Click("Pair"); await Wait(() => Seen("PairReview")); Click("PairYes"); await Wait(() => Seen("PairedActions"));
+            // Verify Auto toggle rejection reverts cleanly without re-entrancy loop.
+            port.RejectAuto = true;
+            ((IToggleProvider)new CheckBoxAutomationPeer(N<CheckBox>("Auto"))).Toggle();
+            await Wait(() => Text("Result").Contains("未应用"));
+            Check(N<CheckBox>("Auto").IsChecked == false && port.State == InboxPairState.ManualOnly, "rejected auto opt-in reverts without loop");
+            port.RejectAuto = false;
+            // Verify BindCurrent contract guards: 0-paint, double-paint, late-captured delegate.
+            port.EmitZeroPaint = true;
+            port.FireInvalidatedOffThread();
+            await Wait(() => Text("Result").Contains("请重新选择并核对固定空间"));
+            Check(!Seen("Pair") && !Seen("PairedActions") && !Seen("Approve"), "0-paint BindCurrent fails closed with message, not blank dead-end");
+            port.EmitZeroPaint = false;
+            port.CaptureLatePaint = true;
+            port.FireInvalidatedOffThread();
+            await Wait(() => Seen("PairedActions") && port.CapturedPaint != null);
+            port.CaptureLatePaint = false;
+            var lateThrew = false;
+            try { port.CapturedPaint!(InboxPairState.Automatic, new InboxUiTicket(Guid.NewGuid(), InboxTicketKind.PendingSuggestion), [new InboxOrderDiff(7, 1, 9)]); }
+            catch (InvalidOperationException) { lateThrew = true; }
+            Check(lateThrew && Text("Diff") == "" && !Seen("Approve"), "late captured paint delegate rejected");
+            port.EmitDoublePaint = true;
+            port.FireInvalidatedOffThread();
+            await Wait(() => Text("Result").Contains("请重新选择并核对固定空间"));
+            Check(Text("Diff") == "" && !Seen("Approve"), "double-paint BindCurrent fails closed");
+            port.EmitDoublePaint = false;
+            // Verify wrong ticket kind returned from FetchManualAsync is rejected.
+            port.ForcedFetchResult = InboxUiResult.Success;
+            port.ForcedFetchTicket = new InboxUiTicket(Guid.NewGuid(), InboxTicketKind.PendingSuggestion);
+            Click("Fetch"); await Wait(() => Text("Result").Contains("无法完成"));
+            Check(!Seen("Approve") && Text("Diff") == "", "manual fetch returning PendingSuggestion is rejected");
+            port.ForcedFetchResult = null; port.ForcedFetchTicket = null;
+            // Verify detach on ServerUrlBox, SpaceIdBox, PasswordBox, PassphraseBox, and UserNameBox.
+            foreach (var (name, isPw) in new[] { ("ServerUrlBox", false), ("SpaceIdBox", false), ("PasswordBox", true), ("PassphraseBox", true), ("UserNameBox", false) })
+            {
+                panel.SetKeyInboxHost(window, port);
+                var currentInbox = (WebDavKeyInboxView)(host.Content ?? throw new InvalidOperationException("Missing inbox view"));
+                await Wait(() => currentInbox.IsLoaded);
+                if (isPw) ((PasswordBox)panel.FindName(name)).Password = "changed-" + name;
+                else ((TextBox)panel.FindName(name)).Text = "changed-" + name;
+                Check(host.Content == null && host.Visibility == Visibility.Collapsed, $"changing {name} detaches the old fixed-space port");
+            }
+            // Also verify firing Invalidated on detached port does nothing.
+            port.FireInvalidatedOffThread();
+            await Task.Delay(50);
+            Check(host.Content == null && host.Visibility == Visibility.Collapsed, "detached port invalidation does not reattach view");
         }
         finally { panel.SetKeyInboxHost(window, null); ContentCard.RemoveHost(panel.XamlRoot); }
     }

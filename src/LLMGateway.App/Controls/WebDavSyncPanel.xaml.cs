@@ -40,9 +40,10 @@ public sealed partial class WebDavSyncPanel : UserControl
     }
     private void DetachKeyInbox()
     {
-        (KeyInboxHost.Content as WebDavKeyInboxView)?.Dispose();
+        var old = KeyInboxHost.Content as WebDavKeyInboxView;
         KeyInboxHost.Content = null;
         KeyInboxHost.Visibility = Visibility.Collapsed;
+        old?.Dispose();
     }
 
     public WebDavSyncPanel()
@@ -52,8 +53,8 @@ public sealed partial class WebDavSyncPanel : UserControl
         SyncProjectMemoriesCheckBox.Unchecked += MemoryScopeChanged;
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.RegisterPropertyChangedCallback(TextBox.TextProperty, (_, _) => DetachKeyInbox());
-        PasswordBox.PasswordChanged += (_, _) => DetachKeyInbox();
-        PassphraseBox.PasswordChanged += (_, _) => DetachKeyInbox();
+        foreach (var pw in new[] { PasswordBox, PassphraseBox })
+            pw.RegisterPropertyChangedCallback(PasswordBox.PasswordProperty, (_, _) => DetachKeyInbox());
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
@@ -82,6 +83,7 @@ public sealed partial class WebDavSyncPanel : UserControl
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _secretProtector = secretProtector ?? throw new ArgumentNullException(nameof(secretProtector));
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        DetachKeyInbox();
 
         _initializing = true;
         try
