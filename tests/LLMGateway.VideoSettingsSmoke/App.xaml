@@ -10,6 +10,12 @@
             <Style TargetType="MenuFlyoutPresenter" BasedOn="{StaticResource DefaultMenuFlyoutPresenterStyle}">
                 <Setter Property="local:DropdownGlass.Enabled" Value="True" />
             </Style>
+            <Style TargetType="FlyoutPresenter" BasedOn="{StaticResource DefaultFlyoutPresenterStyle}">
+                <Setter Property="local:DropdownGlass.Enabled" Value="True" />
+            </Style>
+            <Style TargetType="Expander">
+                <Setter Property="local:DropdownGlass.Enabled" Value="True" />
+            </Style>
             <Style TargetType="ComboBox" BasedOn="{StaticResource DefaultComboBoxStyle}">
                 <Setter Property="local:DropdownGlass.Enabled" Value="True" />
             </Style>
