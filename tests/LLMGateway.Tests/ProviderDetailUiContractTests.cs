@@ -178,6 +178,12 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("BasaltModelGpuShare", code, StringComparison.Ordinal);
         Assert.Contains("FindPropertyValue(", code, StringComparison.Ordinal);
         Assert.Contains("SetProperty(", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltParameterCatalog.EngineLowFrequencyGroups", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltParameterCatalog.ServerGroups", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltServerForm", code, StringComparison.Ordinal);
+        Assert.Contains("BasaltDynamicGroupHost", code, StringComparison.Ordinal);
+        Assert.Contains("CreateLabeledField(", code, StringComparison.Ordinal);
+        Assert.Contains("Expander.Expanding +=", code, StringComparison.Ordinal);
         var main = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         Assert.Contains("reasoningPolicyCombo.Visibility = Visibility.Collapsed;", main, StringComparison.Ordinal);
     }

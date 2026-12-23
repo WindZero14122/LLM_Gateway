@@ -2,8 +2,9 @@
 
 ## 1.12.7
 
-- Basalt 托管配置新增独立折叠的「高级 JSON（server，全局共享）」编辑器，支持自动保存和部署前单独刷盘 `server` 段参数（如 `lazy`、`max-payload-mib`、`gbnf-grammar`、`more-samplers`、`session-headers` 等）；`host`、`port`、`image-remote-only`、`totals-file` 及保留项仍由网关管理。
-- Basalt 表单在多卡或 `all` 时自动展开 GPU 分工模式（`gpu-mode`）与可选权重（`gpu-share`）；兼容 JSON 字符串整数与混合大小写键回显/覆盖，避免重复键冲突；放宽 `kv`/`drafter`/`ple-io`/`gpu-mode` 枚举校验的大小写限制。
+- Basalt 托管配置现支持全部非保留参数的图形化编辑：高频参数（上下文、GPU 与多卡分工模式/权重、KV 格式、视觉模式/GPU 编号、并发槽、推测解码步数）直接展开并附简要说明；低频 `engine`/`models` 参数（7 个分类共 100 项）与全局 `server` 参数（3 个分类共 22 项）收纳在按需加载的折叠菜单中，每项均附简要说明并显示已设项数。
+- 保留 `engine`/`models` 与全局 `server` 的「高级 JSON」编辑器作为自定义或未来新增参数的补充入口；支持自动保存、放弃修改还原，以及在模型配置模式下部署前独立刷盘 `server` 段。`host`、`port`、`image-remote-only`、`totals-file` 及保留项仍由网关管理。
+- 兼容 JSON 字符串整数与混合大小写键回显/覆盖，避免重复键冲突；放宽 `kv`/`drafter`/`ple-io`/`gpu-mode` 枚举校验的大小写限制。
 - Basalt 模型编辑弹窗隐藏不生效的网关级「Reasoning 参数处理」选项并保留既有存储值；移除 `FillStarterDefaults` 中已被 128K 默认覆盖的 8192 死分支；同步更新 `docs/basalt-managed-provider.md`。
 
 ## 1.12.6

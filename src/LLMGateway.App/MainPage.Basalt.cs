@@ -42,6 +42,297 @@ public sealed partial class MainPage
         public Func<Task<BasaltModelSaveResult>> SaveAsync { get; } = saveAsync;
     }
 
+    private static StackPanel CreateLabeledField(Control control, string description)
+    {
+        ToolTipService.SetToolTip(control, description);
+        return new StackPanel
+        {
+            Spacing = 2,
+            Children =
+            {
+                control,
+                new TextBlock
+                {
+                    Text = description,
+                    FontSize = 12,
+                    Opacity = 0.72,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            }
+        };
+    }
+
+    private sealed class BasaltDynamicGroupHost
+    {
+        private sealed class FieldBinding(
+            BasaltParameterSpec spec,
+            Control control,
+            Func<string> readText,
+            Func<double> readNumber,
+            Action<JsonNode?> writeValue)
+        {
+            public BasaltParameterSpec Spec { get; } = spec;
+            public Control Control { get; } = control;
+            public Func<string> ReadText { get; } = readText;
+            public Func<double> ReadNumber { get; } = readNumber;
+            public Action<JsonNode?> WriteValue { get; } = writeValue;
+            public string BaselineText { get; set; } = "";
+            public double BaselineNumber { get; set; } = double.NaN;
+
+            public void CaptureBaseline()
+            {
+                BaselineText = ReadText();
+                BaselineNumber = ReadNumber();
+            }
+
+            public bool IsDirty()
+            {
+                var currentNumber = ReadNumber();
+                var numberChanged = !(double.IsNaN(currentNumber) && double.IsNaN(BaselineNumber)) &&
+                    !currentNumber.Equals(BaselineNumber);
+                return numberChanged || !string.Equals(ReadText(), BaselineText, StringComparison.Ordinal);
+            }
+        }
+
+        private readonly BasaltParameterGroupSpec _group;
+        private readonly string _automationIdPrefix;
+        private readonly Action _onFieldChanged;
+        private readonly Func<JsonObject> _getCurrentObject;
+        private readonly List<FieldBinding> _fields = [];
+        private bool _materialized;
+        private bool _loading;
+        private bool _enabled;
+
+        public BasaltDynamicGroupHost(
+            BasaltParameterGroupSpec group,
+            string automationIdPrefix,
+            Action onFieldChanged,
+            Func<JsonObject> getCurrentObject,
+            Func<bool> getEnabled)
+        {
+            _group = group;
+            _automationIdPrefix = automationIdPrefix;
+            _onFieldChanged = onFieldChanged;
+            _getCurrentObject = getCurrentObject;
+            _enabled = getEnabled();
+
+            Expander = new Expander
+            {
+                Header = group.Title,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsExpanded = false
+            };
+            Expander.Expanding += (_, _) => EnsureMaterialized();
+        }
+
+        public Expander Expander { get; }
+
+        public int CountActive(JsonObject source)
+            => _group.Parameters.Count(spec => BasaltParameterValueCodec.FindPropertyValue(source, spec.Key) is not null);
+
+        public void Load(JsonObject source)
+        {
+            var activeCount = CountActive(source);
+            Expander.Header = activeCount > 0 ? $"{_group.Title}（已设 {activeCount} 项）" : _group.Title;
+            if (!_materialized) return;
+
+            _loading = true;
+            try
+            {
+                foreach (var field in _fields)
+                {
+                    field.WriteValue(BasaltParameterValueCodec.FindPropertyValue(source, field.Spec.Key));
+                    field.CaptureBaseline();
+                }
+            }
+            finally
+            {
+                _loading = false;
+            }
+        }
+
+        public bool HasEdits() => _materialized && _fields.Any(field => field.IsDirty());
+
+        public void SetEnabled(bool enabled)
+        {
+            _enabled = enabled;
+            if (!_materialized) return;
+            foreach (var field in _fields) field.Control.IsEnabled = enabled;
+        }
+
+        public bool TryApplyEdits(JsonObject target, string sectionName, out string? errorMessage)
+        {
+            errorMessage = null;
+            if (!_materialized) return true;
+
+            foreach (var field in _fields)
+            {
+                if (!field.IsDirty()) continue;
+                if (!BasaltParameterValueCodec.TryBuildJsonNode(
+                        field.Spec, sectionName, field.ReadText(), field.ReadNumber(),
+                        out var node, out errorMessage))
+                {
+                    return false;
+                }
+
+                if (node is null) BasaltParameterValueCodec.RemoveProperty(target, field.Spec.Key);
+                else BasaltParameterValueCodec.SetProperty(target, field.Spec.Key, node);
+            }
+
+            return true;
+        }
+
+        private void EnsureMaterialized()
+        {
+            if (_materialized) return;
+            _materialized = true;
+
+            var panel = new StackPanel { Spacing = 8 };
+            if (!string.IsNullOrWhiteSpace(_group.Description))
+            {
+                panel.Children.Add(new TextBlock
+                {
+                    Text = _group.Description,
+                    FontSize = 12,
+                    Opacity = 0.72,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+
+            var current = _getCurrentObject();
+            _loading = true;
+            try
+            {
+                foreach (var spec in _group.Parameters)
+                {
+                    var binding = BuildField(spec);
+                    AutomationProperties.SetAutomationId(binding.Control, _automationIdPrefix + spec.Key);
+                    binding.Control.IsEnabled = _enabled;
+                    binding.WriteValue(BasaltParameterValueCodec.FindPropertyValue(current, spec.Key));
+                    binding.CaptureBaseline();
+                    _fields.Add(binding);
+                    panel.Children.Add(CreateLabeledField(binding.Control, spec.Description));
+                }
+            }
+            finally
+            {
+                _loading = false;
+            }
+
+            Expander.Content = panel;
+        }
+
+        private FieldBinding BuildField(BasaltParameterSpec spec)
+        {
+            switch (spec.Kind)
+            {
+                case BasaltParameterControlKind.Choice:
+                case BasaltParameterControlKind.IntChoice:
+                {
+                    var combo = new ComboBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
+                    var choices = spec.Choices ?? [new("", "默认")];
+                    foreach (var choice in choices)
+                        combo.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Value });
+                    combo.SelectedIndex = 0;
+                    var knownCount = combo.Items.Count;
+                    combo.SelectionChanged += (_, _) => { if (!_loading) _onFieldChanged(); };
+                    return new FieldBinding(
+                        spec,
+                        combo,
+                        readText: () => (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? "",
+                        readNumber: static () => double.NaN,
+                        writeValue: node =>
+                        {
+                            var value = BasaltParameterValueCodec.FormatAsText(node);
+                            while (combo.Items.Count > knownCount) combo.Items.RemoveAt(combo.Items.Count - 1);
+                            var match = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                                string.Equals((string)item.Tag, value, StringComparison.OrdinalIgnoreCase));
+                            if (match is null)
+                            {
+                                match = new ComboBoxItem { Content = "当前自定义值：" + value, Tag = value };
+                                combo.Items.Add(match);
+                            }
+                            combo.SelectedItem = match;
+                        });
+                }
+
+                case BasaltParameterControlKind.TriBool:
+                {
+                    var combo = new ComboBox { Header = spec.Label, HorizontalAlignment = HorizontalAlignment.Stretch };
+                    combo.Items.Add(new ComboBoxItem { Content = "默认", Tag = "" });
+                    combo.Items.Add(new ComboBoxItem { Content = "开启（true）", Tag = "true" });
+                    combo.Items.Add(new ComboBoxItem { Content = "关闭（false）", Tag = "false" });
+                    combo.SelectedIndex = 0;
+                    var knownCount = combo.Items.Count;
+                    combo.SelectionChanged += (_, _) => { if (!_loading) _onFieldChanged(); };
+                    return new FieldBinding(
+                        spec,
+                        combo,
+                        readText: () => (combo.SelectedItem as ComboBoxItem)?.Tag as string ?? "",
+                        readNumber: static () => double.NaN,
+                        writeValue: node =>
+                        {
+                            var value = BasaltParameterValueCodec.FormatTriBool(node);
+                            while (combo.Items.Count > knownCount) combo.Items.RemoveAt(combo.Items.Count - 1);
+                            var match = combo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                                string.Equals((string)item.Tag, value, StringComparison.OrdinalIgnoreCase));
+                            if (match is null)
+                            {
+                                match = new ComboBoxItem { Content = "当前自定义值：" + value, Tag = value };
+                                combo.Items.Add(match);
+                            }
+                            combo.SelectedItem = match;
+                        });
+                }
+
+                case BasaltParameterControlKind.Integer:
+                case BasaltParameterControlKind.Decimal:
+                {
+                    var numberBox = new NumberBox
+                    {
+                        Header = spec.Label,
+                        PlaceholderText = spec.Placeholder ?? "留空使用默认值",
+                        Minimum = spec.Min ?? double.NegativeInfinity,
+                        Maximum = spec.Max ?? double.PositiveInfinity,
+                        SmallChange = spec.Step ?? (spec.Kind == BasaltParameterControlKind.Integer ? 1 : 0.1),
+                        HorizontalAlignment = HorizontalAlignment.Stretch
+                    };
+                    numberBox.ValueChanged += (_, _) => { if (!_loading) _onFieldChanged(); };
+                    return new FieldBinding(
+                        spec,
+                        numberBox,
+                        readText: static () => "",
+                        readNumber: () => numberBox.Value,
+                        writeValue: node =>
+                        {
+                            if (spec.Kind == BasaltParameterControlKind.Integer)
+                                numberBox.Value = BasaltParameterValueCodec.TryReadInt(node, out var intVal) ? intVal : double.NaN;
+                            else
+                                numberBox.Value = BasaltParameterValueCodec.TryReadDouble(node, out var dblVal) ? dblVal : double.NaN;
+                        });
+                }
+
+                default:
+                {
+                    var textBox = new TextBox
+                    {
+                        Header = spec.Label,
+                        PlaceholderText = spec.Placeholder ?? "留空使用默认值",
+                        HorizontalAlignment = HorizontalAlignment.Stretch
+                    };
+                    textBox.TextChanged += (_, _) => { if (!_loading) _onFieldChanged(); };
+                    return new FieldBinding(
+                        spec,
+                        textBox,
+                        readText: () => textBox.Text,
+                        readNumber: static () => double.NaN,
+                        writeValue: node => textBox.Text = BasaltParameterValueCodec.FormatAsText(node));
+                }
+            }
+        }
+    }
+
     private sealed class BasaltParameterForm
     {
         private const string VisionGpuChoice = "\u0000gpu";
@@ -56,7 +347,11 @@ public sealed partial class MainPage
         private readonly NumberBox _visionGpu;
         private readonly NumberBox _running;
         private readonly NumberBox _spec;
+        private readonly StackPanel _gpuModeField;
+        private readonly StackPanel _gpuShareField;
+        private readonly StackPanel _visionGpuField;
         private readonly Control[] _structuredFields;
+        private readonly BasaltDynamicGroupHost[] _lowFrequencyGroups;
         private readonly int _contextChoices;
         private readonly int _gpuChoices;
         private readonly int _gpuModeChoices;
@@ -66,14 +361,17 @@ public sealed partial class MainPage
 
         private bool _loading;
         private bool _jsonValid = true;
+        private bool _enabled = true;
         private string _baselineJson = "{}";
         private string _loadedJson = "{}";
+        private JsonObject _currentObject = new();
         private (string Context, string Kv, string Gpu, string GpuMode, string GpuShare, string Vision, double Slots, double Spec) _loadedFields;
 
         public BasaltParameterForm(
             string advancedHeader,
             BasaltFormAutomationIds ids,
             Action onChanged,
+            string dynamicIdPrefix = "BasaltEngine_",
             double advancedMinHeight = 140,
             double advancedMaxHeight = 280)
         {
@@ -81,28 +379,21 @@ public sealed partial class MainPage
 
             _context = CreateChoice("上下文上限", [("", "默认"), .. ModelContextWindowTiers.Options.Select(
                 tier => (tier.TokenCount.ToString(CultureInfo.InvariantCulture), tier.Label.ToUpperInvariant()))]);
-            ToolTipService.SetToolTip(_context, "长上下文会增加内存占用；如果启动慢或内存不足，可选更低档位。");
 
             _kv = CreateChoice("KV 格式", ("", "默认"), ("fp16", "FP16"), ("int8", "INT8"), ("fp8", "FP8"),
                 ("nvfp4", "NVFP4"), ("q4_0", "Q4_0"), ("k8v4", "K8V4"), ("k8v5", "K8V5（实验）"));
-            ToolTipService.SetToolTip(_kv, "可用格式取决于模型和显卡。");
 
             _gpu = CreateChoice("GPU", ("", "默认"), ("0", "GPU 0"), ("1", "GPU 1"),
                 ("0,1", "GPU 0 和 1"), ("all", "所有 GPU"));
-            ToolTipService.SetToolTip(_gpu, "编号以 Basalt 为准。选择多张 GPU 时需设置分工模式；其他组合可在高级 JSON 中设置。");
 
             _gpuMode = CreateChoice("GPU 分工模式", ("", "默认（单卡无需设置）"), ("peer", "对等（peer）"),
                 ("split", "分层切分（split）"), ("tensor", "张量并行（tensor）"), ("pool", "多实例池（pool）"));
-            _gpuMode.Visibility = Visibility.Collapsed;
-            ToolTipService.SetToolTip(_gpuMode, "指定多张 GPU 时必填；单张 GPU 时应留空。");
 
             _gpuShare = new TextBox
             {
                 Header = "GPU 权重比例（可选，如 3,1）",
-                PlaceholderText = "留空按模式默认分配",
-                Visibility = Visibility.Collapsed
+                PlaceholderText = "留空按模式默认分配"
             };
-            ToolTipService.SetToolTip(_gpuShare, "每张 GPU 对应一个正数权重，以逗号分隔（或在高级 JSON 中使用数组）。");
 
             _vision = CreateChoice("视觉模式", ("", "默认"), ("off", "关闭（off）"),
                 ("dynamic", "动态（dynamic）"), ("cpu", "CPU"), (VisionGpuChoice, "指定 GPU"));
@@ -112,11 +403,17 @@ public sealed partial class MainPage
                 Header = "视觉 GPU 编号",
                 Minimum = 0,
                 Maximum = int.MaxValue,
-                PlaceholderText = "从 0 开始",
-                Visibility = Visibility.Collapsed
+                PlaceholderText = "从 0 开始"
             };
             _running = new NumberBox { Header = "并发槽（留空用默认值）", Minimum = 1, Maximum = 64 };
             _spec = new NumberBox { Header = "推测解码步数（0 关闭，留空用默认值）", Minimum = 0, Maximum = 128 };
+
+            _gpuModeField = CreateLabeledField(_gpuMode, BasaltParameterCatalog.HighFrequencyDescriptions["gpu-mode"]);
+            _gpuModeField.Visibility = Visibility.Collapsed;
+            _gpuShareField = CreateLabeledField(_gpuShare, BasaltParameterCatalog.HighFrequencyDescriptions["gpu-share"]);
+            _gpuShareField.Visibility = Visibility.Collapsed;
+            _visionGpuField = CreateLabeledField(_visionGpu, BasaltParameterCatalog.HighFrequencyDescriptions["vision-gpu"]);
+            _visionGpuField.Visibility = Visibility.Collapsed;
 
             AdvancedBox = new TextBox
             {
@@ -159,8 +456,30 @@ public sealed partial class MainPage
             FieldsPanel = new StackPanel
             {
                 Spacing = 8,
-                Children = { _context, _gpu, _gpuMode, _gpuShare, _kv, _vision, _visionGpu, _running, _spec }
+                Children =
+                {
+                    CreateLabeledField(_context, BasaltParameterCatalog.HighFrequencyDescriptions["max-context"]),
+                    CreateLabeledField(_gpu, BasaltParameterCatalog.HighFrequencyDescriptions["gpu"]),
+                    _gpuModeField,
+                    _gpuShareField,
+                    CreateLabeledField(_kv, BasaltParameterCatalog.HighFrequencyDescriptions["kv"]),
+                    CreateLabeledField(_vision, BasaltParameterCatalog.HighFrequencyDescriptions["vision"]),
+                    _visionGpuField,
+                    CreateLabeledField(_running, BasaltParameterCatalog.HighFrequencyDescriptions["max-running"]),
+                    CreateLabeledField(_spec, BasaltParameterCatalog.HighFrequencyDescriptions["spec"])
+                }
             };
+
+            _lowFrequencyGroups = BasaltParameterCatalog.EngineLowFrequencyGroups
+                .Select(group => new BasaltDynamicGroupHost(
+                    group,
+                    dynamicIdPrefix,
+                    HandleFieldsChanged,
+                    () => _currentObject,
+                    () => _enabled && _jsonValid))
+                .ToArray();
+            LowFrequencyPanel = new StackPanel { Spacing = 6 };
+            foreach (var group in _lowFrequencyGroups) LowFrequencyPanel.Children.Add(group.Expander);
 
             _context.SelectionChanged += (_, _) => HandleFieldsChanged();
             _gpu.SelectionChanged += (_, _) =>
@@ -181,7 +500,7 @@ public sealed partial class MainPage
             _kv.SelectionChanged += (_, _) => HandleFieldsChanged();
             _vision.SelectionChanged += (_, _) =>
             {
-                _visionGpu.Visibility = ChoiceValue(_vision) == VisionGpuChoice ? Visibility.Visible : Visibility.Collapsed;
+                _visionGpuField.Visibility = ChoiceValue(_vision) == VisionGpuChoice ? Visibility.Visible : Visibility.Collapsed;
                 HandleFieldsChanged();
             };
             _visionGpu.ValueChanged += (_, _) => HandleFieldsChanged();
@@ -200,12 +519,13 @@ public sealed partial class MainPage
                     LoadFieldsFromObject(parsed);
                     _loadedJson = AdvancedBox.Text;
                     _jsonValid = true;
-                    SetEnabled(AdvancedBox.IsEnabled);
+                    SetEnabled(_enabled);
                 }
                 else
                 {
                     _jsonValid = false;
                     foreach (var field in _structuredFields) field.IsEnabled = false;
+                    foreach (var group in _lowFrequencyGroups) group.SetEnabled(false);
                 }
                 // TextChanged already recorded the edit. Opening the failure dialog
                 // must not create another revision merely because focus moved.
@@ -213,6 +533,7 @@ public sealed partial class MainPage
         }
 
         public StackPanel FieldsPanel { get; }
+        public StackPanel LowFrequencyPanel { get; }
         public Expander AdvancedExpander { get; }
         public TextBox AdvancedBox { get; }
 
@@ -236,15 +557,18 @@ public sealed partial class MainPage
 
         public void MarkSaved() => _baselineJson = AdvancedBox.Text;
 
-        public bool HasFieldEdits() => _jsonValid && !ReadFields().Equals(_loadedFields);
+        public bool HasFieldEdits() => _jsonValid && (!ReadFields().Equals(_loadedFields) || _lowFrequencyGroups.Any(group => group.HasEdits()));
 
         public bool HasUnsavedEdits() => HasFieldEdits() || AdvancedBox.Text != _baselineJson;
 
         public void SetEnabled(bool enabled)
         {
+            _enabled = enabled;
             AdvancedBox.IsEnabled = enabled;
             foreach (var field in _structuredFields)
                 field.IsEnabled = enabled && _jsonValid;
+            foreach (var group in _lowFrequencyGroups)
+                group.SetEnabled(enabled && _jsonValid);
         }
 
         public bool TryStage(string sectionName, out JsonObject staged, out string? errorMessage)
@@ -295,6 +619,12 @@ public sealed partial class MainPage
                         SetProperty(root, "vision", indexValue);
                     else
                         PutText("vision", edited.Vision);
+                }
+
+                foreach (var group in _lowFrequencyGroups)
+                {
+                    if (!group.TryApplyEdits(root, sectionName, out errorMessage))
+                        return false;
                 }
 
                 Load(root, resetBaseline: false);
@@ -399,6 +729,12 @@ public sealed partial class MainPage
                     SetProperty(copy, "vision", edited.Vision.Trim());
             }
 
+            foreach (var group in _lowFrequencyGroups)
+            {
+                if (!group.TryApplyEdits(copy, "preview", out _))
+                    return false;
+            }
+
             preview = copy;
             return true;
         }
@@ -415,24 +751,26 @@ public sealed partial class MainPage
             _loading = true;
             try
             {
+                _currentObject = row.DeepClone().AsObject();
                 var contextValue = FindPropertyValue(row, "max-context");
                 SelectChoice(_context, double.IsNaN(ReadNumber(contextValue))
                     ? ""
                     : ReadNumber(contextValue).ToString(CultureInfo.InvariantCulture), _contextChoices);
-                SelectChoice(_kv, ReadScalarOrJson(FindPropertyValue(row, "kv")), _kvChoices);
-                SelectChoice(_gpu, ReadScalarOrJson(FindPropertyValue(row, "gpu")), _gpuChoices);
-                SelectChoice(_gpuMode, ReadScalarOrJson(FindPropertyValue(row, "gpu-mode")), _gpuModeChoices);
-                _gpuShare.Text = ReadScalarOrJson(FindPropertyValue(row, "gpu-share"));
+                SelectChoice(_kv, BasaltParameterValueCodec.FormatAsText(FindPropertyValue(row, "kv")), _kvChoices);
+                SelectChoice(_gpu, BasaltParameterValueCodec.FormatAsText(FindPropertyValue(row, "gpu")), _gpuChoices);
+                SelectChoice(_gpuMode, BasaltParameterValueCodec.FormatAsText(FindPropertyValue(row, "gpu-mode")), _gpuModeChoices);
+                _gpuShare.Text = BasaltParameterValueCodec.FormatAsText(FindPropertyValue(row, "gpu-share"));
 
-                var visionValue = ReadScalarOrJson(FindPropertyValue(row, "vision"));
+                var visionValue = BasaltParameterValueCodec.FormatAsText(FindPropertyValue(row, "vision"));
                 var hasIndex = int.TryParse(visionValue, NumberStyles.None, CultureInfo.InvariantCulture, out var indexValue);
                 _visionGpu.Value = hasIndex ? indexValue : double.NaN;
                 SelectChoice(_vision, hasIndex ? VisionGpuChoice : visionValue, _visionChoices);
-                _visionGpu.Visibility = hasIndex ? Visibility.Visible : Visibility.Collapsed;
+                _visionGpuField.Visibility = hasIndex ? Visibility.Visible : Visibility.Collapsed;
 
                 _running.Value = ReadNumber(FindPropertyValue(row, "max-running"));
                 _spec.Value = ReadNumber(FindPropertyValue(row, "spec"));
                 UpdateMultiGpuVisibility();
+                foreach (var group in _lowFrequencyGroups) group.Load(row);
                 _loadedFields = ReadFields();
                 AdvancedBox.IsReadOnly = false;
             }
@@ -442,25 +780,7 @@ public sealed partial class MainPage
             }
 
             static double ReadNumber(JsonNode? node)
-            {
-                if (node is not JsonValue value) return double.NaN;
-                if (value.TryGetValue<int>(out var number)) return number;
-                if (value.TryGetValue<string>(out var text) &&
-                    int.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-                    return parsed;
-                return double.NaN;
-            }
-
-            static string ReadScalarOrJson(JsonNode? node)
-            {
-                if (node is null) return "";
-                if (node is JsonValue value)
-                {
-                    if (value.TryGetValue<string>(out var text)) return text;
-                    return value.ToJsonString();
-                }
-                return node.ToJsonString();
-            }
+                => BasaltParameterValueCodec.TryReadInt(node, out var parsed) ? parsed : double.NaN;
         }
 
         private void UpdateMultiGpuVisibility()
@@ -473,49 +793,26 @@ public sealed partial class MainPage
                 !string.IsNullOrWhiteSpace(_gpuShare.Text)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            _gpuMode.Visibility = visibility;
-            _gpuShare.Visibility = visibility;
+            _gpuModeField.Visibility = visibility;
+            _gpuShareField.Visibility = visibility;
         }
-
-        private static string? FindPropertyKey(JsonObject obj, string name)
-            => obj.Select(pair => pair.Key)
-                .FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase));
 
         private static JsonNode? FindPropertyValue(JsonObject obj, string name)
-            => FindPropertyKey(obj, name) is { } key ? obj[key] : null;
+            => BasaltParameterValueCodec.FindPropertyValue(obj, name);
 
         private static void RemoveProperty(JsonObject obj, string name)
-        {
-            var keys = obj.Select(pair => pair.Key)
-                .Where(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            foreach (var key in keys) obj.Remove(key);
-        }
+            => BasaltParameterValueCodec.RemoveProperty(obj, name);
 
         private static void SetProperty(JsonObject obj, string canonicalName, JsonNode value)
-        {
-            RemoveProperty(obj, canonicalName);
-            obj[canonicalName] = value;
-        }
+            => BasaltParameterValueCodec.SetProperty(obj, canonicalName, value);
 
         private static void PutGpuShare(JsonObject obj, string raw)
         {
-            var trimmed = raw.Trim();
-            if (trimmed.Length == 0)
-            {
-                RemoveProperty(obj, "gpu-share");
-                return;
-            }
-            if (trimmed.StartsWith('['))
-            {
-                if (JsonNode.Parse(trimmed) is JsonArray array)
-                {
-                    SetProperty(obj, "gpu-share", array);
-                    return;
-                }
-                throw new JsonException("gpu-share JSON 格式无效。");
-            }
-            SetProperty(obj, "gpu-share", trimmed);
+            var spec = new BasaltParameterSpec("gpu-share", "GPU 权重比例", "", BasaltParameterControlKind.GpuShare, BasaltParameterScope.EngineOrModel);
+            if (!BasaltParameterValueCodec.TryBuildJsonNode(spec, "gpu-share", raw, double.NaN, out var node, out var error))
+                throw new JsonException(error ?? "gpu-share JSON 格式无效。");
+            if (node is null) RemoveProperty(obj, "gpu-share");
+            else SetProperty(obj, "gpu-share", node);
         }
 
         private (string Context, string Kv, string Gpu, string GpuMode, string GpuShare, string Vision, double Slots, double Spec) ReadFields()
@@ -568,6 +865,213 @@ public sealed partial class MainPage
                 box.Items.Add(index);
             }
             box.SelectedItem = index;
+        }
+    }
+
+    private sealed class BasaltServerForm
+    {
+        private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
+
+        private readonly BasaltDynamicGroupHost[] _groups;
+        private readonly Action _onChanged;
+        private bool _loading;
+        private bool _jsonValid = true;
+        private bool _enabled = true;
+        private string _baselineJson = "{}";
+        private string _loadedJson = "{}";
+        private JsonObject _currentObject = new();
+
+        public BasaltServerForm(Action onChanged)
+        {
+            _onChanged = onChanged;
+            _groups = BasaltParameterCatalog.ServerGroups
+                .Select(group => new BasaltDynamicGroupHost(
+                    group,
+                    "BasaltServer_",
+                    HandleFieldsChanged,
+                    () => _currentObject,
+                    () => _enabled && _jsonValid))
+                .ToArray();
+
+            var groupsPanel = new StackPanel { Spacing = 6 };
+            foreach (var group in _groups) groupsPanel.Children.Add(group.Expander);
+
+            GroupsExpander = new Expander
+            {
+                Header = "全局服务参数（server）",
+                Content = groupsPanel,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsExpanded = false
+            };
+
+            AdvancedBox = new TextBox
+            {
+                Header = "Basalt 服务 JSON（server，全局共享）",
+                AcceptsReturn = true,
+                TextWrapping = TextWrapping.Wrap,
+                MinHeight = 100,
+                MaxHeight = 220,
+                MaxLength = 262_144
+            };
+            AutomationProperties.SetAutomationId(AdvancedBox, "BasaltServerAdvancedConfiguration");
+
+            var serverHint = new TextBlock
+            {
+                Text = "用于设置 Basalt 的 server 专属参数（也可在上方「全局服务参数」折叠菜单中图形化调节）。host、port、image-remote-only、totals-file 及保留项由网关强制管理。",
+                Opacity = 0.72,
+                TextWrapping = TextWrapping.Wrap
+            };
+            AdvancedExpander = new Expander
+            {
+                Header = "高级 JSON（server，全局共享）",
+                Content = new StackPanel { Spacing = 6, Children = { serverHint, AdvancedBox } },
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                IsExpanded = false
+            };
+
+            AdvancedBox.TextChanged += (_, _) =>
+            {
+                if (!_loading) _onChanged();
+            };
+            AdvancedBox.LostFocus += (_, _) =>
+            {
+                if (_loading || (_jsonValid && AdvancedBox.Text == _loadedJson)) return;
+                if (TryParseServerObject(AdvancedBox.Text, out var parsed))
+                {
+                    LoadGroups(parsed);
+                    _loadedJson = AdvancedBox.Text;
+                    _jsonValid = true;
+                    SetEnabled(_enabled);
+                }
+                else
+                {
+                    _jsonValid = false;
+                    foreach (var group in _groups) group.SetEnabled(false);
+                }
+            };
+        }
+
+        public Expander GroupsExpander { get; }
+        public Expander AdvancedExpander { get; }
+        public TextBox AdvancedBox { get; }
+
+        public void Load(JsonObject serverObj, bool resetBaseline = false)
+        {
+            var formatted = serverObj.ToJsonString(JsonOptions);
+            _loading = true;
+            try
+            {
+                AdvancedBox.Text = formatted;
+            }
+            finally
+            {
+                _loading = false;
+            }
+            LoadGroups(serverObj);
+            _loadedJson = formatted;
+            _jsonValid = true;
+            if (resetBaseline) _baselineJson = formatted;
+        }
+
+        public void MarkSaved() => _baselineJson = AdvancedBox.Text;
+
+        public bool HasFieldEdits() => _jsonValid && _groups.Any(group => group.HasEdits());
+
+        public bool HasUnsavedEdits() => HasFieldEdits() || AdvancedBox.Text != _baselineJson;
+
+        public void SetEnabled(bool enabled)
+        {
+            _enabled = enabled;
+            AdvancedBox.IsEnabled = enabled;
+            foreach (var group in _groups) group.SetEnabled(enabled && _jsonValid);
+        }
+
+        public bool TryStage(string sectionName, out JsonObject staged, out string? errorMessage)
+        {
+            staged = null!;
+            errorMessage = null;
+
+            JsonObject root;
+            try
+            {
+                root = JsonNode.Parse(AdvancedBox.Text) as JsonObject
+                    ?? throw new JsonException("高级 JSON 必须是 JSON 对象。");
+            }
+            catch (JsonException)
+            {
+                errorMessage = "高级 JSON（server）格式无效，请修正后再保存。";
+                return false;
+            }
+
+            if (!HasFieldEdits())
+            {
+                staged = root;
+                return true;
+            }
+
+            try
+            {
+                foreach (var group in _groups)
+                {
+                    if (!group.TryApplyEdits(root, sectionName, out errorMessage))
+                        return false;
+                }
+                Load(root, resetBaseline: false);
+                staged = root;
+                return true;
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or OverflowException)
+            {
+                errorMessage = "无法写入 server 配置，请检查参数格式和高级 JSON。";
+                return false;
+            }
+        }
+
+        private void HandleFieldsChanged()
+        {
+            if (_loading) return;
+            AdvancedBox.IsReadOnly = HasFieldEdits();
+            _onChanged();
+        }
+
+        private void LoadGroups(JsonObject source)
+        {
+            _loading = true;
+            try
+            {
+                _currentObject = source.DeepClone().AsObject();
+                var totalActive = 0;
+                foreach (var group in _groups)
+                {
+                    group.Load(source);
+                    totalActive += group.CountActive(source);
+                }
+                GroupsExpander.Header = totalActive > 0
+                    ? $"全局服务参数（server，已设 {totalActive} 项）"
+                    : "全局服务参数（server）";
+                AdvancedBox.IsReadOnly = false;
+            }
+            finally
+            {
+                _loading = false;
+            }
+        }
+
+        private static bool TryParseServerObject(string text, out JsonObject parsed)
+        {
+            try
+            {
+                if (JsonNode.Parse(text) is JsonObject obj)
+                {
+                    parsed = obj;
+                    return true;
+                }
+            }
+            catch (JsonException) { }
+            parsed = null!;
+            return false;
         }
     }
 
@@ -888,48 +1392,12 @@ public sealed partial class MainPage
                 Advanced: "BasaltAdvancedConfiguration",
                 GpuMode: "BasaltGpuMode",
                 GpuShare: "BasaltGpuShare"),
-            onChanged: () => supplierChanged());
+            onChanged: () => supplierChanged(),
+            dynamicIdPrefix: "BasaltEngine_");
         supplierForm.Load(ExtractEngine(lastSavedJson), resetBaseline: true);
 
-        var serverLoading = false;
-        var serverBaselineJson = "{}";
-        var serverAdvancedBox = new TextBox
-        {
-            Header = "Basalt 服务 JSON（server，全局共享）",
-            AcceptsReturn = true,
-            TextWrapping = TextWrapping.Wrap,
-            MinHeight = 100,
-            MaxHeight = 220,
-            MaxLength = 262_144
-        };
-        AutomationProperties.SetAutomationId(serverAdvancedBox, "BasaltServerAdvancedConfiguration");
-        void LoadServerBox(JsonObject serverObj, bool resetBaseline)
-        {
-            var formatted = serverObj.ToJsonString(json);
-            serverLoading = true;
-            try { serverAdvancedBox.Text = formatted; }
-            finally { serverLoading = false; }
-            if (resetBaseline) serverBaselineJson = formatted;
-        }
-        LoadServerBox(ExtractServer(lastSavedJson), resetBaseline: true);
-        serverAdvancedBox.TextChanged += (_, _) =>
-        {
-            if (!serverLoading) supplierChanged();
-        };
-        var serverHint = new TextBlock
-        {
-            Text = "用于设置 Basalt 的 server 专属参数（如 lazy、max-payload-mib、gbnf-grammar、more-samplers、session-headers、force-call-on-reopen 及扩展采样默认值）。host、port、image-remote-only、totals-file 及保留项由网关强制管理。",
-            Opacity = 0.72,
-            TextWrapping = TextWrapping.Wrap
-        };
-        var serverExpander = new Expander
-        {
-            Header = "高级 JSON（server，全局共享）",
-            Content = new StackPanel { Spacing = 6, Children = { serverHint, serverAdvancedBox } },
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            IsExpanded = false
-        };
+        var serverForm = new BasaltServerForm(onChanged: () => supplierChanged());
+        serverForm.Load(ExtractServer(lastSavedJson), resetBaseline: true);
 
         BasaltManagedConfiguration CurrentSetup() =>
             new(executable.Text, lastSavedJson, activeAlias, useModelConfig, migratedEngineScopes);
@@ -975,31 +1443,29 @@ public sealed partial class MainPage
 
         JsonObject? StageServer()
         {
-            if (TryParseJsonObject(serverAdvancedBox.Text, out var parsedServer))
-                return parsedServer;
+            if (serverForm.TryStage("server", out var stagedServer, out var stageError))
+                return stagedServer;
 
-            ReportSupplierError("高级 JSON（server）格式无效，请修正后再保存。");
+            ReportSupplierError(stageError ?? "无法写入 server 配置，请检查参数格式和高级 JSON。");
             return null;
         }
 
         void MarkSupplierSaved()
         {
             supplierForm.MarkSaved();
-            if (!HasServerEdits()) supplierError.Visibility = Visibility.Collapsed;
+            if (!serverForm.HasUnsavedEdits()) supplierError.Visibility = Visibility.Collapsed;
         }
-
-        bool HasServerEdits() => serverAdvancedBox.Text != serverBaselineJson;
 
         void MarkServerSaved()
         {
-            serverBaselineJson = serverAdvancedBox.Text;
+            serverForm.MarkSaved();
             if (!supplierForm.HasUnsavedEdits()) supplierError.Visibility = Visibility.Collapsed;
         }
 
         var deployment = new BasaltDeploymentCoordinator(
             CurrentSetup, supplierForm.HasUnsavedEdits, StageSupplier, MarkSupplierSaved,
             candidate => PersistCandidateAsync(candidate, ReportSupplierError), ReportSupplierError,
-            HasServerEdits, StageServer, MarkServerSaved);
+            serverForm.HasUnsavedEdits, StageServer, MarkServerSaved);
         var body = new StackPanel { Spacing = 14 };
         supplierChanged = () =>
         {
@@ -1232,6 +1698,7 @@ public sealed partial class MainPage
                     GpuMode: "BasaltModelGpuMode",
                     GpuShare: "BasaltModelGpuShare"),
                 onChanged: static () => { },
+                dynamicIdPrefix: "BasaltModel_",
                 advancedMinHeight: 120,
                 advancedMaxHeight: 220);
             modelForm.Load(ExtractModelParameters(targetEntry), resetBaseline: true);
@@ -1292,6 +1759,7 @@ public sealed partial class MainPage
                 });
             }
             modelSection.Children.Add(modelForm.FieldsPanel);
+            modelSection.Children.Add(modelForm.LowFrequencyPanel);
             modelSection.Children.Add(modelForm.AdvancedExpander);
             modelSection.Children.Add(dialogStatus);
 
@@ -1573,8 +2041,10 @@ public sealed partial class MainPage
         body.Children.Add(retrySync);
         body.Children.Add(progress);
         body.Children.Add(Section("供应商配置", supplierForm.FieldsPanel));
+        body.Children.Add(supplierForm.LowFrequencyPanel);
         body.Children.Add(supplierForm.AdvancedExpander);
-        body.Children.Add(serverExpander);
+        body.Children.Add(serverForm.GroupsExpander);
+        body.Children.Add(serverForm.AdvancedExpander);
         body.Children.Add(Section("Basalt 程序", executableRow));
 
         async Task RunEditorActionAsync(Func<Task> action, BasaltRuntimeAction requestedAction = BasaltRuntimeAction.None)
@@ -1683,7 +2153,7 @@ public sealed partial class MainPage
 
             browse.IsEnabled = ready;
             supplierForm.SetEnabled(ready);
-            serverAdvancedBox.IsEnabled = ready;
+            serverForm.SetEnabled(ready);
             BasaltAddModelButton.IsEnabled = ready;
 
             BasaltSourceProviderButton.IsEnabled = ready;
@@ -1725,7 +2195,7 @@ public sealed partial class MainPage
             deployment.DiscardPendingChanges(savedJson =>
             {
                 supplierForm.Load(ExtractEngine(savedJson), resetBaseline: true);
-                LoadServerBox(ExtractServer(savedJson), resetBaseline: true);
+                serverForm.Load(ExtractServer(savedJson), resetBaseline: true);
             });
             supplierError.Visibility = Visibility.Collapsed;
             updateButtons();

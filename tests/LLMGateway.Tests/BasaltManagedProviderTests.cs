@@ -633,4 +633,184 @@ public sealed class BasaltManagedProviderTests
         }
     }
 
+    [Fact]
+    public void CatalogCoversAllDocumentedBasaltParametersWithoutReservedOrDuplicates()
+    {
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "host", "port", "api-key", "api-key-file", "open", "python", "config", "engine-bin",
+            "mock-engine", "script", "allowed-host", "cors-origin", "image-dir", "image-url-host",
+            "image-remote-only", "debug", "request-lines", "totals-file", "totals-reset"
+        };
+        var highFrequency = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "max-context", "gpu", "gpu-mode", "gpu-share", "kv", "vision", "max-running", "spec"
+        };
+
+        var engineSpecs = BasaltParameterCatalog.EngineLowFrequencyGroups.SelectMany(g => g.Parameters).ToArray();
+        var serverSpecs = BasaltParameterCatalog.ServerGroups.SelectMany(g => g.Parameters).ToArray();
+        Assert.Equal(100, engineSpecs.Length);
+        Assert.Equal(22, serverSpecs.Length);
+
+        var engineKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var spec in engineSpecs)
+        {
+            Assert.Equal(BasaltParameterScope.EngineOrModel, spec.Scope);
+            Assert.False(string.IsNullOrWhiteSpace(spec.Label), spec.Key);
+            Assert.False(string.IsNullOrWhiteSpace(spec.Description), spec.Key);
+            Assert.DoesNotContain(spec.Key, reserved);
+            Assert.DoesNotContain(spec.Key, highFrequency);
+            Assert.True(engineKeys.Add(spec.Key), $"Duplicate engine key: {spec.Key}");
+        }
+
+        var serverKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var spec in serverSpecs)
+        {
+            Assert.Equal(BasaltParameterScope.Server, spec.Scope);
+            Assert.False(string.IsNullOrWhiteSpace(spec.Label), spec.Key);
+            Assert.False(string.IsNullOrWhiteSpace(spec.Description), spec.Key);
+            Assert.DoesNotContain(spec.Key, reserved);
+            Assert.True(serverKeys.Add(spec.Key), $"Duplicate server key: {spec.Key}");
+            Assert.DoesNotContain(spec.Key, engineKeys);
+        }
+
+        Assert.Equal(9, BasaltParameterCatalog.HighFrequencyDescriptions.Count);
+        foreach (var (key, desc) in BasaltParameterCatalog.HighFrequencyDescriptions)
+        {
+            Assert.False(string.IsNullOrWhiteSpace(desc), key);
+            Assert.DoesNotContain(key, reserved);
+        }
+    }
+
+    [Fact]
+    public void CatalogSampleValuesRoundTripAndPassBasaltValidation()
+    {
+        var root = Setup();
+        var engine = root["engine"]!.AsObject();
+        var server = root["server"]!.AsObject();
+
+        foreach (var spec in BasaltParameterCatalog.EngineLowFrequencyGroups.SelectMany(g => g.Parameters))
+        {
+            var (text, number) = SampleInput(spec);
+            Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(spec, "engine", text, number, out var node, out var error),
+                $"{spec.Key} failed codec: {error}");
+            Assert.NotNull(node);
+            BasaltParameterValueCodec.SetProperty(engine, spec.Key, node!);
+        }
+
+        foreach (var spec in BasaltParameterCatalog.ServerGroups.SelectMany(g => g.Parameters))
+        {
+            var (text, number) = SampleInput(spec);
+            Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(spec, "server", text, number, out var node, out var error),
+                $"{spec.Key} failed codec: {error}");
+            Assert.NotNull(node);
+            BasaltParameterValueCodec.SetProperty(server, spec.Key, node!);
+        }
+
+        Assert.True(BasaltManagedConfiguration.TryReadDraft(root.ToJsonString(), out _));
+        var launch = Config(root).CreateLaunchConfiguration(18082, checkFiles: false);
+
+        foreach (var spec in BasaltParameterCatalog.EngineLowFrequencyGroups.SelectMany(g => g.Parameters))
+            Assert.NotNull(launch["engine"]![spec.Key]);
+        foreach (var spec in BasaltParameterCatalog.ServerGroups.SelectMany(g => g.Parameters))
+            Assert.NotNull(launch["server"]![spec.Key]);
+
+        static (string Text, double Number) SampleInput(BasaltParameterSpec spec)
+        {
+            if (spec.Key == "kv-pool") return ("true", double.NaN);
+            if (spec.Key == "vram-reserve-mib") return ("", 512);
+            if (spec.Key == "video-max-tokens") return ("", 8192);
+            if (spec.Key == "vram-segment-mib") return ("", 512);
+            if (spec.Key == "penalty-last-n") return ("", 64);
+            if (spec.Key == "route-tail-skip") return ("3", double.NaN);
+            if (spec.Key == "route-prior") return ("1.5", double.NaN);
+            if (spec.Key == "relaxed-drafting") return ("0.8", double.NaN);
+            if (spec.Key == "answer-room") return ("auto", double.NaN);
+            if (spec.Key == "prefill") return ("auto:16384", double.NaN);
+            if (spec.Key == "expert-cache") return ("auto", double.NaN);
+            if (spec.Key == "top-p") return ("", 0.95);
+            if (spec.Key == "min-p") return ("", 0.05);
+            if (spec.Key == "repetition-penalty") return ("", 1.05);
+            if (spec.Key == "adapt-decay") return ("", 0.85);
+            if (spec.Key == "prefill-cpu-share") return ("", 0.6);
+            if (spec.Key == "xtc-threshold") return ("", 0.1);
+            if (spec.Key is "tfs" or "typical" or "top-a" or "xtc-probability") return ("", 0.5);
+            return spec.Kind switch
+            {
+                BasaltParameterControlKind.Choice => (spec.Choices!.First(c => c.Value.Length > 0).Value, double.NaN),
+                BasaltParameterControlKind.IntChoice => (spec.Choices!.First(c => c.Value.Length > 0).Value, double.NaN),
+                BasaltParameterControlKind.TriBool => ("true", double.NaN),
+                BasaltParameterControlKind.Integer => ("", Math.Max(spec.Min ?? 1, 1)),
+                BasaltParameterControlKind.Decimal => ("", Math.Max(spec.Min ?? 0.5, 0.5)),
+                BasaltParameterControlKind.Text => ("sample-value", double.NaN),
+                BasaltParameterControlKind.AutoOrInt => ("auto", double.NaN),
+                BasaltParameterControlKind.BoolOrNumber => ("true", double.NaN),
+                BasaltParameterControlKind.GpuShare => ("3,1", double.NaN),
+                _ => throw new ArgumentOutOfRangeException(nameof(spec))
+            };
+        }
+    }
+
+    [Fact]
+    public void ParameterValueCodecHandlesEdgeCasesAndRejectsInvalidInputs()
+    {
+        var autoOrInt = new BasaltParameterSpec("prefill", "", "", BasaltParameterControlKind.AutoOrInt, BasaltParameterScope.EngineOrModel, Min: 1);
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(autoOrInt, "engine", "auto", double.NaN, out var autoNode, out _));
+        Assert.Equal("auto", autoNode!.GetValue<string>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(autoOrInt, "engine", "auto:16384", double.NaN, out var autoPreset, out _));
+        Assert.Equal("auto:16384", autoPreset!.GetValue<string>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(autoOrInt, "engine", "2048", double.NaN, out var intNode, out _));
+        Assert.Equal(2048, intNode!.GetValue<int>());
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(autoOrInt, "engine", "--bad", double.NaN, out _, out _));
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(autoOrInt, "engine", "0", double.NaN, out _, out _));
+
+        var boolOrNum = new BasaltParameterSpec("relaxed-drafting", "", "", BasaltParameterControlKind.BoolOrNumber, BasaltParameterScope.EngineOrModel, Min: 0, Max: 1);
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(boolOrNum, "engine", "true", double.NaN, out var boolNode, out _));
+        Assert.True(boolNode!.GetValue<bool>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(boolOrNum, "engine", "false", double.NaN, out var falseNode, out _));
+        Assert.False(falseNode!.GetValue<bool>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(boolOrNum, "engine", "0.75", double.NaN, out var dblNode, out _));
+        Assert.Equal(0.75, dblNode!.GetValue<double>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(boolOrNum, "engine", "all", double.NaN, out var textNode, out _));
+        Assert.Equal("all", textNode!.GetValue<string>());
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(boolOrNum, "engine", "1.5", double.NaN, out _, out _));
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(boolOrNum, "engine", "--bad", double.NaN, out _, out _));
+
+        var intChoice = new BasaltParameterSpec("draft-experts", "", "", BasaltParameterControlKind.IntChoice, BasaltParameterScope.EngineOrModel);
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(intChoice, "engine", "32", double.NaN, out var ic32, out _));
+        Assert.Equal(32, ic32!.GetValue<int>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(intChoice, "engine", "0", double.NaN, out var ic0, out _));
+        Assert.Equal(0, ic0!.GetValue<int>());
+
+        var triBool = new BasaltParameterSpec("lazy", "", "", BasaltParameterControlKind.TriBool, BasaltParameterScope.Server);
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(triBool, "server", "true", double.NaN, out var tbT, out _));
+        Assert.True(tbT!.GetValue<bool>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(triBool, "server", "false", double.NaN, out var tbF, out _));
+        Assert.False(tbF!.GetValue<bool>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(triBool, "server", "", double.NaN, out var tbEmpty, out _));
+        Assert.Null(tbEmpty);
+
+        var integer = new BasaltParameterSpec("max-running", "", "", BasaltParameterControlKind.Integer, BasaltParameterScope.EngineOrModel, Min: 1, Max: 64);
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(integer, "engine", "", -1, out _, out _));
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(integer, "engine", "", 1.5, out _, out _));
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(integer, "engine", "", 65, out _, out _));
+
+        var dec = new BasaltParameterSpec("adapt-decay", "", "", BasaltParameterControlKind.Decimal, BasaltParameterScope.EngineOrModel, Min: 0, Max: 1);
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(dec, "engine", "", 1.2, out _, out _));
+        Assert.False(BasaltParameterValueCodec.TryBuildJsonNode(dec, "engine", "", -0.1, out _, out _));
+
+        var gpuShare = new BasaltParameterSpec("gpu-share", "", "", BasaltParameterControlKind.GpuShare, BasaltParameterScope.EngineOrModel);
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(gpuShare, "engine", "3,1", double.NaN, out var shareText, out _));
+        Assert.Equal("3,1", shareText!.GetValue<string>());
+        Assert.True(BasaltParameterValueCodec.TryBuildJsonNode(gpuShare, "engine", "[3,1]", double.NaN, out var shareArr, out _));
+        Assert.Equal(2, shareArr!.AsArray().Count);
+
+        var obj = new JsonObject { ["Max-Context"] = 32768 };
+        BasaltParameterValueCodec.SetProperty(obj, "max-context", JsonValue.Create(65536));
+        Assert.Single(obj);
+        Assert.Equal(65536, obj["max-context"]!.GetValue<int>());
+        BasaltParameterValueCodec.RemoveProperty(obj, "MAX-CONTEXT");
+        Assert.Empty(obj);
+    }
+
 }
