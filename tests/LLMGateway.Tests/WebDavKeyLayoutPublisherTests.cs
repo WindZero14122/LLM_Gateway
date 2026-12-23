@@ -40,6 +40,21 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests
             if(scenario=="pubCancel")other.EnablePublisherExplicitly(src,vault);File.WriteAllText(Path.Combine(dir,"resume-writer"),"1");
             await Assert.ThrowsAsync<InvalidOperationException>(()=>running);Assert.Empty(Writes());return;
         }
+        if(scenario=="pubReconcileFail"){
+            var failedReconcile=await sender.ConfirmPublicationLoopback(firstTicket,ca,stop);
+            Assert.Equal(G.PublishStatus.UnknownReceipt,failedReconcile);
+            Assert.Equal(G.LocalWriterStatus.MayHaveBeenSent,sender.InspectLocalWriterStatus(src));
+            Assert.Equal(new[]{"- *"},Writes());
+            File.Delete(Path.Combine(dir,"fail-reconcile"));
+            Assert.Equal(G.PublishStatus.Confirmed,await sender.ReconcilePublicationLoopback(writer,ca,stop));
+            Assert.Single(Writes());
+            // Corrupt/quarantine recovery lookup must return null without throwing.
+            var senderDb=Path.Combine(dir,senderId.ToString("N"),"provider-key-layout-v1.witness.sqlite");
+            using var sconn=new SqliteConnection(new SqliteConnectionStringBuilder{DataSource=senderDb,Pooling=false}.ToString());sconn.Open();
+            using var corrupt=sconn.CreateCommand();corrupt.CommandText="UPDATE witness SET envelope='not-json' WHERE scope='key-layout-fixed-download/v1'";corrupt.ExecuteNonQuery();
+            Assert.Null(Open(senderId).RecoverExistingPublicationGrant());
+            return;
+        }
         if(scenario=="pubLost")Drop();
         var first=await sender.ConfirmPublicationLoopback(firstTicket,ca,stop);Assert.Equal(new[]{"- *"},Writes());
         if(scenario=="pubLost"){

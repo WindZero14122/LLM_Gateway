@@ -37,6 +37,7 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
                 with open("pub-writes","a") as log: print(match or "-",absent or "-",file=log)
                 if (not path.exists() and absent!="*") or (path.exists() and match!=tag): self.send_response(412);self.end_headers();return
                 seq+=1;path.write_bytes(data);Path("seq").write_text(str(seq))
+                if scenario=="pubReconcileFail": Path("fail-reconcile").write_text("1")
                 if Path("drop-ack").exists(): Path("drop-ack").unlink();self.close_connection=True;return
                 self.send_response(201);self.send_header("ETag",'"rev-'+str(seq)+'"');self.end_headers()
             def do_GET(self):
@@ -58,6 +59,7 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
                 elif auth!="Basic b3duZXI6Zml4ZWQ=": self.send_response(401)
                 elif scenario.startswith("pub") and self.path.endswith("/download-authority-v1.bin"):
                     if not Path("published.bin").exists():self.send_response(404);self.end_headers();return
+                    if Path("fail-reconcile").exists():self.send_response(503);self.end_headers();return
                     self.send_response(200);self.send_header("ETag",'"rev-'+Path("seq").read_text()+'"');self.end_headers()
                     self.wfile.write(Path("published.bin").read_bytes());return
                 elif self.path.endswith("/download-authority-v1.bin"):
@@ -83,7 +85,7 @@ public sealed partial class WebDavKeyLayoutLoopbackProofTests(Xunit.Abstractions
     [Theory][InlineData("inboxWorkflow",9,true)][InlineData("inboxQuarantine",6,true)][InlineData("inboxRace",3,true)][InlineData("inboxLocalCrash",0,true)][InlineData("inboxTlsError",1,true)][InlineData("inboxCommitFault",3,true)][InlineData("inboxRollback",6,true)][InlineData("inboxProcessDeath",3,true)][InlineData("inboxApprovalChanged",6,true)]
     [InlineData("inboxChallengeDisable",4,true)][InlineData("inboxChallengeRegrant",4,true)]
     [InlineData("inboxVaultDisable",5,true)][InlineData("inboxVaultRevoke",2,true)][InlineData("inboxManualUnaffected",3,true)]
-    [InlineData("pubDelivery",20,true)][InlineData("pubLost",12,true)][InlineData("pubCAS",19,true)]
+    [InlineData("pubDelivery",20,true)][InlineData("pubLost",12,true)][InlineData("pubCAS",19,true)][InlineData("pubReconcileFail",10,true)]
     [InlineData("pubRollback",19,true)][InlineData("pubCancel",4,true)][InlineData("pubCancelAtVault",5,true)][InlineData("pubTombstone",23,true)][InlineData("pubForeign",13,true)]
     [InlineData("combinedHead",3,true)][InlineData("combinedRevoked",3,false)]
     [InlineData("accept",2,true)][InlineData("public",1,false)][InlineData("multi",1,false)]

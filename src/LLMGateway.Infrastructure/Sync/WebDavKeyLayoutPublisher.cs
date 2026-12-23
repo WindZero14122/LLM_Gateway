@@ -33,6 +33,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
     {
         if(!ValidWriter(h.Owner)||h.Receipts is not {Length:>0 and <=256}||
             h.Receipts.Any(r=>r==null||r.Operation==Guid.Empty||r.Device!=h.Owner!.Device||r.Generation!=h.Owner.WriterGrant||!Hash(r.Parent)||!Hash(r.Payload)||(r.Parent==RootReceipt?r.BaseTag!=null:!StrongTag(r.BaseTag)))||
+            h.Receipts.Skip(1).Any(r=>r.Parent==RootReceipt)||
             h.Receipts.Select(r=>r.Operation).Distinct().Count()!=h.Receipts.Length)return false;
         var last=h.Receipts[^1];
         return last.Operation==h.Revision && last.Parent==(h.Parent??RootReceipt) && last.Payload==Payload(h)
@@ -43,7 +44,9 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         if(h.Version==1)return e.TrustedPublisher==null&&h.Owner==null&&h.Receipts is {Length:0};
         if(e.TrustedPublisher is not {} trust||trust.Writer!=h.Owner||!Receipts(h)||h.Templates==null||
             h.Permits is not {Length:2}||!h.Permits.Contains(new(e.Lease.Device,e.Lease.Generation,false))||
-            !h.Permits.Contains(new(trust.Writer.Device,trust.Writer.LeaseGeneration,false))||h.Templates.Any(row=>row==null||!trust.Slots.Contains(new(row.Provider,row.Slot))))return false;
+            !h.Permits.Contains(new(trust.Writer.Device,trust.Writer.LeaseGeneration,false))||
+            (h.Templates.Length==0&&!h.Permits.Any(p=>p.Revoked))||
+            h.Templates.Any(row=>row==null||!trust.Slots.Contains(new(row.Provider,row.Slot))))return false;
         // Only trust an intelligible receipt chain: genesis, an exact repeat, or a direct child
         // retaining the exact acknowledged receipt prefix. Missing history is not adopted.
         if(e.Evidence.LastObserved==digest)return true;
@@ -126,6 +129,7 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
         if(resp.Headers.Age>TimeSpan.Zero)throw new InvalidDataException("Cached authority is not sufficient.");
         if(resp.StatusCode==HttpStatusCode.NotFound)return new(null,null,null);
         if(resp.StatusCode!=HttpStatusCode.OK||!StrongTag(resp.Headers.ETag?.ToString()))throw new InvalidDataException("Strong authority head unavailable.");
+        if(resp.Content.Headers.ContentLength>262144)throw new InvalidDataException("Authority head exceeds size limit.");
         await resp.Content.LoadIntoBufferAsync(262144,ct);var content=await resp.Content.ReadAsByteArrayAsync(ct);
         return Access(g.Lease,(e,c)=>{GuardWriter(e,g);var key=PairKey(e,ch.Vault);byte[] raw;
             try{raw=SyncVaultCrypto.DecryptBytes(content,key,HeadAad(g.Lease));}finally{CryptographicOperations.ZeroMemory(key);}
@@ -159,9 +163,19 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
             e.Publishing!=null&&j.Prepared?.Proposal.Grant.Writer==e.Publishing.Writer?LocalWriterStatus.AwaitingConfirmation:
             j.Confirmed!=null?LocalWriterStatus.ReceiptVerified:LocalWriterStatus.None;
     });
-    internal PublicationGrant? RecoverExistingPublicationGrant()=>installation.Locked<PublicationGrant?>(false,c=>{
-        var e=ReadValidated(c);return e?.Publishing is {Reader:not null} p&&ValidWriter(p.Writer)&&p.Writer.Device==e.Lease.Device&&
-            p.Writer.LeaseGeneration==e.Lease.Generation?new(e.Lease,p.Writer):null;},null);
+    internal PublicationGrant? RecoverExistingPublicationGrant()
+    {
+        try
+        {
+            return installation.Locked<PublicationGrant?>(false,c=>{
+                var e=ReadValidated(c);return e?.Publishing is {Reader:not null} p&&ValidWriter(p.Writer)&&p.Writer.Device==e.Lease.Device&&
+                    p.Writer.LeaseGeneration==e.Lease.Generation?new(e.Lease,p.Writer):null;},null);
+        }
+        catch(Exception ex) when(ex is InvalidDataException or JsonException or CryptographicException or FormatException or InvalidOperationException or ArgumentException)
+        {
+            return null;
+        }
+    }
     internal Task<Proposal> PreparePublicationLoopback(PublicationGrant g,LocalSuggestion[] chosen,X509Certificate2 ca,CancellationToken ct)=>PrepareWriter(g,chosen,false,ca,ct);
     internal Task<Proposal> PrepareRecipientRevocationLoopback(PublicationGrant g,X509Certificate2 ca,CancellationToken ct)=>PrepareWriter(g,[],true,ca,ct);
     private async Task<Proposal> PrepareWriter(PublicationGrant g,LocalSuggestion[] chosen,bool revoke,X509Certificate2 ca,CancellationToken ct)
@@ -228,7 +242,14 @@ internal sealed partial class WebDavKeyLayoutFixedGrant
                 if(response.StatusCode==HttpStatusCode.PreconditionFailed)return PublishStatus.Conflict;
                 if(response.StatusCode is not (HttpStatusCode.OK or HttpStatusCode.Created or HttpStatusCode.NoContent))return PublishStatus.UnknownReceipt;
             }
-            return await ReconcileOnChannel(g,ch,stop);
+            try
+            {
+                return await ReconcileOnChannel(g,ch,stop);
+            }
+            catch(Exception ex) when(ex is HttpRequestException or IOException or OperationCanceledException or InvalidDataException or CryptographicException or JsonException)
+            {
+                return PublishStatus.UnknownReceipt;
+            }
         });
     }
     private async Task<PublishStatus> ReconcileOnChannel(PublicationGrant g,Channel ch,CancellationToken ct){
