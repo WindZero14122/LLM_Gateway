@@ -43,6 +43,8 @@ public partial class App
             VisualTreeHelper.GetOpenPopupsForXamlRoot(root.XamlRoot).Select(p => p.Child).OfType<T>().FirstOrDefault();
         Microsoft.UI.Xaml.Controls.Primitives.ToggleButton ExpanderHeader(Expander target) =>
             (Microsoft.UI.Xaml.Controls.Primitives.ToggleButton)((FrameworkElement)VisualTreeHelper.GetChild(target, 0)).FindName("ExpanderHeader");
+        Border? ExpanderRim(Expander target) =>
+            ((Grid)VisualTreeHelper.GetChild(target, 0)).Children.OfType<Border>().FirstOrDefault(b => b.Name == "DropdownGlassEdge");
 
         foreach (var theme in new[] { ElementTheme.Dark, ElementTheme.Light })
         {
@@ -90,17 +92,21 @@ public partial class App
 
             DropdownGlass.SetPreferences(WindowMaterialStyle.LiquidGlass, MainWindowBackgroundMode.LiquidRainbow);
             var header = ExpanderHeader(expander);
-            var optedOutHeader = ExpanderHeader(optedOutExpander);
             await UntilAsync(() => header.Background is SolidColorBrush headerBrush && headerBrush.Color.A == (theme == ElementTheme.Light ? 64 : 60) &&
-                                   header.BorderBrush is RadialGradientBrush &&
+                                   ExpanderRim(expander) is { Visibility: Visibility.Visible, IsHitTestVisible: false, BorderBrush: RadialGradientBrush } &&
                                    expander.Background is SolidColorBrush contentBrush && contentBrush.Color.A == (theme == ElementTheme.Light ? 64 : 60) &&
-                                   expander.BorderBrush is RadialGradientBrush,
-                $"{theme} Expander gets LiquidGlass header and content surface");
+                                   expander.BorderBrush is SolidColorBrush { Color.A: 0 },
+                $"{theme} Expander gets LiquidGlass header, unified rim, and content surface");
+            var rim = ExpanderRim(expander)!;
+            Check(rim.BorderThickness == new Thickness(1) &&
+                  Microsoft.UI.Xaml.Automation.AutomationProperties.GetAccessibilityView(rim) == Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw &&
+                  Math.Abs(rim.ActualHeight - header.ActualHeight) < 1.5,
+                $"{theme} collapsed Expander rim wraps header with 1px raw border");
             var headerFill = (SolidColorBrush)header.Background;
             Check((headerFill.Color.R > 128) == (theme == ElementTheme.Light),
                 $"{theme} Expander tint matches requested theme");
-            Check(optedOutHeader.BorderBrush is not RadialGradientBrush && optedOutExpander.Background is not SolidColorBrush { Color.A: 60 or 64 },
-                $"{theme} opted-out Expander retains native surface");
+            Check(ExpanderRim(optedOutExpander) is null && optedOutExpander.Background is not SolidColorBrush { Color.A: 60 or 64 },
+                $"{theme} opted-out Expander retains native surface without rim");
 
             var peer = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(expander)
                 ?? Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(expander);
@@ -112,6 +118,8 @@ public partial class App
             await UntilAsync(() => expander.IsExpanded &&
                 expandCollapse.ExpandCollapseState == Microsoft.UI.Xaml.Automation.ExpandCollapseState.Expanded,
                 $"{theme} Expander expands cleanly via UIA");
+            await UntilAsync(() => Math.Abs(rim.ActualHeight - expander.ActualHeight) < 1.5,
+                $"{theme} expanded Expander rim spans header and content");
             expandCollapse.Collapse();
             await UntilAsync(() => !expander.IsExpanded &&
                 expandCollapse.ExpandCollapseState == Microsoft.UI.Xaml.Automation.ExpandCollapseState.Collapsed,
@@ -119,16 +127,16 @@ public partial class App
             Check(header.IsTabStop && header.Focus(FocusState.Keyboard), $"{theme} ExpanderHeader keeps keyboard focusability");
 
             DropdownGlass.SetPreferences(WindowMaterialStyle.Mica, MainWindowBackgroundMode.LiquidRainbow);
-            await UntilAsync(() => header.BorderBrush is not RadialGradientBrush &&
-                                   expander.BorderBrush is not RadialGradientBrush,
+            await UntilAsync(() => ExpanderRim(expander) is { Visibility: Visibility.Collapsed, BorderBrush: null } &&
+                                   expander.BorderBrush is not SolidColorBrush { Color.A: 0 },
                 $"{theme} Expander falls back cleanly on Mica");
             DropdownGlass.SetPreferences(WindowMaterialStyle.FrostedGlass, MainWindowBackgroundMode.Default);
-            await UntilAsync(() => header.BorderBrush is not RadialGradientBrush &&
-                                   expander.BorderBrush is not RadialGradientBrush,
+            await UntilAsync(() => ExpanderRim(expander) is { Visibility: Visibility.Collapsed, BorderBrush: null } &&
+                                   expander.BorderBrush is not SolidColorBrush { Color.A: 0 },
                 $"{theme} Expander falls back cleanly on FrostedGlass");
             DropdownGlass.SetPreferences(WindowMaterialStyle.LiquidGlass, MainWindowBackgroundMode.LiquidRainbow);
             await UntilAsync(() => header.Background is SolidColorBrush headerResume && headerResume.Color.A is 60 or 64 &&
-                                   header.BorderBrush is RadialGradientBrush,
+                                   ExpanderRim(expander) is { Visibility: Visibility.Visible, BorderBrush: RadialGradientBrush },
                 $"{theme} Expander resumes LiquidGlass");
         }
 
@@ -141,24 +149,24 @@ public partial class App
             await UntilAsync(() => probed.IsLoaded, "Probed Expander loaded");
             var probedHeader = ExpanderHeader(probed);
             var expectGlass = !contrast && transparency;
-            await UntilAsync(() => (probedHeader.BorderBrush is RadialGradientBrush) == expectGlass &&
+            await UntilAsync(() => (ExpanderRim(probed) is { Visibility: Visibility.Visible, BorderBrush: RadialGradientBrush }) == expectGlass &&
                                    (probedHeader.Background is SolidColorBrush { Color.A: 60 or 64 }) == expectGlass &&
-                                   (probed.BorderBrush is RadialGradientBrush) == expectGlass &&
+                                   (probed.BorderBrush is SolidColorBrush { Color.A: 0 }) == expectGlass &&
                                    (probed.Background is SolidColorBrush { Color.A: 60 or 64 }) == expectGlass,
                 $"Probed Expander: high contrast {contrast}, transparency {transparency}, glass {expectGlass}");
             hostPanel.Children.Remove(probed);
-            await UntilAsync(() => !probed.IsLoaded && probedHeader.BorderBrush is not RadialGradientBrush,
+            await UntilAsync(() => !probed.IsLoaded && ExpanderRim(probed) is null,
                 "Probed Expander cleaned up on unload");
         }
 
-        var unloadingHeader = ExpanderHeader(expander);
         hostPanel.Children.Remove(expander);
-        await UntilAsync(() => !expander.IsLoaded && unloadingHeader.BorderBrush is not RadialGradientBrush &&
-                               expander.BorderBrush is not RadialGradientBrush,
-            "Unloaded Expander stops Storyboard and releases glass resources");
+        await UntilAsync(() => !expander.IsLoaded && ExpanderRim(expander) is null &&
+                               expander.BorderBrush is not SolidColorBrush { Color.A: 0 },
+            "Unloaded Expander stops Storyboard and removes glass rim");
         hostPanel.Children.Add(expander);
-        await UntilAsync(() => expander.IsLoaded && ExpanderHeader(expander).BorderBrush is RadialGradientBrush,
-            "Re-loaded Expander re-attaches LiquidGlass cleanly");
+        await UntilAsync(() => expander.IsLoaded &&
+                               ExpanderRim(expander) is { Visibility: Visibility.Visible, BorderBrush: RadialGradientBrush },
+            "Re-loaded Expander re-attaches LiquidGlass rim cleanly");
 
         var target = new Button { Content = "Context" };
         var context = new MenuFlyout { Items = { new MenuFlyoutItem { Text = "Copy" } } };
@@ -260,7 +268,7 @@ public partial class App
             { ShowLiquidRainbow: true, EffectiveMaterialStyle: WindowMaterialStyle.LiquidGlass },
             "Expander visual rainbow surface loaded");
 
-        async Task SnapAsync(string name, ElementTheme theme, WindowMaterialStyle style, bool highContrast)
+        async Task<(byte[] Pixels, int Width, int Height)> SnapAsync(string name, ElementTheme theme, WindowMaterialStyle style, bool highContrast)
         {
             WindowBackdropCoordinator.HighContrastOverride = () => highContrast;
             WindowBackdropCoordinator.TransparencyEnabledOverride = () => !highContrast;
@@ -288,11 +296,44 @@ public partial class App
                 reader.ReadBytes(pixels);
             var path = await SavePngAsync(pixels, rtb.PixelWidth, rtb.PixelHeight, name, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore);
             _screenshots.Add(path);
+            return (pixels, rtb.PixelWidth, rtb.PixelHeight);
         }
 
-        await SnapAsync("expander-dark-liquid-rainbow", ElementTheme.Dark, WindowMaterialStyle.LiquidGlass, highContrast: false);
+        double SampleEdgeLuma(byte[] pixels, int width, int height, FrameworkElement target, bool topLeft)
+        {
+            var scaleX = width / visualRoot.ActualWidth;
+            var scaleY = height / visualRoot.ActualHeight;
+            var bounds = target.TransformToVisual(visualRoot)
+                .TransformBounds(new Windows.Foundation.Rect(0, 0, target.ActualWidth, target.ActualHeight));
+            var xStart = topLeft ? (int)Math.Round((bounds.Left + 8) * scaleX) : (int)Math.Round((bounds.Right - 24) * scaleX);
+            var xEnd = topLeft ? (int)Math.Round((bounds.Left + 24) * scaleX) : (int)Math.Round((bounds.Right - 8) * scaleX);
+            var yBandStart = topLeft ? (int)Math.Round(bounds.Top * scaleY) : (int)Math.Round((bounds.Bottom - 2) * scaleY);
+            var yBandEnd = topLeft ? (int)Math.Round((bounds.Top + 2) * scaleY) : (int)Math.Round(bounds.Bottom * scaleY);
+            double best = 0;
+            for (var y = Math.Clamp(yBandStart, 0, height - 1); y <= Math.Clamp(yBandEnd, 0, height - 1); y++)
+            {
+                for (var x = Math.Clamp(xStart, 0, width - 1); x <= Math.Clamp(xEnd, 0, width - 1); x++)
+                {
+                    var idx = (y * width + x) * 4;
+                    var luma = 0.114 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.299 * pixels[idx + 2];
+                    if (luma > best) best = luma;
+                }
+            }
+            return best;
+        }
+
+        var darkGlass = await SnapAsync("expander-dark-liquid-rainbow", ElementTheme.Dark, WindowMaterialStyle.LiquidGlass, highContrast: false);
         await SnapAsync("expander-light-liquid-rainbow", ElementTheme.Light, WindowMaterialStyle.LiquidGlass, highContrast: false);
-        await SnapAsync("expander-dark-mica", ElementTheme.Dark, WindowMaterialStyle.Mica, highContrast: false);
+        var darkMica = await SnapAsync("expander-dark-mica", ElementTheme.Dark, WindowMaterialStyle.Mica, highContrast: false);
         await SnapAsync("expander-dark-highcontrast", ElementTheme.Dark, WindowMaterialStyle.LiquidGlass, highContrast: true);
+
+        foreach (var (label, target) in new[] { ("collapsed", collapsed), ("expanded", expanded) })
+        {
+            var topLeftGlass = SampleEdgeLuma(darkGlass.Pixels, darkGlass.Width, darkGlass.Height, target, topLeft: true);
+            var bottomRightGlass = SampleEdgeLuma(darkGlass.Pixels, darkGlass.Width, darkGlass.Height, target, topLeft: false);
+            var topLeftMica = SampleEdgeLuma(darkMica.Pixels, darkMica.Width, darkMica.Height, target, topLeft: true);
+            Check(topLeftGlass > bottomRightGlass + 20 && topLeftGlass > topLeftMica + 20,
+                $"Dark LiquidGlass {label} Expander top-left border highlight rendered visibly (TL={topLeftGlass:F1}, BR={bottomRightGlass:F1}, MicaTL={topLeftMica:F1})");
+        }
     }
 }

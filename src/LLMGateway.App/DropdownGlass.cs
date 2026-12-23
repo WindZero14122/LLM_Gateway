@@ -1,4 +1,7 @@
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
@@ -69,13 +72,36 @@ public sealed class DropdownGlass : DependencyObject
         if (VisualTreeHelper.GetChildrenCount(expander) == 0)
             expander.ApplyTemplate();
         if (VisualTreeHelper.GetChildrenCount(expander) == 0 ||
-            VisualTreeHelper.GetChild(expander, 0) is not FrameworkElement root ||
+            VisualTreeHelper.GetChild(expander, 0) is not Grid root ||
             root.FindName("ExpanderHeader") is not ToggleButton header)
             return;
+
+        // WinUI 3's stock ExpanderHeader template binds ToggleButtonGrid.BorderBrush to
+        // ExpanderHeaderBorderBrush (and overwrites it on every CommonStates transition),
+        // ignoring ToggleButton.BorderBrush. Overlay a non-hit-testable rim across both
+        // rows like ModelTestPresentation.ResultGlassEdge so the upper-left highlight stays
+        // continuous across header and expanded content in every interaction state.
+        var rim = root.Children.OfType<Border>().FirstOrDefault(b => b.Name == "DropdownGlassEdge");
+        if (rim is null)
+        {
+            rim = new Border
+            {
+                Name = "DropdownGlassEdge",
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+                CornerRadius = expander.CornerRadius,
+                BorderThickness = new Thickness(1)
+            };
+            AutomationProperties.SetAccessibilityView(rim, AccessibilityView.Raw);
+            Grid.SetRowSpan(rim, 2);
+            root.Children.Add(rim);
+        }
 
         var manageContentBackground = expander.ReadLocalValue(Control.BackgroundProperty) == DependencyProperty.UnsetValue;
         Storyboard? overlay = null;
         bool light = false, allowed = false;
+        var cornerRadiusToken = expander.RegisterPropertyChangedCallback(Control.CornerRadiusProperty,
+            (_, _) => rim.CornerRadius = expander.CornerRadius);
         var watcher = WindowBackdropCoordinator.WatchAppearance(expander, expander.XamlRoot, (isLight, highContrast, transparent) =>
         {
             light = isLight;
@@ -85,11 +111,18 @@ public sealed class DropdownGlass : DependencyObject
         PreferencesChanged += Refresh;
         expander.Unloaded += Detach;
 
-        void Refresh() => UiAsyncEventGuard.RunSafe(Apply, "DropdownGlass.ExpanderPreferences");
-        void Apply()
+        void Clear()
         {
             overlay?.Stop();
             overlay = null;
+            rim.Visibility = Visibility.Collapsed;
+            rim.BorderBrush = null;
+        }
+
+        void Refresh() => UiAsyncEventGuard.RunSafe(Apply, "DropdownGlass.ExpanderPreferences");
+        void Apply()
+        {
+            Clear();
             if (!GetEnabled(expander) || !allowed || _preferences.Style != WindowMaterialStyle.LiquidGlass)
                 return;
             if (expander.Resources.ContainsKey("ExpanderHeaderBackground"))
@@ -101,30 +134,37 @@ public sealed class DropdownGlass : DependencyObject
                 ? Color.FromArgb(64, 255, 255, 255)
                 : Color.FromArgb(60, 22, 25, 33);
             var fill = new SolidColorBrush(fillColor);
-            var edge = LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge);
 
             // Discrete zero-duration overrides preserve ThemeResource expressions
             // so stopping restores the current native theme, Mica, or high-contrast brushes.
             overlay = new Storyboard();
             overlay.Children.Add(Override(header, "Background", fill));
-            overlay.Children.Add(Override(header, "BorderBrush", edge));
             if (manageContentBackground)
             {
                 overlay.Children.Add(Override(expander, "Background", new SolidColorBrush(fillColor)));
-                overlay.Children.Add(Override(expander, "BorderBrush",
-                    LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge)));
+                // Hide the separate content border while the unified rim draws the full perimeter.
+                overlay.Children.Add(Override(expander, "BorderBrush", new SolidColorBrush(Colors.Transparent)));
             }
             overlay.Begin();
+
+            rim.CornerRadius = expander.CornerRadius;
+            rim.BorderBrush = LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge);
+            rim.Visibility = Visibility.Visible;
         }
 
         void Detach(object sender, RoutedEventArgs args)
         {
             expander.Unloaded -= Detach;
             PreferencesChanged -= Refresh;
+            expander.UnregisterPropertyChangedCallback(Control.CornerRadiusProperty, cornerRadiusToken);
             UiAsyncEventGuard.RunSafe(() =>
             {
                 try { watcher.Dispose(); }
-                finally { overlay?.Stop(); }
+                finally
+                {
+                    Clear();
+                    root.Children.Remove(rim);
+                }
             }, "DropdownGlass.ExpanderUnloaded");
         }
     }
