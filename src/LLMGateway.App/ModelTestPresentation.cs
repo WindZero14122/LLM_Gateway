@@ -134,6 +134,7 @@ internal static class ModelTestPresentation
                 }
             }
         };
+        DropdownGlass.SetEnabled(expander, false);
 
         // Expander.Background paints the expanded content. The built-in header
         // uses separate theme resources, so override those locally per card.

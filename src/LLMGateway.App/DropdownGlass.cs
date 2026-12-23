@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Windows.UI;
@@ -28,9 +29,21 @@ public sealed class DropdownGlass : DependencyObject
     private static void EnabledChanged(DependencyObject sender, DependencyPropertyChangedEventArgs args)
     {
         if (sender is not FrameworkElement element) return;
-        RoutedEventHandler handler = element is ComboBox or AutoSuggestBox ? TemplateLoaded : PanelLoaded;
-        if ((bool)args.NewValue) element.Loaded += handler;
-        else element.Loaded -= handler;
+        RoutedEventHandler handler = element switch
+        {
+            ComboBox or AutoSuggestBox => TemplateLoaded,
+            Expander => ExpanderLoaded,
+            _ => PanelLoaded
+        };
+        if ((bool)args.NewValue)
+        {
+            element.Loaded -= handler;
+            element.Loaded += handler;
+        }
+        else
+        {
+            element.Loaded -= handler;
+        }
     }
 
     private static void TemplateLoaded(object sender, RoutedEventArgs args)
@@ -44,6 +57,76 @@ public sealed class DropdownGlass : DependencyObject
             return;
         panel.Loaded -= PanelLoaded;
         panel.Loaded += PanelLoaded;
+    }
+
+    private static void ExpanderLoaded(object sender, RoutedEventArgs args) =>
+        UiAsyncEventGuard.RunSafe(() => AttachExpander((Expander)sender), "DropdownGlass.ExpanderLoaded");
+
+    private static void AttachExpander(Expander expander)
+    {
+        if (!GetEnabled(expander) || expander.Resources.ContainsKey("ExpanderHeaderBackground"))
+            return;
+        if (VisualTreeHelper.GetChildrenCount(expander) == 0)
+            expander.ApplyTemplate();
+        if (VisualTreeHelper.GetChildrenCount(expander) == 0 ||
+            VisualTreeHelper.GetChild(expander, 0) is not FrameworkElement root ||
+            root.FindName("ExpanderHeader") is not ToggleButton header)
+            return;
+
+        var manageContentBackground = expander.ReadLocalValue(Control.BackgroundProperty) == DependencyProperty.UnsetValue;
+        Storyboard? overlay = null;
+        bool light = false, allowed = false;
+        var watcher = WindowBackdropCoordinator.WatchAppearance(expander, expander.XamlRoot, (isLight, highContrast, transparent) =>
+        {
+            light = isLight;
+            allowed = !highContrast && transparent;
+            Apply();
+        });
+        PreferencesChanged += Refresh;
+        expander.Unloaded += Detach;
+
+        void Refresh() => UiAsyncEventGuard.RunSafe(Apply, "DropdownGlass.ExpanderPreferences");
+        void Apply()
+        {
+            overlay?.Stop();
+            overlay = null;
+            if (!GetEnabled(expander) || !allowed || _preferences.Style != WindowMaterialStyle.LiquidGlass)
+                return;
+            if (expander.Resources.ContainsKey("ExpanderHeaderBackground"))
+                return;
+
+            // Expander is an in-page flow control, not a floating popup: reuse
+            // MaterialSurface's translucent in-page glass tint instead of heavy popup acrylic.
+            var fillColor = light
+                ? Color.FromArgb(64, 255, 255, 255)
+                : Color.FromArgb(60, 22, 25, 33);
+            var fill = new SolidColorBrush(fillColor);
+            var edge = LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge);
+
+            // Discrete zero-duration overrides preserve ThemeResource expressions
+            // so stopping restores the current native theme, Mica, or high-contrast brushes.
+            overlay = new Storyboard();
+            overlay.Children.Add(Override(header, "Background", fill));
+            overlay.Children.Add(Override(header, "BorderBrush", edge));
+            if (manageContentBackground)
+            {
+                overlay.Children.Add(Override(expander, "Background", new SolidColorBrush(fillColor)));
+                overlay.Children.Add(Override(expander, "BorderBrush",
+                    LiquidGlassLighting.CreateXamlBrush(light, LiquidGlassLightLayer.Edge)));
+            }
+            overlay.Begin();
+        }
+
+        void Detach(object sender, RoutedEventArgs args)
+        {
+            expander.Unloaded -= Detach;
+            PreferencesChanged -= Refresh;
+            UiAsyncEventGuard.RunSafe(() =>
+            {
+                try { watcher.Dispose(); }
+                finally { overlay?.Stop(); }
+            }, "DropdownGlass.ExpanderUnloaded");
+        }
     }
 
     private static void PanelLoaded(object sender, RoutedEventArgs args) =>
