@@ -132,4 +132,30 @@ public sealed class SidebarGitDandelionTests
             Assert.True(ray.End.Y >= 40.0);
         });
     }
+
+    [Fact]
+    public void Layout_separates_multiple_worktrees_sharing_same_older_trunk_commit_and_centers_trunk_label()
+    {
+        var c0 = new GitCommitNode("sha0", "sha0", "main head", "dev", 100);
+        var c1 = new GitCommitNode("sha1", "sha1", "shared base", "dev", 90);
+        var c2 = new GitCommitNode("sha2", "sha2", "next commit", "dev", 80);
+
+        var wt1 = new GitWorktreeEntry("E:/repo/.wt/1", "wt1", "s1", "s1", "dot/key-layout", false, false, false, false, false, "sha1", 3, 2, true, 1, false, []);
+        var wt2 = new GitWorktreeEntry("E:/repo/.wt/2", "wt2", "s2", "s2", "dot/webdav-key", false, false, false, false, false, "sha1", 4, 2, true, 8, false, []);
+        var wt3 = new GitWorktreeEntry("E:/repo/.wt/3", "wt3", "s3", "s3", "feat/sidebar-git", false, false, false, false, false, "sha1", 1, 2, false, 0, false, []);
+
+        var snapshot = new GitDandelionSnapshot(
+            "E:/repo", "E:/repo/.git", "main", "sha0", [c0, c1, c2], [wt1, wt2, wt3], 0, DateTimeOffset.UtcNow);
+
+        var layout = SidebarGitDandelionLayout.Compute(snapshot, viewportWidthDip: 360);
+
+        var sharedNode = layout.TrunkNodes[1];
+        Assert.True(sharedNode.LabelCenteredBelow);
+        Assert.True(layout.TrunkNodes[2].Y - sharedNode.Y >= 70.0);
+
+        var rightRays = layout.WorktreeRays.Where(r => r.End.X > layout.ReceptacleX).ToList();
+        Assert.Equal(2, rightRays.Count);
+        Assert.True(Math.Abs(rightRays[0].End.Y - rightRays[1].End.Y) >= 50.0);
+        Assert.All(layout.WorktreeRays, r => Assert.True(r.LabelAnchor.Y < r.End.Y - 10.0));
+    }
 }

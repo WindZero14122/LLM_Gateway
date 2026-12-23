@@ -412,15 +412,20 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             Canvas.SetTop(seed, ray.End.Y - 5);
             DandelionCanvas.Children.Add(seed);
 
-            // Label next to seed head.
-            var shortName = TruncateLabel(wt.Label, 16);
+            // Label cleanly placed ABOVE the seed head so it never overlaps the dot or ray.
+            var halfLaneWidth = Math.Max(92.0, (layout.CanvasWidth * 0.5) - 24.0);
+            var maxLabelWidth = ray.IsCrown ? 116.0 : halfLaneWidth;
+            var shortName = TruncateLabel(wt.Label, ray.IsCrown ? 16 : 20);
             var badge = BuildWorktreeShortBadge(wt);
             var labelPanel = new StackPanel
             {
                 Spacing = 0,
-                MaxWidth = 118,
+                MaxWidth = maxLabelWidth,
                 IsHitTestVisible = false
             };
+            var textAlign = ray.LabelCentered
+                ? HorizontalAlignment.Center
+                : ray.LabelAlignRight ? HorizontalAlignment.Right : HorizontalAlignment.Left;
             var nameBlock = new TextBlock
             {
                 Text = shortName,
@@ -428,9 +433,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
                 FontWeight = isSelected || wt.IsMain ? FontWeights.SemiBold : FontWeights.Normal,
                 Foreground = primaryTextBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                HorizontalAlignment = ray.LabelCentered
-                    ? HorizontalAlignment.Center
-                    : ray.LabelAlignRight ? HorizontalAlignment.Right : HorizontalAlignment.Left
+                HorizontalAlignment = textAlign
             };
             labelPanel.Children.Add(nameBlock);
 
@@ -442,19 +445,28 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
                     FontSize = 10,
                     Foreground = wt.HasConflicts ? conflictBrush : wt.IsDirty ? dirtyBrush : secondaryTextBrush,
                     TextTrimming = TextTrimming.CharacterEllipsis,
-                    HorizontalAlignment = nameBlock.HorizontalAlignment
+                    HorizontalAlignment = textAlign
                 });
             }
 
-            labelPanel.Measure(new Size(118, 40));
+            labelPanel.Measure(new Size(maxLabelWidth, 40));
             var labelW = labelPanel.DesiredSize.Width;
             var labelH = labelPanel.DesiredSize.Height;
-            var labelLeft = ray.LabelCentered
-                ? Math.Clamp(ray.LabelAnchor.X - labelW * 0.5, 6, layout.CanvasWidth - labelW - 6)
-                : ray.LabelAlignRight
-                    ? Math.Max(6, ray.LabelAnchor.X - labelW)
-                    : Math.Min(layout.CanvasWidth - labelW - 6, ray.LabelAnchor.X);
-            var labelTop = Math.Max(4, ray.LabelAnchor.Y - labelH * 0.5);
+            double labelLeft;
+            if (ray.LabelCentered)
+            {
+                labelLeft = Math.Clamp(ray.LabelAnchor.X - labelW * 0.5, 8, layout.CanvasWidth - labelW - 8);
+            }
+            else if (ray.LabelAlignRight)
+            {
+                labelLeft = Math.Max(layout.ReceptacleX + 16, layout.CanvasWidth - labelW - 10);
+            }
+            else
+            {
+                labelLeft = 10;
+            }
+
+            var labelTop = Math.Max(4, ray.LabelAnchor.Y - labelH);
 
             Canvas.SetLeft(labelPanel, labelLeft);
             Canvas.SetTop(labelPanel, labelTop);
@@ -484,6 +496,21 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             var isSelected = string.Equals(_selectedCommitSha, node.Commit.Sha, StringComparison.OrdinalIgnoreCase);
             var radius = node.IsMainHead ? 11.0 : 5.0;
 
+            if (node.IsMainHead)
+            {
+                // Opaque base so rays stop cleanly at the receptacle rim.
+                var baseMask = new Ellipse
+                {
+                    Width = radius * 2,
+                    Height = radius * 2,
+                    Fill = surfaceFillBrush,
+                    IsHitTestVisible = false
+                };
+                Canvas.SetLeft(baseMask, node.X - radius);
+                Canvas.SetTop(baseMask, node.Y - radius);
+                DandelionCanvas.Children.Add(baseMask);
+            }
+
             var dot = new Ellipse
             {
                 Width = radius * 2,
@@ -511,37 +538,65 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
                 DandelionCanvas.Children.Add(core);
             }
 
-            // Trunk commit label to the side of the stem.
-            var maxLabelW = Math.Max(80.0, (layout.CanvasWidth * 0.5) - 24.0);
-            var commitText = new StackPanel
+            // Trunk commit label: centered pill below when both sides have worktrees; otherwise on the free side.
+            if (node.LabelCenteredBelow)
             {
-                Spacing = 0,
-                MaxWidth = maxLabelW,
-                IsHitTestVisible = false
-            };
-            commitText.Children.Add(new TextBlock
+                var pill = new Border
+                {
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Background = surfaceFillBrush,
+                    BorderBrush = stemBrush,
+                    BorderThickness = new Thickness(0.8),
+                    Opacity = 0.94,
+                    IsHitTestVisible = false,
+                    Child = new TextBlock
+                    {
+                        Text = $"{node.Commit.ShortSha} · {TruncateLabel(node.Commit.Subject, 16)}",
+                        FontSize = 10.5,
+                        Foreground = secondaryTextBrush,
+                        TextTrimming = TextTrimming.CharacterEllipsis,
+                        MaxWidth = Math.Max(110.0, layout.CanvasWidth - 110.0)
+                    }
+                };
+                pill.Measure(new Size(layout.CanvasWidth - 40, 28));
+                Canvas.SetLeft(pill, Math.Clamp(node.X - pill.DesiredSize.Width * 0.5, 8, layout.CanvasWidth - pill.DesiredSize.Width - 8));
+                Canvas.SetTop(pill, node.Y + 12);
+                DandelionCanvas.Children.Add(pill);
+            }
+            else
             {
-                Text = node.IsMainHead ? $"{_snapshot.MainBranchName} · {node.Commit.ShortSha}" : node.Commit.ShortSha,
-                FontSize = 10.5,
-                FontWeight = node.IsMainHead || isSelected ? FontWeights.SemiBold : FontWeights.Normal,
-                Foreground = node.IsMainHead ? accentBrush : secondaryTextBrush,
-                HorizontalAlignment = node.LabelOnLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left
-            });
-            commitText.Children.Add(new TextBlock
-            {
-                Text = TruncateLabel(node.Commit.Subject, 22),
-                FontSize = 11.5,
-                Foreground = primaryTextBrush,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                HorizontalAlignment = node.LabelOnLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left
-            });
-            commitText.Measure(new Size(maxLabelW, 38));
-            var textLeft = node.LabelOnLeft
-                ? Math.Max(8, node.X - 18 - commitText.DesiredSize.Width)
-                : node.X + 18;
-            Canvas.SetLeft(commitText, textLeft);
-            Canvas.SetTop(commitText, node.Y - commitText.DesiredSize.Height * 0.5);
-            DandelionCanvas.Children.Add(commitText);
+                var maxLabelW = Math.Max(80.0, (layout.CanvasWidth * 0.5) - 24.0);
+                var commitText = new StackPanel
+                {
+                    Spacing = 0,
+                    MaxWidth = maxLabelW,
+                    IsHitTestVisible = false
+                };
+                commitText.Children.Add(new TextBlock
+                {
+                    Text = node.IsMainHead ? $"{_snapshot.MainBranchName} · {node.Commit.ShortSha}" : node.Commit.ShortSha,
+                    FontSize = 10.5,
+                    FontWeight = node.IsMainHead || isSelected ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = node.IsMainHead ? accentBrush : secondaryTextBrush,
+                    HorizontalAlignment = node.LabelOnLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left
+                });
+                commitText.Children.Add(new TextBlock
+                {
+                    Text = TruncateLabel(node.Commit.Subject, 22),
+                    FontSize = 11.5,
+                    Foreground = primaryTextBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    HorizontalAlignment = node.LabelOnLeft ? HorizontalAlignment.Right : HorizontalAlignment.Left
+                });
+                commitText.Measure(new Size(maxLabelW, 38));
+                var textLeft = node.LabelOnLeft
+                    ? Math.Max(8, node.X - 18 - commitText.DesiredSize.Width)
+                    : node.X + 18;
+                Canvas.SetLeft(commitText, textLeft);
+                Canvas.SetTop(commitText, node.Y - commitText.DesiredSize.Height * 0.5);
+                DandelionCanvas.Children.Add(commitText);
+            }
 
             var hit = new Button
             {

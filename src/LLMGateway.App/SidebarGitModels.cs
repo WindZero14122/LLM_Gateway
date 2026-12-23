@@ -63,7 +63,8 @@ public sealed record DandelionTrunkNodeLayout(
     double X,
     double Y,
     bool IsMainHead,
-    bool LabelOnLeft);
+    bool LabelOnLeft,
+    bool LabelCenteredBelow = false);
 
 public sealed record DandelionWorktreeRayLayout(
     GitWorktreeEntry Worktree,
