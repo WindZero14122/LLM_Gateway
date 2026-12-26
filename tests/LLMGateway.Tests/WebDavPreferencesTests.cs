@@ -332,6 +332,34 @@ public sealed class WebDavPreferencesTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task PreferencesSync_AcceptsCurrentSidebarDefaultOrderIncludingGitAndHiddenGit()
+    {
+        var a = await Open("git-tabs-a");
+        var b = await Open("git-tabs-b");
+        var defaultOrder = SidebarTabStripLogic.SerializeOrder(SidebarTabStripLogic.DefaultOrder);
+        var reversedOrder = SidebarTabStripLogic.SerializeOrder(SidebarTabStripLogic.DefaultOrder.Reverse());
+        var hideAllButGit = string.Join(',', SidebarTabStripLogic.DefaultOrder
+            .Where(tab => tab != SidebarTab.Git)
+            .Select(SidebarTabStripLogic.ToId));
+
+        await a.Settings.SetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey, reversedOrder);
+        await a.Settings.SetAppSettingAsync(Hidden, "git");
+        await Run(a);
+        await Run(b);
+
+        Assert.Equal(reversedOrder, await b.Settings.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey));
+        Assert.Equal("git", await b.Settings.GetAppSettingAsync(Hidden));
+
+        await b.Settings.SetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey, defaultOrder);
+        await b.Settings.SetAppSettingAsync(Hidden, hideAllButGit);
+        await Run(b);
+        await Run(a);
+
+        Assert.Equal(defaultOrder, await a.Settings.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey));
+        Assert.Equal(hideAllButGit, await a.Settings.GetAppSettingAsync(Hidden));
+    }
+
     public void Dispose()
     {
         _dav.Dispose(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.2
+
+- 修复 WebDAV 偏好同步遗漏侧栏 `git` 标签页的问题：同步 `Inspiration.TabOrder` 与 `Inspiration.HiddenTabs` 现识别 `git`，避免在包含 Git 标签页的设备上报「本机偏好值无法识别：Inspiration.TabOrder」。
+
 ## 1.14.1
 
 - 兼容坚果云等 WebDAV 服务返回的不带双引号强 `ETag`：传输层保留原始单值 `ETag` 并在条件写入 `If-Match` 中原样透传；主同步、偏好同步与项目记忆同步共用同一强 `ETag` 校验，继续严格拒绝弱 `ETag`、`*`、多值/非法字符以及无条件 `PUT`。

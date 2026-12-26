@@ -15,7 +15,7 @@ internal static class WebDavPreferences
     internal const string Background = "MainWindow.BackgroundMode";
     internal static readonly string[] Keys = ["Appearance.Theme", "MainWindow.MaterialStyle", Background,
         "Inspiration.HiddenTabs", "Inspiration.TabOrder", "Inspiration.ShowOpenAiOAuthQuota", "Inspiration.ShowGoogleOAuthQuota"];
-    private static readonly string[] Tabs = ["inspiration", "files", "cost", "browser", "terminal", "tasks"];
+    private static readonly string[] Tabs = ["inspiration", "files", "cost", "browser", "terminal", "tasks", "git"];
 
     private static bool Valid(string key, string value) => key switch
     {
