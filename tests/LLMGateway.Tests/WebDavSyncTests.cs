@@ -1022,6 +1022,149 @@ public sealed class WebDavSyncTests
         Assert.Equal("User's local file", await File.ReadAllTextAsync(marker));
     }
 
+    [Fact]
+    public async Task WebDavTransport_PreservesUnquotedStrongETagAndSendsItVerbatim()
+    {
+        string? capturedIfMatch = null;
+        var requestCount = 0;
+        var handler = new ResponseHandler(request =>
+        {
+            requestCount++;
+            if (request.Method == HttpMethod.Get)
+            {
+                var getResponse = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent([1, 2, 3]) };
+                Assert.True(getResponse.Headers.TryAddWithoutValidation("ETag", "cLyPS3KoaSFGi_joRB3OUQ"));
+                return getResponse;
+            }
+
+            Assert.Equal(HttpMethod.Put, request.Method);
+            capturedIfMatch = Assert.Single(request.Headers.GetValues("If-Match"));
+            var putResponse = new HttpResponseMessage(HttpStatusCode.OK);
+            Assert.True(putResponse.Headers.TryAddWithoutValidation("ETag", "next_rev_42"));
+            return putResponse;
+        });
+
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password", handler);
+
+        var fetched = await transport.GetFileAsync("LLMGateway/test/head.bin", WebDavObjectKind.Head);
+        Assert.True(fetched.Success);
+        Assert.Equal("cLyPS3KoaSFGi_joRB3OUQ", fetched.ETag);
+        Assert.True(WebDavSyncTransport.IsStrongETag(fetched.ETag));
+
+        var updated = await transport.PutFileAsync("LLMGateway/test/head.bin", [4, 5, 6], ifMatchETag: fetched.ETag);
+        Assert.True(updated.Success);
+        Assert.Equal("cLyPS3KoaSFGi_joRB3OUQ", capturedIfMatch);
+        Assert.Equal("next_rev_42", updated.ETag);
+        Assert.Equal(2, requestCount);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("*")]
+    [InlineData("W/\"weak\"")]
+    [InlineData("w/\"weak\"")]
+    [InlineData("W/weak")]
+    [InlineData("\"unclosed")]
+    [InlineData("\"a\"b")]
+    [InlineData("a,b")]
+    [InlineData("a b")]
+    [InlineData(" \"abc\" ")]
+    [InlineData("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    public async Task WebDavTransport_RejectsInvalidOrWeakRawETag(string? etag)
+    {
+        var requests = 0;
+        var handler = new ResponseHandler(_ =>
+        {
+            requests++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        });
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password", handler);
+
+        Assert.False(WebDavSyncTransport.IsStrongETag(etag));
+        var result = await transport.PutFileAsync("LLMGateway/test/head.bin", [1, 2, 3], ifMatchETag: etag);
+
+        Assert.False(result.Success);
+        Assert.Equal(HttpStatusCode.PreconditionFailed, result.StatusCode);
+        Assert.Equal(0, requests);
+    }
+
+    [Fact]
+    public void WebDavTransport_ReadETag_RejectsMultipleRawETagHeaders()
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.OK);
+        Assert.True(response.Headers.TryAddWithoutValidation("ETag", "rev1"));
+        Assert.True(response.Headers.TryAddWithoutValidation("ETag", "rev2"));
+
+        Assert.Null(WebDavSyncTransport.ReadETag(response.Headers));
+    }
+
+    [Fact]
+    public async Task WebDavSyncCoordinator_SyncsWithUnquotedStrongETagServer()
+    {
+        using var folder = new TemporarySyncFolder();
+        var data = new LocalAppDataDirectoryProvider("GatewayData", folder.Path);
+        var configuration = new SqliteGatewayConfigurationRepository(data);
+        await configuration.InitializeAsync();
+        await configuration.SetAppSettingAsync("Search.Strategy", "FirstSuccess");
+
+        var objects = new Dictionary<string, (byte[] Bytes, string ETag)>(StringComparer.Ordinal);
+        var capturedHeadIfMatch = new List<string>();
+        var sequence = 0;
+        var handler = new ResponseHandler(request =>
+        {
+            var path = request.RequestUri!.AbsolutePath;
+            if (request.Method.Method == "MKCOL")
+                return new HttpResponseMessage(HttpStatusCode.MethodNotAllowed);
+
+            if (request.Method == HttpMethod.Get)
+            {
+                if (!objects.TryGetValue(path, out var entry))
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                var getResponse = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(entry.Bytes) };
+                Assert.True(getResponse.Headers.TryAddWithoutValidation("ETag", entry.ETag));
+                return getResponse;
+            }
+
+            Assert.Equal(HttpMethod.Put, request.Method);
+            var exists = objects.TryGetValue(path, out var current);
+            if (request.Headers.IfNoneMatch.Any())
+            {
+                if (exists) return new HttpResponseMessage(HttpStatusCode.PreconditionFailed);
+            }
+            else
+            {
+                var ifMatch = Assert.Single(request.Headers.GetValues("If-Match"));
+                if (path.EndsWith("/head.bin", StringComparison.Ordinal))
+                    capturedHeadIfMatch.Add(ifMatch);
+                if (!exists || !string.Equals(ifMatch, current.ETag, StringComparison.Ordinal))
+                    return new HttpResponseMessage(HttpStatusCode.PreconditionFailed);
+            }
+
+            var bytes = request.Content!.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+            var nextETag = $"nutstore_rev_{++sequence}";
+            objects[path] = (bytes, nextETag);
+            var putResponse = new HttpResponseMessage(HttpStatusCode.Created);
+            Assert.True(putResponse.Headers.TryAddWithoutValidation("ETag", nextETag));
+            return putResponse;
+        });
+
+        using var transport = new WebDavSyncTransport("https://example.invalid/dav/", "user", "password", handler);
+        var coordinator = new WebDavSyncCoordinator(new SqliteSyncRepository(data), data, new FakeSecretProtector());
+        var scope = new SyncScopeOptions(false, true, false, false, false);
+
+        var first = await coordinator.ExecuteSyncAsync(transport, "space1", "test-passphrase", scope);
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        var headEntryAfterFirst = objects["/dav/LLMGateway/space1/head.bin"];
+        Assert.DoesNotContain("\"", headEntryAfterFirst.ETag);
+
+        await configuration.SetAppSettingAsync("Search.Strategy", "Fastest");
+        var second = await coordinator.ExecuteSyncAsync(transport, "space1", "test-passphrase", scope);
+        Assert.True(second.Succeeded, second.ErrorMessage);
+        Assert.Equal([headEntryAfterFirst.ETag], capturedHeadIfMatch);
+    }
+
     private sealed class TemporarySyncFolder : IDisposable
     {
         public string Path { get; } = Directory.CreateTempSubdirectory("llmgw-multiroot-sync-").FullName;

@@ -40,6 +40,42 @@ public sealed class CodexUsageAttemptMapperTests
         Assert.True(attempts[1].IsWinner);
         Assert.Equal(15, attempts[1].Tokens.TotalTokens);
         Assert.Equal(120, attempts[1].TimeToFirstMeaningfulOutputMilliseconds);
+        Assert.Equal(20, attempts[0].DurationMilliseconds);
+        Assert.Equal(480, attempts[1].DurationMilliseconds);
+    }
+
+    [Fact]
+    public void Map_uses_end_to_end_duration_on_final_attempt_so_speed_metrics_are_not_dropped()
+    {
+        var attempts = CodexUsageAttemptMapper.Map(
+            "basalt", "basalt-model", "qwen4", StatusCodes.Status200OK, wasCancelled: false,
+            new UsageTokens(10, null, null, 200, null, 210),
+            timeToFirstMeaningfulOutputMilliseconds: 120,
+            durationMilliseconds: 2_120,
+            pricing: null,
+            transportAttempts: [new UpstreamTransportAttempt(1, StatusCodes.Status200OK, 5)]);
+
+        var attempt = Assert.Single(attempts);
+        Assert.Equal(2_120, attempt.DurationMilliseconds);
+
+        var snapshot = UsagePerformanceAggregator.Aggregate(
+        [
+            new UsageRecord(
+                "req-1",
+                DateTimeOffset.UtcNow,
+                "basalt/qwen4",
+                IsStreaming: true,
+                StatusCodes.Status200OK,
+                2_120,
+                attempts,
+                LogicalRequestStatus.Succeeded)
+        ]);
+
+        var metrics = snapshot.ByProviderId["basalt"];
+        Assert.Equal(1, metrics.TimeToFirstTokenSampleCount);
+        Assert.Equal(120, metrics.AverageTimeToFirstTokenMilliseconds);
+        Assert.Equal(1, metrics.OutputTokenSpeedSampleCount);
+        Assert.Equal(100, metrics.AverageOutputTokensPerSecond);
     }
 
     [Fact]

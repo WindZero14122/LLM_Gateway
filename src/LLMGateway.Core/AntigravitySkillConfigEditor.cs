@@ -4,6 +4,14 @@ using System.Text.Json.Nodes;
 
 namespace LLMGateway.Core;
 
+/// <summary>Result of computing an Antigravity skills.json migration from a whole-directory junction to per-skill entries.</summary>
+public sealed record AntigravityPerSkillMigrationResult(
+    string UpdatedManifestText,
+    IReadOnlyList<string> AddedEntryPaths,
+    IReadOnlyList<string> ExcludedSkills,
+    IReadOnlyList<string> RemovedExcludes,
+    int PreservedEntryCount);
+
 /// <summary>
 /// Inspects and safely edits ~/.gemini/config/skills.json while preserving unrelated keys.
 /// </summary>
@@ -29,7 +37,10 @@ public static class AntigravitySkillConfigEditor
         string directoryName,
         bool isGlobalSkillsLinked,
         bool skillExistsInGlobalFolder = false,
-        bool hasCliOverride = false)
+        bool hasCliOverride = false,
+        string? geminiSkillsAliasDirectory = null,
+        string? userProfileDirectory = null,
+        IReadOnlyList<string>? overrideLocations = null)
     {
         if (!TryParseManifest(manifestText, out var root, out var parseError))
         {
@@ -40,6 +51,7 @@ public static class AntigravitySkillConfigEditor
                 parseError ?? "无法解析 Antigravity 的 skills.json 配置，未写入更改。");
         }
 
+        var aliasDir = isGlobalSkillsLinked ? geminiSkillsAliasDirectory : null;
         if (!TryEvaluate(
                 root,
                 geminiConfigDirectory,
@@ -48,6 +60,8 @@ public static class AntigravitySkillConfigEditor
                 directoryName,
                 isGlobalSkillsLinked,
                 skillExistsInGlobalFolder,
+                aliasDir,
+                userProfileDirectory,
                 out var evaluation,
                 out var conflictMessage))
         {
@@ -58,17 +72,42 @@ public static class AntigravitySkillConfigEditor
                 conflictMessage);
         }
 
-        var cliNote = hasCliOverride
-            ? "（提示：~/.gemini/skills 或 ~/.gemini/antigravity-cli/skills 中存在同名技能，Antigravity CLI 会优先读取该路径且不受 exclude 隐藏）"
-            : string.Empty;
+        var overrideNote = BuildOverrideNote(hasCliOverride, overrideLocations);
 
         if (evaluation.IsExcluded)
         {
+            if (!isGlobalSkillsLinked && !skillExistsInGlobalFolder && evaluation.IsIncludedByEntry)
+            {
+                return new(
+                    HarnessSkillEnablementStatus.Disabled,
+                    false,
+                    true,
+                    "已通过 Antigravity skills.json 的 exclude 隐藏（存在保留的自定义或目录规则）。" + overrideNote);
+            }
+
+            if (isGlobalSkillsLinked)
+            {
+                return new(
+                    HarnessSkillEnablementStatus.Disabled,
+                    false,
+                    true,
+                    "已写入 Antigravity skills.json 的 exclude（整目录联接模式下部分界面仍可能显示；建议切换为逐技能映射）。" + overrideNote);
+            }
+
+            if (skillExistsInGlobalFolder)
+            {
+                return new(
+                    HarnessSkillEnablementStatus.Disabled,
+                    false,
+                    true,
+                    "已写入 Antigravity skills.json 的 exclude（~/.gemini/config/skills 中仍存在独立副本）。" + overrideNote);
+            }
+
             return new(
                 HarnessSkillEnablementStatus.Disabled,
                 false,
                 true,
-                "已通过 Antigravity skills.json 的 exclude 隐藏。" + cliNote);
+                "已通过 Antigravity skills.json 的 exclude 隐藏。" + overrideNote);
         }
 
         if (evaluation.IsIncludedByFolder || evaluation.IsIncludedByEntry)
@@ -78,19 +117,22 @@ public static class AntigravitySkillConfigEditor
                 : HarnessSkillEnablementStatus.Unconfigured;
             var reason = isGlobalSkillsLinked
                 ? (evaluation.IsIncludedByEntry
-                    ? "已在 Antigravity 配置中启用（共享 ~/.agents/skills）。"
-                    : "使用 Antigravity 默认设置（~/.gemini/config/skills 已关联 ~/.agents/skills）。")
+                    ? "已在 Antigravity 配置中启用（整目录联接 ~/.agents/skills）。"
+                    : "使用 Antigravity 默认设置（~/.gemini/config/skills 已整目录联接 ~/.agents/skills）。")
                 : (skillExistsInGlobalFolder
-                    ? "在 Antigravity 全局技能目录中启用。"
-                    : "已通过 skills.json 的 entries 按路径启用。");
-            return new(status, true, true, reason + cliNote);
+                    ? "在 Antigravity 全局技能目录中启用（独立副本）。"
+                    : "已通过 skills.json 的 entries 逐技能启用。");
+            return new(status, true, true, reason + overrideNote);
         }
 
+        var unconfiguredReason = isGlobalSkillsLinked
+            ? "未加入 Antigravity（~/.gemini/config/skills 未关联 ~/.agents/skills）；开启后将按路径写入 entries。"
+            : "未加入 Antigravity；开启后将在 skills.json 的 entries 中写入该技能路径。";
         return new(
             HarnessSkillEnablementStatus.Unconfigured,
             false,
             true,
-            "未加入 Antigravity（~/.gemini/config/skills 未关联 ~/.agents/skills）；开启后将按路径写入 entries。" + cliNote);
+            unconfiguredReason + overrideNote);
     }
 
     public static string SetEnabled(
@@ -101,13 +143,16 @@ public static class AntigravitySkillConfigEditor
         string directoryName,
         bool isGlobalSkillsLinked,
         bool skillExistsInGlobalFolder,
-        bool enabled)
+        bool enabled,
+        string? geminiSkillsAliasDirectory = null,
+        string? userProfileDirectory = null)
     {
         if (!TryParseManifest(manifestText, out var root, out var parseError))
         {
             throw new InvalidOperationException(parseError ?? "Antigravity 的 skills.json 格式无效，未写入更改。");
         }
 
+        var aliasDir = isGlobalSkillsLinked ? geminiSkillsAliasDirectory : null;
         if (!TryEvaluate(
                 root,
                 geminiConfigDirectory,
@@ -116,6 +161,8 @@ public static class AntigravitySkillConfigEditor
                 directoryName,
                 isGlobalSkillsLinked,
                 skillExistsInGlobalFolder,
+                aliasDir,
+                userProfileDirectory,
                 out _,
                 out var conflictMessage))
         {
@@ -125,20 +172,22 @@ public static class AntigravitySkillConfigEditor
         var fullSkillDirectory = NormalizePath(skillDirectory);
         var fullSkillsRoot = NormalizePath(skillsRootDirectory);
         var fullConfigDir = NormalizePath(geminiConfigDirectory);
+        var aliasRoot = string.IsNullOrWhiteSpace(aliasDir) ? null : NormalizePath(aliasDir);
+        var aliasSkillDirectory = aliasRoot is null ? null : NormalizePath(Path.Combine(aliasRoot, directoryName));
 
         if (enabled)
         {
             RemoveFromStringArrayProperty(root, "exclude", directoryName);
-            RemoveSkillFromEntryExcludes(root, fullConfigDir, fullSkillsRoot, fullSkillDirectory, directoryName);
+            RemoveSkillFromEntryExcludes(root, fullConfigDir, fullSkillsRoot, aliasRoot, fullSkillDirectory, aliasSkillDirectory, directoryName, userProfileDirectory);
 
             var nowCoveredByRootOrFolder = isGlobalSkillsLinked ||
                 skillExistsInGlobalFolder ||
-                HasUncappedRootEntry(root, fullConfigDir, fullSkillsRoot, directoryName);
-            var nowCoveredByDirect = HasDirectEntryForSkill(root, fullConfigDir, fullSkillDirectory, directoryName);
+                HasUncappedRootEntry(root, fullConfigDir, fullSkillsRoot, aliasRoot, directoryName, userProfileDirectory);
+            var nowCoveredByDirect = HasDirectEntryForSkill(root, fullConfigDir, fullSkillDirectory, aliasSkillDirectory, directoryName, userProfileDirectory);
 
             if (!nowCoveredByRootOrFolder && !nowCoveredByDirect)
             {
-                if (!TryAppendIncludeToRootIncludeOnly(root, fullConfigDir, fullSkillsRoot, directoryName))
+                if (!TryAppendIncludeToRootIncludeOnly(root, fullConfigDir, fullSkillsRoot, aliasRoot, directoryName, userProfileDirectory))
                 {
                     var entries = EnsureArrayProperty(root, "entries");
                     entries.Add(new JsonObject { ["path"] = Path.GetFullPath(skillDirectory) });
@@ -147,14 +196,306 @@ public static class AntigravitySkillConfigEditor
         }
         else
         {
-            RemovePlainDirectEntries(root, fullConfigDir, fullSkillDirectory);
-            AddToStringArrayProperty(root, "exclude", directoryName);
+            RemovePlainDirectEntries(root, fullConfigDir, fullSkillDirectory, aliasSkillDirectory, userProfileDirectory);
+            var removedFromIncludeOnly = RemoveSkillFromRootIncludeOnly(root, fullConfigDir, fullSkillsRoot, aliasRoot, directoryName, userProfileDirectory);
+
+            var hasInherits = root["inherits"] is JsonArray inherits && inherits.Count > 0;
+            var hasCustomDirectEntry = HasDirectEntryWithExtraProperties(root, fullConfigDir, fullSkillDirectory, aliasSkillDirectory, userProfileDirectory);
+            var hasRemainingRootInclusion = HasUncappedRootEntry(root, fullConfigDir, fullSkillsRoot, aliasRoot, directoryName, userProfileDirectory);
+            var needsExclude = isGlobalSkillsLinked ||
+                skillExistsInGlobalFolder ||
+                hasInherits ||
+                hasCustomDirectEntry ||
+                hasRemainingRootInclusion ||
+                removedFromIncludeOnly;
+
+            if (needsExclude)
+            {
+                AddToStringArrayProperty(root, "exclude", directoryName);
+            }
         }
 
         CleanupEmptyArrayProperty(root, "exclude");
         CleanupEmptyArrayProperty(root, "entries");
 
         return Serialize(root, manifestText);
+    }
+
+    public static AntigravityPerSkillMigrationResult BuildPerSkillMigration(
+        string? manifestText,
+        string geminiConfigDirectory,
+        string geminiSkillsDirectory,
+        string agentsSkillsRoot,
+        IReadOnlyList<string> discoveredSkillDirectories,
+        string? userProfileDirectory = null)
+    {
+        if (!TryParseManifest(manifestText, out var root, out var parseError))
+        {
+            throw new InvalidOperationException(parseError ?? "Antigravity 的 skills.json 格式无效，无法迁移。");
+        }
+
+        var fullConfigDir = NormalizePath(geminiConfigDirectory);
+        var fullSkillsRoot = NormalizePath(agentsSkillsRoot);
+        var fullAliasRoot = NormalizePath(geminiSkillsDirectory);
+
+        var discovered = discoveredSkillDirectories
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(static path => NormalizePath(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var discoveredNames = new HashSet<string>(
+            discovered.Select(static path => Path.GetFileName(path)),
+            StringComparer.OrdinalIgnoreCase);
+
+        var excludedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (root["exclude"] is JsonArray topExclude)
+        {
+            foreach (var item in topExclude)
+            {
+                if (item is JsonValue v && v.TryGetValue<string>(out var name) && !string.IsNullOrWhiteSpace(name))
+                {
+                    excludedNames.Add(name.Trim());
+                }
+            }
+        }
+
+        var hasRootDirectoryRule = false;
+        if (root["entries"] is JsonArray existingEntries)
+        {
+            foreach (var node in existingEntries)
+            {
+                if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
+                    continue;
+                if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved))
+                    continue;
+                if (string.Equals(resolved, fullSkillsRoot, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(resolved, fullAliasRoot, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasRootDirectoryRule = true;
+                    if (entry["exclude"] is JsonArray entryExclude)
+                    {
+                        foreach (var item in entryExclude)
+                        {
+                            if (item is JsonValue v && v.TryGetValue<string>(out var name) && !string.IsNullOrWhiteSpace(name))
+                            {
+                                excludedNames.Add(name.Trim());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var hasInherits = root["inherits"] is JsonArray inherits && inherits.Count > 0;
+        var hasCustomSharedEntry = false;
+        var coveredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var preservedCount = 0;
+
+        if (root["entries"] is JsonArray entriesToProcess)
+        {
+            for (var i = entriesToProcess.Count - 1; i >= 0; i--)
+            {
+                if (entriesToProcess[i] is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
+                {
+                    preservedCount++;
+                    continue;
+                }
+
+                if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved))
+                {
+                    preservedCount++;
+                    continue;
+                }
+
+                var isSharedChild = IsDirectChildOf(resolved, fullSkillsRoot) || IsDirectChildOf(resolved, fullAliasRoot);
+                if (!isSharedChild)
+                {
+                    preservedCount++;
+                    continue;
+                }
+
+                var childName = Path.GetFileName(resolved);
+                if (entry.Count == 1)
+                {
+                    if (excludedNames.Contains(childName))
+                    {
+                        entriesToProcess.RemoveAt(i);
+                        continue;
+                    }
+
+                    if (!coveredNames.Add(childName))
+                    {
+                        entriesToProcess.RemoveAt(i);
+                        continue;
+                    }
+
+                    if (IsDirectChildOf(resolved, fullAliasRoot) && !IsDirectChildOf(resolved, fullSkillsRoot))
+                    {
+                        entry["path"] = Path.Combine(fullSkillsRoot, childName);
+                    }
+
+                    preservedCount++;
+                }
+                else
+                {
+                    hasCustomSharedEntry = true;
+                    preservedCount++;
+                    if (!excludedNames.Contains(childName) &&
+                        !ContainsString(entry["exclude"] as JsonArray, childName) &&
+                        (entry["include_only"] is not JsonArray includeOnly || ContainsString(includeOnly, childName)))
+                    {
+                        coveredNames.Add(childName);
+                    }
+                }
+            }
+        }
+
+        var addedEntryPaths = new List<string>();
+        var excludedSkills = new List<string>();
+        var targetEntries = root["entries"] as JsonArray;
+
+        foreach (var skillDir in discovered)
+        {
+            var name = Path.GetFileName(skillDir);
+            if (excludedNames.Contains(name))
+            {
+                excludedSkills.Add(name);
+                continue;
+            }
+
+            if (coveredNames.Contains(name) ||
+                HasUncappedRootEntry(root, fullConfigDir, fullSkillsRoot, fullAliasRoot, name, userProfileDirectory))
+            {
+                continue;
+            }
+
+            targetEntries ??= EnsureArrayProperty(root, "entries");
+            targetEntries.Add(new JsonObject { ["path"] = Path.GetFullPath(skillDir) });
+            coveredNames.Add(name);
+            addedEntryPaths.Add(Path.GetFullPath(skillDir));
+        }
+
+        var removedExcludes = new List<string>();
+        if (!hasInherits && !hasRootDirectoryRule && !hasCustomSharedEntry && root["exclude"] is JsonArray topExcludeToClean)
+        {
+            for (var i = topExcludeToClean.Count - 1; i >= 0; i--)
+            {
+                if (topExcludeToClean[i] is JsonValue v && v.TryGetValue<string>(out var name) &&
+                    discoveredNames.Contains(name.Trim()))
+                {
+                    removedExcludes.Add(name.Trim());
+                    topExcludeToClean.RemoveAt(i);
+                }
+            }
+            removedExcludes.Reverse();
+        }
+
+        CleanupEmptyArrayProperty(root, "exclude");
+        CleanupEmptyArrayProperty(root, "entries");
+
+        return new AntigravityPerSkillMigrationResult(
+            Serialize(root, manifestText),
+            addedEntryPaths,
+            excludedSkills,
+            removedExcludes,
+            preservedCount);
+    }
+
+    public static string BuildRestoreLinkedDirectoryManifest(
+        string? manifestText,
+        string geminiConfigDirectory,
+        string geminiSkillsDirectory,
+        string agentsSkillsRoot,
+        IReadOnlyList<string> discoveredSkillDirectories,
+        string? userProfileDirectory = null)
+    {
+        if (!TryParseManifest(manifestText, out var root, out var parseError))
+        {
+            throw new InvalidOperationException(parseError ?? "Antigravity 的 skills.json 格式无效，无法恢复整目录联接。");
+        }
+
+        var fullConfigDir = NormalizePath(geminiConfigDirectory);
+        var fullSkillsRoot = NormalizePath(agentsSkillsRoot);
+        var fullAliasRoot = NormalizePath(geminiSkillsDirectory);
+
+        var discovered = discoveredSkillDirectories
+            .Where(static path => !string.IsNullOrWhiteSpace(path))
+            .Select(static path => NormalizePath(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(static path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var disabledNames = new List<string>();
+        foreach (var skillDir in discovered)
+        {
+            var name = Path.GetFileName(skillDir);
+            if (!TryEvaluate(
+                    root,
+                    fullConfigDir,
+                    fullSkillsRoot,
+                    skillDir,
+                    name,
+                    isGlobalSkillsLinked: false,
+                    skillExistsInGlobalFolder: false,
+                    fullAliasRoot,
+                    userProfileDirectory,
+                    out var eval,
+                    out var conflictMessage))
+            {
+                throw new InvalidOperationException(conflictMessage ?? $"Antigravity 配置中技能 {name} 存在冲突，无法安全恢复整目录联接。");
+            }
+
+            if (eval.IsExcluded || !eval.IsIncludedByEntry)
+            {
+                disabledNames.Add(name);
+            }
+        }
+
+        if (root["entries"] is JsonArray entries)
+        {
+            for (var i = entries.Count - 1; i >= 0; i--)
+            {
+                if (entries[i] is JsonObject entry &&
+                    entry.Count == 1 &&
+                    TryReadNonEmptyString(entry, "path", out var rawPath) &&
+                    TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) &&
+                    (IsDirectChildOf(resolved, fullSkillsRoot) || IsDirectChildOf(resolved, fullAliasRoot)))
+                {
+                    entries.RemoveAt(i);
+                }
+            }
+        }
+
+        foreach (var name in disabledNames)
+        {
+            AddToStringArrayProperty(root, "exclude", name);
+        }
+
+        CleanupEmptyArrayProperty(root, "exclude");
+        CleanupEmptyArrayProperty(root, "entries");
+
+        return Serialize(root, manifestText);
+    }
+
+    private static string BuildOverrideNote(bool hasCliOverride, IReadOnlyList<string>? overrideLocations)
+    {
+        if (overrideLocations is { Count: > 0 })
+        {
+            return $"（提示：{string.Join("、", overrideLocations)} 中存在同名技能，Antigravity 会独立读取该路径且不受 exclude 或逐技能 entries 控制）";
+        }
+
+        return hasCliOverride
+            ? "（提示：~/.gemini/skills 或 ~/.gemini/antigravity-cli/skills 中存在同名技能，Antigravity CLI 会优先读取该路径且不受 exclude 隐藏）"
+            : string.Empty;
+    }
+
+    private static bool IsDirectChildOf(string candidate, string parent)
+    {
+        var candidateParent = Path.GetDirectoryName(NormalizePath(candidate));
+        return candidateParent is not null &&
+            string.Equals(NormalizePath(candidateParent), NormalizePath(parent), StringComparison.OrdinalIgnoreCase);
     }
 
     private static string Serialize(JsonObject root, string? originalText)
@@ -259,6 +600,8 @@ public static class AntigravitySkillConfigEditor
         string directoryName,
         bool isGlobalSkillsLinked,
         bool skillExistsInGlobalFolder,
+        string? geminiSkillsAliasDirectory,
+        string? userProfileDirectory,
         out (bool IsExcluded, bool IsIncludedByFolder, bool IsIncludedByEntry) evaluation,
         out string? conflictMessage)
     {
@@ -266,6 +609,8 @@ public static class AntigravitySkillConfigEditor
         var fullConfigDir = NormalizePath(geminiConfigDirectory);
         var fullSkillsRoot = NormalizePath(skillsRootDirectory);
         var fullSkillDir = NormalizePath(skillDirectory);
+        var aliasRoot = string.IsNullOrWhiteSpace(geminiSkillsAliasDirectory) ? null : NormalizePath(geminiSkillsAliasDirectory);
+        var aliasSkillDir = aliasRoot is null ? null : NormalizePath(Path.Combine(aliasRoot, directoryName));
 
         var topExcluded = ContainsString(root["exclude"] as JsonArray, directoryName);
         var includedByFolder = isGlobalSkillsLinked || skillExistsInGlobalFolder;
@@ -280,10 +625,10 @@ public static class AntigravitySkillConfigEditor
             {
                 if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
                     continue;
-                if (!TryResolveEntryPath(fullConfigDir, rawPath, out var resolved))
+                if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved))
                     continue;
 
-                if (string.Equals(resolved, fullSkillsRoot, StringComparison.OrdinalIgnoreCase))
+                if (MatchesAnyPath(resolved, fullSkillsRoot, aliasRoot))
                 {
                     var excludes = ContainsString(entry["exclude"] as JsonArray, directoryName);
                     var includeOnly = entry["include_only"] as JsonArray;
@@ -303,7 +648,7 @@ public static class AntigravitySkillConfigEditor
                         entryIncludes = true;
                     }
                 }
-                else if (string.Equals(resolved, fullSkillDir, StringComparison.OrdinalIgnoreCase))
+                else if (MatchesAnyPath(resolved, fullSkillDir, aliasSkillDir))
                 {
                     matchingDirectEntries++;
                     var excludes = ContainsString(entry["exclude"] as JsonArray, directoryName);
@@ -365,16 +710,34 @@ public static class AntigravitySkillConfigEditor
         return true;
     }
 
-    private static bool TryResolveEntryPath(string baseDirectory, string configuredPath, out string normalized)
+    internal static bool TryResolveEntryPath(
+        string baseDirectory,
+        string configuredPath,
+        string? userProfileDirectory,
+        out string normalized)
     {
         normalized = string.Empty;
         var trimmed = configuredPath.Trim();
-        if (trimmed.StartsWith('~')) return false;
         try
         {
-            var combined = Path.IsPathRooted(trimmed)
-                ? trimmed
-                : Path.Combine(baseDirectory, trimmed);
+            string combined;
+            if (trimmed == "~" || trimmed.StartsWith("~/", StringComparison.Ordinal) || trimmed.StartsWith("~\\", StringComparison.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(userProfileDirectory)) return false;
+                var home = NormalizePath(userProfileDirectory);
+                combined = trimmed.Length == 1 ? home : Path.Combine(home, trimmed[2..]);
+            }
+            else if (trimmed.StartsWith('~'))
+            {
+                return false;
+            }
+            else
+            {
+                combined = Path.IsPathRooted(trimmed)
+                    ? trimmed
+                    : Path.Combine(baseDirectory, trimmed);
+            }
+
             normalized = NormalizePath(combined);
             return true;
         }
@@ -383,6 +746,10 @@ public static class AntigravitySkillConfigEditor
             return false;
         }
     }
+
+    private static bool MatchesAnyPath(string candidate, string primary, string? alias) =>
+        string.Equals(candidate, primary, StringComparison.OrdinalIgnoreCase) ||
+        (alias is not null && string.Equals(candidate, alias, StringComparison.OrdinalIgnoreCase));
 
     private static string NormalizePath(string path) =>
         Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
@@ -419,17 +786,21 @@ public static class AntigravitySkillConfigEditor
         }
     }
 
-    private static void RemoveFromStringArrayProperty(JsonObject obj, string propertyName, string value)
+    private static bool RemoveFromStringArrayProperty(JsonObject obj, string propertyName, string value)
     {
-        if (obj[propertyName] is not JsonArray array) return;
+        if (obj[propertyName] is not JsonArray array) return false;
+        var removed = false;
         for (var i = array.Count - 1; i >= 0; i--)
         {
             if (array[i] is JsonValue item && item.TryGetValue<string>(out var text) &&
                 string.Equals(text, value, StringComparison.OrdinalIgnoreCase))
             {
                 array.RemoveAt(i);
+                removed = true;
             }
         }
+
+        return removed;
     }
 
     private static void CleanupEmptyArrayProperty(JsonObject obj, string propertyName)
@@ -441,17 +812,24 @@ public static class AntigravitySkillConfigEditor
     }
 
     private static void RemoveSkillFromEntryExcludes(
-        JsonObject root, string fullConfigDir, string fullSkillsRoot, string fullSkillDir, string directoryName)
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillsRoot,
+        string? aliasRoot,
+        string fullSkillDir,
+        string? aliasSkillDir,
+        string directoryName,
+        string? userProfileDirectory)
     {
         if (root["entries"] is not JsonArray entries) return;
         foreach (var node in entries)
         {
             if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
                 continue;
-            if (!TryResolveEntryPath(fullConfigDir, rawPath, out var resolved))
+            if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved))
                 continue;
-            if (string.Equals(resolved, fullSkillsRoot, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(resolved, fullSkillDir, StringComparison.OrdinalIgnoreCase))
+            if (MatchesAnyPath(resolved, fullSkillsRoot, aliasRoot) ||
+                MatchesAnyPath(resolved, fullSkillDir, aliasSkillDir))
             {
                 RemoveFromStringArrayProperty(entry, "exclude", directoryName);
                 CleanupEmptyArrayProperty(entry, "exclude");
@@ -459,15 +837,47 @@ public static class AntigravitySkillConfigEditor
         }
     }
 
-    private static bool HasUncappedRootEntry(JsonObject root, string fullConfigDir, string fullSkillsRoot, string directoryName)
+    private static bool RemoveSkillFromRootIncludeOnly(
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillsRoot,
+        string? aliasRoot,
+        string directoryName,
+        string? userProfileDirectory)
+    {
+        if (root["entries"] is not JsonArray entries) return false;
+        var removedAny = false;
+        foreach (var node in entries)
+        {
+            if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
+                continue;
+            if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) ||
+                !MatchesAnyPath(resolved, fullSkillsRoot, aliasRoot))
+                continue;
+            if (RemoveFromStringArrayProperty(entry, "include_only", directoryName))
+            {
+                removedAny = true;
+            }
+        }
+
+        return removedAny;
+    }
+
+    private static bool HasUncappedRootEntry(
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillsRoot,
+        string? aliasRoot,
+        string directoryName,
+        string? userProfileDirectory)
     {
         if (root["entries"] is not JsonArray entries) return false;
         foreach (var node in entries)
         {
             if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
                 continue;
-            if (!TryResolveEntryPath(fullConfigDir, rawPath, out var resolved) ||
-                !string.Equals(resolved, fullSkillsRoot, StringComparison.OrdinalIgnoreCase))
+            if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) ||
+                !MatchesAnyPath(resolved, fullSkillsRoot, aliasRoot))
                 continue;
             if (entry["include_only"] is null && !ContainsString(entry["exclude"] as JsonArray, directoryName))
                 return true;
@@ -475,15 +885,21 @@ public static class AntigravitySkillConfigEditor
         return false;
     }
 
-    private static bool HasDirectEntryForSkill(JsonObject root, string fullConfigDir, string fullSkillDir, string directoryName)
+    private static bool HasDirectEntryForSkill(
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillDir,
+        string? aliasSkillDir,
+        string directoryName,
+        string? userProfileDirectory)
     {
         if (root["entries"] is not JsonArray entries) return false;
         foreach (var node in entries)
         {
             if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
                 continue;
-            if (!TryResolveEntryPath(fullConfigDir, rawPath, out var resolved) ||
-                !string.Equals(resolved, fullSkillDir, StringComparison.OrdinalIgnoreCase))
+            if (!TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) ||
+                !MatchesAnyPath(resolved, fullSkillDir, aliasSkillDir))
                 continue;
             if (entry["include_only"] is not JsonArray includeOnly || ContainsString(includeOnly, directoryName))
                 return true;
@@ -491,15 +907,40 @@ public static class AntigravitySkillConfigEditor
         return false;
     }
 
-    private static bool TryAppendIncludeToRootIncludeOnly(JsonObject root, string fullConfigDir, string fullSkillsRoot, string directoryName)
+    private static bool HasDirectEntryWithExtraProperties(
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillDir,
+        string? aliasSkillDir,
+        string? userProfileDirectory)
+    {
+        if (root["entries"] is not JsonArray entries) return false;
+        foreach (var node in entries)
+        {
+            if (node is not JsonObject entry || entry.Count <= 1 || !TryReadNonEmptyString(entry, "path", out var rawPath))
+                continue;
+            if (TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) &&
+                MatchesAnyPath(resolved, fullSkillDir, aliasSkillDir))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool TryAppendIncludeToRootIncludeOnly(
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillsRoot,
+        string? aliasRoot,
+        string directoryName,
+        string? userProfileDirectory)
     {
         if (root["entries"] is not JsonArray entries) return false;
         foreach (var node in entries)
         {
             if (node is not JsonObject entry || !TryReadNonEmptyString(entry, "path", out var rawPath))
                 continue;
-            if (TryResolveEntryPath(fullConfigDir, rawPath, out var resolved) &&
-                string.Equals(resolved, fullSkillsRoot, StringComparison.OrdinalIgnoreCase) &&
+            if (TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) &&
+                MatchesAnyPath(resolved, fullSkillsRoot, aliasRoot) &&
                 entry["include_only"] is JsonArray includeOnly)
             {
                 if (!ContainsString(includeOnly, directoryName))
@@ -512,7 +953,12 @@ public static class AntigravitySkillConfigEditor
         return false;
     }
 
-    private static void RemovePlainDirectEntries(JsonObject root, string fullConfigDir, string fullSkillDir)
+    private static void RemovePlainDirectEntries(
+        JsonObject root,
+        string fullConfigDir,
+        string fullSkillDir,
+        string? aliasSkillDir,
+        string? userProfileDirectory)
     {
         if (root["entries"] is not JsonArray entries) return;
         for (var i = entries.Count - 1; i >= 0; i--)
@@ -520,8 +966,8 @@ public static class AntigravitySkillConfigEditor
             if (entries[i] is JsonObject entry &&
                 entry.Count == 1 &&
                 TryReadNonEmptyString(entry, "path", out var rawPath) &&
-                TryResolveEntryPath(fullConfigDir, rawPath, out var resolved) &&
-                string.Equals(resolved, fullSkillDir, StringComparison.OrdinalIgnoreCase))
+                TryResolveEntryPath(fullConfigDir, rawPath, userProfileDirectory, out var resolved) &&
+                MatchesAnyPath(resolved, fullSkillDir, aliasSkillDir))
             {
                 entries.RemoveAt(i);
             }

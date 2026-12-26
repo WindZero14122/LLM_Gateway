@@ -194,7 +194,7 @@ public sealed partial class WebDavSyncCoordinator
             {
                 return new SyncCycleResult(false, null, 0, "云端同步入口为空或损坏，已停止同步以避免覆盖云端数据。");
             }
-            if (headResp.Success && !IsStrongETag(headResp.ETag))
+            if (headResp.Success && !WebDavSyncTransport.IsStrongETag(headResp.ETag))
             {
                 return new SyncCycleResult(false, null, 0, "WebDAV 服务器未为同步入口提供强 ETag，无法安全进行并发条件写入。");
             }
@@ -297,7 +297,7 @@ public sealed partial class WebDavSyncCoordinator
                 }
 
                 var confirmedHead = await transport.GetFileAsync(headPath, WebDavObjectKind.Head, cancellationToken).ConfigureAwait(false);
-                if (!confirmedHead.Success || confirmedHead.Content is null || !IsStrongETag(confirmedHead.ETag) ||
+                if (!confirmedHead.Success || confirmedHead.Content is null || !WebDavSyncTransport.IsStrongETag(confirmedHead.ETag) ||
                     !string.Equals(confirmedHead.ETag, headResp.ETag, StringComparison.Ordinal) ||
                     !string.Equals(DecodeHeadCommitId(confirmedHead.Content, dataKey), remoteHeadCommitId, StringComparison.Ordinal))
                 {
@@ -471,9 +471,6 @@ public sealed partial class WebDavSyncCoordinator
             System.Text.Json.JsonSerializer.Serialize(normalizedRight),
             StringComparison.Ordinal);
     }
-
-    private static bool IsStrongETag(string? etag)
-        => !string.IsNullOrWhiteSpace(etag) && !etag.StartsWith("W/", StringComparison.OrdinalIgnoreCase);
 
     internal sealed class CommitPayloadTooLargeException : IOException { }
 

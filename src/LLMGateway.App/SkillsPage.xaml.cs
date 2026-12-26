@@ -163,6 +163,7 @@ public sealed partial class SkillsPage : Page
             ShowStatus(string.Join("；", errors), InfoBarSeverity.Warning);
         }
 
+        UpdateAntigravityModeBar();
         UpdateFilterCounts();
         RebuildCatalogCards();
 
@@ -1146,11 +1147,19 @@ public sealed partial class SkillsPage : Page
             var message = harness switch
             {
                 SkillHarnessKind.Codex => "Codex 配置已保存，请重启 Codex 使修改生效。",
+                SkillHarnessKind.Antigravity when _antigravitySnapshot?.IsGlobalSkillsLinked == true && !enabled =>
+                    "已写入 Antigravity exclude（整目录联接模式下部分界面仍可能显示；可在列表顶部切换为逐技能映射）。",
+                SkillHarnessKind.Antigravity when _antigravitySnapshot?.IsGlobalSkillsLinked == false =>
+                    "Antigravity 逐技能 entries 已更新，重启或新开对话后生效。",
                 SkillHarnessKind.Antigravity => "Antigravity skills.json 已保存，下一轮对话起生效。",
                 SkillHarnessKind.Dsh => "DSH 技能状态已更新，DSH 会自动热重载。",
                 _ => "配置已保存。",
             };
-            ShowStatus(message, InfoBarSeverity.Success);
+            var severity = harness == SkillHarnessKind.Antigravity && _antigravitySnapshot?.IsGlobalSkillsLinked == true && !enabled
+                ? InfoBarSeverity.Warning
+                : InfoBarSeverity.Success;
+            ShowStatus(message, severity);
+            UpdateAntigravityModeBar();
         }
         catch (Exception exception)
         {
@@ -1176,6 +1185,130 @@ public sealed partial class SkillsPage : Page
         SkillHarnessKind.Dsh => _dshSnapshot is { IsAvailable: true },
         _ => false,
     });
+
+    private void UpdateAntigravityModeBar()
+    {
+        if (InCustomMode || LibraryRecoveryRequired || _libraryStateError is not null || _antigravitySnapshot is null)
+        {
+            AntigravityModeBar.IsOpen = false;
+            return;
+        }
+
+        if (_antigravitySnapshot.CanMigrateToPerSkillEntries)
+        {
+            AntigravityModeBar.Severity = InfoBarSeverity.Warning;
+            AntigravityModeBar.Title = "Antigravity 当前为整目录联接";
+            AntigravityModeBar.Message = "~/.gemini/config/skills 整目录指向 ~/.agents/skills；仅写 exclude 可能仍会在 Antigravity 界面显示已关闭技能。切换为逐技能映射后将直接增删 skills.json 条目，不删除技能文件，且可随时恢复。";
+            AntigravityModeActionButton.Content = "切换为逐技能映射";
+            AntigravityModeActionButton.IsEnabled = !_libraryOperation && !_refreshing && !_harnessToggleInFlight;
+            AntigravityModeBar.IsOpen = true;
+            return;
+        }
+
+        if (_antigravitySnapshot.CanRestoreGlobalSkillsLink)
+        {
+            AntigravityModeBar.Severity = InfoBarSeverity.Informational;
+            AntigravityModeBar.Title = "Antigravity 已使用逐技能映射";
+            AntigravityModeBar.Message = "开关直接增删 ~/.gemini/config/skills.json 条目；今后新放入 ~/.agents/skills 的技能需在此开启后才会在 Antigravity 显示。";
+            AntigravityModeActionButton.Content = "恢复整目录联接";
+            AntigravityModeActionButton.IsEnabled = !_libraryOperation && !_refreshing && !_harnessToggleInFlight;
+            AntigravityModeBar.IsOpen = true;
+            return;
+        }
+
+        AntigravityModeBar.IsOpen = false;
+    }
+
+    private void AntigravityModeActionButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_libraryOperation || _refreshing || _libraryFileAction || _dialogOpen || _harnessToggleInFlight || InCustomMode) return;
+        if (_antigravitySnapshot is null) return;
+
+        if (_antigravitySnapshot.CanMigrateToPerSkillEntries)
+        {
+            await MigrateAntigravityToPerSkillAsync();
+        }
+        else if (_antigravitySnapshot.CanRestoreGlobalSkillsLink)
+        {
+            await RestoreAntigravityGlobalLinkAsync();
+        }
+    }, nameof(AntigravityModeActionButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
+    internal async Task MigrateAntigravityToPerSkillAsync(bool skipConfirmation = false)
+    {
+        if (LibraryWritesBlocked || _antigravitySnapshot is null || InCustomMode) return;
+        _libraryOperation = true;
+        AntigravityModeActionButton.IsEnabled = false;
+        try
+        {
+            var rootPath = _skillStore.SkillRootPath;
+            var preview = await _antigravityStore.PreviewMigrateToPerSkillEntriesAsync(rootPath);
+            if (!skipConfirmation)
+            {
+                var summary =
+                    $"将把 {preview.TargetSkillsRoot} 的整目录联接切换为 skills.json 逐技能 entries 映射：\n\n" +
+                    $"• 将新增 {preview.AddedEntryPaths.Count} 条启用条目\n" +
+                    $"• 保持关闭 {preview.ExcludedSkills.Count} 个技能" +
+                    (preview.ExcludedSkills.Count > 0 ? $"（{string.Join("、", preview.ExcludedSkills)}）" : string.Empty) + "\n" +
+                    $"• 保留既有规则 {preview.PreservedEntryCount} 条（含 inherits 与非共享路径）\n" +
+                    (preview.RemovedExcludes.Count > 0 ? $"• 清理不再需要的顶层 exclude {preview.RemovedExcludes.Count} 项\n" : string.Empty) +
+                    "\n操作会先写入并校验 skills.json，再仅解除 ~/.gemini/config/skills 的联接壳，不会删除 ~/.agents/skills 中的任何技能文件。切换后可随时一键恢复整目录联接。\n" +
+                    "注意：切换后新放入 ~/.agents/skills 的技能需在网关内开启 Antigravity 开关才会显示。";
+                var result = await ShowLibraryDialogAsync("切换为 Antigravity 逐技能映射？", summary, "切换为逐技能映射");
+                if (result != ContentDialogResult.Primary) return;
+            }
+
+            await _antigravityStore.MigrateToPerSkillEntriesAsync(rootPath, preview.ExpectedHash);
+            await RefreshAsync();
+            ShowStatus("已切换为 Antigravity 逐技能映射，请重启或新开 Antigravity 对话以生效。", InfoBarSeverity.Success);
+        }
+        catch (Exception exception)
+        {
+            await RefreshAsync();
+            ShowStatus("切换 Antigravity 逐技能映射失败（原文件已保留）：" + exception.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _libraryOperation = false;
+            UpdateAntigravityModeBar();
+        }
+    }
+
+    internal async Task RestoreAntigravityGlobalLinkAsync(bool skipConfirmation = false)
+    {
+        if (LibraryWritesBlocked || _antigravitySnapshot is null || InCustomMode) return;
+        _libraryOperation = true;
+        AntigravityModeActionButton.IsEnabled = false;
+        try
+        {
+            var rootPath = _skillStore.SkillRootPath;
+            var expectedHash = _antigravitySnapshot.Hash;
+            if (!skipConfirmation)
+            {
+                var summary =
+                    $"将把 {rootPath} 重新通过整目录联接挂载到 ~/.gemini/config/skills：\n\n" +
+                    "• 仅当 ~/.gemini/config/skills 为空普通目录或不存在时才会执行\n" +
+                    "• 移除指向 ~/.agents/skills 的普通逐技能 entries（保留 inherits 和非共享条目）\n" +
+                    "• 将当前已关闭的共享技能写入顶层 exclude 以保持开关状态";
+                var result = await ShowLibraryDialogAsync("恢复 Antigravity 整目录联接？", summary, "恢复整目录联接");
+                if (result != ContentDialogResult.Primary) return;
+            }
+
+            await _antigravityStore.RestoreGlobalSkillsLinkAsync(rootPath, expectedHash);
+            await RefreshAsync();
+            ShowStatus("已恢复 Antigravity 整目录联接，请重启或新开 Antigravity 对话以生效。", InfoBarSeverity.Success);
+        }
+        catch (Exception exception)
+        {
+            await RefreshAsync();
+            ShowStatus("恢复 Antigravity 整目录联接失败：" + exception.Message, InfoBarSeverity.Error);
+        }
+        finally
+        {
+            _libraryOperation = false;
+            UpdateAntigravityModeBar();
+        }
+    }
 
     // ==================== Editing SKILL.md ====================
 

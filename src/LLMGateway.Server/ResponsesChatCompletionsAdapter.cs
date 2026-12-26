@@ -49,10 +49,16 @@ public sealed class ResponsesChatCompletionsAdapter(IUpstreamClient upstreamClie
 
         var chatJson = OpenAiProtocolAdapter.ResponsesRequestToChatCompletions(rawJson, upstreamModelId, out var toolNames);
         chatJson = ProviderUpstreamRequestFactory.AdaptChatRequest(provider, chatJson);
-        if (streaming && upstreamProtocol == UpstreamProtocol.GoogleGemini)
+        if (streaming && (upstreamProtocol == UpstreamProtocol.GoogleGemini || provider.Kind == ProviderKind.Basalt))
         {
             var chat = System.Text.Json.Nodes.JsonNode.Parse(chatJson)!.AsObject();
-            chat["stream_options"] = new System.Text.Json.Nodes.JsonObject { ["include_usage"] = true };
+            if (chat["stream_options"] is not System.Text.Json.Nodes.JsonObject options)
+            {
+                options = new System.Text.Json.Nodes.JsonObject();
+                chat["stream_options"] = options;
+            }
+
+            options["include_usage"] = true;
             chatJson = chat.ToJsonString();
         }
         var request = new UpstreamRequest(
