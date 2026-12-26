@@ -46,6 +46,9 @@
                     <SolidColorBrush x:Key="GridViewItemBackgroundPointerOver" Color="Transparent" />
                     <SolidColorBrush x:Key="GridViewItemPointerOverBorderBrush" Color="Transparent" />
                 </GridView.Resources>
+                <GridView.ItemContainerTransitions>
+                    <TransitionCollection />
+                </GridView.ItemContainerTransitions>
                 <GridView.Header>
                     <StackPanel x:Name="CatalogScrollHeader" Spacing="10" Margin="0,0,0,10">
                         <Grid x:Name="CatalogHeaderGrid" ColumnSpacing="12" RowSpacing="8">
@@ -58,113 +61,93 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
 
-                            <StackPanel x:Name="CatalogTitleBlock" Spacing="4" VerticalAlignment="Top">
-                                <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                    <TextBlock x:Name="SkillsPageTitle" Text="技能" Style="{StaticResource GatewayPageTitleStyle}" />
-                                    <Border Padding="8,2" CornerRadius="10"
-                                            Background="{ThemeResource LayerFillColorDefaultBrush}"
-                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                            BorderThickness="1"
-                                            VerticalAlignment="Center">
-                                        <TextBlock x:Name="SkillCountText" Text="0" Style="{ThemeResource CaptionTextBlockStyle}"
-                                                   AutomationProperties.AutomationId="SkillCountText"
-                                                   AutomationProperties.Name="技能总数" />
-                                    </Border>
-                                </StackPanel>
-                                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6" MaxWidth="460" HorizontalAlignment="Left">
-                                    <Border Padding="8,4" CornerRadius="6"
-                                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                            BorderThickness="1">
-                                        <TextBlock x:Name="SkillRootText"
-                                                   FontFamily="Consolas"
-                                                   FontSize="12"
-                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                   TextTrimming="CharacterEllipsis"
-                                                   VerticalAlignment="Center"
-                                                   AutomationProperties.AutomationId="SkillRootText"
-                                                   AutomationProperties.Name="用户级技能目录" />
-                                    </Border>
-                                    <Button x:Name="CopyRootButton"
-                                            Grid.Column="1"
-                                            CornerRadius="6"
-                                            Style="{StaticResource SkillIconButtonStyle}"
-                                            Click="CopyRootButton_Click"
-                                            ToolTipService.ToolTip="复制技能目录路径"
-                                            AutomationProperties.AutomationId="CopyRootButton"
-                                            AutomationProperties.Name="复制技能目录路径">
-                                        <FontIcon Glyph="&#xE8C8;" FontSize="14" />
-                                    </Button>
-                                    <Button x:Name="OpenRootButton"
-                                            Grid.Column="2"
-                                            CornerRadius="6"
-                                            Style="{StaticResource SkillIconButtonStyle}"
-                                            Click="OpenRootButton_Click"
-                                            ToolTipService.ToolTip="在资源管理器中打开技能目录"
-                                            AutomationProperties.AutomationId="OpenRootButton"
-                                            AutomationProperties.Name="打开技能目录">
-                                        <FontIcon Glyph="&#xE838;" FontSize="14" />
-                                    </Button>
-                                    <Button x:Name="LibrarySettingsButton"
-                                            Grid.Column="3"
-                                            CornerRadius="6"
-                                            Style="{StaticResource SkillIconButtonStyle}"
-                                            Click="LibrarySettingsButton_Click"
-                                            ToolTipService.ToolTip="管理技能库路径、迁移与回退"
-                                            AutomationProperties.Name="管理技能库"
-                                            AutomationProperties.AutomationId="LibrarySettingsButton">
-                                        <FontIcon Glyph="&#xE713;" FontSize="14" />
-                                    </Button>
-                                </Grid>
-                                <TextBlock x:Name="LibraryStateText" TextWrapping="Wrap" MaxWidth="460"
-                                           HorizontalAlignment="Left" AutomationProperties.LiveSetting="Polite"
-                                           Style="{ThemeResource CaptionTextBlockStyle}" />
+                            <StackPanel x:Name="CatalogTitleBlock"
+                                        Orientation="Horizontal"
+                                        Spacing="10"
+                                        VerticalAlignment="Center">
+                                <TextBlock x:Name="SkillsPageTitle" Text="技能" Style="{StaticResource GatewayPageTitleStyle}" VerticalAlignment="Center" />
+                                <Border Padding="8,2" CornerRadius="10"
+                                        Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1"
+                                        VerticalAlignment="Center">
+                                    <TextBlock x:Name="SkillCountText" Text="0" Style="{ThemeResource CaptionTextBlockStyle}"
+                                               AutomationProperties.AutomationId="SkillCountText"
+                                               AutomationProperties.Name="技能总数" />
+                                </Border>
                             </StackPanel>
 
                             <Grid x:Name="CatalogHeaderActions"
-                                        Grid.Column="1"
-                                        ColumnDefinitions="92,92,92"
-                                        ColumnSpacing="8"
-                                        VerticalAlignment="Center"
-                                        HorizontalAlignment="Right">
+                                  Grid.Column="1"
+                                  ColumnDefinitions="Auto,Auto,Auto"
+                                  ColumnSpacing="8"
+                                  VerticalAlignment="Center"
+                                  HorizontalAlignment="Right">
                                 <Button x:Name="NewButton"
-                                        Height="36" CornerRadius="6" BorderThickness="1"
+                                        Height="34" MinWidth="104" Padding="12,0"
+                                        CornerRadius="6" BorderThickness="1"
                                         HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
                                         Click="NewButton_Click"
                                         Style="{ThemeResource AccentButtonStyle}"
                                         AutomationProperties.AutomationId="SkillNewButton">
                                     <StackPanel Orientation="Horizontal" Spacing="6">
-                                        <SymbolIcon Symbol="Add" />
+                                        <FontIcon Glyph="&#xE710;" FontSize="12" VerticalAlignment="Center" />
                                         <TextBlock Text="新建技能" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
-                                <Button x:Name="ImportButton" Grid.Column="1"
-                                        Height="36" CornerRadius="6" BorderThickness="1"
-                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                                        Content="导入"
-                                        Click="ImportButton_Click"
-                                        AutomationProperties.AutomationId="SkillImportButton" />
-                                <Button x:Name="RefreshButton" Grid.Column="2"
-                                        Height="36" CornerRadius="6" BorderThickness="1"
-                                        HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                                <Button x:Name="RefreshButton" Grid.Column="1"
+                                        Width="34" Height="34" Padding="0"
+                                        CornerRadius="6" BorderThickness="1"
+                                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                                         Click="RefreshButton_Click"
                                         ToolTipService.ToolTip="刷新技能列表"
                                         AutomationProperties.AutomationId="SkillRefreshButton"
                                         AutomationProperties.Name="刷新技能列表">
-                                    <SymbolIcon Symbol="Refresh" />
+                                    <FontIcon x:Name="RefreshButtonIcon"
+                                              Glyph="&#xE72C;"
+                                              FontSize="14"
+                                              RenderTransformOrigin="0.5,0.5">
+                                        <FontIcon.RenderTransform>
+                                            <RotateTransform x:Name="RefreshButtonRotate" Angle="0" />
+                                        </FontIcon.RenderTransform>
+                                    </FontIcon>
                                 </Button>
+                                <ToggleButton x:Name="CatalogManageToggleButton" Grid.Column="2"
+                                              Height="34" Padding="10,0"
+                                              CornerRadius="6" BorderThickness="1"
+                                              Checked="CatalogManageToggleButton_Changed"
+                                              Unchecked="CatalogManageToggleButton_Changed"
+                                              ToolTipService.ToolTip="展开目录路径、导入与映射管理"
+                                              AutomationProperties.AutomationId="CatalogManageToggleButton"
+                                              AutomationProperties.Name="管理技能目录与导入">
+                                    <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                        <FontIcon Glyph="&#xE713;" FontSize="13" VerticalAlignment="Center" />
+                                        <TextBlock Text="管理" VerticalAlignment="Center" />
+                                        <Ellipse x:Name="CatalogManageAlertDot"
+                                                 Width="6" Height="6"
+                                                 Visibility="Collapsed"
+                                                 Fill="{ThemeResource SystemFillColorCautionBrush}"
+                                                 VerticalAlignment="Center" />
+                                        <FontIcon x:Name="CatalogManageChevron"
+                                                  Glyph="&#xE70D;"
+                                                  FontSize="10"
+                                                  VerticalAlignment="Center" />
+                                    </StackPanel>
+                                </ToggleButton>
                             </Grid>
                         </Grid>
 
-                        <Grid x:Name="CatalogToolbarGrid" RowDefinitions="Auto,Auto" ColumnSpacing="12" RowSpacing="6">
+                        <Grid x:Name="CatalogToolbarGrid" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" MinWidth="160" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
 
                             <TextBox x:Name="SearchBox"
+                                     Height="34"
                                      PlaceholderText="搜索技能名称、目录名或说明..."
                                      VerticalAlignment="Center"
+                                     VerticalContentAlignment="Center"
                                      AutomationProperties.AutomationId="SearchBox"
                                      AutomationProperties.Name="搜索技能" />
 
@@ -174,7 +157,9 @@
                                         Spacing="8"
                                         VerticalAlignment="Center">
                                 <ComboBox x:Name="HarnessFilterCombo"
-                                          MinWidth="136"
+                                          Height="34"
+                                          MinWidth="132"
+                                          VerticalAlignment="Center"
                                           ToolTipService.ToolTip="按目标 Harness 筛选启用状态"
                                           AutomationProperties.AutomationId="HarnessFilterCombo"
                                           AutomationProperties.Name="按目标 Harness 筛选">
@@ -184,6 +169,7 @@
                                     <ComboBoxItem Content="DSH" />
                                 </ComboBox>
                                 <SelectorBar x:Name="FilterBar"
+                                             VerticalAlignment="Center"
                                              AutomationProperties.AutomationId="FilterBar">
                                     <SelectorBarItem x:Name="FilterAllItem" Text="全部" Tag="all" IsSelected="True" />
                                     <SelectorBarItem x:Name="FilterEnabledItem" Text="已启用" Tag="enabled" />
@@ -191,7 +177,9 @@
                                     <SelectorBarItem x:Name="FilterAttentionItem" Text="存在问题" Tag="attention" />
                                 </SelectorBar>
                                 <ComboBox x:Name="FilterCombo"
+                                          Height="34"
                                           MinWidth="132"
+                                          VerticalAlignment="Center"
                                           Visibility="Collapsed"
                                           AutomationProperties.AutomationId="FilterCombo"
                                           AutomationProperties.Name="筛选技能状态">
@@ -203,33 +191,109 @@
                             </StackPanel>
                         </Grid>
 
-                        <Border x:Name="AntigravityModeSurface"
+                        <Border x:Name="CatalogManagePanel"
                                 Visibility="Collapsed"
+                                Padding="14,12"
                                 CornerRadius="10"
                                 local:ContentCard.IsSurface="True"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                BorderThickness="1">
-                            <InfoBar x:Name="AntigravityModeBar"
-                                     Background="Transparent"
-                                     BorderThickness="0"
-                                     CornerRadius="10"
-                                     IsOpen="False"
-                                     IsClosable="False"
-                                     AutomationProperties.AutomationId="AntigravityModeBar">
-                                <InfoBar.Resources>
-                                    <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
-                                    <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
-                                    <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
-                                    <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
-                                </InfoBar.Resources>
-                                <InfoBar.ActionButton>
-                                    <Button x:Name="AntigravityModeActionButton"
-                                            Content="切换为逐技能映射"
-                                            Click="AntigravityModeActionButton_Click"
-                                            AutomationProperties.AutomationId="AntigravityModeActionButton" />
-                                </InfoBar.ActionButton>
-                            </InfoBar>
+                                BorderThickness="1"
+                                AutomationProperties.AutomationId="CatalogManagePanel">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="6">
+                                    <StackPanel Spacing="4" VerticalAlignment="Center">
+                                        <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="6" HorizontalAlignment="Left">
+                                            <Border Padding="8,4" CornerRadius="6"
+                                                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                    BorderThickness="1">
+                                                <TextBlock x:Name="SkillRootText"
+                                                           FontFamily="Consolas"
+                                                           FontSize="12"
+                                                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center"
+                                                           AutomationProperties.AutomationId="SkillRootText"
+                                                           AutomationProperties.Name="用户级技能目录" />
+                                            </Border>
+                                            <Button x:Name="CopyRootButton"
+                                                    Grid.Column="1"
+                                                    Width="32" Height="32" Padding="0"
+                                                    CornerRadius="6"
+                                                    Click="CopyRootButton_Click"
+                                                    ToolTipService.ToolTip="复制技能目录路径"
+                                                    AutomationProperties.AutomationId="CopyRootButton"
+                                                    AutomationProperties.Name="复制技能目录路径">
+                                                <FontIcon Glyph="&#xE8C8;" FontSize="13" />
+                                            </Button>
+                                            <Button x:Name="OpenRootButton"
+                                                    Grid.Column="2"
+                                                    Width="32" Height="32" Padding="0"
+                                                    CornerRadius="6"
+                                                    Click="OpenRootButton_Click"
+                                                    ToolTipService.ToolTip="在资源管理器中打开技能目录"
+                                                    AutomationProperties.AutomationId="OpenRootButton"
+                                                    AutomationProperties.Name="打开技能目录">
+                                                <FontIcon Glyph="&#xE838;" FontSize="13" />
+                                            </Button>
+                                            <Button x:Name="LibrarySettingsButton"
+                                                    Grid.Column="3"
+                                                    Width="32" Height="32" Padding="0"
+                                                    CornerRadius="6"
+                                                    Click="LibrarySettingsButton_Click"
+                                                    ToolTipService.ToolTip="管理技能库路径、迁移与回退"
+                                                    AutomationProperties.Name="管理技能库"
+                                                    AutomationProperties.AutomationId="LibrarySettingsButton">
+                                                <FontIcon Glyph="&#xE713;" FontSize="13" />
+                                            </Button>
+                                        </Grid>
+                                        <TextBlock x:Name="LibraryStateText"
+                                                   TextWrapping="Wrap"
+                                                   HorizontalAlignment="Left"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   AutomationProperties.LiveSetting="Polite"
+                                                   Style="{ThemeResource CaptionTextBlockStyle}" />
+                                    </StackPanel>
+
+                                    <Button x:Name="ImportButton" Grid.Column="1"
+                                            Height="32" Padding="12,0"
+                                            CornerRadius="6" BorderThickness="1"
+                                            VerticalAlignment="Top"
+                                            Content="导入技能目录"
+                                            Click="ImportButton_Click"
+                                            AutomationProperties.AutomationId="SkillImportButton" />
+                                </Grid>
+
+                                <Border x:Name="AntigravityModeSurface"
+                                        Visibility="Collapsed"
+                                        CornerRadius="10"
+                                        local:ContentCard.IsSurface="True"
+                                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                        BorderThickness="1">
+                                    <InfoBar x:Name="AntigravityModeBar"
+                                             Background="Transparent"
+                                             BorderThickness="0"
+                                             CornerRadius="10"
+                                             IsOpen="False"
+                                             IsClosable="False"
+                                             AutomationProperties.AutomationId="AntigravityModeBar">
+                                        <InfoBar.Resources>
+                                            <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
+                                            <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
+                                            <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
+                                            <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
+                                        </InfoBar.Resources>
+                                        <InfoBar.ActionButton>
+                                            <Button x:Name="AntigravityModeActionButton"
+                                                    Content="切换为逐技能映射"
+                                                    Click="AntigravityModeActionButton_Click"
+                                                    AutomationProperties.AutomationId="AntigravityModeActionButton" />
+                                        </InfoBar.ActionButton>
+                                    </InfoBar>
+                                </Border>
+                            </StackPanel>
                         </Border>
 
                         <!-- Empty / No-Match State -->
@@ -303,7 +367,7 @@
                             <Border.ContextFlyout>
                                 <MenuFlyout>
                                     <MenuFlyoutItem Text="查看详情" Tag="{x:Bind}" Click="CardOpenDetailMenuItem_Click" />
-                                    <MenuFlyoutItem Text="编辑 SKILL.md" Tag="{x:Bind}" IsEnabled="{x:Bind Item.CanEditManifest}" Click="CardEditMenuItem_Click" />
+                                    <MenuFlyoutItem Text="编辑 SKILL.md" Tag="{x:Bind}" IsEnabled="{x:Bind Item.CanEditManifest, Mode=OneWay}" Click="CardEditMenuItem_Click" />
                                     <MenuFlyoutItem Text="在资源管理器中打开" Tag="{x:Bind}" Click="CardOpenFolderMenuItem_Click" />
                                     <MenuFlyoutItem Text="导出..." Tag="{x:Bind}" Click="CardExportMenuItem_Click" />
                                     <MenuFlyoutSeparator />
@@ -314,7 +378,7 @@
                                 <!-- Card Header -->
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
                                     <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind Title}"
+                                        <TextBlock Text="{x:Bind Title, Mode=OneWay}"
                                                    Style="{ThemeResource BodyStrongTextBlockStyle}"
                                                    TextTrimming="CharacterEllipsis"
                                                    MaxLines="1"
@@ -323,9 +387,9 @@
                                                 Padding="6,2"
                                                 CornerRadius="6"
                                                 Background="{ThemeResource LayerFillColorDefaultBrush}"
-                                                Visibility="{x:Bind VersionVisibility}"
+                                                Visibility="{x:Bind VersionVisibility, Mode=OneWay}"
                                                 VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind VersionText}"
+                                            <TextBlock Text="{x:Bind VersionText, Mode=OneWay}"
                                                        FontSize="11"
                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </Border>
@@ -333,15 +397,15 @@
                                     <Border Grid.Column="1"
                                             Padding="8,3"
                                             CornerRadius="10"
-                                            Background="{x:Bind BadgeBackground}"
+                                            Background="{x:Bind BadgeBackground, Mode=OneWay}"
                                             VerticalAlignment="Center">
                                         <StackPanel Orientation="Horizontal" Spacing="4">
-                                            <FontIcon Glyph="{x:Bind StatusGlyph}"
-                                                      Foreground="{x:Bind BadgeForeground}"
+                                            <FontIcon Glyph="{x:Bind StatusGlyph, Mode=OneWay}"
+                                                      Foreground="{x:Bind BadgeForeground, Mode=OneWay}"
                                                       FontSize="11"
                                                       VerticalAlignment="Center" />
-                                            <TextBlock Text="{x:Bind StatusBadgeText}"
-                                                       Foreground="{x:Bind BadgeForeground}"
+                                            <TextBlock Text="{x:Bind StatusBadgeText, Mode=OneWay}"
+                                                       Foreground="{x:Bind BadgeForeground, Mode=OneWay}"
                                                        FontSize="11"
                                                        FontWeight="SemiBold"
                                                        VerticalAlignment="Center" />
@@ -351,7 +415,7 @@
 
                                 <!-- Card Description -->
                                 <TextBlock Grid.Row="1"
-                                           Text="{x:Bind DescriptionText}"
+                                           Text="{x:Bind DescriptionText, Mode=OneWay}"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                            TextWrapping="Wrap"
                                            MaxLines="2"
@@ -365,7 +429,7 @@
                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
                                               VerticalAlignment="Center" />
                                     <TextBlock Grid.Column="1"
-                                               Text="{x:Bind DirectoryName}"
+                                               Text="{x:Bind DirectoryName, Mode=OneWay}"
                                                FontFamily="Consolas"
                                                FontSize="12"
                                                Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -375,7 +439,7 @@
                                               Glyph="&#xE7BA;"
                                               FontSize="12"
                                               Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                              Visibility="{x:Bind MismatchVisibility}"
+                                              Visibility="{x:Bind MismatchVisibility, Mode=OneWay}"
                                               ToolTipService.ToolTip="文件夹名称与 SKILL.md 中的 name 不一致"
                                               VerticalAlignment="Center" />
                                 </Grid>
@@ -980,15 +1044,39 @@
             </Grid>
         </Grid>
 
-        <InfoBar x:Name="StatusToast"
-                 Grid.Row="0"
-                 Grid.RowSpan="2"
-                 HorizontalAlignment="Right"
-                 VerticalAlignment="Bottom"
-                 MaxWidth="520"
-                 Margin="12,12,18,18"
-                 IsOpen="False"
-                 IsClosable="True"
-                 AutomationProperties.AutomationId="SkillsStatusToast" />
+        <Border x:Name="SkillsStatusToastSurface"
+                Grid.Row="0"
+                Grid.RowSpan="2"
+                local:ContentCard.IsSurface="True"
+                local:ContentCard.IsFloatingSurface="True"
+                Visibility="Collapsed"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                MaxWidth="520"
+                Margin="12,12,18,18"
+                CornerRadius="12"
+                Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                Canvas.ZIndex="90">
+            <InfoBar x:Name="StatusToast"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     CornerRadius="12"
+                     HorizontalAlignment="Right"
+                     VerticalAlignment="Bottom"
+                     IsOpen="False"
+                     IsClosable="True"
+                     Closed="StatusToast_Closed"
+                     AutomationProperties.AutomationId="SkillsStatusToast"
+                     AutomationProperties.LiveSetting="Polite">
+                <InfoBar.Resources>
+                    <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
+                    <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
+                </InfoBar.Resources>
+            </InfoBar>
+        </Border>
     </Grid>
 </Page>

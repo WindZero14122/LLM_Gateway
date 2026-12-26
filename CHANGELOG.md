@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.14.8
+
+- 将技能页状态吐司（`StatusToast`）适配液态玻璃外观：外层包裹浮层 `Border#SkillsStatusToastSurface`（`ContentCard.IsSurface` + `ContentCard.IsFloatingSurface`）并透明化 `InfoBar` 各严重级别实色背景，随关闭和定时收起同步隐藏容器。
+- 重新排版技能页顶部与工具栏：顶部保留标题、数量胶囊及等高主操作（「新建技能」、刷新图标按钮、带提醒圆点的「管理」折叠开关）；工具栏单行对齐搜索框与筛选控件；将目录路径、复制/打开/库设置、「导入技能目录」以及 Antigravity 目录模式提示栏收纳进默认折叠的 `CatalogManagePanel` 管理面板。
+- 消除技能页重新加载时的全屏卡片闪动并补齐加载动画：`SkillCardViewModel` / `SkillHarnessChipViewModel` 改为就地差异更新并清空 `GridView.ItemContainerTransitions`；刷新期间旋转刷新按钮图标，完成刷新后对列表面板播放轻量淡入上移 settle 动画，并遵循系统动画偏好设置。
+
 ## 1.14.7
 
 - 为技能页的 Antigravity 目录模式提示栏（`AntigravityModeBar`）适配液态玻璃卡片外观：外层包裹 `ContentCard.IsSurface` 容器并透明化 `InfoBar` 各严重级别实色背景，保留状态图标与切换操作，随提示栏显隐联动。

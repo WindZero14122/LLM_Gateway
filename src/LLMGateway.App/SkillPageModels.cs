@@ -23,11 +23,13 @@ public sealed record SkillHarnessPillTheme(
 
 public sealed class SkillHarnessChipViewModel : INotifyPropertyChanged
 {
-    private readonly SkillHarnessPillTheme _theme;
-    private readonly string _skillTitle;
+    private SkillHarnessPillTheme _theme;
+    private string _skillTitle;
     private readonly string _harnessLabel;
-    private readonly HarnessSkillEnablementStatus _status;
+    private HarnessSkillEnablementStatus _status;
     private bool? _enabled;
+    private bool _canToggle;
+    private string _tooltip;
     private bool _isBusy;
 
     public SkillHarnessChipViewModel(
@@ -50,24 +52,20 @@ public sealed class SkillHarnessChipViewModel : INotifyPropertyChanged
         _status = enablement.Status;
         _enabled = enablement.Enabled;
         _theme = theme;
-        CanToggle = skillIsValid && hasConfigSnapshot && enablement.CanToggle;
-        Tooltip = !skillIsValid
-            ? $"{_harnessLabel}：技能清单存在错误，修复后可切换。"
-            : !hasConfigSnapshot
-                ? $"{_harnessLabel}：无法读取配置，暂不可切换。"
-                : (enablement.Message ?? $"{_harnessLabel}：点击切换启用状态。");
+        _canToggle = skillIsValid && hasConfigSnapshot && enablement.CanToggle;
+        _tooltip = BuildTooltip(_harnessLabel, skillIsValid, hasConfigSnapshot, enablement);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public SkillHarnessKind Harness { get; }
     public string Label => _harnessLabel;
-    public bool CanToggle { get; }
-    public string Tooltip { get; }
+    public bool CanToggle => _canToggle;
+    public string Tooltip => _tooltip;
 
     public bool IsEnabled => _enabled == true;
 
-    public bool IsInteractive => CanToggle && !_isBusy;
+    public bool IsInteractive => _canToggle && !_isBusy;
 
     public string Glyph => _status is HarnessSkillEnablementStatus.Shadowed
         or HarnessSkillEnablementStatus.Conflict
@@ -133,6 +131,52 @@ public sealed class SkillHarnessChipViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(AccessibleName));
     }
 
+    public void UpdateFrom(
+        string skillTitle,
+        bool skillIsValid,
+        bool hasHarnessConfig,
+        HarnessSkillEnablement enablement,
+        SkillHarnessPillTheme theme)
+    {
+        var priorGlyph = Glyph;
+        var priorBackground = Background;
+        var priorForeground = Foreground;
+        var priorBorder = BorderBrush;
+        var priorAccessibleName = AccessibleName;
+        var priorEnabled = IsEnabled;
+        var priorInteractive = IsInteractive;
+        var priorTooltip = _tooltip;
+        var priorCanToggle = _canToggle;
+
+        _skillTitle = skillTitle;
+        _status = enablement.Status;
+        _enabled = enablement.Enabled;
+        _theme = theme;
+        _canToggle = skillIsValid && hasHarnessConfig && enablement.CanToggle;
+        _tooltip = BuildTooltip(_harnessLabel, skillIsValid, hasHarnessConfig, enablement);
+
+        if (_canToggle != priorCanToggle) OnPropertyChanged(nameof(CanToggle));
+        if (IsInteractive != priorInteractive) OnPropertyChanged(nameof(IsInteractive));
+        if (!string.Equals(_tooltip, priorTooltip, StringComparison.Ordinal)) OnPropertyChanged(nameof(Tooltip));
+        if (IsEnabled != priorEnabled) OnPropertyChanged(nameof(IsEnabled));
+        if (!string.Equals(Glyph, priorGlyph, StringComparison.Ordinal)) OnPropertyChanged(nameof(Glyph));
+        if (!ReferenceEquals(Background, priorBackground)) OnPropertyChanged(nameof(Background));
+        if (!ReferenceEquals(Foreground, priorForeground)) OnPropertyChanged(nameof(Foreground));
+        if (!ReferenceEquals(BorderBrush, priorBorder)) OnPropertyChanged(nameof(BorderBrush));
+        if (!string.Equals(AccessibleName, priorAccessibleName, StringComparison.Ordinal)) OnPropertyChanged(nameof(AccessibleName));
+    }
+
+    private static string BuildTooltip(
+        string harnessLabel,
+        bool skillIsValid,
+        bool hasConfigSnapshot,
+        HarnessSkillEnablement enablement)
+        => !skillIsValid
+            ? $"{harnessLabel}：技能清单存在错误，修复后可切换。"
+            : !hasConfigSnapshot
+                ? $"{harnessLabel}：无法读取配置，暂不可切换。"
+                : (enablement.Message ?? $"{harnessLabel}：点击切换启用状态。");
+
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }
@@ -173,24 +217,73 @@ public sealed class SkillCardViewModel : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public SkillListItem Item { get; }
-    public SkillStatusKind StatusKind { get; }
+    public SkillListItem Item { get; private set; }
+    public SkillStatusKind StatusKind { get; private set; }
     public string Title => Item.Title;
     public string DirectoryName => Item.DirectoryName;
-    public string DescriptionText { get; }
-    public string StatusBadgeText { get; }
-    public string StatusGlyph { get; }
-    public string VersionText { get; }
-    public bool HasVersion { get; }
-    public Brush BadgeBackground { get; }
-    public Brush BadgeForeground { get; }
-    public Brush AccentBrush { get; }
+    public string DescriptionText { get; private set; }
+    public string StatusBadgeText { get; private set; }
+    public string StatusGlyph { get; private set; }
+    public string VersionText { get; private set; }
+    public bool HasVersion { get; private set; }
+    public Brush BadgeBackground { get; private set; }
+    public Brush BadgeForeground { get; private set; }
+    public Brush AccentBrush { get; private set; }
     public SkillHarnessChipViewModel Codex { get; }
     public SkillHarnessChipViewModel Antigravity { get; }
     public SkillHarnessChipViewModel Dsh { get; }
 
     public Visibility VersionVisibility => HasVersion ? Visibility.Visible : Visibility.Collapsed;
     public Visibility MismatchVisibility => Item.IsValid && !Item.DirectoryNameMatches ? Visibility.Visible : Visibility.Collapsed;
+
+    public void UpdateFrom(
+        SkillListItem item,
+        bool hasCodexConfig,
+        bool hasAntigravityConfig,
+        bool hasDshConfig,
+        string descriptionFallback,
+        SkillBadgeVisuals visuals,
+        SkillHarnessPillTheme pillTheme,
+        double cardWidth)
+    {
+        var priorTitle = Title;
+        var priorDirectoryName = DirectoryName;
+        var priorVersionVisibility = VersionVisibility;
+        var priorMismatchVisibility = MismatchVisibility;
+
+        var nextStatusKind = SkillPagePresentation.ClassifyStatus(item);
+        var nextStatusGlyph = SkillPagePresentation.ResolveStatusGlyph(nextStatusKind);
+        var nextStatusBadgeText = item.ShortStatusBadge;
+        var nextVersionText = SkillPagePresentation.FormatVersionBadge(item.Version) ?? string.Empty;
+        var nextHasVersion = !string.IsNullOrEmpty(nextVersionText);
+        var nextDescriptionText = !item.IsValid
+            ? (item.Error ?? descriptionFallback)
+            : string.IsNullOrWhiteSpace(item.Description)
+                ? descriptionFallback
+                : item.Description;
+
+        Item = item;
+        OnPropertyChanged(nameof(Item));
+
+        if (!string.Equals(Title, priorTitle, StringComparison.Ordinal)) OnPropertyChanged(nameof(Title));
+        if (!string.Equals(DirectoryName, priorDirectoryName, StringComparison.Ordinal)) OnPropertyChanged(nameof(DirectoryName));
+        if (StatusKind != nextStatusKind) { StatusKind = nextStatusKind; OnPropertyChanged(nameof(StatusKind)); }
+        if (!string.Equals(StatusGlyph, nextStatusGlyph, StringComparison.Ordinal)) { StatusGlyph = nextStatusGlyph; OnPropertyChanged(nameof(StatusGlyph)); }
+        if (!string.Equals(StatusBadgeText, nextStatusBadgeText, StringComparison.Ordinal)) { StatusBadgeText = nextStatusBadgeText; OnPropertyChanged(nameof(StatusBadgeText)); }
+        if (!string.Equals(VersionText, nextVersionText, StringComparison.Ordinal)) { VersionText = nextVersionText; OnPropertyChanged(nameof(VersionText)); }
+        if (HasVersion != nextHasVersion) { HasVersion = nextHasVersion; OnPropertyChanged(nameof(HasVersion)); }
+        if (VersionVisibility != priorVersionVisibility) OnPropertyChanged(nameof(VersionVisibility));
+        if (MismatchVisibility != priorMismatchVisibility) OnPropertyChanged(nameof(MismatchVisibility));
+        if (!string.Equals(DescriptionText, nextDescriptionText, StringComparison.Ordinal)) { DescriptionText = nextDescriptionText; OnPropertyChanged(nameof(DescriptionText)); }
+        if (!ReferenceEquals(BadgeBackground, visuals.Background)) { BadgeBackground = visuals.Background; OnPropertyChanged(nameof(BadgeBackground)); }
+        if (!ReferenceEquals(BadgeForeground, visuals.Foreground)) { BadgeForeground = visuals.Foreground; OnPropertyChanged(nameof(BadgeForeground)); }
+        if (!ReferenceEquals(AccentBrush, visuals.Accent)) { AccentBrush = visuals.Accent; OnPropertyChanged(nameof(AccentBrush)); }
+
+        Codex.UpdateFrom(item.Title, item.IsValid, hasCodexConfig, item.Codex, pillTheme);
+        Antigravity.UpdateFrom(item.Title, item.IsValid, hasAntigravityConfig, item.Antigravity, pillTheme);
+        Dsh.UpdateFrom(item.Title, item.IsValid, hasDshConfig, item.Dsh, pillTheme);
+        CardWidth = cardWidth;
+    }
 
     public double CardWidth
     {

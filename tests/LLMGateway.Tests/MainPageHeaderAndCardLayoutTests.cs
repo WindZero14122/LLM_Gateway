@@ -89,6 +89,54 @@ public sealed class MainPageHeaderAndCardLayoutTests
     }
 
     [Fact]
+    public void Skills_status_toast_uses_floating_liquid_glass_surface()
+    {
+        var source = AppDirectory();
+        var skills = XDocument.Load(Path.Combine(source, "SkillsPage.xaml"));
+        XNamespace local = "using:LLMGateway.App";
+        var surface = Assert.Single(skills.Descendants(Ui + "Border"),
+            node => (string?)node.Attribute(Xaml + "Name") == "SkillsStatusToastSurface");
+        var status = Assert.Single(surface.Elements(Ui + "InfoBar"));
+        Assert.Equal("StatusToast", (string?)status.Attribute(Xaml + "Name"));
+        Assert.Equal("Collapsed", (string?)surface.Attribute("Visibility"));
+        Assert.Equal("Right", (string?)surface.Attribute("HorizontalAlignment"));
+        Assert.Equal("Bottom", (string?)surface.Attribute("VerticalAlignment"));
+        Assert.Equal("True", (string?)surface.Attribute(local + "ContentCard.IsSurface"));
+        Assert.Equal("True", (string?)surface.Attribute(local + "ContentCard.IsFloatingSurface"));
+        Assert.Equal("Transparent", (string?)status.Attribute("Background"));
+        Assert.Equal("0", (string?)status.Attribute("BorderThickness"));
+        Assert.Equal("Polite", (string?)status.Attribute("AutomationProperties.LiveSetting"));
+        var severityBrushes = status.Descendants(Ui + "SolidColorBrush")
+            .Where(el => ((string?)el.Attribute(Xaml + "Key"))?.StartsWith("InfoBar", StringComparison.Ordinal) == true)
+            .ToArray();
+        Assert.Equal(4, severityBrushes.Length);
+        Assert.All(severityBrushes, brush => Assert.Equal("Transparent", (string?)brush.Attribute("Color")));
+    }
+
+    [Fact]
+    public void Skills_header_folds_low_frequency_actions_into_manage_panel()
+    {
+        var source = AppDirectory();
+        var skills = XDocument.Load(Path.Combine(source, "SkillsPage.xaml"));
+        var actions = Assert.Single(skills.Descendants(Ui + "Grid"),
+            node => (string?)node.Attribute(Xaml + "Name") == "CatalogHeaderActions");
+        Assert.NotEqual("92,92,92", (string?)actions.Attribute("ColumnDefinitions"));
+
+        var managePanel = Assert.Single(skills.Descendants(Ui + "Border"),
+            node => (string?)node.Attribute(Xaml + "Name") == "CatalogManagePanel");
+        Assert.Equal("Collapsed", (string?)managePanel.Attribute("Visibility"));
+
+        foreach (var name in new[]
+        {
+            "SkillRootText", "CopyRootButton", "OpenRootButton",
+            "LibrarySettingsButton", "LibraryStateText", "ImportButton", "AntigravityModeSurface"
+        })
+        {
+            Assert.Single(managePanel.Descendants(), node => (string?)node.Attribute(Xaml + "Name") == name);
+        }
+    }
+
+    [Fact]
     public void Antigravity_mode_bar_uses_content_card_glass_surface_and_refreshes_button_state_in_finally()
     {
         var source = AppDirectory();

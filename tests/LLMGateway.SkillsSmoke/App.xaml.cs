@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Automation.Provider;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 
 namespace LLMGateway.App;
@@ -116,16 +117,28 @@ public partial class App : Application
                     Check(toolbar.RowDefinitions.Count == 2 && page.FindName("CatalogHintText") is null &&
                           Grid.GetRow(Control<StackPanel>(page, "FilterControlsPanel")) == (width < 480 ? 1 : 0),
                           "Removed catalog hint leaves no row; narrow filters still wrap");
-                    Check(new[] { "NewButton", "ImportButton", "RefreshButton" }
+                    Check(new[] { "NewButton", "RefreshButton" }
                         .Select(name => Control<Button>(page, name))
-                        .All(button => Math.Abs(button.ActualWidth - 92) < 1 &&
-                            Math.Abs(button.ActualHeight - 36) < 1 && button.CornerRadius.Equals(new CornerRadius(6)) &&
+                        .All(button => Math.Abs(button.ActualHeight - 34) < 1 &&
+                            button.CornerRadius.Equals(new CornerRadius(6)) &&
                             button.BorderThickness.Equals(new Thickness(1))),
-                          "New, import, and refresh have matching bounds, radius, and stroke");
-                    Check(new[] { "CopyRootButton", "OpenRootButton", "LibrarySettingsButton" }
+                          "New and refresh have matching height, radius, and stroke");
+                    var newButton = Control<Button>(page, "NewButton");
+                    var manageToggle = Control<ToggleButton>(page, "CatalogManageToggleButton");
+                    Check(newButton.ActualWidth >= 100 &&
+                          Math.Abs(manageToggle.ActualHeight - 34) < 1 &&
+                          manageToggle.CornerRadius.Equals(new CornerRadius(6)) &&
+                          manageToggle.BorderThickness.Equals(new Thickness(1)),
+                          "New button avoids truncation and manage toggle matches header height");
+                    var managePanel = Control<Border>(page, "CatalogManagePanel");
+                    manageToggle.IsChecked = true;
+                    await UntilAsync(() => managePanel.Visibility == Visibility.Visible, "Manage panel expands");
+                    Check(new[] { "CopyRootButton", "OpenRootButton", "LibrarySettingsButton", "ImportButton" }
                         .Select(name => Control<Button>(page, name))
                         .All(button => button.CornerRadius.Equals(new CornerRadius(6))),
-                          "Directory actions share rounded corners");
+                          "Directory and import actions in manage panel share rounded corners");
+                    manageToggle.IsChecked = false;
+                    await UntilAsync(() => managePanel.Visibility == Visibility.Collapsed, "Manage panel collapses");
                     if (width < 540)
                     {
                         frame.Height = 340;
@@ -284,8 +297,10 @@ public partial class App : Application
                     Control<TextBlock>(page, "SkillDescriptionText").Text == "Alpha saved fixture.",
                     "保存后保持详情页并更新说明");
                 var statusToast = Control<InfoBar>(page, "StatusToast");
+                var statusToastSurface = Control<Border>(page, "SkillsStatusToastSurface");
                 var pageRoot = Control<Grid>(page, "PageRoot");
-                Check(statusToast.IsOpen &&
+                Check(statusToastSurface.Visibility == Visibility.Visible &&
+                    statusToast.IsOpen &&
                     statusToast.Severity == InfoBarSeverity.Success &&
                     statusToast.Message.Contains("SKILL.md 已保存", StringComparison.Ordinal),
                     "保存成功显示技能页吐司");
@@ -301,9 +316,9 @@ public partial class App : Application
                 if (round == 0)
                 {
                     await Task.Delay(TimeSpan.FromMilliseconds(2500));
-                    Check(statusToast.IsOpen, "技能页吐司在 3 秒内保持显示");
+                    Check(statusToast.IsOpen && statusToastSurface.Visibility == Visibility.Visible, "技能页吐司在 3 秒内保持显示");
                     await Task.Delay(TimeSpan.FromMilliseconds(800));
-                    Check(!statusToast.IsOpen, "技能页吐司约 3 秒后自动消失");
+                    Check(!statusToast.IsOpen && statusToastSurface.Visibility == Visibility.Collapsed, "技能页吐司约 3 秒后自动消失");
                 }
 
                 // Navigate back to catalog, drill into malformed skill and repair it

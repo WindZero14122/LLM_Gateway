@@ -1,14 +1,19 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using LLMGateway.App.Markdown;
 using LLMGateway.Core;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage.Pickers;
 using Windows.System;
+using Windows.UI.ViewManagement;
 
 namespace LLMGateway.App;
 
@@ -66,6 +71,7 @@ public sealed partial class SkillsPage : Page
     private bool? _appliedCompactDetail;
     private bool? _appliedCompactDetailSummary;
     private ItemsWrapGrid? _skillsWrapGrid;
+    private Storyboard? _refreshSpinStoryboard;
 
     public SkillsPage()
     {
@@ -97,8 +103,8 @@ public sealed partial class SkillsPage : Page
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
         _layoutUpdateScheduled = false;
-        _statusToastTimer.Stop();
-        StatusToast.IsOpen = false;
+        StopRefreshSpin();
+        HideStatusToast();
     }
 
     private void Page_ActualThemeChanged(FrameworkElement sender, object args)
@@ -124,10 +130,12 @@ public sealed partial class SkillsPage : Page
     {
         if (_refreshing) return;
         _refreshing = true;
+        StartRefreshSpin();
         try { await RefreshCoreAsync(); }
         finally
         {
             _refreshing = false;
+            StopRefreshSpin();
             UpdateAntigravityModeBar();
         }
     }
@@ -139,6 +147,7 @@ public sealed partial class SkillsPage : Page
         var priorPath = _selectedSkill?.DirectoryPath;
         var errors = new List<string>();
         await ReadLibraryStateAsync(errors);
+        UpdateCatalogManageAlertDot();
         var rootPath = _skillStore.SkillRootPath;
         SkillRootText.Text = rootPath;
 
@@ -169,7 +178,7 @@ public sealed partial class SkillsPage : Page
 
         UpdateAntigravityModeBar();
         UpdateFilterCounts();
-        RebuildCatalogCards();
+        RebuildCatalogCards(animateReload: true);
 
         if (_isDetailView && priorPath is not null)
         {
@@ -241,30 +250,182 @@ public sealed partial class SkillsPage : Page
         FilterAttentionItem.Text = $"存在问题 ({counts.Attention})";
     }
 
-    private void RebuildCatalogCards()
+    private void RebuildCatalogCards(bool animateReload = false)
     {
         var query = SearchBox.Text;
         var matches = SkillPagePresentation.FilterSkills(_allSkills, _activeFilter, _activeHarnessFilter, query);
-        _catalogCards.Clear();
         var pillTheme = ResolvePillTheme();
         var cardWidth = SkillPagePresentation.CalculateGridCardWidth(GetCatalogGridAvailableWidth());
+        var hasCodexConfig = IsHarnessSnapshotReady(SkillHarnessKind.Codex);
+        var hasAntigravityConfig = IsHarnessSnapshotReady(SkillHarnessKind.Antigravity);
+        var hasDshConfig = IsHarnessSnapshotReady(SkillHarnessKind.Dsh);
+
+        var targetKeys = new HashSet<string>(matches.Count, StringComparer.OrdinalIgnoreCase);
         foreach (var item in matches)
+            targetKeys.Add(item.DirectoryPath);
+
+        for (var i = _catalogCards.Count - 1; i >= 0; i--)
         {
+            if (!targetKeys.Contains(_catalogCards[i].Item.DirectoryPath))
+                _catalogCards.RemoveAt(i);
+        }
+
+        var existingByPath = new Dictionary<string, SkillCardViewModel>(_catalogCards.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var existing in _catalogCards)
+            existingByPath[existing.Item.DirectoryPath] = existing;
+
+        for (var targetIndex = 0; targetIndex < matches.Count; targetIndex++)
+        {
+            var item = matches[targetIndex];
             var kind = SkillPagePresentation.ClassifyStatus(item);
             var visuals = ResolveBadgeVisuals(kind);
-            _catalogCards.Add(new SkillCardViewModel(
-                item,
-                IsHarnessSnapshotReady(SkillHarnessKind.Codex),
-                IsHarnessSnapshotReady(SkillHarnessKind.Antigravity),
-                IsHarnessSnapshotReady(SkillHarnessKind.Dsh),
-                "暂无技能说明。",
-                visuals,
-                pillTheme,
-                cardWidth));
+
+            if (existingByPath.TryGetValue(item.DirectoryPath, out var existing))
+            {
+                var currentIndex = _catalogCards.IndexOf(existing);
+                if (currentIndex != targetIndex)
+                    _catalogCards.Move(currentIndex, targetIndex);
+                existing.UpdateFrom(
+                    item,
+                    hasCodexConfig,
+                    hasAntigravityConfig,
+                    hasDshConfig,
+                    "暂无技能说明。",
+                    visuals,
+                    pillTheme,
+                    cardWidth);
+            }
+            else
+            {
+                var created = new SkillCardViewModel(
+                    item,
+                    hasCodexConfig,
+                    hasAntigravityConfig,
+                    hasDshConfig,
+                    "暂无技能说明。",
+                    visuals,
+                    pillTheme,
+                    cardWidth);
+                _catalogCards.Insert(targetIndex, created);
+                existingByPath[item.DirectoryPath] = created;
+            }
         }
 
         UpdateCatalogEmptyState(matches.Count);
         UpdateSkillCountDisplay(matches.Count);
+        if (animateReload && _catalogCards.Count > 0)
+            PlayCatalogReloadAnimation();
+    }
+
+    private static bool AreAnimationsEnabled()
+    {
+        try
+        {
+            return new UISettings().AnimationsEnabled;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void StartRefreshSpin()
+    {
+        if (!AreAnimationsEnabled()) return;
+        if (_refreshSpinStoryboard is null)
+        {
+            var animation = new DoubleAnimation
+            {
+                From = 0,
+                To = 360,
+                Duration = TimeSpan.FromMilliseconds(750),
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            Storyboard.SetTarget(animation, RefreshButtonRotate);
+            Storyboard.SetTargetProperty(animation, "Angle");
+            _refreshSpinStoryboard = new Storyboard();
+            _refreshSpinStoryboard.Children.Add(animation);
+        }
+        _refreshSpinStoryboard.Begin();
+    }
+
+    private void StopRefreshSpin()
+    {
+        _refreshSpinStoryboard?.Stop();
+        RefreshButtonRotate.Angle = 0;
+    }
+
+    private void PlayCatalogReloadAnimation()
+    {
+        if (!AreAnimationsEnabled()) return;
+        if (SkillsGrid.ItemsPanelRoot is not { IsLoaded: true } panel) return;
+        try
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(panel, true);
+            var visual = ElementCompositionPreview.GetElementVisual(panel);
+            var compositor = visual.Compositor;
+            var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1.0f));
+            var duration = TimeSpan.FromMilliseconds(200);
+
+            var opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
+            opacityAnimation.InsertKeyFrame(0f, 0.88f);
+            opacityAnimation.InsertKeyFrame(1f, 1f, easing);
+            opacityAnimation.Duration = duration;
+
+            var translationAnimation = compositor.CreateVector3KeyFrameAnimation();
+            translationAnimation.InsertKeyFrame(0f, new Vector3(0f, 4f, 0f));
+            translationAnimation.InsertKeyFrame(1f, Vector3.Zero, easing);
+            translationAnimation.Duration = duration;
+
+            visual.StartAnimation("Opacity", opacityAnimation);
+            visual.StartAnimation("Translation", translationAnimation);
+        }
+        catch (Exception exception) when (exception is COMException or InvalidOperationException)
+        {
+            // Keep catalog usable when composition animations are unavailable.
+        }
+    }
+
+    private void CatalogManageToggleButton_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!_initialized) return;
+        var expanded = CatalogManageToggleButton.IsChecked == true;
+        CatalogManageChevron.Glyph = expanded ? "\uE70E" : "\uE70D";
+        CatalogManagePanel.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (!expanded || !AreAnimationsEnabled()) return;
+        try
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(CatalogManagePanel, true);
+            var visual = ElementCompositionPreview.GetElementVisual(CatalogManagePanel);
+            var compositor = visual.Compositor;
+            var easing = compositor.CreateCubicBezierEasingFunction(new Vector2(0.1f, 0.9f), new Vector2(0.2f, 1.0f));
+            var duration = TimeSpan.FromMilliseconds(180);
+
+            var opacityAnimation = compositor.CreateScalarKeyFrameAnimation();
+            opacityAnimation.InsertKeyFrame(0f, 0f);
+            opacityAnimation.InsertKeyFrame(1f, 1f, easing);
+            opacityAnimation.Duration = duration;
+
+            var translationAnimation = compositor.CreateVector3KeyFrameAnimation();
+            translationAnimation.InsertKeyFrame(0f, new Vector3(0f, -6f, 0f));
+            translationAnimation.InsertKeyFrame(1f, Vector3.Zero, easing);
+            translationAnimation.Duration = duration;
+
+            visual.StartAnimation("Opacity", opacityAnimation);
+            visual.StartAnimation("Translation", translationAnimation);
+        }
+        catch (Exception exception) when (exception is COMException or InvalidOperationException)
+        {
+            // Visibility already updated.
+        }
+    }
+
+    private void UpdateCatalogManageAlertDot()
+    {
+        var showAlert = LibraryRecoveryRequired ||
+                        _libraryStateError is not null ||
+                        _antigravitySnapshot?.CanMigrateToPerSkillEntries == true;
+        CatalogManageAlertDot.Visibility = showAlert ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void UpdateSkillCountDisplay(int visibleCount)
@@ -1194,6 +1355,7 @@ public sealed partial class SkillsPage : Page
 
     private void UpdateAntigravityModeBar()
     {
+        UpdateCatalogManageAlertDot();
         if (InCustomMode || LibraryRecoveryRequired || _libraryStateError is not null || _antigravitySnapshot is null)
         {
             AntigravityModeBar.IsOpen = false;
@@ -1866,13 +2028,25 @@ public sealed partial class SkillsPage : Page
         StatusToast.Message = message;
         StatusToast.Severity = severity;
         StatusToast.IsOpen = true;
+        SkillsStatusToastSurface.Visibility = Visibility.Visible;
         _statusToastTimer.Stop();
         _statusToastTimer.Start();
     }
 
+    private void StatusToast_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (!sender.IsOpen) HideStatusToast();
+    }
+
     private void StatusToastTimer_Tick(Microsoft.UI.Dispatching.DispatcherQueueTimer sender, object args) => UiAsyncEventGuard.RunSafe(() =>
     {
-        sender.Stop();
-        StatusToast.IsOpen = false;
+        HideStatusToast();
     }, nameof(StatusToastTimer_Tick));
+
+    private void HideStatusToast()
+    {
+        _statusToastTimer.Stop();
+        StatusToast.IsOpen = false;
+        SkillsStatusToastSurface.Visibility = Visibility.Collapsed;
+    }
 }
