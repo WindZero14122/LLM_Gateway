@@ -203,6 +203,18 @@
                             </StackPanel>
                         </Grid>
 
+                        <InfoBar x:Name="AntigravityModeBar"
+                                 IsOpen="False"
+                                 IsClosable="False"
+                                 AutomationProperties.AutomationId="AntigravityModeBar">
+                            <InfoBar.ActionButton>
+                                <Button x:Name="AntigravityModeActionButton"
+                                        Content="切换为逐技能映射"
+                                        Click="AntigravityModeActionButton_Click"
+                                        AutomationProperties.AutomationId="AntigravityModeActionButton" />
+                            </InfoBar.ActionButton>
+                        </InfoBar>
+
                         <!-- Empty / No-Match State -->
                         <Border x:Name="CatalogEmptyPanel"
                                 Visibility="Collapsed"

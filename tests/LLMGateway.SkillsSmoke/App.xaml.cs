@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Infrastructure;
 using Microsoft.UI.Xaml;
@@ -369,6 +370,43 @@ public partial class App : Application
                     "Antigravity 只排除目标技能并保留其他技能发现");
                 agyToggle.IsOn = true;
                 await UntilAsync(() => agyToggle.IsOn && agyToggle.IsEnabled && !Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal), "Antigravity 详情启用回显");
+
+                // Migrate Antigravity from whole-directory junction to per-skill entries, toggle off, and restore.
+                await page.NavigateBackToCatalogAsync();
+                await UntilAsync(() => Control<InfoBar>(page, "AntigravityModeBar").IsOpen &&
+                    Equals(Control<Button>(page, "AntigravityModeActionButton").Content, "切换为逐技能映射"), "Antigravity 整目录联接提示栏可见");
+                await page.MigrateAntigravityToPerSkillAsync(skipConfirmation: true);
+                var geminiSkillsPath = Path.Combine(_root, "profile", ".gemini", "config", "skills");
+                Check(Directory.Exists(geminiSkillsPath) && (File.GetAttributes(geminiSkillsPath) & FileAttributes.ReparsePoint) == 0,
+                    "迁移后 .gemini/config/skills 为空普通目录");
+                await UntilAsync(() => Control<InfoBar>(page, "AntigravityModeBar").IsOpen &&
+                    Equals(Control<Button>(page, "AntigravityModeActionButton").Content, "恢复整目录联接"), "切换后显示恢复整目录联接入口");
+                var betaMigratedCard = grid.Items.Cast<SkillCardViewModel>().Single(card => card.Item.Name == "beta");
+                await page.OpenSkillDetailAsync(betaMigratedCard.Item);
+                await UntilAsync(() => Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn, "迁移后 beta 保持启用");
+                Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn = false;
+                await UntilAsync(() => !Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn &&
+                    Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsEnabled &&
+                    Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("未加入 Antigravity", StringComparison.Ordinal), "逐技能模式下关闭 beta");
+                var perSkillManifest = JsonNode.Parse(File.ReadAllText(Path.Combine(_root, "profile", ".gemini", "config", "skills.json")))!.AsObject();
+                Check(perSkillManifest["exclude"] is null &&
+                      !perSkillManifest["entries"]!.AsArray().Any(node => node!["path"]!.GetValue<string>().EndsWith("\\beta", StringComparison.OrdinalIgnoreCase)),
+                    "逐技能模式关闭时直接移除 entry 且不写 exclude");
+                await page.NavigateBackToCatalogAsync();
+                await page.RestoreAntigravityGlobalLinkAsync(skipConfirmation: true);
+                Check((File.GetAttributes(geminiSkillsPath) & FileAttributes.ReparsePoint) != 0,
+                    "一键恢复重新建立整目录联接");
+                var restoredManifest = JsonNode.Parse(File.ReadAllText(Path.Combine(_root, "profile", ".gemini", "config", "skills.json")))!.AsObject();
+                Check(restoredManifest["exclude"]!.AsArray().Any(node => node!.GetValue<string>() == "beta"),
+                    "恢复整目录联接时保留已关闭技能为 exclude");
+                await page.OpenSkillDetailAsync(grid.Items.Cast<SkillCardViewModel>().Single(card => card.Item.Name == "beta").Item);
+                await UntilAsync(() => !Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn &&
+                    Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsEnabled &&
+                    Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal), "恢复后 beta 仍显示已关闭");
+                Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn = true;
+                await UntilAsync(() => Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn &&
+                    Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsEnabled &&
+                    !Control<TextBlock>(page, "AntigravityStatusText").Text.Contains("exclude", StringComparison.Ordinal), "恢复后重新启用 beta");
 
                 var dshToggle = Control<ToggleSwitch>(page, "DshEnablementSwitch");
                 await UntilAsync(() => dshToggle.IsEnabled && dshToggle.IsOn &&
