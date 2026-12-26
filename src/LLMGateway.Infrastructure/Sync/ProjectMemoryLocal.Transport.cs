@@ -59,8 +59,8 @@ internal static partial class ProjectMemoryLocal
         string? head=null,etag=null;
         if(headResp.Success && headResp.Content!=null)
         {
-            if(!EntityTagHeaderValue.TryParse(headResp.ETag,out var tag) || tag.IsWeak || tag.Tag=="*")throw new IOException("Strong validator required.");
-            etag=tag.ToString();head=Encoding.ASCII.GetString(SyncVaultCrypto.DecryptBytes(headResp.Content,key,Aad(vault,"head")));
+            if(!WebDavSyncTransport.IsStrongETag(headResp.ETag))throw new IOException("Strong validator required.");
+            etag=headResp.ETag;head=Encoding.ASCII.GetString(SyncVaultCrypto.DecryptBytes(headResp.Content,key,Aad(vault,"head")));
             if(!ValidId(head))throw new InvalidDataException("Invalid project memory head.");
         }else if(headResp.StatusCode!=HttpStatusCode.NotFound)throw new IOException("Cannot read project memory head.");
         var reads=0;var manifests=new Dictionary<string,Manifest>(StringComparer.Ordinal);var links=new List<CommitLink>();

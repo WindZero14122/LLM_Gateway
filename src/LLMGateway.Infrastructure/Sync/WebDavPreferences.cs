@@ -110,8 +110,7 @@ internal static class WebDavPreferences
         string? headId = null;
         if (head.Success)
         {
-            if (!System.Net.Http.Headers.EntityTagHeaderValue.TryParse(head.ETag, out var tag) ||
-                tag.IsWeak || tag.Tag == "*" || head.Content is null) throw new IOException("偏好同步缺少强 ETag 或版本头。");
+            if (!WebDavSyncTransport.IsStrongETag(head.ETag) || head.Content is null) throw new IOException("偏好同步缺少强 ETag 或版本头。");
             headId = Encoding.UTF8.GetString(SyncVaultCrypto.DecryptBytes(head.Content, key, Aad(space, "head")));
             if (!ValidId(headId)) throw new InvalidDataException("偏好同步版本标识无效。");
         }
