@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.14.1
+
+- 修复在网关关闭 Antigravity 技能时仍可能出现在 Antigravity 界面或新对话中的问题：默认共享目录模式新增用户显式确认的「切换为逐技能映射」（先原子写入 `~/.gemini/config/skills.json` 逐技能 `entries` 再非递归解除 `~/.gemini/config/skills` 整目录联接，不删除 `~/.agents/skills` 文件），以及「恢复整目录联接」一键回退入口（保留当前开关状态与非共享规则）。
+- 逐技能映射模式下关闭技能会直接移除对应 `entries` 路径，不再依赖顶层 `exclude`；切换后新放入 `~/.agents/skills` 的技能需在网关内开启 Antigravity 开关后才会在 Antigravity 显示。
+- 补齐 Antigravity 路径解析中的 `~/` 展开与 `~/.gemini/config/skills/<name>` 别名路径匹配、关闭时同步清理根条目 `include_only`，并新增 `~/.gemini/antigravity/skills` 独立同名技能根检测提示。
+
 ## 1.14.0
 
 - 对齐 `1.13.0` 基线，合入安全的多 Key 模板布局/顺序建议同步基础设施与隔离 UI 组件（含独立登记与离线配对宿主服务、受控自动收件调度器、生产系统 TLS 传输、收件端/发布端窄会话门面及液态玻璃视图组件）。

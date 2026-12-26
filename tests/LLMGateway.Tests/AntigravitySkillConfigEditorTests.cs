@@ -281,4 +281,223 @@ public sealed class AntigravitySkillConfigEditorTests
             "code-review",
             isGlobalSkillsLinked: false).Enabled);
     }
+
+    [Fact]
+    public void Unlinked_disable_without_inherits_removes_entry_without_adding_top_level_exclude()
+    {
+        var otherDir = Path.Combine(SkillsRoot, "other");
+        var json = JsonSerializer.Serialize(new
+        {
+            entries = new[]
+            {
+                new { path = SkillDir },
+                new { path = otherDir },
+            },
+        });
+
+        var updated = AntigravitySkillConfigEditor.SetEnabled(
+            json,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: false);
+
+        var root = JsonNode.Parse(updated)!.AsObject();
+        Assert.Null(root["exclude"]);
+        var remaining = Assert.Single(root["entries"]!.AsArray());
+        Assert.Equal(otherDir, remaining!["path"]!.GetValue<string>());
+        Assert.False(AntigravitySkillConfigEditor.Inspect(
+            updated,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false).Enabled);
+    }
+
+    [Fact]
+    public void Tilde_and_alias_paths_are_resolved_and_cleaned_on_disable()
+    {
+        var profile = Path.Combine(Path.GetTempPath(), "agy-home");
+        var configDir = Path.Combine(profile, ".gemini", "config");
+        var aliasRoot = Path.Combine(configDir, "skills");
+        var agentsRoot = Path.Combine(profile, ".agents", "skills");
+        var targetSkill = Path.Combine(agentsRoot, "alpha");
+        var aliasSkill = Path.Combine(aliasRoot, "alpha");
+
+        var tildeJson = """{ "entries": [ { "path": "~/.agents/skills/alpha" } ] }""";
+        Assert.True(AntigravitySkillConfigEditor.Inspect(
+            tildeJson,
+            configDir,
+            agentsRoot,
+            targetSkill,
+            "alpha",
+            isGlobalSkillsLinked: false,
+            userProfileDirectory: profile).Enabled);
+
+        var disabledTilde = AntigravitySkillConfigEditor.SetEnabled(
+            tildeJson,
+            configDir,
+            agentsRoot,
+            targetSkill,
+            "alpha",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: false,
+            userProfileDirectory: profile);
+        Assert.Null(JsonNode.Parse(disabledTilde)!.AsObject()["entries"]);
+
+        var aliasJson = JsonSerializer.Serialize(new { entries = new[] { new { path = aliasSkill } } });
+        Assert.True(AntigravitySkillConfigEditor.Inspect(
+            aliasJson,
+            configDir,
+            agentsRoot,
+            targetSkill,
+            "alpha",
+            isGlobalSkillsLinked: true,
+            geminiSkillsAliasDirectory: aliasRoot,
+            userProfileDirectory: profile).Enabled);
+
+        var disabledAlias = AntigravitySkillConfigEditor.SetEnabled(
+            aliasJson,
+            configDir,
+            agentsRoot,
+            targetSkill,
+            "alpha",
+            isGlobalSkillsLinked: true,
+            skillExistsInGlobalFolder: false,
+            enabled: false,
+            geminiSkillsAliasDirectory: aliasRoot,
+            userProfileDirectory: profile);
+        var disabledAliasRoot = JsonNode.Parse(disabledAlias)!.AsObject();
+        Assert.Null(disabledAliasRoot["entries"]);
+        Assert.Contains("alpha", disabledAliasRoot["exclude"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void Disabling_skill_in_root_include_only_removes_it_from_include_only()
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            entries = new[]
+            {
+                new { path = SkillsRoot, include_only = new[] { "code-review", "other" } },
+            },
+        });
+
+        var updated = AntigravitySkillConfigEditor.SetEnabled(
+            json,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: false);
+
+        var root = JsonNode.Parse(updated)!.AsObject();
+        var includeOnly = root["entries"]![0]!["include_only"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+        Assert.Equal(new[] { "other" }, includeOnly);
+        Assert.Contains("code-review", root["exclude"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.False(AntigravitySkillConfigEditor.Inspect(
+            updated,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false).Enabled);
+
+        var reEnabled = AntigravitySkillConfigEditor.SetEnabled(
+            updated,
+            GeminiConfigDir,
+            SkillsRoot,
+            SkillDir,
+            "code-review",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: true);
+        var reEnabledRoot = JsonNode.Parse(reEnabled)!.AsObject();
+        Assert.Null(reEnabledRoot["exclude"]);
+        Assert.Contains("code-review",
+            reEnabledRoot["entries"]![0]!["include_only"]!.AsArray().Select(n => n!.GetValue<string>()));
+    }
+
+    [Fact]
+    public void Migration_and_restore_preserve_external_rules_excludes_and_rewrites_alias_entries()
+    {
+        var profile = Path.Combine(Path.GetTempPath(), "agy-migrate");
+        var configDir = Path.Combine(profile, ".gemini", "config");
+        var aliasRoot = Path.Combine(configDir, "skills");
+        var agentsRoot = Path.Combine(profile, ".agents", "skills");
+        var alpha = Path.Combine(agentsRoot, "alpha");
+        var beta = Path.Combine(agentsRoot, "beta");
+        var gammaAlias = Path.Combine(aliasRoot, "gamma");
+        var gamma = Path.Combine(agentsRoot, "gamma");
+        var external = @"E:\Project\Skills\Codex_Subagent";
+
+        var original = JsonSerializer.Serialize(new
+        {
+            entries = new object[]
+            {
+                new { path = gammaAlias },
+                new { path = external },
+            },
+            exclude = new[] { "beta", "missing-external" },
+            customKey = "keep",
+        });
+
+        var migrated = AntigravitySkillConfigEditor.BuildPerSkillMigration(
+            original,
+            configDir,
+            aliasRoot,
+            agentsRoot,
+            [alpha, beta, gamma],
+            profile);
+
+        Assert.Equal([alpha], migrated.AddedEntryPaths);
+        Assert.Equal(["beta"], migrated.ExcludedSkills);
+        Assert.Equal(["beta"], migrated.RemovedExcludes);
+
+        var migratedRoot = JsonNode.Parse(migrated.UpdatedManifestText)!.AsObject();
+        var migratedPaths = migratedRoot["entries"]!.AsArray().Select(n => n!["path"]!.GetValue<string>()).ToArray();
+        Assert.Contains(alpha, migratedPaths);
+        Assert.Contains(gamma, migratedPaths);
+        Assert.Contains(external, migratedPaths);
+        Assert.DoesNotContain(beta, migratedPaths);
+        Assert.DoesNotContain(gammaAlias, migratedPaths);
+        Assert.Equal(["missing-external"], migratedRoot["exclude"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray());
+        Assert.Equal("keep", migratedRoot["customKey"]!.GetValue<string>());
+
+        // Toggle alpha off after migration, then restore linked directory mode.
+        var afterDisableAlpha = AntigravitySkillConfigEditor.SetEnabled(
+            migrated.UpdatedManifestText,
+            configDir,
+            agentsRoot,
+            alpha,
+            "alpha",
+            isGlobalSkillsLinked: false,
+            skillExistsInGlobalFolder: false,
+            enabled: false,
+            userProfileDirectory: profile);
+
+        var restored = AntigravitySkillConfigEditor.BuildRestoreLinkedDirectoryManifest(
+            afterDisableAlpha,
+            configDir,
+            aliasRoot,
+            agentsRoot,
+            [alpha, beta, gamma],
+            profile);
+
+        var restoredRoot = JsonNode.Parse(restored)!.AsObject();
+        Assert.Equal([external], restoredRoot["entries"]!.AsArray().Select(n => n!["path"]!.GetValue<string>()).ToArray());
+        var restoredExcludes = restoredRoot["exclude"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
+        Assert.Contains("alpha", restoredExcludes);
+        Assert.Contains("beta", restoredExcludes);
+        Assert.Contains("missing-external", restoredExcludes);
+        Assert.DoesNotContain("gamma", restoredExcludes);
+        Assert.Equal("keep", restoredRoot["customKey"]!.GetValue<string>());
+    }
 }

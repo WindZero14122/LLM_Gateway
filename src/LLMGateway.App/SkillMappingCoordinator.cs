@@ -328,7 +328,12 @@ internal sealed class SkillMappingCoordinator
                     SkillHarnessKind.Codex when status.Enabled == true && codexSnapshot is not null &&
                         CodexSkillConfigEditor.Inspect(codexSnapshot.Text, item.DirectoryPath).Enabled == false => "Codex 配置中有针对本体路径的禁用规则。",
                     SkillHarnessKind.Codex or SkillHarnessKind.Dsh when File.Exists(sharedSource) => $"仍有旧共享来源：{sharedSource}",
-                    SkillHarnessKind.Antigravity when antigravity?.CliOverrideFolders.Contains(item.DirectoryName) == true => "Antigravity CLI 存在同名技能来源。",
+                    SkillHarnessKind.Antigravity when antigravity?.CliOverrideFolders.Contains(item.DirectoryName) == true =>
+                        antigravity.OverrideLocationsBySkill is not null &&
+                        antigravity.OverrideLocationsBySkill.TryGetValue(item.DirectoryName, out var locs) &&
+                        locs.Count > 0
+                            ? $"Antigravity 独立技能目录存在同名来源：{string.Join("、", locs)}。"
+                            : "Antigravity CLI 存在同名技能来源。",
                     SkillHarnessKind.Antigravity when antigravity?.DirectGlobalSkillFolders.Contains(item.DirectoryName) == true ||
                                                      antigravity?.IsGlobalSkillsLinked == true && File.Exists(sharedSource) => "Antigravity 私有技能目录存在可独立发现的同名来源。",
                     SkillHarnessKind.Dsh when !string.IsNullOrEmpty(dsh?.AgentsHomeMismatch) => $"DSH_AGENTS_HOME 指向其他共享来源：{dsh.AgentsHomeMismatch}",

@@ -265,7 +265,13 @@ public sealed class LocalSkillStore
                 directoryName,
                 antigravityConfig.IsGlobalSkillsLinked,
                 antigravityConfig.DirectGlobalSkillFolders.Contains(directoryName),
-                antigravityConfig.CliOverrideFolders.Contains(directoryName));
+                antigravityConfig.CliOverrideFolders.Contains(directoryName),
+                antigravityConfig.GeminiSkillsDirectory,
+                antigravityConfig.UserProfileDirectory,
+                antigravityConfig.OverrideLocationsBySkill is not null &&
+                    antigravityConfig.OverrideLocationsBySkill.TryGetValue(directoryName, out var overrideLocations)
+                    ? overrideLocations
+                    : null);
         var dsh = dshSnapshot is null
             ? new HarnessSkillEnablement(HarnessSkillEnablementStatus.Unconfigured, true, false, "未加载 DSH 配置。")
             : DshSkillConfigEditor.Inspect(dshSnapshot, parsed?.Name, directoryName, isValid);
