@@ -103,6 +103,7 @@ public sealed partial class InspirationWindow : Window
         _projectPickerKeyDownHandler = WindowRoot_ProjectPickerKeyDown;
         WindowRoot.AddHandler(UIElement.PointerPressedEvent, _projectPickerOutsidePointerHandler, true);
         WindowRoot.AddHandler(UIElement.KeyDownEvent, _projectPickerKeyDownHandler, true);
+        WindowRoot.PreviewKeyDown += WindowRoot_GitMenuPreviewKeyDown;
         _pageNavigationPointerPressedHandler = PageNavigationButton_PointerPressed;
         _pageNavigationPointerReleasedHandler = PageNavigationButton_PointerReleased;
         _pageNavigationPointerCanceledHandler = PageNavigationButton_PointerCanceled;
@@ -138,6 +139,9 @@ public sealed partial class InspirationWindow : Window
             if (_selectedTab == SidebarTab.Files) OnPageLevelChanged(level);
         };
         FilesPageContent.OpenMainWindowRequested += OpenMainWindow;
+        GitPageContent.GitMenuOpening += HideProjectPickerImmediate;
+        GitPageContent.SwitchProjectRequested += () => _ = UiAsyncEventGuard.RunSafeAsync(
+            OpenProjectPickerFromPageAsync, nameof(OpenProjectPickerFromPageAsync));
         GitPageContent.OpenTerminalDirectoryRequested += path =>
         {
             if (_hiddenSidebarTabs.Contains(SidebarTab.Terminal)) return;
@@ -165,6 +169,7 @@ public sealed partial class InspirationWindow : Window
         };
         BrowserPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin);
         FilesPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin);
+        GitPageContent.AlignMenuWithHeader(TabHeaderSurface.Margin);
         BrowserPageContent.ToolbarSurfaceVisibilityChanged += UpdateHeaderCorners;
         FilesPageContent.ToolbarSurfaceVisibilityChanged += UpdateHeaderCorners;
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
@@ -219,6 +224,7 @@ public sealed partial class InspirationWindow : Window
                 CancelTabDrag();
                 BrowserPageContent.NotifyHamburgerPointerExited();
                 FilesPageContent.NotifyHamburgerPointerExited();
+                GitPageContent.DismissGitMenu();
                 if (!IsElementSelectionActive)
                     HideProjectPickerImmediate();
             }
@@ -250,6 +256,7 @@ public sealed partial class InspirationWindow : Window
                 _elementMarker.ActiveChanged -= OnElementMarkerActiveChanged;
             WindowRoot.RemoveHandler(UIElement.PointerPressedEvent, _projectPickerOutsidePointerHandler);
             WindowRoot.RemoveHandler(UIElement.KeyDownEvent, _projectPickerKeyDownHandler);
+            WindowRoot.PreviewKeyDown -= WindowRoot_GitMenuPreviewKeyDown;
             PageNavigationButton.RemoveHandler(UIElement.PointerPressedEvent, _pageNavigationPointerPressedHandler);
             PageNavigationButton.RemoveHandler(UIElement.PointerReleasedEvent, _pageNavigationPointerReleasedHandler);
             PageNavigationButton.RemoveHandler(UIElement.PointerCanceledEvent, _pageNavigationPointerCanceledHandler);
@@ -606,6 +613,8 @@ public sealed partial class InspirationWindow : Window
     {
         var visible = !_windowClosed && !_allowClose && AppWindow.IsVisible &&
                       !IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this));
+        if (_selectedTab == SidebarTab.Git && !visible)
+            ++_projectMenuRequestVersion;
         CostPageContent.SetActive(_selectedTab == SidebarTab.Cost && visible);
         FilesPageContent.SetActive(_selectedTab == SidebarTab.Files && visible);
         GitPageContent.SetActive(_selectedTab == SidebarTab.Git && visible);
@@ -1193,6 +1202,7 @@ public sealed partial class InspirationWindow : Window
         {
             if (e.GetCurrentPoint(PageNavigationButton).Properties.IsLeftButtonPressed)
             {
+                if (_selectedTab == SidebarTab.Git) GitPageContent.CancelMenuHover();
                 _pageNavigationActivationVersion++;
                 _pendingPageNavigationActivation = SidebarHeaderActivationSource.Mouse;
             }
@@ -1277,6 +1287,12 @@ public sealed partial class InspirationWindow : Window
             return;
         }
 
+        if (_selectedTab == SidebarTab.Git)
+        {
+            GitPageContent.ToggleGitMenu(focusOnOpen: activationSource == SidebarHeaderActivationSource.KeyboardOrAssistive);
+            return;
+        }
+
         if (IsProjectPickerLogicallyOpen)
         {
             HideProjectPicker();
@@ -1297,10 +1313,18 @@ public sealed partial class InspirationWindow : Window
         if (_selectedTab == SidebarTab.Files)
             return;
         var requestVersion = ++_projectMenuRequestVersion;
-        if (await RefreshProjectCardsAsync())
+        bool IsCurrent() => !_windowClosed && !_allowClose && _selectedTab == SidebarTab.Git &&
+            !GitPageContent.IsGitMenuOpen &&
+            AppWindow.IsVisible && !IsIconic(WinRT.Interop.WindowNative.GetWindowHandle(this)) &&
+            SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion);
+
+        if (IsCurrent() && await RefreshProjectCardsAsync(IsCurrent) && IsCurrent())
         {
-            if (SidebarHeaderState.CanOpenProjectMenu(HeaderAction, requestVersion, _projectMenuRequestVersion))
-                ShowProjectPicker();
+            ShowProjectPicker();
+            if (IsProjectPickerLogicallyOpen &&
+                !ProjectListView.Focus(FocusState.Programmatic) &&
+                FocusManager.FindFirstFocusableElement(ProjectPickerBorder) is Control firstControl)
+                firstControl.Focus(FocusState.Programmatic);
         }
     }
 
@@ -1325,6 +1349,14 @@ public sealed partial class InspirationWindow : Window
             _pointerOverProjectMenuButton = false;
             BrowserPageContent.NotifyHamburgerPointerExited();
             FilesPageContent.NotifyHamburgerPointerEntered();
+            return;
+        }
+
+        if (behavior == SidebarHamburgerHoverBehavior.GitMenuDwell)
+        {
+            _pointerOverProjectMenuButton = false;
+            if (!IsElementSelectionActive)
+                GitPageContent.StartMenuHover();
             return;
         }
 
@@ -1375,6 +1407,7 @@ public sealed partial class InspirationWindow : Window
         _pointerOverProjectMenuButton = false;
         BrowserPageContent.NotifyHamburgerPointerExited();
         FilesPageContent.NotifyHamburgerPointerExited();
+        GitPageContent.CancelMenuHover();
         ScheduleProjectPickerClose();
     }
 
@@ -1407,6 +1440,7 @@ public sealed partial class InspirationWindow : Window
         FilesPageContent.SetElementSelectionActive(isActive);
         if (isActive)
         {
+            GitPageContent.CancelMenuHover();
             _projectPickerCloseTimer?.Stop();
             if (ProjectPickerPopup.Visibility == Visibility.Visible &&
                 _projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
@@ -1464,7 +1498,18 @@ public sealed partial class InspirationWindow : Window
 
     private void WindowRoot_ProjectPickerPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (_windowClosed || !IsProjectPickerLogicallyOpen || IsElementSelectionActive)
+        if (_windowClosed || IsElementSelectionActive)
+            return;
+
+        if (_selectedTab == SidebarTab.Git && GitPageContent.IsGitMenuOpen &&
+            e.OriginalSource is DependencyObject gitSource &&
+            !IsVisualDescendantOf(gitSource, GitPageContent.MenuSurface) &&
+            !IsVisualDescendantOf(gitSource, PageNavigationButton))
+        {
+            GitPageContent.DismissGitMenu();
+        }
+
+        if (!IsProjectPickerLogicallyOpen)
             return;
 
         if (e.OriginalSource is DependencyObject source &&
@@ -1476,10 +1521,25 @@ public sealed partial class InspirationWindow : Window
         HideProjectPicker();
     }
 
+    private void WindowRoot_GitMenuPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (!_windowClosed && !IsElementSelectionActive && _selectedTab == SidebarTab.Git &&
+            e.Key == Windows.System.VirtualKey.Escape && GitPageContent.TryDismissRootSelector())
+            e.Handled = true;
+    }
+
     private void WindowRoot_ProjectPickerKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_windowClosed || e.Handled || e.Key != Windows.System.VirtualKey.Escape || IsElementSelectionActive)
             return;
+
+        if (_selectedTab == SidebarTab.Git && GitPageContent.IsGitMenuOpen && !GitPageContent.IsRootSelectorOpen)
+        {
+            e.Handled = true;
+            GitPageContent.DismissGitMenu();
+            PageNavigationButton.Focus(FocusState.Keyboard);
+            return;
+        }
 
         if (_selectedTab == SidebarTab.Files && FilesPageContent.IsToolbarLogicallyOpen)
         {
@@ -1786,6 +1846,7 @@ public sealed partial class InspirationWindow : Window
             PageNavigationIcon.Glyph = "\uE700";
             isBrowserToolbar = _selectedTab == SidebarTab.Browser;
             if (isBrowserToolbar) label = "显示或隐藏浏览器工具栏";
+            if (_selectedTab == SidebarTab.Git) label = "打开 Git 菜单";
         }
 
         AutomationProperties.SetName(PageNavigationButton, label);
@@ -1821,7 +1882,8 @@ public sealed partial class InspirationWindow : Window
         else
         {
             ToolTipService.SetToolTip(PageNavigationButton, label);
-            AutomationProperties.SetHelpText(PageNavigationButton, string.Empty);
+            AutomationProperties.SetHelpText(PageNavigationButton,
+                _selectedTab == SidebarTab.Git ? "悬停或点击打开 Git 菜单。" : string.Empty);
             PageNavigationButton.ContextFlyout = null;
         }
     }
@@ -1908,12 +1970,13 @@ public sealed partial class InspirationWindow : Window
     private void OpenMainWindowButton_Click(object sender, RoutedEventArgs e)
         => OpenMainWindow();
 
-    private async Task<bool> RefreshProjectCardsAsync()
+    private async Task<bool> RefreshProjectCardsAsync(Func<bool>? isCurrent = null)
     {
         try
         {
             if (_projectRepository is null) return false;
             var projects = await _projectRepository.ListAsync();
+            if (isCurrent?.Invoke() == false) return false;
             _projectCards.Clear();
             foreach (var project in projects)
                 _projectCards.Add(new ProjectPickerCard(project));
@@ -1922,7 +1985,9 @@ public sealed partial class InspirationWindow : Window
         }
         catch (Exception exception)
         {
-            await ShowProjectErrorAsync("读取项目列表失败", exception.Message);
+            // A Git handoff must not queue an error behind a newer modal interaction.
+            if (isCurrent is null || (isCurrent() && !GatewayDialog.HasActiveDialog(PageContent.XamlRoot)))
+                await ShowProjectErrorAsync("读取项目列表失败", exception.Message);
             return false;
         }
     }

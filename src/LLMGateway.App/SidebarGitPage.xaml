@@ -4,48 +4,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App">
-    <Grid x:Name="GitPageRoot" RowDefinitions="Auto,*,Auto" Margin="6,6,6,8" RowSpacing="8"
-          AutomationProperties.AutomationId="SidebarGitPageRoot"
-          AutomationProperties.Name="Git 工作树">
-        <!-- Top toolbar card -->
-        <Border x:Name="HeaderCard" Grid.Row="0" Padding="10,8" CornerRadius="8" BorderThickness="1"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-            <Grid RowDefinitions="Auto,Auto" RowSpacing="6">
-                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
-                    <StackPanel VerticalAlignment="Center" Spacing="2">
-                        <TextBlock x:Name="RepoTitleText" Text="Git 蒲公英视图" FontSize="13" FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis"
-                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                        <TextBlock x:Name="RepoSummaryText" Text="请选择已绑定 Git 仓库的项目" FontSize="11"
-                                   TextTrimming="CharacterEllipsis"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    </StackPanel>
-                    <ToggleButton x:Name="ShowPrunableToggle" Grid.Column="1" Visibility="Collapsed"
-                                  Height="28" Padding="8,0" FontSize="11"
-                                  Click="ShowPrunableToggle_Click"
-                                  ToolTipService.ToolTip="显示或隐藏已失效（prunable）的工作树"
-                                  AutomationProperties.AutomationId="SidebarGitShowPrunableToggle" />
-                    <Button x:Name="RefreshButton" Grid.Column="2" Width="28" Height="28" Padding="0"
-                            Click="RefreshButton_Click"
-                            ToolTipService.ToolTip="刷新 Git 工作树与提交历史"
-                            AutomationProperties.AutomationId="SidebarGitRefreshButton"
-                            AutomationProperties.Name="刷新 Git 视图">
-                        <FontIcon Glyph="&#xE72C;" FontSize="13" />
-                    </Button>
-                </Grid>
-                <ComboBox x:Name="RootSelectorCombo" Grid.Row="1" HorizontalAlignment="Stretch"
-                          Visibility="Collapsed" SelectionChanged="RootSelectorCombo_SelectionChanged"
-                          AutomationProperties.AutomationId="SidebarGitRootSelector"
-                          AutomationProperties.Name="选择仓库目录" />
-            </Grid>
-        </Border>
-
-        <!-- Main dandelion canvas host -->
-        <Border x:Name="CanvasCard" Grid.Row="1" CornerRadius="8" BorderThickness="1"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-            <Grid>
+    <Grid x:Name="GitOverlayHost">
+        <Grid x:Name="GitPageRoot" RowDefinitions="*,Auto" Margin="6,6,6,8" GotFocus="GitPageRoot_GotFocus"
+              AutomationProperties.AutomationId="SidebarGitPageRoot"
+              AutomationProperties.Name="Git 工作树">
+            <Grid x:Name="DandelionSurface" Grid.Row="0">
                 <ScrollViewer x:Name="DandelionScrollViewer"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
@@ -67,45 +30,87 @@
                               HorizontalAlignment="Center" VerticalAlignment="Center"
                               IsActive="False" Visibility="Collapsed" />
             </Grid>
-        </Border>
 
-        <!-- Bottom collapsible inspector card -->
-        <Border x:Name="InspectorCard" Grid.Row="2" Padding="10,9" CornerRadius="8" BorderThickness="1"
-                Visibility="Collapsed"
-                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                AutomationProperties.AutomationId="SidebarGitInspectorCard">
-            <StackPanel Spacing="6">
-                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                    <StackPanel Spacing="2">
-                        <TextBlock x:Name="InspectorTitleText" FontSize="13" FontWeight="SemiBold"
-                                   TextTrimming="CharacterEllipsis"
-                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                        <TextBlock x:Name="InspectorSubtitleText" FontSize="11.5" TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Border x:Name="InspectorCard" Grid.Row="1" Margin="0,8,0,0" Padding="10,9" CornerRadius="8" BorderThickness="1"
+                    Visibility="Collapsed"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    AutomationProperties.AutomationId="SidebarGitInspectorCard">
+                <Border.RenderTransform>
+                    <TranslateTransform x:Name="InspectorSlide" />
+                </Border.RenderTransform>
+                <StackPanel Spacing="6">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                        <StackPanel Spacing="2">
+                            <TextBlock x:Name="InspectorTitleText" FontSize="13" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis"
+                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                            <TextBlock x:Name="InspectorSubtitleText" FontSize="11.5" TextWrapping="Wrap"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <Button Grid.Column="1" Width="26" Height="26" Padding="0"
+                                Click="CloseInspectorButton_Click"
+                                ToolTipService.ToolTip="关闭详情"
+                                AutomationProperties.Name="关闭详情">
+                            <FontIcon Glyph="&#xE711;" FontSize="11" />
+                        </Button>
+                    </Grid>
+
+                    <TextBlock x:Name="InspectorMetaText" FontSize="11.5" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                    <StackPanel x:Name="InspectorCommitsPanel" Spacing="3" Visibility="Collapsed" />
+
+                    <StackPanel x:Name="InspectorActionsPanel" Orientation="Horizontal" Spacing="6" Margin="0,2,0,0">
+                        <Button x:Name="OpenExplorerButton" Content="打开目录" FontSize="11.5" Padding="8,4"
+                                Click="OpenExplorerButton_Click" Visibility="Collapsed" />
+                        <Button x:Name="CopyPathOrShaButton" Content="复制路径" FontSize="11.5" Padding="8,4"
+                                Click="CopyPathOrShaButton_Click" />
+                        <Button x:Name="OpenTerminalButton" Content="终端打开" FontSize="11.5" Padding="8,4"
+                                Click="OpenTerminalButton_Click" Visibility="Collapsed" />
                     </StackPanel>
-                    <Button Grid.Column="1" Width="26" Height="26" Padding="0"
-                            Click="CloseInspectorButton_Click"
-                            ToolTipService.ToolTip="关闭详情"
-                            AutomationProperties.Name="关闭详情">
-                        <FontIcon Glyph="&#xE711;" FontSize="11" />
-                    </Button>
-                </Grid>
-
-                <TextBlock x:Name="InspectorMetaText" FontSize="11.5" TextWrapping="Wrap"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-                <StackPanel x:Name="InspectorCommitsPanel" Spacing="3" Visibility="Collapsed" />
-
-                <StackPanel x:Name="InspectorActionsPanel" Orientation="Horizontal" Spacing="6" Margin="0,2,0,0">
-                    <Button x:Name="OpenExplorerButton" Content="打开目录" FontSize="11.5" Padding="8,4"
-                            Click="OpenExplorerButton_Click" Visibility="Collapsed" />
-                    <Button x:Name="CopyPathOrShaButton" Content="复制路径" FontSize="11.5" Padding="8,4"
-                            Click="CopyPathOrShaButton_Click" />
-                    <Button x:Name="OpenTerminalButton" Content="终端打开" FontSize="11.5" Padding="8,4"
-                            Click="OpenTerminalButton_Click" Visibility="Collapsed" />
                 </StackPanel>
-            </StackPanel>
+            </Border>
+        </Grid>
+
+        <Border x:Name="GitMenuPanel" VerticalAlignment="Top" HorizontalAlignment="Stretch"
+                Canvas.ZIndex="20" Visibility="Collapsed" CornerRadius="0,0,8,8"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,0,1,1"
+                AutomationProperties.AutomationId="SidebarGitMenu" AutomationProperties.Name="Git 菜单">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="GitMenuSlide" />
+            </Border.RenderTransform>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                          HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="8" Padding="10,8">
+                    <TextBlock x:Name="RepoTitleText" Text="Git 蒲公英视图" FontSize="13" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                    <TextBlock x:Name="RepoSummaryText" Text="请选择已绑定 Git 仓库的项目" FontSize="11"
+                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <ComboBox x:Name="RootSelectorCombo" HorizontalAlignment="Stretch"
+                              Visibility="Collapsed" SelectionChanged="RootSelectorCombo_SelectionChanged"
+                              AutomationProperties.AutomationId="SidebarGitRootSelector"
+                              AutomationProperties.Name="选择仓库目录">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
+                                           MaxWidth="204" ToolTipService.ToolTip="{Binding FolderPath}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button x:Name="RefreshButton" Content="刷新工作树视图" HorizontalAlignment="Stretch"
+                            Click="RefreshButton_Click" ToolTipService.ToolTip="重新读取本地工作树与提交历史"
+                            AutomationProperties.AutomationId="SidebarGitRefreshButton" />
+                    <ToggleButton x:Name="ShowPrunableToggle" Visibility="Collapsed" HorizontalAlignment="Stretch"
+                                  Click="ShowPrunableToggle_Click" ToolTipService.ToolTip="只改变显示范围，不删除工作树"
+                                  AutomationProperties.Name="显示失效工作树"
+                                  AutomationProperties.AutomationId="SidebarGitShowPrunableToggle" />
+                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <Button x:Name="SwitchGitProjectButton" Content="切换项目…" HorizontalAlignment="Stretch" Click="SwitchGitProjectButton_Click"
+                            AutomationProperties.AutomationId="SidebarGitSwitchProjectButton" />
+                </StackPanel>
+            </ScrollViewer>
         </Border>
     </Grid>
 </Page>

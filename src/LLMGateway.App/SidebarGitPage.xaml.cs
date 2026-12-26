@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
@@ -19,6 +20,8 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     private readonly SidebarGitCliService _gitService = new();
     private readonly SidebarFilesRootState _rootState = new();
     private readonly DispatcherQueueTimer _watcherDebounceTimer;
+    private readonly DispatcherQueueTimer _menuHoverTimer;
+    private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private readonly List<FileSystemWatcher> _gitWatchers = [];
 
     private CancellationTokenSource? _loadCts;
@@ -27,6 +30,8 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     private bool _includePrunable;
     private bool _updatingRootSelector;
     private bool _shutdown;
+    private Storyboard? _menuEntrance;
+    private Storyboard? _inspectorEntrance;
 
     private string? _watchedCommonGitDir;
     private GitDandelionSnapshot? _snapshot;
@@ -36,6 +41,11 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     public SidebarGitPage()
     {
         InitializeComponent();
+        _menuHoverTimer = DispatcherQueue.CreateTimer();
+        _menuHoverTimer.Interval = SidebarBrowserToolbarState.DefaultDwellDelay;
+        _menuHoverTimer.IsRepeating = false;
+        _menuHoverTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(
+            () => ShowGitMenu(focusOnOpen: false), "SidebarGitPage.OpenMenuOnHover");
         _watcherDebounceTimer = DispatcherQueue.CreateTimer();
         _watcherDebounceTimer.Interval = TimeSpan.FromMilliseconds(320);
         _watcherDebounceTimer.IsRepeating = false;
@@ -58,6 +68,99 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     public SidebarPageLevel PageLevel => SidebarPageLevel.Primary;
     event Action<SidebarPageLevel>? ISidebarPageNavigation.PageLevelChanged { add { } remove { } }
     public event Action<string>? OpenTerminalDirectoryRequested;
+    internal event Action? GitMenuOpening;
+    internal event Action? SwitchProjectRequested;
+
+    internal bool IsGitMenuOpen => GitMenuPanel.Visibility == Visibility.Visible;
+    internal bool IsRootSelectorOpen => RootSelectorCombo.IsDropDownOpen;
+    internal Border MenuSurface => GitMenuPanel;
+
+    internal bool TryDismissRootSelector()
+    {
+        if (!IsGitMenuOpen || !IsRootSelectorOpen) return false;
+        RootSelectorCombo.IsDropDownOpen = false;
+        RootSelectorCombo.Focus(FocusState.Keyboard);
+        return true;
+    }
+
+    internal void AlignMenuWithHeader(Thickness insets) => GitMenuPanel.Margin = insets;
+
+    internal void StartMenuHover()
+    {
+        if (_isActive && !_shutdown && !IsGitMenuOpen && !_menuHoverTimer.IsRunning)
+            _menuHoverTimer.Start();
+    }
+
+    internal void CancelMenuHover() => _menuHoverTimer.Stop();
+
+    internal void ToggleGitMenu(bool focusOnOpen)
+    {
+        CancelMenuHover();
+        if (IsGitMenuOpen)
+            DismissGitMenu();
+        else
+            ShowGitMenu(focusOnOpen);
+    }
+
+    private void ShowGitMenu(bool focusOnOpen)
+    {
+        if (_shutdown || !_isActive || IsGitMenuOpen) return;
+        GitMenuOpening?.Invoke();
+        GitMenuPanel.Visibility = Visibility.Visible;
+        var hostHeight = GitOverlayHost.ActualHeight;
+        var hostWidth = Math.Max(0, GitOverlayHost.ActualWidth - GitMenuPanel.Margin.Left - GitMenuPanel.Margin.Right);
+        GitMenuPanel.Measure(new Size(hostWidth, hostHeight));
+        var motion = SidebarTopSlide.Resolve(GitMenuPanel.DesiredSize.Height, hostHeight, 0, opening: true, fromClosed: true);
+        PlayEntrance(ref _menuEntrance, GitMenuSlide, motion.From);
+        if (focusOnOpen)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!IsGitMenuOpen || !_isActive || _shutdown) return;
+                if (RootSelectorCombo.Visibility == Visibility.Visible && RootSelectorCombo.Focus(FocusState.Keyboard)) return;
+                if (!RefreshButton.Focus(FocusState.Keyboard)) SwitchGitProjectButton.Focus(FocusState.Keyboard);
+            });
+    }
+
+    internal void DismissGitMenu()
+    {
+        CancelMenuHover();
+        if (!IsGitMenuOpen) return;
+        RootSelectorCombo.IsDropDownOpen = false;
+        _menuEntrance?.Stop();
+        GitMenuPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void GitPageRoot_GotFocus(object sender, RoutedEventArgs e)
+    {
+        if (IsGitMenuOpen)
+            DismissGitMenu();
+    }
+
+    private void SwitchGitProjectButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_shutdown || !_isActive || !IsGitMenuOpen) return;
+        DismissGitMenu();
+        SwitchProjectRequested?.Invoke();
+    }
+
+    private void PlayEntrance(ref Storyboard? entrance, TranslateTransform transform, double from)
+    {
+        entrance?.Stop();
+        if (!_uiSettings.AnimationsEnabled || from == 0) return;
+        var slide = new DoubleAnimation
+        {
+            From = from,
+            To = 0,
+            Duration = new Duration(SidebarTopSlide.EntranceDuration),
+            EnableDependentAnimation = true,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(slide, transform);
+        Storyboard.SetTargetProperty(slide, "Y");
+        entrance = new Storyboard();
+        entrance.Children.Add(slide);
+        entrance.Begin();
+    }
 
     public Task NavigateToPrimaryPageAsync()
     {
@@ -86,6 +189,11 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         if (_shutdown) return;
         var becameActive = active && !_isActive;
         _isActive = active;
+        if (!active)
+        {
+            DismissGitMenu();
+            _inspectorEntrance?.Stop();
+        }
 
         if (becameActive && (_snapshot is null || _dirtyWhileInactive))
         {
@@ -97,8 +205,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
     {
         if (_shutdown) return;
-        MaterialSurface.Apply(HeaderCard, state, floating: false);
-        MaterialSurface.Apply(CanvasCard, state, floating: false);
+        MaterialSurface.Apply(GitMenuPanel, state, drawCardEdge: false);
         MaterialSurface.Apply(InspectorCard, state, floating: false);
     }
 
@@ -106,6 +213,8 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     {
         _shutdown = true;
         _isActive = false;
+        DismissGitMenu();
+        _inspectorEntrance?.Stop();
         _watcherDebounceTimer.Stop();
         DisposeWatchers();
         CancelInFlightLoad();
@@ -163,6 +272,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     {
         _selectedWorktreePath = null;
         _selectedCommitSha = null;
+        _inspectorEntrance?.Stop();
         InspectorCard.Visibility = Visibility.Collapsed;
         if (_snapshot is not null)
             RenderDandelion();
@@ -181,6 +291,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             _snapshot = null;
             DisposeWatchers();
             ShowEmptyState("当前项目未绑定本地目录。请在主窗口“项目”页绑定 Git 仓库目录。");
+            SetLoading(false);
             return;
         }
 
@@ -618,18 +729,24 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
 
     private void SelectWorktree(GitWorktreeEntry wt)
     {
+        var changed = !string.Equals(_selectedWorktreePath, wt.Path, StringComparison.OrdinalIgnoreCase) ||
+                      InspectorCard.Visibility != Visibility.Visible;
         _selectedWorktreePath = wt.Path;
         _selectedCommitSha = null;
         RenderDandelion();
         ShowWorktreeInspector(wt);
+        if (changed) PlayEntrance(ref _inspectorEntrance, InspectorSlide, 28);
     }
 
     private void SelectCommit(GitCommitNode commit)
     {
+        var changed = !string.Equals(_selectedCommitSha, commit.Sha, StringComparison.OrdinalIgnoreCase) ||
+                      InspectorCard.Visibility != Visibility.Visible;
         _selectedCommitSha = commit.Sha;
         _selectedWorktreePath = null;
         RenderDandelion();
         ShowCommitInspector(commit);
+        if (changed) PlayEntrance(ref _inspectorEntrance, InspectorSlide, 28);
     }
 
     private void RefreshInspectorIfSelected()

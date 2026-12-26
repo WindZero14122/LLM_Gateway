@@ -12,7 +12,8 @@ public enum SidebarHamburgerHoverBehavior
     None = 0,
     ProjectMenu = 1,
     BrowserToolbarDwell = 2,
-    FilesToolbarDwell = 3
+    FilesToolbarDwell = 3,
+    GitMenuDwell = 4
 }
 
 public enum SidebarHeaderActivationSource
@@ -71,6 +72,8 @@ public static class SidebarHeaderState
             return SidebarHamburgerHoverBehavior.None;
         if (isProjectPickerOpen)
             return SidebarHamburgerHoverBehavior.ProjectMenu;
+        if (selectedTab == SidebarTab.Git)
+            return isMousePointer ? SidebarHamburgerHoverBehavior.GitMenuDwell : SidebarHamburgerHoverBehavior.None;
         if (selectedTab == SidebarTab.Browser)
             return isMousePointer
                 ? SidebarHamburgerHoverBehavior.BrowserToolbarDwell
