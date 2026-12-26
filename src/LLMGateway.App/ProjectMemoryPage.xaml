@@ -40,7 +40,7 @@
                   VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                   HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled"
                   HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
-    <Grid x:Name="PageRoot" Margin="0,0,12,12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
+    <Grid x:Name="PageRoot" Margin="0,28,12,12" RowDefinitions="Auto,Auto,Auto" RowSpacing="12" SizeChanged="PageRoot_SizeChanged">
         <Grid x:Name="HeaderGrid" ColumnSpacing="12" RowSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />

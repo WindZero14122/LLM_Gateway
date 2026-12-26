@@ -169,7 +169,7 @@ public sealed class MainPageProgressiveSplitContractTests
         var panel = Assert.IsType<XElement>(list.Parent);
         Assert.Equal("ProviderListPanel", (string?)panel.Attribute(XamlNamespace + "Name"));
         Assert.Null(panel.Attribute("MaxWidth"));
-        Assert.Equal("0,28,0,0", (string?)panel.Attribute("Margin"));
+        Assert.Equal("0", (string?)panel.Attribute("Margin"));
         Assert.Equal("ProviderList_SizeChanged", (string?)list.Attribute("SizeChanged"));
         Assert.Equal("ProviderSort_ContainerContentChanging", (string?)list.Attribute("ContainerContentChanging"));
         Assert.DoesNotContain(list.Elements(), element => element.Name.LocalName == "ListView.Template");

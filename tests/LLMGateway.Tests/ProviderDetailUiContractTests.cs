@@ -50,13 +50,13 @@ public sealed class ProviderDetailUiContractTests
         // The native scroll viewport reaches the edge and bottom. The shared
         // leading rail and unchanged trailing inset belong to the scrolling content.
         Assert.Same(Named("ProvidersSection"), panel.Parent);
-        Assert.Equal("0,28,0,0", (string?)panel.Attribute("Margin"));
+        Assert.Equal("0", (string?)panel.Attribute("Margin"));
         Assert.Null(panel.Attribute("MaxWidth"));
         Assert.Null(panel.Element(ui + "Grid.RowDefinitions"));
         Assert.Null(list.Attribute("Grid.Row"));
         Assert.Same(panel, list.Parent);
         Assert.Equal("Stretch", (string?)list.Attribute("HorizontalAlignment"));
-        Assert.Equal("28,0,28,0", (string?)list.Attribute("Padding"));
+        Assert.Equal("28,28,28,48", (string?)list.Attribute("Padding"));
         Assert.Null(list.Element(ui + "ListView.Template"));
         Assert.Empty(list.Ancestors(ui + "ScrollViewer"));
 
@@ -78,11 +78,11 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("DispatcherQueue.TryEnqueue(", viewport);
         Assert.Contains("var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);", viewport);
         Assert.DoesNotContain("_responsiveWideMargin", viewport);
-        Assert.Contains("var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);", viewport);
+        Assert.Contains("var viewportMargin = new Thickness(0);", viewport);
         Assert.Contains("panel.Margin = viewportMargin;", viewport);
         Assert.Contains("ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);", viewport);
         Assert.Contains("ResolveContentInset(list.ActualWidth, contentMargin.Right);", viewport);
-        Assert.Contains("var padding = new Thickness(leading, 0, trailing, 0);", viewport);
+        Assert.Contains("var padding = new Thickness(leading, contentMargin.Top, trailing, contentMargin.Bottom);", viewport);
         Assert.Equal("{StaticResource PageCardListItemStyle}", (string?)list.Attribute("ItemContainerStyle"));
         Assert.Null(card.Attribute("Margin"));
         Assert.Contains("list.Padding = padding;", viewport);

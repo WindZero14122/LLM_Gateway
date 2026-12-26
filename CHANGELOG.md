@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.10
+
+- 修复「供应商列表」「项目」「技能」三个页面的顶部（及技能页底部）留白位于滚动视口之外，导致内容滚动时提前在 `ContentGrid` 边框下方被裁切、出现一段空白断层的问题：将留白移入各页滚动内容自身（`ProviderList.Padding`、`ProjectMemoryPage.PageRoot.Margin`、`SkillsPage.CatalogScrollHeader.Padding` 与 `SkillsGrid.Padding`），滚动视口现与 `关于` / `首页` 等页面一样贴合 `ContentGrid` 边框。
+
 ## 1.14.9
 
 - 移除主窗口各页面（首页、路由、连接、供应商列表/详情、项目、技能、搜索、Key、统计、设置、关于）的 `1120` `MaxWidth` 宽度上限及宽窗口居中留白计算（`ResolveMainContentLeadingInset`、`ProviderListViewportLayout`）。

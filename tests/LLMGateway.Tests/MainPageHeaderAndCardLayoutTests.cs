@@ -51,10 +51,15 @@ public sealed class MainPageHeaderAndCardLayoutTests
         Assert.Null(Named("ProviderDetailContent").Attribute("MaxWidth"));
         Assert.Null(Named("StatisticsSection").Attribute("MaxWidth"));
         Assert.Equal("0,28,20,48", (string?)Named("LogList").Attribute("Padding"));
-        Assert.Equal("28,28,28,20", (string?)Named("SkillsSection").Attribute("Padding"));
-        Assert.Equal("28,28,28,0", (string?)Named("ProjectMemorySection").Attribute("Padding"));
-        Assert.Equal("0,0,12,12", (string?)XDocument.Load(Path.Combine(source, "ProjectMemoryPage.xaml"))
+        Assert.Equal("28,0,28,0", (string?)Named("SkillsSection").Attribute("Padding"));
+        Assert.Equal("28,0,28,0", (string?)Named("ProjectMemorySection").Attribute("Padding"));
+        Assert.Equal("0,28,12,12", (string?)XDocument.Load(Path.Combine(source, "ProjectMemoryPage.xaml"))
             .Descendants(Ui + "Grid").Single(node => (string?)node.Attribute(Xaml + "Name") == "PageRoot").Attribute("Margin"));
+        var skillsDoc = XDocument.Load(Path.Combine(source, "SkillsPage.xaml"));
+        Assert.Equal("0,28,0,0", (string?)skillsDoc.Descendants(Ui + "StackPanel")
+            .Single(node => (string?)node.Attribute(Xaml + "Name") == "CatalogScrollHeader").Attribute("Padding"));
+        Assert.Equal("0,0,0,20", (string?)skillsDoc.Descendants(Ui + "GridView")
+            .Single(node => (string?)node.Attribute(Xaml + "Name") == "SkillsGrid").Attribute("Padding"));
 
         var code = File.ReadAllText(Path.Combine(source, "MainPage.xaml.cs"));
         Assert.Contains("new Thickness(28, 28, 28, 48)", code);

@@ -445,13 +445,13 @@ public sealed partial class MainPage : Page
 
         if (SkillsSectionState.IsLoaded && SkillsSection is { } skills)
         {
-            var padding = new Thickness(leading, margin.Top, margin.Right, wide ? 20 : 16);
+            var padding = new Thickness(leading, 0, margin.Right, 0);
             if (!skills.Padding.Equals(padding))
                 skills.Padding = padding;
         }
         if (ProjectMemorySectionState.IsLoaded && ProjectMemorySection is { } projects)
         {
-            var padding = new Thickness(leading, margin.Top, margin.Right, 0);
+            var padding = new Thickness(leading, 0, margin.Right, 0);
             if (!projects.Padding.Equals(padding))
                 projects.Padding = padding;
         }
@@ -480,14 +480,15 @@ public sealed partial class MainPage : Page
                 ProviderList is not { ActualWidth: > 0 } list || ActualWidth <= 0) return;
 
             var contentMargin = MainContentMargin(ActualWidth >= WidePageMarginThreshold);
-            var viewportMargin = new Thickness(0, contentMargin.Top, 0, 0);
+            var viewportMargin = new Thickness(0);
             if (!panel.Margin.Equals(viewportMargin)) panel.Margin = viewportMargin;
 
             // The native ListView template applies Padding to ItemsPresenter, not
-            // its ScrollViewer, so the native rail and thumb remain at the edge.
+            // its ScrollViewer, so the native rail and thumb remain at the edge
+            // and items scroll all the way to the top/bottom border.
             var leading = ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);
             var trailing = ProviderListViewportLayout.ResolveContentInset(list.ActualWidth, contentMargin.Right);
-            var padding = new Thickness(leading, 0, trailing, 0);
+            var padding = new Thickness(leading, contentMargin.Top, trailing, contentMargin.Bottom);
             if (!list.Padding.Equals(padding)) list.Padding = padding;
         });
     }
