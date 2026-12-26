@@ -32,6 +32,45 @@ public sealed class SidebarGitMenuTests
         }
         Assert.Contains(menu.Descendants(), element =>
             (string?)element.Attribute("AutomationProperties.AutomationId") == "SidebarGitSwitchProjectButton");
+        Assert.Equal("Grid", menu.Elements().Single(element => element.Name.LocalName != "Border.RenderTransform").Name.LocalName);
+        Assert.Equal("GitMenuPanel_PointerEntered", (string?)menu.Attribute("PointerEntered"));
+        Assert.Equal("GitMenuPanel_PointerMoved", (string?)menu.Attribute("PointerMoved"));
+        Assert.Equal("GitMenuPanel_PointerExited", (string?)menu.Attribute("PointerExited"));
+        Assert.Equal("GitMenuPanel_PointerExited", (string?)menu.Attribute("PointerCanceled"));
+        var rootCombo = menu.Descendants().Single(element => (string?)element.Attribute(x + "Name") == "RootSelectorCombo");
+        Assert.Equal("RootSelectorCombo_DropDownOpened", (string?)rootCombo.Attribute("DropDownOpened"));
+        Assert.Equal("RootSelectorCombo_DropDownClosed", (string?)rootCombo.Attribute("DropDownClosed"));
+    }
+
+    [Fact]
+    public void Git_menu_joins_header_surface_and_tracks_hover_and_element_selection()
+    {
+        var appDirectory = FindAppDirectory();
+        var windowCode = File.ReadAllText(Path.Combine(appDirectory, "InspirationWindow.xaml.cs"));
+        var gitCode = File.ReadAllText(Path.Combine(appDirectory, "SidebarGitPage.xaml.cs"));
+
+        Assert.Contains("GitPageContent.ConfigureMenuTrigger(PageNavigationButton,", windowCode);
+        Assert.Contains("GitPageContent.MenuSurfaceVisibilityChanged += UpdateHeaderCorners;", windowCode);
+        Assert.Contains("GitPageContent.MenuSurfaceVisibilityChanged -= UpdateHeaderCorners;", windowCode);
+        Assert.Contains("GitPageContent.IsGitMenuOpen ? GitPageContent.MenuSurface", windowCode);
+        Assert.Contains("GitPageContent.SetElementSelectionActive(isActive);", windowCode);
+        Assert.Contains("SidebarFilesToolbarState", gitCode);
+        Assert.Contains("SidebarBrowserHoverTracker", gitCode);
+        Assert.Contains("SyncMenuPointerExit()", gitCode);
+        Assert.Contains("ApplyMaterialSurfaces(_appearanceState);", gitCode);
+    }
+
+    [Fact]
+    public void WebDav_sync_panel_matches_settings_card_corner_radius_and_surface_opt_in()
+    {
+        var appDirectory = FindAppDirectory();
+        var xaml = XDocument.Load(Path.Combine(appDirectory, "Controls", "WebDavSyncPanel.xaml"));
+        XNamespace local = "using:LLMGateway.App";
+        var border = xaml.Root!.Elements().Single(element => element.Name.LocalName == "Border");
+
+        Assert.Equal("10", (string?)border.Attribute("CornerRadius"));
+        Assert.Equal("True", (string?)border.Attribute(local + "ContentCard.IsSurface"));
+        Assert.Equal("{ThemeResource CardBackgroundFillColorDefaultBrush}", (string?)border.Attribute("Background"));
     }
 
     private static string FindAppDirectory()

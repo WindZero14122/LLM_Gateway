@@ -77,40 +77,48 @@
                 Canvas.ZIndex="20" Visibility="Collapsed" CornerRadius="0,0,8,8"
                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1,0,1,1"
+                PointerEntered="GitMenuPanel_PointerEntered"
+                PointerMoved="GitMenuPanel_PointerMoved"
+                PointerExited="GitMenuPanel_PointerExited"
+                PointerCanceled="GitMenuPanel_PointerExited"
                 AutomationProperties.AutomationId="SidebarGitMenu" AutomationProperties.Name="Git 菜单">
             <Border.RenderTransform>
                 <TranslateTransform x:Name="GitMenuSlide" />
             </Border.RenderTransform>
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
-                          HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
-                <StackPanel Spacing="8" Padding="10,8">
-                    <TextBlock x:Name="RepoTitleText" Text="Git 蒲公英视图" FontSize="13" FontWeight="SemiBold"
-                               TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
-                    <TextBlock x:Name="RepoSummaryText" Text="请选择已绑定 Git 仓库的项目" FontSize="11"
-                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                    <ComboBox x:Name="RootSelectorCombo" HorizontalAlignment="Stretch"
-                              Visibility="Collapsed" SelectionChanged="RootSelectorCombo_SelectionChanged"
-                              AutomationProperties.AutomationId="SidebarGitRootSelector"
-                              AutomationProperties.Name="选择仓库目录">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
-                                           MaxWidth="204" ToolTipService.ToolTip="{Binding FolderPath}" />
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-                    <Button x:Name="RefreshButton" Content="刷新工作树视图" HorizontalAlignment="Stretch"
-                            Click="RefreshButton_Click" ToolTipService.ToolTip="重新读取本地工作树与提交历史"
-                            AutomationProperties.AutomationId="SidebarGitRefreshButton" />
-                    <ToggleButton x:Name="ShowPrunableToggle" Visibility="Collapsed" HorizontalAlignment="Stretch"
-                                  Click="ShowPrunableToggle_Click" ToolTipService.ToolTip="只改变显示范围，不删除工作树"
-                                  AutomationProperties.Name="显示失效工作树"
-                                  AutomationProperties.AutomationId="SidebarGitShowPrunableToggle" />
-                    <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <Button x:Name="SwitchGitProjectButton" Content="切换项目…" HorizontalAlignment="Stretch" Click="SwitchGitProjectButton_Click"
-                            AutomationProperties.AutomationId="SidebarGitSwitchProjectButton" />
-                </StackPanel>
-            </ScrollViewer>
+            <Grid>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                              HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
+                    <StackPanel Spacing="8" Padding="10,8">
+                        <TextBlock x:Name="RepoTitleText" Text="Git 蒲公英视图" FontSize="13" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}" />
+                        <TextBlock x:Name="RepoSummaryText" Text="请选择已绑定 Git 仓库的项目" FontSize="11"
+                                   TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        <ComboBox x:Name="RootSelectorCombo" HorizontalAlignment="Stretch"
+                                  Visibility="Collapsed" SelectionChanged="RootSelectorCombo_SelectionChanged"
+                                  DropDownOpened="RootSelectorCombo_DropDownOpened"
+                                  DropDownClosed="RootSelectorCombo_DropDownClosed"
+                                  AutomationProperties.AutomationId="SidebarGitRootSelector"
+                                  AutomationProperties.Name="选择仓库目录">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding DisplayName}" TextTrimming="CharacterEllipsis"
+                                               MaxWidth="204" ToolTipService.ToolTip="{Binding FolderPath}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                        <Button x:Name="RefreshButton" Content="刷新工作树视图" HorizontalAlignment="Stretch"
+                                Click="RefreshButton_Click" ToolTipService.ToolTip="重新读取本地工作树与提交历史"
+                                AutomationProperties.AutomationId="SidebarGitRefreshButton" />
+                        <ToggleButton x:Name="ShowPrunableToggle" Visibility="Collapsed" HorizontalAlignment="Stretch"
+                                      Click="ShowPrunableToggle_Click" ToolTipService.ToolTip="只改变显示范围，不删除工作树"
+                                      AutomationProperties.Name="显示失效工作树"
+                                      AutomationProperties.AutomationId="SidebarGitShowPrunableToggle" />
+                        <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                        <Button x:Name="SwitchGitProjectButton" Content="切换项目…" HorizontalAlignment="Stretch" Click="SwitchGitProjectButton_Click"
+                                AutomationProperties.AutomationId="SidebarGitSwitchProjectButton" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Grid>
         </Border>
     </Grid>
 </Page>

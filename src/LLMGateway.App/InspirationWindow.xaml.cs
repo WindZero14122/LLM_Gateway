@@ -170,8 +170,10 @@ public sealed partial class InspirationWindow : Window
         BrowserPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin);
         FilesPageContent.AlignToolbarWithHeader(TabHeaderSurface.Margin);
         GitPageContent.AlignMenuWithHeader(TabHeaderSurface.Margin);
+        GitPageContent.ConfigureMenuTrigger(PageNavigationButton, WinRT.Interop.WindowNative.GetWindowHandle(this));
         BrowserPageContent.ToolbarSurfaceVisibilityChanged += UpdateHeaderCorners;
         FilesPageContent.ToolbarSurfaceVisibilityChanged += UpdateHeaderCorners;
+        GitPageContent.MenuSurfaceVisibilityChanged += UpdateHeaderCorners;
         _projectPickerCloseTimer = DispatcherQueue.CreateTimer();
         _projectPickerCloseTimer.Interval = TimeSpan.FromMilliseconds(300);
         _projectPickerCloseTimer.IsRepeating = false;
@@ -274,6 +276,7 @@ public sealed partial class InspirationWindow : Window
             _pageSlideStoryboard?.Stop();
             BrowserPageContent.ToolbarSurfaceVisibilityChanged -= UpdateHeaderCorners;
             FilesPageContent.ToolbarSurfaceVisibilityChanged -= UpdateHeaderCorners;
+            GitPageContent.MenuSurfaceVisibilityChanged -= UpdateHeaderCorners;
             ShutdownTabStrip();
             PageContent.Shutdown();
             if (_nonClientPointerSource is not null)
@@ -1202,7 +1205,7 @@ public sealed partial class InspirationWindow : Window
         {
             if (e.GetCurrentPoint(PageNavigationButton).Properties.IsLeftButtonPressed)
             {
-                if (_selectedTab == SidebarTab.Git) GitPageContent.CancelMenuHover();
+                if (_selectedTab == SidebarTab.Git && !GitPageContent.IsGitMenuOpen) GitPageContent.CancelMenuHover();
                 _pageNavigationActivationVersion++;
                 _pendingPageNavigationActivation = SidebarHeaderActivationSource.Mouse;
             }
@@ -1438,9 +1441,9 @@ public sealed partial class InspirationWindow : Window
 
         BrowserPageContent.SetElementSelectionActive(isActive);
         FilesPageContent.SetElementSelectionActive(isActive);
+        GitPageContent.SetElementSelectionActive(isActive);
         if (isActive)
         {
-            GitPageContent.CancelMenuHover();
             _projectPickerCloseTimer?.Stop();
             if (ProjectPickerPopup.Visibility == Visibility.Visible &&
                 _projectPickerVisualPhase == SidebarProjectPickerVisualPhase.Closing)
@@ -1806,6 +1809,7 @@ public sealed partial class InspirationWindow : Window
         var panel = ProjectPickerPopup.Visibility == Visibility.Visible ? ProjectPickerBorder
             : BrowserPageContent.IsToolbarSurfaceVisible ? BrowserPageContent.ToolbarSurface
             : FilesPageContent.IsToolbarSurfaceVisible ? FilesPageContent.ToolbarSurface
+            : GitPageContent.IsGitMenuOpen ? GitPageContent.MenuSurface
             : null;
         if (panel is not null)
             _popupJoin = new SidebarPopupJoin(TabHeaderSurface, panel, BackgroundSurface.CurrentRenderState,

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using LLMGateway.Core.Inspirations;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -6,6 +7,7 @@ using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
@@ -19,16 +21,25 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
 {
     private readonly SidebarGitCliService _gitService = new();
     private readonly SidebarFilesRootState _rootState = new();
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly SidebarFilesToolbarState _menuState = new();
+    private readonly SidebarBrowserHoverTracker _hoverTracker = new();
     private readonly DispatcherQueueTimer _watcherDebounceTimer;
-    private readonly DispatcherQueueTimer _menuHoverTimer;
+    private readonly DispatcherQueueTimer _menuTransitionTimer;
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private readonly List<FileSystemWatcher> _gitWatchers = [];
 
     private CancellationTokenSource? _loadCts;
+    private FrameworkElement? _menuTrigger;
+    private IntPtr _sidebarWindowHandle;
     private bool _isActive;
     private bool _dirtyWhileInactive;
     private bool _includePrunable;
     private bool _updatingRootSelector;
+    private bool _rootDropDownOpen;
+    private bool _elementSelectionActive;
+    private bool _hasAppearanceState;
+    private MainWindowBackgroundRenderState _appearanceState;
     private bool _shutdown;
     private Storyboard? _menuEntrance;
     private Storyboard? _inspectorEntrance;
@@ -41,11 +52,15 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     public SidebarGitPage()
     {
         InitializeComponent();
-        _menuHoverTimer = DispatcherQueue.CreateTimer();
-        _menuHoverTimer.Interval = SidebarBrowserToolbarState.DefaultDwellDelay;
-        _menuHoverTimer.IsRepeating = false;
-        _menuHoverTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(
-            () => ShowGitMenu(focusOnOpen: false), "SidebarGitPage.OpenMenuOnHover");
+        _menuTransitionTimer = DispatcherQueue.CreateTimer();
+        _menuTransitionTimer.Interval = TimeSpan.FromMilliseconds(25);
+        _menuTransitionTimer.IsRepeating = true;
+        _menuTransitionTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (_shutdown) return;
+            SyncMenuPointerExit();
+            UpdateMenuHoverState();
+        }, "SidebarGitPage.MenuTransitionTimer");
         _watcherDebounceTimer = DispatcherQueue.CreateTimer();
         _watcherDebounceTimer.Interval = TimeSpan.FromMilliseconds(320);
         _watcherDebounceTimer.IsRepeating = false;
@@ -58,9 +73,17 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
                 _dirtyWhileInactive = true;
         }, "SidebarGitPage.WatcherDebounce");
 
+        Loaded += (_, _) =>
+        {
+            if (_hasAppearanceState)
+                ApplyMaterialSurfaces(_appearanceState);
+        };
         ActualThemeChanged += (_, _) =>
         {
-            if (!_shutdown && _snapshot is not null)
+            if (_shutdown) return;
+            if (_hasAppearanceState && !IsGitMenuOpen)
+                ApplyMaterialSurfaces(_appearanceState);
+            if (_snapshot is not null)
                 RenderDandelion();
         };
     }
@@ -69,11 +92,19 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     event Action<SidebarPageLevel>? ISidebarPageNavigation.PageLevelChanged { add { } remove { } }
     public event Action<string>? OpenTerminalDirectoryRequested;
     internal event Action? GitMenuOpening;
+    internal event Action? MenuSurfaceVisibilityChanged;
     internal event Action? SwitchProjectRequested;
 
     internal bool IsGitMenuOpen => GitMenuPanel.Visibility == Visibility.Visible;
     internal bool IsRootSelectorOpen => RootSelectorCombo.IsDropDownOpen;
     internal Border MenuSurface => GitMenuPanel;
+
+    internal void ConfigureMenuTrigger(FrameworkElement? trigger, IntPtr windowHandle)
+    {
+        _menuTrigger = trigger ?? _menuTrigger;
+        if (windowHandle != IntPtr.Zero)
+            _sidebarWindowHandle = windowHandle;
+    }
 
     internal bool TryDismissRootSelector()
     {
@@ -83,23 +114,63 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         return true;
     }
 
-    internal void AlignMenuWithHeader(Thickness insets) => GitMenuPanel.Margin = insets;
+    internal void AlignMenuWithHeader(Thickness insets)
+    {
+        GitMenuPanel.Margin = insets;
+        GitMenuPanel.RegisterPropertyChangedCallback(VisibilityProperty,
+            (_, _) => MenuSurfaceVisibilityChanged?.Invoke());
+    }
 
     internal void StartMenuHover()
     {
-        if (_isActive && !_shutdown && !IsGitMenuOpen && !_menuHoverTimer.IsRunning)
-            _menuHoverTimer.Start();
+        if (_shutdown || !_isActive || _elementSelectionActive || _hoverTracker.IsPointerOnTrigger) return;
+        _hoverTracker.EnterTrigger();
+        _menuState.ClearManualDismissal();
+        UpdateMenuHoverState();
     }
 
-    internal void CancelMenuHover() => _menuHoverTimer.Stop();
+    internal void CancelMenuHover()
+    {
+        if (_shutdown) return;
+        if (_hoverTracker.IsPointerOnTrigger || _menuState.IsDwellPending || _menuState.IsExpanded)
+        {
+            _hoverTracker.ExitTrigger();
+            UpdateMenuHoverState();
+        }
+    }
+
+    internal void SetElementSelectionActive(bool active)
+    {
+        if (_shutdown) return;
+        _elementSelectionActive = active;
+        if (active)
+        {
+            _menuTransitionTimer.Stop();
+            UpdateMenuHoverState();
+            return;
+        }
+
+        if (IsGitMenuOpen)
+        {
+            SyncMenuPointerExit();
+            UpdateMenuHoverState();
+        }
+    }
 
     internal void ToggleGitMenu(bool focusOnOpen)
     {
-        CancelMenuHover();
         if (IsGitMenuOpen)
+        {
             DismissGitMenu();
-        else
-            ShowGitMenu(focusOnOpen);
+            return;
+        }
+
+        _menuTransitionTimer.Stop();
+        _menuState.SetManualVisibility(true);
+        _menuState.Update(
+            new SidebarFilesToolbarSignals(false, false, false, _rootDropDownOpen || RootSelectorCombo.IsDropDownOpen, _elementSelectionActive),
+            _clock.Elapsed);
+        ShowGitMenu(focusOnOpen);
     }
 
     private void ShowGitMenu(bool focusOnOpen)
@@ -123,11 +194,129 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
 
     internal void DismissGitMenu()
     {
-        CancelMenuHover();
+        _menuTransitionTimer.Stop();
+        _hoverTracker.Reset();
+        _rootDropDownOpen = false;
+        _menuState.ResetManualVisibility();
+        _menuState.Update(
+            new SidebarFilesToolbarSignals(false, false, false, false, false),
+            _clock.Elapsed,
+            collapseImmediately: true);
+        CollapseGitMenuVisual();
+    }
+
+    private void CollapseGitMenuVisual()
+    {
         if (!IsGitMenuOpen) return;
         RootSelectorCombo.IsDropDownOpen = false;
         _menuEntrance?.Stop();
         GitMenuPanel.Visibility = Visibility.Collapsed;
+    }
+
+    private void GitMenuPanel_PointerEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsGitMenuOpen) return;
+        _hoverTracker.EnterToolbar();
+        UpdateMenuHoverState();
+    }
+
+    private void GitMenuPanel_PointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!IsGitMenuOpen) return;
+        if (_menuState.IsExpanded && !_hoverTracker.IsPointerInToolbar)
+        {
+            _hoverTracker.EnterToolbar();
+            UpdateMenuHoverState();
+        }
+    }
+
+    private void GitMenuPanel_PointerExited(object sender, PointerRoutedEventArgs e)
+    {
+        _hoverTracker.ExitToolbar();
+        UpdateMenuHoverState();
+    }
+
+    private void RootSelectorCombo_DropDownOpened(object sender, object e)
+    {
+        _rootDropDownOpen = true;
+        _menuTransitionTimer.Stop();
+        UpdateMenuHoverState();
+    }
+
+    private void RootSelectorCombo_DropDownClosed(object sender, object e)
+    {
+        _rootDropDownOpen = RootSelectorCombo.IsDropDownOpen;
+        UpdateMenuHoverState();
+    }
+
+    private void UpdateMenuHoverState(bool collapseImmediately = false)
+    {
+        if (_shutdown) return;
+        var signals = new SidebarFilesToolbarSignals(
+            IsPointerOnTrigger: _hoverTracker.IsPointerOnTrigger,
+            IsPointerInToolbar: _hoverTracker.IsPointerInToolbar,
+            IsToolbarFocused: false,
+            IsFlyoutOpen: _rootDropDownOpen || RootSelectorCombo.IsDropDownOpen,
+            IsElementSelectionActive: _elementSelectionActive);
+
+        var now = _clock.Elapsed;
+        var expanded = _menuState.Update(signals, now, collapseImmediately);
+        if (expanded && !IsGitMenuOpen)
+            ShowGitMenu(focusOnOpen: false);
+        else if (!expanded && IsGitMenuOpen)
+            CollapseGitMenuVisual();
+
+        var transitionPending = _hoverTracker.IsPointerOver ||
+                                _menuState.GetRemainingDwellDelay(now).HasValue ||
+                                _menuState.GetRemainingCollapseDelay(now).HasValue;
+        if (transitionPending && !_menuTransitionTimer.IsRunning)
+            _menuTransitionTimer.Start();
+        else if (!transitionPending && _menuTransitionTimer.IsRunning)
+            _menuTransitionTimer.Stop();
+    }
+
+    private void SyncMenuPointerExit()
+    {
+        var canKeepMenuOpen = _menuState.IsExpanded &&
+            (_hoverTracker.IsPointerOver || _menuState.GetRemainingCollapseDelay(_clock.Elapsed).HasValue);
+        if ((!_hoverTracker.IsPointerOver && !canKeepMenuOpen) ||
+            _sidebarWindowHandle == IntPtr.Zero ||
+            XamlRoot is not { RasterizationScale: > 0 } root ||
+            !GetCursorPos(out var screen))
+        {
+            return;
+        }
+
+        var origin = new MenuNativePoint();
+        if (!ClientToScreen(_sidebarWindowHandle, ref origin))
+            return;
+
+        var pointer = new Point(
+            (screen.X - (double)origin.X) / root.RasterizationScale,
+            (screen.Y - (double)origin.Y) / root.RasterizationScale);
+
+        if (_hoverTracker.IsPointerOnTrigger && !ContainsElement(_menuTrigger, pointer))
+            _hoverTracker.ExitTrigger();
+        if (canKeepMenuOpen && IsGitMenuOpen && ContainsElement(GitMenuPanel, pointer))
+            _hoverTracker.EnterToolbar();
+        else
+            _hoverTracker.ExitToolbar();
+
+        static bool ContainsElement(FrameworkElement? element, Point point)
+        {
+            if (element is not { Visibility: Visibility.Visible, ActualWidth: > 0, ActualHeight: > 0 })
+                return false;
+            try
+            {
+                var bounds = element.TransformToVisual(null).TransformBounds(
+                    new Rect(0, 0, element.ActualWidth, element.ActualHeight));
+                return bounds.Contains(point);
+            }
+            catch
+            {
+                return false;
+            }
+        }
     }
 
     private void GitPageRoot_GotFocus(object sender, RoutedEventArgs e)
@@ -205,6 +394,13 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     internal void ApplyAppearanceState(MainWindowBackgroundRenderState state)
     {
         if (_shutdown) return;
+        _appearanceState = state;
+        _hasAppearanceState = true;
+        ApplyMaterialSurfaces(state);
+    }
+
+    private void ApplyMaterialSurfaces(MainWindowBackgroundRenderState state)
+    {
         MaterialSurface.Apply(GitMenuPanel, state, drawCardEdge: false);
         MaterialSurface.Apply(InspectorCard, state, floating: false);
     }
@@ -975,4 +1171,19 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             return text;
         return text[..(maxLength - 1)] + "…";
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MenuNativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out MenuNativePoint point);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ClientToScreen(IntPtr window, ref MenuNativePoint point);
 }
