@@ -42,10 +42,14 @@ public sealed class MainPageHeaderAndCardLayoutTests
         var main = XDocument.Load(Path.Combine(source, "MainPage.xaml"));
         XElement Named(string name) => Assert.Single(main.Descendants(), node => (string?)node.Attribute(Xaml + "Name") == name);
 
-        Assert.Equal("28,28,36,120", (string?)Named("HomeContentStackPanel").Attribute("Margin"));
-        Assert.Equal("28,28,36,48", (string?)Named("MainContentStackPanel").Attribute("Margin"));
-        Assert.Equal("28,28,36,12", (string?)Named("ProviderDetailContent").Attribute("Margin"));
-        Assert.Equal("28,0,36,0", (string?)Named("StatisticsSection").Attribute("Margin"));
+        Assert.Equal("28,28,28,120", (string?)Named("HomeContentStackPanel").Attribute("Margin"));
+        Assert.Equal("28,28,28,48", (string?)Named("MainContentStackPanel").Attribute("Margin"));
+        Assert.Equal("28,28,28,12", (string?)Named("ProviderDetailContent").Attribute("Margin"));
+        Assert.Equal("28,0,28,0", (string?)Named("StatisticsSection").Attribute("Margin"));
+        Assert.Null(Named("HomeContentStackPanel").Attribute("MaxWidth"));
+        Assert.Null(Named("MainContentStackPanel").Attribute("MaxWidth"));
+        Assert.Null(Named("ProviderDetailContent").Attribute("MaxWidth"));
+        Assert.Null(Named("StatisticsSection").Attribute("MaxWidth"));
         Assert.Equal("0,28,20,48", (string?)Named("LogList").Attribute("Padding"));
         Assert.Equal("28,28,28,20", (string?)Named("SkillsSection").Attribute("Padding"));
         Assert.Equal("28,28,28,0", (string?)Named("ProjectMemorySection").Attribute("Padding"));
@@ -53,7 +57,7 @@ public sealed class MainPageHeaderAndCardLayoutTests
             .Descendants(Ui + "Grid").Single(node => (string?)node.Attribute(Xaml + "Name") == "PageRoot").Attribute("Margin"));
 
         var code = File.ReadAllText(Path.Combine(source, "MainPage.xaml.cs"));
-        Assert.Contains("new Thickness(28, 28, 36, 48)", code);
+        Assert.Contains("new Thickness(28, 28, 28, 48)", code);
         Assert.Contains("new Thickness(16, 20, 16, 32)", code);
         Assert.Contains("var leading = ResolveMainContentLeadingInset(host.ActualWidth, margin);", code);
         Assert.Contains("var leading = ResolveMainContentLeadingInset(list.ActualWidth, contentMargin);", code);

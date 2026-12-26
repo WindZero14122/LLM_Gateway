@@ -56,7 +56,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.Null(list.Attribute("Grid.Row"));
         Assert.Same(panel, list.Parent);
         Assert.Equal("Stretch", (string?)list.Attribute("HorizontalAlignment"));
-        Assert.Equal("28,0,36,0", (string?)list.Attribute("Padding"));
+        Assert.Equal("28,0,28,0", (string?)list.Attribute("Padding"));
         Assert.Null(list.Element(ui + "ListView.Template"));
         Assert.Empty(list.Ancestors(ui + "ScrollViewer"));
 

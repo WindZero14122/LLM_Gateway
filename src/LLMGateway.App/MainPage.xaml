@@ -117,7 +117,7 @@
                                   HorizontalScrollMode="Disabled">
                         <!-- Keep the scroll extent viewport-wide when the inline pane closes. -->
                         <Grid>
-                        <StackPanel x:Name="HomeContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="28,28,36,120" Spacing="12">
+                        <StackPanel x:Name="HomeContentStackPanel" HorizontalAlignment="Stretch" Margin="28,28,28,120" Spacing="12">
                             <Grid x:Name="HomeHeaderGrid">
                                 <TextBlock x:Name="HomeHeaderTitle" Text="LLM Gateway"
                                            Style="{StaticResource GatewayPageTitleStyle}" />
@@ -307,7 +307,7 @@
 
                 <ScrollViewer x:Name="MainScrollViewer">
                     <Grid>
-                    <StackPanel x:Name="MainContentStackPanel" MaxWidth="1120" HorizontalAlignment="Stretch" Margin="28,28,36,48" Spacing="24">
+                    <StackPanel x:Name="MainContentStackPanel" HorizontalAlignment="Stretch" Margin="28,28,28,48" Spacing="24">
 
                     <!-- ============ 模型选择器 ============ -->
                     <StackPanel x:Name="ModelSelectorSection" Spacing="12" x:Load="{x:Bind ModelSelectorSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ModelSelectorSectionState.SectionVisibility, Mode=OneWay}">
@@ -1351,7 +1351,7 @@
                             <ListView x:Name="ProviderList" ItemContainerStyle="{StaticResource PageCardListItemStyle}"
                                       AutomationProperties.AutomationId="ProviderList"
                                       HorizontalAlignment="Stretch"
-                                      Padding="28,0,36,0"
+                                      Padding="28,0,28,0"
                                       SizeChanged="ProviderList_SizeChanged"
                                       ItemsSource="{x:Bind Providers}"
                                       ContainerContentChanging="ProviderSort_ContainerContentChanging"
@@ -1408,7 +1408,7 @@
                                         HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top"
                                         VerticalScrollBarVisibility="Auto" VerticalScrollMode="Auto"
                                         HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
-                           <StackPanel x:Name="ProviderDetailContent" GotFocus="ProviderDetailContent_GotFocus" MaxWidth="1120" Margin="28,28,36,12" Spacing="12">
+                           <StackPanel x:Name="ProviderDetailContent" GotFocus="ProviderDetailContent_GotFocus" Margin="28,28,28,12" Spacing="12">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                                 <TextBlock x:Name="ProviderDetailPageTitle" Text="供应商" Style="{StaticResource GatewayPageTitleStyle}" />
                                 <Button x:Name="ProviderDetailBackTopButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
@@ -1944,9 +1944,8 @@
 
                 <!-- ============ 统计 ============ -->
                 <Grid x:Name="StatisticsSection" SizeChanged="StatisticsSection_SizeChanged"
-                      MaxWidth="1120"
                       HorizontalAlignment="Stretch"
-                      Margin="28,0,36,0"
+                      Margin="28,0,28,0"
                       x:Load="{x:Bind UsageSectionState.IsLoaded, Mode=OneWay}"
                       Visibility="{x:Bind UsageSectionState.SectionVisibility, Mode=OneWay}">
                     <!-- One native viewport: the shared header scrolls with each view, and only log rows are virtualized. -->

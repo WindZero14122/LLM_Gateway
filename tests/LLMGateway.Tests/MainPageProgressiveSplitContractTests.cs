@@ -146,17 +146,17 @@ public sealed class MainPageProgressiveSplitContractTests
 
     [Theory]
     [InlineData(590, 16, 16)]
-    [InlineData(960, 36, 36)]
-    [InlineData(1192, 36, 36)]
-    [InlineData(1200, 36, 40)]
-    [InlineData(1376, 36, 128)]
-    [InlineData(1192.5, 36, 36.25)]
-    public void Provider_list_inset_preserves_the_original_centered_content_width(
+    [InlineData(960, 28, 28)]
+    [InlineData(1192, 28, 28)]
+    [InlineData(1200, 28, 28)]
+    [InlineData(1376, 28, 28)]
+    [InlineData(1192.5, 28, 28)]
+    public void Provider_list_inset_uses_the_responsive_outer_margin_without_a_width_cap(
         double paneWidth, double responsiveInset, double expectedInset)
     {
         var inset = LLMGateway.App.ProviderListViewportLayout.ResolveContentInset(paneWidth, responsiveInset);
         Assert.Equal(expectedInset, inset);
-        Assert.Equal(Math.Min(1120, paneWidth - 2 * responsiveInset), paneWidth - 2 * inset);
+        Assert.Equal(paneWidth - 2 * responsiveInset, paneWidth - 2 * inset);
     }
 
     [Fact]
@@ -175,7 +175,7 @@ public sealed class MainPageProgressiveSplitContractTests
         Assert.DoesNotContain(list.Elements(), element => element.Name.LocalName == "ListView.Template");
         var detail = Assert.Single(document.Descendants(), element =>
             (string?)element.Attribute(XamlNamespace + "Name") == "ProviderDetailContent");
-        Assert.Equal("1120", (string?)detail.Attribute("MaxWidth"));
+        Assert.Null(detail.Attribute("MaxWidth"));
     }
 
     private static string FindRepositoryRoot()

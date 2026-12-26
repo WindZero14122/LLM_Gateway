@@ -411,17 +411,16 @@ public sealed partial class MainPage : Page
     private bool _responsiveAppliedWideMargin;
     private NavigationViewItem? _lastNavigationItem;
 
-    private const double MainContentMaximumWidth = 1120;
     private bool _mainPageInsetsScheduled;
 
-    // Skills' existing leading rail (28/16) and Home's existing top rail (28/20).
-    // The trailing and bottom gutters keep their existing per-viewport behavior.
+    // Unified horizontal margins (28 wide / 16 narrow) so every page fills ContentGrid
+    // without an artificial 1120px cap or asymmetric side blank space.
     private static Thickness MainContentMargin(bool wide) => wide
-        ? new Thickness(28, 28, 36, 48)
+        ? new Thickness(28, 28, 28, 48)
         : new Thickness(16, 20, 16, 32);
 
     private static double ResolveMainContentLeadingInset(double viewportWidth, Thickness margin)
-        => margin.Left + Math.Max(0, (viewportWidth - margin.Left - margin.Right - MainContentMaximumWidth) / 2);
+        => margin.Left;
 
     private void RootContentHost_SizeChanged(object sender, SizeChangedEventArgs e)
     {
@@ -441,22 +440,18 @@ public sealed partial class MainPage : Page
         var wide = ActualWidth >= WidePageMarginThreshold;
         var margin = MainContentMargin(wide);
         var leading = ResolveMainContentLeadingInset(host.ActualWidth, margin);
-        // Routes may still use the extra width to the right of the common rail.
-        var scrollMargin = _currentSectionTag == "racepools"
-            ? new Thickness(leading, margin.Top, margin.Right, margin.Bottom)
-            : margin;
-        if (!stack.Margin.Equals(scrollMargin))
-            stack.Margin = scrollMargin;
+        if (!stack.Margin.Equals(margin))
+            stack.Margin = margin;
 
         if (SkillsSectionState.IsLoaded && SkillsSection is { } skills)
         {
-            var padding = new Thickness(leading, margin.Top, wide ? 28 : 16, wide ? 20 : 16);
+            var padding = new Thickness(leading, margin.Top, margin.Right, wide ? 20 : 16);
             if (!skills.Padding.Equals(padding))
                 skills.Padding = padding;
         }
         if (ProjectMemorySectionState.IsLoaded && ProjectMemorySection is { } projects)
         {
-            var padding = new Thickness(leading, margin.Top, wide ? 28 : 16, 0);
+            var padding = new Thickness(leading, margin.Top, margin.Right, 0);
             if (!projects.Padding.Equals(padding))
                 projects.Padding = padding;
         }
@@ -1372,7 +1367,7 @@ private void UpdateGatewayStatus()
         var isProviders = selectedTag == "providers";
         if (!isProviders && _quotaLifetime is not null) StopQuotaPolling();
         var isStatistics = selectedTag == "usage";
-        MainContentStackPanel.MaxWidth = selectedTag == "racepools" ? double.PositiveInfinity : MainContentMaximumWidth;
+        MainContentStackPanel.MaxWidth = double.PositiveInfinity;
         ApplyMainPageContentInsets();
         MainScrollViewer.Visibility = isHome || isSkills || isProjectMemory || isProviders || isStatistics ? Visibility.Collapsed : Visibility.Visible;
         ProvidersSectionState.SetVisible(isProviders);

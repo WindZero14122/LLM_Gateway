@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.14.9
+
+- 移除主窗口各页面（首页、路由、连接、供应商列表/详情、项目、技能、搜索、Key、统计、设置、关于）的 `1120` `MaxWidth` 宽度上限及宽窗口居中留白计算（`ResolveMainContentLeadingInset`、`ProviderListViewportLayout`）。
+- 统一宽窗口下主窗口各页面的水平外边距为左右各 `28`（窄窗口维持 `16`），消除右侧与内容区之间多余的不对称空白。
+
 ## 1.14.8
 
 - 将技能页状态吐司（`StatusToast`）适配液态玻璃外观：外层包裹浮层 `Border#SkillsStatusToastSurface`（`ContentCard.IsSurface` + `ContentCard.IsFloatingSurface`）并透明化 `InfoBar` 各严重级别实色背景，随关闭和定时收起同步隐藏容器。
