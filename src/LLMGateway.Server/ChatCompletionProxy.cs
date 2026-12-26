@@ -715,6 +715,13 @@ public sealed class ChatCompletionProxy(
                 upstreamUtf8Body = default;
             }
 
+            var injectBasaltIncludeUsage = provider.Kind == ProviderKind.Basalt && isStreaming && !RequestsIncludeUsage(requestRoot);
+            if (injectBasaltIncludeUsage)
+            {
+                upstreamJson = EnsureIncludeUsage(upstreamJson ?? Encoding.UTF8.GetString(upstreamUtf8Body.Span));
+                upstreamUtf8Body = default;
+            }
+
             var detailedRequestLogging = _runtimeConfiguration.DetailedRequestLoggingEnabled;
             if (detailedRequestLogging)
             {
@@ -768,7 +775,8 @@ public sealed class ChatCompletionProxy(
                 thinkingReplay && candidateModel is null && caller is not null ? provider.Id : null,
                 _deepSeekReasoningCache,
                 providerCredentialId,
-                caller).ConfigureAwait(false);
+                caller,
+                suppressUsageOnlyChunk: injectBasaltIncludeUsage).ConfigureAwait(false);
             var streamStatus = streamFailure switch
             {
                 "client_cancelled" => StatusCodes.Status499ClientClosedRequest,
@@ -978,7 +986,8 @@ public sealed class ChatCompletionProxy(
         string? reasoningProviderId = null,
         DeepSeekReasoningCache? reasoningCache = null,
         string? reasoningProviderCredentialId = null,
-        GatewayAuthenticationPartition? reasoningCaller = null)
+        GatewayAuthenticationPartition? reasoningCaller = null,
+        bool suppressUsageOnlyChunk = false)
     {
         context.Response.StatusCode = upstreamResponse.StatusCode;
         context.Response.ContentType = upstreamResponse.Message.Content.Headers.ContentType?.ToString() ?? "application/json";
@@ -1044,6 +1053,11 @@ public sealed class ChatCompletionProxy(
                 if (candidate.HasAnyValue)
                 {
                     tokens = candidate;
+                }
+
+                if (suppressUsageOnlyChunk && IsUsageOnlyChatChunk(@event.Data))
+                {
+                    continue;
                 }
 
                 if (writer is not null)
@@ -1240,6 +1254,54 @@ public sealed class ChatCompletionProxy(
             providerCredentialAttempts.Attempts,
             isFailureCatch ? "upstream_request_failed" : explicitFailureReason,
             oauthAccountScopeKey: null);
+    }
+
+    private static bool RequestsIncludeUsage(JsonElement requestRoot)
+        => requestRoot.TryGetProperty("stream_options", out var options) &&
+           options.ValueKind == JsonValueKind.Object &&
+           options.TryGetProperty("include_usage", out var includeUsage) &&
+           includeUsage.ValueKind == JsonValueKind.True;
+
+    private static string EnsureIncludeUsage(string json)
+    {
+        var root = System.Text.Json.Nodes.JsonNode.Parse(json)?.AsObject()
+            ?? throw new JsonException("Chat request must be a JSON object.");
+        if (root["stream_options"] is not System.Text.Json.Nodes.JsonObject options)
+        {
+            options = new System.Text.Json.Nodes.JsonObject();
+            root["stream_options"] = options;
+        }
+
+        options["include_usage"] = true;
+        return root.ToJsonString();
+    }
+
+    private static bool IsUsageOnlyChatChunk(string data)
+    {
+        if (string.IsNullOrWhiteSpace(data) || string.Equals(data.Trim(), "[DONE]", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(data);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                (root.TryGetProperty("error", out var error) && error.ValueKind is not JsonValueKind.Null and not JsonValueKind.Undefined) ||
+                !root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            return root.TryGetProperty("choices", out var choices) &&
+                   choices.ValueKind == JsonValueKind.Array &&
+                   choices.GetArrayLength() == 0;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private sealed record ResponseUsageCapture(UsageTokens Tokens, long? TimeToFirstMeaningfulOutputMilliseconds);

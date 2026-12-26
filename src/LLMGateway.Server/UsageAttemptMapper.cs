@@ -46,6 +46,12 @@ internal static class UsageAttemptMapper
             ];
         }
 
+        var priorDurationMs = 0L;
+        for (var i = 0; i < transportAttempts.Count - 1; i++)
+        {
+            priorDurationMs += Math.Max(0L, transportAttempts[i].DurationMs);
+        }
+
         var attempts = new UsageAttempt[transportAttempts.Count];
         for (var index = 0; index < transportAttempts.Count; index++)
         {
@@ -58,6 +64,10 @@ internal static class UsageAttemptMapper
                     : source.StatusCode;
             var attemptTokens = isFinal ? tokens : UsageTokens.Unknown;
             var attemptTtft = isFinal ? timeToFirstMeaningfulOutputMilliseconds : null;
+            // Transport attempts stop at ResponseHeadersRead; the final attempt owns end-to-end streaming time.
+            var attemptDuration = isFinal
+                ? Math.Max(source.DurationMs, Math.Max(0L, durationMilliseconds - priorDurationMs))
+                : source.DurationMs;
             var attemptFailure = isFinal ? failureReason ?? source.FailureReason : source.FailureReason;
             attempts[index] = CreateAttempt(
                 providerId,
@@ -68,7 +78,7 @@ internal static class UsageAttemptMapper
                 wasCancelled && isFinal,
                 attemptTokens,
                 attemptTtft,
-                source.DurationMs,
+                attemptDuration,
                 pricing,
                 attemptFailure,
                 source.OAuthAccountScopeKey ?? oauthAccountScopeKey,

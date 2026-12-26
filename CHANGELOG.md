@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.14.1
+
+- 修复 Basalt（及通过传输尝试采集耗时的流式请求）无法统计 API 性能的问题：
+  - `UsageAttemptMapper` 在存在 `UpstreamTransportAttempt` 记录时，最终尝试的耗时改为使用端到端请求耗时（扣除先前失败重试耗时），不再误用停在响应头到达时刻的 `DurationMs`，避免 `DurationMilliseconds <= TTFT` 导致输出速度样本全部被丢弃。
+  - `/v1/responses` 转 Chat Completions（及 Anthropic Messages）适配器现在将首字延迟（TTFT）写入用量捕获容器。
+  - 流式转发至 Basalt 时，若调用方未显式请求 `stream_options.include_usage: true`，网关向上游补充该参数以采集最终 Token 用量；直连 `/v1/chat/completions`（及经其桥接的 `/v1/messages`）会在调用方未请求时隐藏注入产生的纯 usage 尾帧（`choices: []`），不改变下游响应结构。
+
 ## 1.14.0
 
 - 对齐 `1.13.0` 基线，合入安全的多 Key 模板布局/顺序建议同步基础设施与隔离 UI 组件（含独立登记与离线配对宿主服务、受控自动收件调度器、生产系统 TLS 传输、收件端/发布端窄会话门面及液态玻璃视图组件）。

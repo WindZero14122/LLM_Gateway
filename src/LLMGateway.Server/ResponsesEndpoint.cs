@@ -835,6 +835,7 @@ public static class ResponsesEndpoint
                     providerCredentialRevision,
                     upstreamProtocol).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
                 usageCapture.ResponsePayload = adapted.Body;
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
                 if (isCompactionTurn)
@@ -866,6 +867,7 @@ public static class ResponsesEndpoint
                     attempts,
                     providerCredentialRevision).ConfigureAwait(false);
                 usageCapture.Tokens = adapted.Tokens;
+                usageCapture.TimeToFirstMeaningfulOutputMilliseconds = adapted.TimeToFirstMeaningfulOutputMilliseconds;
                 usageCapture.ResponsePayload = adapted.Body;
                 if (!adapted.IsSuccessStatusCode) usageCapture.TransportFailureCode = adapted.StatusCode;
                 if (isCompactionTurn) usageCapture.ResponseStreaming = false;
