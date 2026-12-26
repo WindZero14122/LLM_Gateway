@@ -15,7 +15,7 @@ on:
       - 'NuGet.Config'
       - 'LLMGateway.slnx'
   push:
-    branches: [main, 'codex/release-1.0.0', 'codex/publish-v1.0.0']
+    branches: [main, 'codex/release-1.0.0', 'codex/publish-v1.0.0', 'codex/fluent-installer-standard']
   workflow_dispatch:
 
 permissions:
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      - name: Build self-contained Inno Setup EXE
+      - name: Build and smoke-test the offline Fluent installer EXE
         id: candidate
         shell: pwsh
         env:
@@ -234,9 +234,10 @@ jobs:
             }
           }
 
-          function Invoke-InstalledAppReadiness($directory, $phase) {
+          function Invoke-InstalledAppReadiness($directory, $phase, $updateInstaller = $null) {
             $exe = Join-Path $directory 'LLMGateway.exe'
             $app = Start-Process -FilePath $exe -WorkingDirectory $directory -PassThru
+            $updater = $null
             try {
               $deadline = [DateTime]::UtcNow.AddSeconds(75)
               $ready = $false
@@ -253,6 +254,16 @@ jobs:
               } until ($ready -or [DateTime]::UtcNow -gt $deadline)
               if (-not $ready) { throw "$phase did not serve its loopback health endpoint." }
 
+              if ($updateInstaller) {
+                $updateLog = Join-Path $env:RUNNER_TEMP 'LLMGateway-old-client-update.log'
+                $start = [System.Diagnostics.ProcessStartInfo]::new($updateInstaller)
+                $start.UseShellExecute = $false
+                foreach ($arg in @('/SILENT','/NORESTART','/NOCLOSEAPPLICATIONS','/NORESTARTAPPLICATIONS',
+                    "/DIR=$directory", "/UPDATEPID=$($app.Id)", "/UPDATESTART=$($app.StartTime.ToFileTimeUtc())", "/LOG=$updateLog")) {
+                  $start.ArgumentList.Add($arg)
+                }
+                $updater = [System.Diagnostics.Process]::Start($start)
+              }
               $event = [System.Threading.EventWaitHandle]::OpenExisting('Local\LLMGateway.SingleInstance.InstallerExit')
               try {
                 if (-not $event.Set() -or -not $app.WaitForExit(30000) -or $app.ExitCode -ne 0) {
@@ -261,7 +272,12 @@ jobs:
               } finally {
                 $event.Dispose()
               }
+              if ($updater -and (!$updater.WaitForExit(120000) -or $updater.ExitCode -ne 0)) {
+                if (Test-Path -LiteralPath $updateLog -PathType Leaf) { Get-Content -LiteralPath $updateLog -Tail 50 }
+                throw 'The candidate did not complete the old application update invocation.'
+              }
             } finally {
+              if ($updater) { $updater.Dispose() }
               $app.Refresh()
               if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
             }
@@ -306,8 +322,8 @@ jobs:
           $databaseHash = (Get-FileHash -LiteralPath $db).Hash
           $attachmentHash = (Get-FileHash -LiteralPath $attachment).Hash
 
-          # No /DIR: the shared AppId must find and replace the original installation.
-          Invoke-SilentInstaller $candidate 'upgrade' $null
+          # Use the old client's arguments and the actual pinned app's identity.
+          Invoke-InstalledAppReadiness $target '0.97.6 requesting update' $candidate
           if ((Get-FileHash -LiteralPath $program).Hash -ne $expectedHash) {
             throw 'Upgrade did not replace the program in the previous custom directory.'
           }
@@ -332,6 +348,52 @@ jobs:
         shell: powershell
         run: |
           & ./eng/Smoke-InstallerDraft.ps1
+
+      - name: Uninstall the upgraded candidate and keep user data
+        if: matrix.smoke == 'upgrade'
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'LLMGateway-previous-custom-dir'
+          $program = Join-Path $directory 'LLMGateway.exe'
+          $database = Join-Path $directory 'data/gateway.db'
+          $attachment = Join-Path $directory 'data/fixture.txt'
+          $running = @(Get-CimInstance Win32_Process -Filter "Name = 'LLMGateway.exe'" |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.Equals($program, [StringComparison]::OrdinalIgnoreCase) })
+          if ($running.Count -ne 0) { throw 'The upgraded app is still running before uninstall.' }
+          $uninstallers = @(Get-ChildItem -LiteralPath $directory -File -Filter 'unins*.exe')
+          if ($uninstallers.Count -ne 1) { throw 'Expected one uninstaller after the in-place upgrade.' }
+          $process = Start-Process -FilePath $uninstallers[0].FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $program)) {
+            throw 'The upgraded candidate did not uninstall cleanly.'
+          }
+          if (-not (Test-Path -LiteralPath $database -PathType Leaf) -or
+              -not (Test-Path -LiteralPath $attachment -PathType Leaf)) {
+            throw 'Uninstall removed the user database or companion data file.'
+          }
+
+      - name: Open the final Fluent installer and cancel without installing
+        if: matrix.architecture == 'x64' && matrix.smoke == 'clean'
+        shell: powershell
+        env:
+          CANDIDATE_PATH: ${{ steps.candidate.outputs.installer }}
+        run: ./eng/Smoke-FluentInstaller.ps1 -Installer $env:CANDIDATE_PATH
+
+      - name: Check old-client silent argument and process-identity compatibility
+        if: matrix.architecture == 'x64' && matrix.smoke == 'clean'
+        shell: pwsh
+        run: ./eng/Smoke-InAppUpdateInstaller.ps1
+
+      - name: Uninstall the clean candidate on the disposable runner
+        if: matrix.smoke == 'clean'
+        shell: pwsh
+        run: |
+          $directory = Join-Path $env:RUNNER_TEMP 'LLMGateway-clean-install'
+          $uninstallers = @(Get-ChildItem -LiteralPath $directory -File -Filter 'unins*.exe')
+          if ($uninstallers.Count -ne 1) { throw 'Expected one installed uninstaller.' }
+          $process = Start-Process -FilePath $uninstallers[0].FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru
+          if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $directory 'LLMGateway.exe'))) {
+            throw 'The installed candidate did not uninstall cleanly.'
+          }
 
       - name: Record the accepted installer checksum
         if: github.repository == 'WindZero14122/LLM_Gateway' && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.smoke == 'clean'
