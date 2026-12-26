@@ -4,11 +4,11 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:local="using:LLMGateway.App">
-    <Grid x:Name="GitOverlayHost">
-        <Grid x:Name="GitPageRoot" RowDefinitions="*,Auto" Margin="6,6,6,8" GotFocus="GitPageRoot_GotFocus"
+    <Grid x:Name="GitOverlayHost" SizeChanged="GitOverlayHost_SizeChanged">
+        <Grid x:Name="GitPageRoot" Margin="6,6,6,8" GotFocus="GitPageRoot_GotFocus"
               AutomationProperties.AutomationId="SidebarGitPageRoot"
               AutomationProperties.Name="Git 工作树">
-            <Grid x:Name="DandelionSurface" Grid.Row="0">
+            <Grid x:Name="DandelionSurface">
                 <ScrollViewer x:Name="DandelionScrollViewer"
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
@@ -30,48 +30,50 @@
                               HorizontalAlignment="Center" VerticalAlignment="Center"
                               IsActive="False" Visibility="Collapsed" />
             </Grid>
-
-            <Border x:Name="InspectorCard" Grid.Row="1" Margin="0,8,0,0" Padding="10,9" CornerRadius="8" BorderThickness="1"
-                    Visibility="Collapsed"
-                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    AutomationProperties.AutomationId="SidebarGitInspectorCard">
-                <Border.RenderTransform>
-                    <TranslateTransform x:Name="InspectorSlide" />
-                </Border.RenderTransform>
-                <StackPanel Spacing="6">
-                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
-                        <StackPanel Spacing="2">
-                            <TextBlock x:Name="InspectorTitleText" FontSize="13" FontWeight="SemiBold"
-                                       TextTrimming="CharacterEllipsis"
-                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
-                            <TextBlock x:Name="InspectorSubtitleText" FontSize="11.5" TextWrapping="Wrap"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                        </StackPanel>
-                        <Button Grid.Column="1" Width="26" Height="26" Padding="0"
-                                Click="CloseInspectorButton_Click"
-                                ToolTipService.ToolTip="关闭详情"
-                                AutomationProperties.Name="关闭详情">
-                            <FontIcon Glyph="&#xE711;" FontSize="11" />
-                        </Button>
-                    </Grid>
-
-                    <TextBlock x:Name="InspectorMetaText" FontSize="11.5" TextWrapping="Wrap"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-
-                    <StackPanel x:Name="InspectorCommitsPanel" Spacing="3" Visibility="Collapsed" />
-
-                    <StackPanel x:Name="InspectorActionsPanel" Orientation="Horizontal" Spacing="6" Margin="0,2,0,0">
-                        <Button x:Name="OpenExplorerButton" Content="打开目录" FontSize="11.5" Padding="8,4"
-                                Click="OpenExplorerButton_Click" Visibility="Collapsed" />
-                        <Button x:Name="CopyPathOrShaButton" Content="复制路径" FontSize="11.5" Padding="8,4"
-                                Click="CopyPathOrShaButton_Click" />
-                        <Button x:Name="OpenTerminalButton" Content="终端打开" FontSize="11.5" Padding="8,4"
-                                Click="OpenTerminalButton_Click" Visibility="Collapsed" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
         </Grid>
+
+        <Border x:Name="InspectorCard" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
+                Canvas.ZIndex="10" Margin="6,0,6,0" Padding="10,9"
+                CornerRadius="8,8,0,0" BorderThickness="1,1,1,0"
+                Visibility="Collapsed"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                AutomationProperties.AutomationId="SidebarGitInspectorCard">
+            <Border.RenderTransform>
+                <TranslateTransform x:Name="InspectorSlide" />
+            </Border.RenderTransform>
+            <StackPanel Spacing="6">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="6">
+                    <StackPanel Spacing="2">
+                        <TextBlock x:Name="InspectorTitleText" FontSize="13" FontWeight="SemiBold"
+                                   TextTrimming="CharacterEllipsis"
+                                   Foreground="{ThemeResource TextFillColorPrimaryBrush}" />
+                        <TextBlock x:Name="InspectorSubtitleText" FontSize="11.5" TextWrapping="Wrap"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Width="26" Height="26" Padding="0"
+                            Click="CloseInspectorButton_Click"
+                            ToolTipService.ToolTip="关闭详情"
+                            AutomationProperties.Name="关闭详情">
+                        <FontIcon Glyph="&#xE711;" FontSize="11" />
+                    </Button>
+                </Grid>
+
+                <TextBlock x:Name="InspectorMetaText" FontSize="11.5" TextWrapping="Wrap"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+
+                <StackPanel x:Name="InspectorCommitsPanel" Spacing="3" Visibility="Collapsed" />
+
+                <StackPanel x:Name="InspectorActionsPanel" Orientation="Horizontal" Spacing="6" Margin="0,2,0,0">
+                    <Button x:Name="OpenExplorerButton" Content="打开目录" FontSize="11.5" Padding="8,4"
+                            Click="OpenExplorerButton_Click" Visibility="Collapsed" />
+                    <Button x:Name="CopyPathOrShaButton" Content="复制路径" FontSize="11.5" Padding="8,4"
+                            Click="CopyPathOrShaButton_Click" />
+                    <Button x:Name="OpenTerminalButton" Content="终端打开" FontSize="11.5" Padding="8,4"
+                            Click="OpenTerminalButton_Click" Visibility="Collapsed" />
+                </StackPanel>
+            </StackPanel>
+        </Border>
 
         <Border x:Name="GitMenuPanel" VerticalAlignment="Top" HorizontalAlignment="Stretch"
                 Canvas.ZIndex="20" Visibility="Collapsed" CornerRadius="0,0,8,8"

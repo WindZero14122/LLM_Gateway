@@ -26,6 +26,8 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     private readonly SidebarBrowserHoverTracker _hoverTracker = new();
     private readonly DispatcherQueueTimer _watcherDebounceTimer;
     private readonly DispatcherQueueTimer _menuTransitionTimer;
+    private readonly DispatcherQueueTimer _menuExitGuardTimer;
+    private readonly DispatcherQueueTimer _inspectorExitGuardTimer;
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private readonly List<FileSystemWatcher> _gitWatchers = [];
 
@@ -41,8 +43,14 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     private bool _hasAppearanceState;
     private MainWindowBackgroundRenderState _appearanceState;
     private bool _shutdown;
-    private Storyboard? _menuEntrance;
-    private Storyboard? _inspectorEntrance;
+    private Storyboard? _menuAnimation;
+    private EventHandler<object>? _menuAnimationCompleted;
+    private SidebarBrowserToolbarVisualPhase _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    private long _menuAnimationGeneration;
+    private Storyboard? _inspectorAnimation;
+    private EventHandler<object>? _inspectorAnimationCompleted;
+    private SidebarBrowserToolbarVisualPhase _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    private long _inspectorAnimationGeneration;
 
     private string? _watchedCommonGitDir;
     private GitDandelionSnapshot? _snapshot;
@@ -61,6 +69,24 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             SyncMenuPointerExit();
             UpdateMenuHoverState();
         }, "SidebarGitPage.MenuTransitionTimer");
+        _menuExitGuardTimer = DispatcherQueue.CreateTimer();
+        _menuExitGuardTimer.Interval = SidebarTopSlide.ExitDuration + SidebarBrowserToolbarState.ExitGuardMargin;
+        _menuExitGuardTimer.IsRepeating = false;
+        _menuExitGuardTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            _menuExitGuardTimer.Stop();
+            if (!_shutdown && _menuVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                ApplyMenuCollapsedImmediate();
+        }, "SidebarGitPage.MenuExitGuard");
+        _inspectorExitGuardTimer = DispatcherQueue.CreateTimer();
+        _inspectorExitGuardTimer.Interval = SidebarBottomSlide.ExitDuration + SidebarBrowserToolbarState.ExitGuardMargin;
+        _inspectorExitGuardTimer.IsRepeating = false;
+        _inspectorExitGuardTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            _inspectorExitGuardTimer.Stop();
+            if (!_shutdown && _inspectorVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                ApplyInspectorCollapsedImmediate();
+        }, "SidebarGitPage.InspectorExitGuard");
         _watcherDebounceTimer = DispatcherQueue.CreateTimer();
         _watcherDebounceTimer.Interval = TimeSpan.FromMilliseconds(320);
         _watcherDebounceTimer.IsRepeating = false;
@@ -81,8 +107,12 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         ActualThemeChanged += (_, _) =>
         {
             if (_shutdown) return;
-            if (_hasAppearanceState && !IsGitMenuOpen)
-                ApplyMaterialSurfaces(_appearanceState);
+            if (_hasAppearanceState)
+            {
+                if (!IsMenuSurfaceVisible)
+                    MaterialSurface.Apply(GitMenuPanel, _appearanceState, drawCardEdge: false);
+                ApplyInspectorMaterial(_appearanceState);
+            }
             if (_snapshot is not null)
                 RenderDandelion();
         };
@@ -95,9 +125,24 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     internal event Action? MenuSurfaceVisibilityChanged;
     internal event Action? SwitchProjectRequested;
 
-    internal bool IsGitMenuOpen => GitMenuPanel.Visibility == Visibility.Visible;
+    internal bool IsGitMenuOpen =>
+        GitMenuPanel.Visibility == Visibility.Visible &&
+        SidebarFilesToolbarState.IsLogicallyOpen(_menuVisualPhase);
+    internal bool IsMenuSurfaceVisible => GitMenuPanel.Visibility == Visibility.Visible;
     internal bool IsRootSelectorOpen => RootSelectorCombo.IsDropDownOpen;
     internal Border MenuSurface => GitMenuPanel;
+
+    private bool IsInspectorLogicallyOpen =>
+        InspectorCard.Visibility == Visibility.Visible &&
+        SidebarFilesToolbarState.IsLogicallyOpen(_inspectorVisualPhase);
+
+    private void GitOverlayHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        GitOverlayHost.Clip = new RectangleGeometry
+        {
+            Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height)
+        };
+    }
 
     internal void ConfigureMenuTrigger(FrameworkElement? trigger, IntPtr windowHandle)
     {
@@ -173,26 +218,9 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         ShowGitMenu(focusOnOpen);
     }
 
-    private void ShowGitMenu(bool focusOnOpen)
-    {
-        if (_shutdown || !_isActive || IsGitMenuOpen) return;
-        GitMenuOpening?.Invoke();
-        GitMenuPanel.Visibility = Visibility.Visible;
-        var hostHeight = GitOverlayHost.ActualHeight;
-        var hostWidth = Math.Max(0, GitOverlayHost.ActualWidth - GitMenuPanel.Margin.Left - GitMenuPanel.Margin.Right);
-        GitMenuPanel.Measure(new Size(hostWidth, hostHeight));
-        var motion = SidebarTopSlide.Resolve(GitMenuPanel.DesiredSize.Height, hostHeight, 0, opening: true, fromClosed: true);
-        PlayEntrance(ref _menuEntrance, GitMenuSlide, motion.From);
-        if (focusOnOpen)
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                if (!IsGitMenuOpen || !_isActive || _shutdown) return;
-                if (RootSelectorCombo.Visibility == Visibility.Visible && RootSelectorCombo.Focus(FocusState.Keyboard)) return;
-                if (!RefreshButton.Focus(FocusState.Keyboard)) SwitchGitProjectButton.Focus(FocusState.Keyboard);
-            });
-    }
+    internal void DismissGitMenu() => DismissGitMenuCore(hideImmediately: false);
 
-    internal void DismissGitMenu()
+    private void DismissGitMenuCore(bool hideImmediately)
     {
         _menuTransitionTimer.Stop();
         _hoverTracker.Reset();
@@ -202,15 +230,314 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             new SidebarFilesToolbarSignals(false, false, false, false, false),
             _clock.Elapsed,
             collapseImmediately: true);
-        CollapseGitMenuVisual();
+        if (hideImmediately)
+            ApplyMenuCollapsedImmediate();
+        else
+            StartMenuExit();
     }
 
-    private void CollapseGitMenuVisual()
+    private void ShowGitMenu(bool focusOnOpen)
     {
-        if (!IsGitMenuOpen) return;
+        if (_shutdown || !_isActive || IsGitMenuOpen) return;
+        GitMenuOpening?.Invoke();
+        var fromClosed = _menuVisualPhase == SidebarBrowserToolbarVisualPhase.Closed;
+        var liveOffset = GitMenuSlide.Y;
+        var generation = StopMenuAnimation();
+
+        _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
+        GitMenuPanel.IsHitTestVisible = true;
+        GitMenuPanel.Visibility = Visibility.Visible;
+
+        var hostHeight = GitOverlayHost.ActualHeight;
+        var hostWidth = Math.Max(0, GitOverlayHost.ActualWidth - GitMenuPanel.Margin.Left - GitMenuPanel.Margin.Right);
+        GitMenuPanel.Measure(new Size(hostWidth, hostHeight));
+        var motion = SidebarTopSlide.Resolve(GitMenuPanel.DesiredSize.Height, hostHeight, liveOffset, opening: true, fromClosed: fromClosed);
+        if (!AreAnimationsEnabled() || motion.From == motion.To)
+        {
+            GitMenuSlide.Y = 0;
+            _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+        }
+        else
+        {
+            GitMenuSlide.Y = motion.From;
+            StartPanelSlide(
+                GitMenuSlide,
+                motion.From,
+                motion.To,
+                SidebarTopSlide.EntranceDuration,
+                EasingMode.EaseOut,
+                isClosing: false,
+                generation,
+                ref _menuAnimation,
+                ref _menuAnimationCompleted,
+                guardTimer: null,
+                onComplete: CompleteMenuAnimation);
+        }
+
+        if (focusOnOpen)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!IsGitMenuOpen || !_isActive || _shutdown) return;
+                if (RootSelectorCombo.Visibility == Visibility.Visible && RootSelectorCombo.Focus(FocusState.Keyboard)) return;
+                if (!RefreshButton.Focus(FocusState.Keyboard)) SwitchGitProjectButton.Focus(FocusState.Keyboard);
+            });
+    }
+
+    private void StartMenuExit()
+    {
+        if (GitMenuPanel.Visibility != Visibility.Visible)
+        {
+            _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+            return;
+        }
+        if (!AreAnimationsEnabled() || _shutdown || !_isActive)
+        {
+            ApplyMenuCollapsedImmediate();
+            return;
+        }
+        if (_menuVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+            return;
+
         RootSelectorCombo.IsDropDownOpen = false;
-        _menuEntrance?.Stop();
+        var panelHeight = GitMenuPanel.ActualHeight > 0 ? GitMenuPanel.ActualHeight : GitMenuPanel.DesiredSize.Height;
+        var motion = SidebarTopSlide.Resolve(panelHeight, GitOverlayHost.ActualHeight, GitMenuSlide.Y, opening: false);
+        var generation = StopMenuAnimation();
+
+        _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Closing;
+        GitMenuPanel.IsHitTestVisible = false;
+        GitMenuSlide.Y = motion.From;
+        StartPanelSlide(
+            GitMenuSlide,
+            motion.From,
+            motion.To,
+            SidebarTopSlide.ExitDuration,
+            EasingMode.EaseIn,
+            isClosing: true,
+            generation,
+            ref _menuAnimation,
+            ref _menuAnimationCompleted,
+            _menuExitGuardTimer,
+            CompleteMenuAnimation);
+    }
+
+    private void CompleteMenuAnimation(object? sender, long generation, bool isClosing)
+    {
+        if (_shutdown || generation != _menuAnimationGeneration || !ReferenceEquals(sender, _menuAnimation))
+            return;
+
+        if (isClosing)
+        {
+            if (_menuVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                ApplyMenuCollapsedImmediate();
+            return;
+        }
+
+        if (_menuVisualPhase != SidebarBrowserToolbarVisualPhase.Opening)
+            return;
+
+        StopMenuAnimation();
+        GitMenuSlide.Y = 0;
+        GitMenuPanel.IsHitTestVisible = true;
+        _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+    }
+
+    private void ApplyMenuCollapsedImmediate()
+    {
+        StopMenuAnimation();
+        RootSelectorCombo.IsDropDownOpen = false;
         GitMenuPanel.Visibility = Visibility.Collapsed;
+        GitMenuSlide.Y = 0;
+        GitMenuPanel.IsHitTestVisible = true;
+        _menuVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    }
+
+    private long StopMenuAnimation()
+    {
+        var generation = ++_menuAnimationGeneration;
+        _menuExitGuardTimer.Stop();
+        if (_menuAnimation is not { } storyboard) return generation;
+        _menuAnimation = null;
+        if (_menuAnimationCompleted is { } handler)
+        {
+            storyboard.Completed -= handler;
+            _menuAnimationCompleted = null;
+        }
+        storyboard.Stop();
+        return generation;
+    }
+
+    private void ShowInspector()
+    {
+        if (_shutdown || !_isActive) return;
+        if (IsInspectorLogicallyOpen) return;
+
+        var fromClosed = _inspectorVisualPhase == SidebarBrowserToolbarVisualPhase.Closed;
+        var liveOffset = InspectorSlide.Y;
+        var generation = StopInspectorAnimation();
+
+        _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Opening;
+        InspectorCard.IsHitTestVisible = true;
+        InspectorCard.Visibility = Visibility.Visible;
+
+        var hostHeight = GitOverlayHost.ActualHeight;
+        var hostWidth = Math.Max(0, GitOverlayHost.ActualWidth - InspectorCard.Margin.Left - InspectorCard.Margin.Right);
+        InspectorCard.Measure(new Size(hostWidth, hostHeight));
+        var motion = SidebarBottomSlide.Resolve(InspectorCard.DesiredSize.Height, hostHeight, liveOffset, opening: true, fromClosed: fromClosed);
+        if (!AreAnimationsEnabled() || motion.From == motion.To)
+        {
+            InspectorSlide.Y = 0;
+            _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+            return;
+        }
+
+        InspectorSlide.Y = motion.From;
+        StartPanelSlide(
+            InspectorSlide,
+            motion.From,
+            motion.To,
+            SidebarBottomSlide.EntranceDuration,
+            EasingMode.EaseOut,
+            isClosing: false,
+            generation,
+            ref _inspectorAnimation,
+            ref _inspectorAnimationCompleted,
+            guardTimer: null,
+            onComplete: CompleteInspectorAnimation);
+    }
+
+    private void HideInspector(bool hideImmediately = false)
+    {
+        if (InspectorCard.Visibility != Visibility.Visible)
+        {
+            _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+            return;
+        }
+        if (hideImmediately || !AreAnimationsEnabled() || _shutdown || !_isActive)
+        {
+            ApplyInspectorCollapsedImmediate();
+            return;
+        }
+        if (_inspectorVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+            return;
+
+        var panelHeight = InspectorCard.ActualHeight > 0 ? InspectorCard.ActualHeight : InspectorCard.DesiredSize.Height;
+        var motion = SidebarBottomSlide.Resolve(panelHeight, GitOverlayHost.ActualHeight, InspectorSlide.Y, opening: false);
+        var generation = StopInspectorAnimation();
+
+        _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Closing;
+        InspectorCard.IsHitTestVisible = false;
+        InspectorSlide.Y = motion.From;
+        StartPanelSlide(
+            InspectorSlide,
+            motion.From,
+            motion.To,
+            SidebarBottomSlide.ExitDuration,
+            EasingMode.EaseIn,
+            isClosing: true,
+            generation,
+            ref _inspectorAnimation,
+            ref _inspectorAnimationCompleted,
+            _inspectorExitGuardTimer,
+            CompleteInspectorAnimation);
+    }
+
+    private void CompleteInspectorAnimation(object? sender, long generation, bool isClosing)
+    {
+        if (_shutdown || generation != _inspectorAnimationGeneration || !ReferenceEquals(sender, _inspectorAnimation))
+            return;
+
+        if (isClosing)
+        {
+            if (_inspectorVisualPhase == SidebarBrowserToolbarVisualPhase.Closing)
+                ApplyInspectorCollapsedImmediate();
+            return;
+        }
+
+        if (_inspectorVisualPhase != SidebarBrowserToolbarVisualPhase.Opening)
+            return;
+
+        StopInspectorAnimation();
+        InspectorSlide.Y = 0;
+        InspectorCard.IsHitTestVisible = true;
+        _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Open;
+    }
+
+    private void ApplyInspectorCollapsedImmediate()
+    {
+        StopInspectorAnimation();
+        InspectorCard.Visibility = Visibility.Collapsed;
+        InspectorSlide.Y = 0;
+        InspectorCard.IsHitTestVisible = true;
+        _inspectorVisualPhase = SidebarBrowserToolbarVisualPhase.Closed;
+    }
+
+    private long StopInspectorAnimation()
+    {
+        var generation = ++_inspectorAnimationGeneration;
+        _inspectorExitGuardTimer.Stop();
+        if (_inspectorAnimation is not { } storyboard) return generation;
+        _inspectorAnimation = null;
+        if (_inspectorAnimationCompleted is { } handler)
+        {
+            storyboard.Completed -= handler;
+            _inspectorAnimationCompleted = null;
+        }
+        storyboard.Stop();
+        return generation;
+    }
+
+    private void StartPanelSlide(
+        TranslateTransform transform,
+        double from,
+        double to,
+        TimeSpan durationSpan,
+        EasingMode easingMode,
+        bool isClosing,
+        long generation,
+        ref Storyboard? targetStoryboard,
+        ref EventHandler<object>? targetCompleted,
+        DispatcherQueueTimer? guardTimer,
+        Action<object?, long, bool> onComplete)
+    {
+        var slide = new DoubleAnimation
+        {
+            From = from,
+            To = to,
+            Duration = new Duration(durationSpan),
+            EnableDependentAnimation = true,
+            EasingFunction = new CubicEase { EasingMode = easingMode }
+        };
+        Storyboard.SetTarget(slide, transform);
+        Storyboard.SetTargetProperty(slide, "Y");
+
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(slide);
+        EventHandler<object> completed = (sender, _) => onComplete(sender, generation, isClosing);
+        storyboard.Completed += completed;
+        targetStoryboard = storyboard;
+        targetCompleted = completed;
+
+        try
+        {
+            storyboard.Begin();
+            guardTimer?.Start();
+        }
+        catch
+        {
+            onComplete(storyboard, generation, isClosing);
+        }
+    }
+
+    private bool AreAnimationsEnabled()
+    {
+        try
+        {
+            return _uiSettings.AnimationsEnabled;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private void GitMenuPanel_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -264,7 +591,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         if (expanded && !IsGitMenuOpen)
             ShowGitMenu(focusOnOpen: false);
         else if (!expanded && IsGitMenuOpen)
-            CollapseGitMenuVisual();
+            StartMenuExit();
 
         var transitionPending = _hoverTracker.IsPointerOver ||
                                 _menuState.GetRemainingDwellDelay(now).HasValue ||
@@ -328,27 +655,8 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     private void SwitchGitProjectButton_Click(object sender, RoutedEventArgs e)
     {
         if (_shutdown || !_isActive || !IsGitMenuOpen) return;
-        DismissGitMenu();
+        DismissGitMenuCore(hideImmediately: true);
         SwitchProjectRequested?.Invoke();
-    }
-
-    private void PlayEntrance(ref Storyboard? entrance, TranslateTransform transform, double from)
-    {
-        entrance?.Stop();
-        if (!_uiSettings.AnimationsEnabled || from == 0) return;
-        var slide = new DoubleAnimation
-        {
-            From = from,
-            To = 0,
-            Duration = new Duration(SidebarTopSlide.EntranceDuration),
-            EnableDependentAnimation = true,
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
-        Storyboard.SetTarget(slide, transform);
-        Storyboard.SetTargetProperty(slide, "Y");
-        entrance = new Storyboard();
-        entrance.Children.Add(slide);
-        entrance.Begin();
     }
 
     public Task NavigateToPrimaryPageAsync()
@@ -380,8 +688,8 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         _isActive = active;
         if (!active)
         {
-            DismissGitMenu();
-            _inspectorEntrance?.Stop();
+            DismissGitMenuCore(hideImmediately: true);
+            HideInspector(hideImmediately: true);
         }
 
         if (becameActive && (_snapshot is null || _dirtyWhileInactive))
@@ -402,15 +710,26 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     private void ApplyMaterialSurfaces(MainWindowBackgroundRenderState state)
     {
         MaterialSurface.Apply(GitMenuPanel, state, drawCardEdge: false);
-        MaterialSurface.Apply(InspectorCard, state, floating: false);
+        ApplyInspectorMaterial(state);
+    }
+
+    private void ApplyInspectorMaterial(MainWindowBackgroundRenderState state)
+    {
+        MaterialSurface.Apply(InspectorCard, state, floating: true, drawCardEdge: false);
+        if (state.EffectiveMaterialStyle == WindowMaterialStyle.LiquidGlass)
+        {
+            InspectorCard.BorderBrush = LiquidGlassLighting.CreateXamlBrush(
+                InspectorCard.ActualTheme == ElementTheme.Light,
+                LiquidGlassLightLayer.Edge);
+        }
     }
 
     internal void Shutdown()
     {
         _shutdown = true;
         _isActive = false;
-        DismissGitMenu();
-        _inspectorEntrance?.Stop();
+        DismissGitMenuCore(hideImmediately: true);
+        HideInspector(hideImmediately: true);
         _watcherDebounceTimer.Stop();
         DisposeWatchers();
         CancelInFlightLoad();
@@ -468,8 +787,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     {
         _selectedWorktreePath = null;
         _selectedCommitSha = null;
-        _inspectorEntrance?.Stop();
-        InspectorCard.Visibility = Visibility.Collapsed;
+        HideInspector();
         if (_snapshot is not null)
             RenderDandelion();
     }
@@ -562,7 +880,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
     {
         DandelionCanvas.Children.Clear();
         DandelionCanvas.Height = 0;
-        InspectorCard.Visibility = Visibility.Collapsed;
+        HideInspector(hideImmediately: true);
         EmptyStateText.Text = message;
         EmptyStatePanel.Visibility = Visibility.Visible;
         RepoTitleText.Text = "Git 蒲公英视图";
@@ -925,31 +1243,29 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
 
     private void SelectWorktree(GitWorktreeEntry wt)
     {
-        var changed = !string.Equals(_selectedWorktreePath, wt.Path, StringComparison.OrdinalIgnoreCase) ||
-                      InspectorCard.Visibility != Visibility.Visible;
+        var shouldOpen = !IsInspectorLogicallyOpen;
         _selectedWorktreePath = wt.Path;
         _selectedCommitSha = null;
         RenderDandelion();
         ShowWorktreeInspector(wt);
-        if (changed) PlayEntrance(ref _inspectorEntrance, InspectorSlide, 28);
+        if (shouldOpen) ShowInspector();
     }
 
     private void SelectCommit(GitCommitNode commit)
     {
-        var changed = !string.Equals(_selectedCommitSha, commit.Sha, StringComparison.OrdinalIgnoreCase) ||
-                      InspectorCard.Visibility != Visibility.Visible;
+        var shouldOpen = !IsInspectorLogicallyOpen;
         _selectedCommitSha = commit.Sha;
         _selectedWorktreePath = null;
         RenderDandelion();
         ShowCommitInspector(commit);
-        if (changed) PlayEntrance(ref _inspectorEntrance, InspectorSlide, 28);
+        if (shouldOpen) ShowInspector();
     }
 
     private void RefreshInspectorIfSelected()
     {
         if (_snapshot is null)
         {
-            InspectorCard.Visibility = Visibility.Collapsed;
+            HideInspector();
             return;
         }
 
@@ -975,7 +1291,7 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
             }
         }
 
-        InspectorCard.Visibility = Visibility.Collapsed;
+        HideInspector();
     }
 
     private void ShowWorktreeInspector(GitWorktreeEntry wt)
@@ -1016,7 +1332,6 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         OpenExplorerButton.Visibility = dirExists ? Visibility.Visible : Visibility.Collapsed;
         OpenTerminalButton.Visibility = dirExists ? Visibility.Visible : Visibility.Collapsed;
         CopyPathOrShaButton.Content = "复制路径";
-        InspectorCard.Visibility = Visibility.Visible;
     }
 
     private void ShowCommitInspector(GitCommitNode commit)
@@ -1035,7 +1350,6 @@ public sealed partial class SidebarGitPage : Page, ISidebarPageNavigation
         OpenExplorerButton.Visibility = Visibility.Collapsed;
         OpenTerminalButton.Visibility = Visibility.Collapsed;
         CopyPathOrShaButton.Content = "复制 SHA";
-        InspectorCard.Visibility = Visibility.Visible;
     }
 
     private void OpenExplorerButton_Click(object sender, RoutedEventArgs e)

@@ -1809,7 +1809,7 @@ public sealed partial class InspirationWindow : Window
         var panel = ProjectPickerPopup.Visibility == Visibility.Visible ? ProjectPickerBorder
             : BrowserPageContent.IsToolbarSurfaceVisible ? BrowserPageContent.ToolbarSurface
             : FilesPageContent.IsToolbarSurfaceVisible ? FilesPageContent.ToolbarSurface
-            : GitPageContent.IsGitMenuOpen ? GitPageContent.MenuSurface
+            : GitPageContent.IsMenuSurfaceVisible ? GitPageContent.MenuSurface
             : null;
         if (panel is not null)
             _popupJoin = new SidebarPopupJoin(TabHeaderSurface, panel, BackgroundSurface.CurrentRenderState,

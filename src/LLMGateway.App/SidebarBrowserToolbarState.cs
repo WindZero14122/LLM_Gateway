@@ -60,6 +60,24 @@ internal readonly record struct SidebarTopSlide(double From, double To)
     }
 }
 
+// Bottom-docked overlays slide up from below the window edge with a softer pace.
+internal readonly record struct SidebarBottomSlide(double From, double To)
+{
+    internal static readonly TimeSpan EntranceDuration = TimeSpan.FromMilliseconds(320);
+    internal static readonly TimeSpan ExitDuration = TimeSpan.FromMilliseconds(240);
+
+    internal static SidebarBottomSlide Resolve(
+        double panelHeight, double hostHeight, double currentY, bool opening, bool fromClosed = false)
+    {
+        var available = double.IsFinite(hostHeight) ? Math.Max(0, hostHeight) : 0;
+        var hidden = double.IsFinite(panelHeight) && panelHeight > 0
+            ? Math.Min(panelHeight, available)
+            : available;
+        var offset = double.IsFinite(currentY) ? Math.Clamp(currentY, 0, hidden) : 0;
+        return new(opening && fromClosed ? hidden : offset, opening ? 0 : hidden);
+    }
+}
+
 internal sealed class SidebarBrowserToolbarState
 {
     public const double InlineZoomLabelMinimumRowWidthDip = 268.0;
