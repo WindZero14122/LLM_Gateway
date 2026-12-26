@@ -203,17 +203,34 @@
                             </StackPanel>
                         </Grid>
 
-                        <InfoBar x:Name="AntigravityModeBar"
-                                 IsOpen="False"
-                                 IsClosable="False"
-                                 AutomationProperties.AutomationId="AntigravityModeBar">
-                            <InfoBar.ActionButton>
-                                <Button x:Name="AntigravityModeActionButton"
-                                        Content="切换为逐技能映射"
-                                        Click="AntigravityModeActionButton_Click"
-                                        AutomationProperties.AutomationId="AntigravityModeActionButton" />
-                            </InfoBar.ActionButton>
-                        </InfoBar>
+                        <Border x:Name="AntigravityModeSurface"
+                                Visibility="Collapsed"
+                                CornerRadius="10"
+                                local:ContentCard.IsSurface="True"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                BorderThickness="1">
+                            <InfoBar x:Name="AntigravityModeBar"
+                                     Background="Transparent"
+                                     BorderThickness="0"
+                                     CornerRadius="10"
+                                     IsOpen="False"
+                                     IsClosable="False"
+                                     AutomationProperties.AutomationId="AntigravityModeBar">
+                                <InfoBar.Resources>
+                                    <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
+                                    <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
+                                    <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
+                                    <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
+                                </InfoBar.Resources>
+                                <InfoBar.ActionButton>
+                                    <Button x:Name="AntigravityModeActionButton"
+                                            Content="切换为逐技能映射"
+                                            Click="AntigravityModeActionButton_Click"
+                                            AutomationProperties.AutomationId="AntigravityModeActionButton" />
+                                </InfoBar.ActionButton>
+                            </InfoBar>
+                        </Border>
 
                         <!-- Empty / No-Match State -->
                         <Border x:Name="CatalogEmptyPanel"

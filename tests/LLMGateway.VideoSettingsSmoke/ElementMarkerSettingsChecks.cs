@@ -198,10 +198,56 @@ public partial class App
             otherWindow.Close();
         }
 
+        await CheckDisabledControlMarkerAsync(root, mainMarker);
         await CheckWorkDialogMarkerAsync(root, mainMarker);
         await CheckFloatingBarMarkerAsync(root, mainMarker, bar);
         await CheckWindowedPopupMarkerAsync(root, mainMarker);
         await CheckNestedMenuMarkerAsync(root, mainMarker);
+    }
+
+    private async Task CheckDisabledControlMarkerAsync(Grid root, ElementMarker marker)
+    {
+        var disabledButton = new Button
+        {
+            Name = "DisabledInfoBarActionButton",
+            Content = "Disabled Action",
+            IsEnabled = false
+        };
+        AutomationProperties.SetAutomationId(disabledButton, "DisabledInfoBarActionButton");
+        var infoBar = new InfoBar
+        {
+            Name = "DisabledActionInfoBar",
+            Title = "Title",
+            Message = "Message",
+            IsOpen = true,
+            IsClosable = false,
+            Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            ActionButton = disabledButton
+        };
+        var host = new Border
+        {
+            Name = "DisabledActionSurface",
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(40, 220, 0, 0),
+            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(60, 22, 25, 33)),
+            Child = infoBar
+        };
+        root.Children.Add(host);
+        try
+        {
+            await UntilAsync(() => disabledButton.IsLoaded && disabledButton.ActualWidth > 0 && disabledButton.ActualHeight > 0,
+                "Disabled InfoBar action button loaded");
+            var buttonCenter = disabledButton.TransformToVisual(null).TransformPoint(
+                new Point(disabledButton.ActualWidth / 2, disabledButton.ActualHeight / 2));
+            Check(ElementMarker.TryHit(buttonCenter, root, out var hit) && hit.Element == disabledButton,
+                "Element marker selects disabled button inside non-dialog InfoBar");
+        }
+        finally
+        {
+            root.Children.Remove(host);
+        }
     }
 
     private async Task CheckWorkDialogMarkerAsync(Grid root, ElementMarker marker)

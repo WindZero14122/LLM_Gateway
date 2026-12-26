@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.14.7
+
+- 为技能页的 Antigravity 目录模式提示栏（`AntigravityModeBar`）适配液态玻璃卡片外观：外层包裹 `ContentCard.IsSurface` 容器并透明化 `InfoBar` 各严重级别实色背景，保留状态图标与切换操作，随提示栏显隐联动。
+- 修复技能页刷新（`RefreshAsync`）和 Harness 开关操作（`ApplyHarnessToggleAsync`）在 `finally` 清除进行中标记后未刷新提示栏状态，导致「切换为逐技能映射 / 恢复整目录联接」按钮持续处于禁用灰色状态无法点击的问题。
+- 修复界面元素标记器（`Ctrl+Shift+Z`）在非弹窗页面无法选中禁用控件（如禁用按钮、输入框、下拉框等）的问题，按可见区域与滚动裁剪边界回退命中禁用控件。
+
 ## 1.14.6
 
 - 修复浮动侧边栏 Git 菜单未与上方标签栏进行液态玻璃材质和边缘光影融合的问题：补齐 `SidebarPopupJoin` 接入与菜单表面可见性联动，并在 `Loaded` 和主题变更时重应用材质，保持与其他侧栏菜单一致。

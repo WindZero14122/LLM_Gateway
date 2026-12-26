@@ -107,6 +107,12 @@ public partial class App : Application
                 Finish(null);
                 return;
             }
+            if (arguments.Contains("--element-marker", StringComparer.Ordinal))
+            {
+                await CheckElementMarkerSettingsAsync(root, repository);
+                Finish(null);
+                return;
+            }
             var catalog = CreateCatalog();
             if (reportIndex < 0 || arguments.Contains("--interactive", StringComparer.Ordinal))
             {

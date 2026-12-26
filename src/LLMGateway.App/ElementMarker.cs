@@ -852,6 +852,14 @@ internal sealed class ElementMarker
                 hit = (field, field, GetElementHostBounds(field));
                 return true;
             }
+            else if (scope is not ContentDialog && innerControl is null &&
+                     FindDisabledControl(leaf, pointer, GetElementHostBounds(leaf)) is { } disabledControl)
+            {
+                // WinUI skips IsEnabled=false controls during native hit testing,
+                // returning their enclosing panel/Grid instead.
+                hit = (disabledControl, disabledControl, GetElementHostBounds(disabledControl));
+                return true;
+            }
             else if (innerControl is not null)
             {
                 element = innerControl;
@@ -899,6 +907,63 @@ internal sealed class ElementMarker
             if (FindDialogField(VisualTreeHelper.GetChild(node, i), pointer) is { } field)
                 return field;
         return null;
+    }
+
+    private static FrameworkElement? FindDisabledControl(DependencyObject node, Point pointer, Rect clipBounds)
+    {
+        if (clipBounds.IsEmpty || !clipBounds.Contains(pointer))
+            return null;
+
+        Control? disabledItem = null;
+        if (node is FrameworkElement fe)
+        {
+            if (fe.Visibility != Visibility.Visible || fe.Opacity <= 0)
+                return null;
+
+            var bounds = GetElementHostBounds(fe);
+            if (bounds.IsEmpty)
+                return null;
+
+            if (fe is ScrollViewer or ScrollContentPresenter)
+            {
+                clipBounds = IntersectRects(clipBounds, bounds);
+                if (clipBounds.IsEmpty || !clipBounds.Contains(pointer))
+                    return null;
+            }
+
+            if (fe is Control { IsEnabled: false } control && bounds.Contains(pointer))
+            {
+                // Stop before entering composite/input templates so the picker
+                // selects the logical control rather than an internal template part.
+                if (control is ComboBox or NumberBox or AutoSuggestBox or DatePicker or TimePicker or
+                    TextBox or PasswordBox or ToggleSwitch or ButtonBase or Slider)
+                {
+                    return control;
+                }
+
+                if (control is SelectorItem)
+                    disabledItem = control;
+            }
+        }
+
+        for (var i = VisualTreeHelper.GetChildrenCount(node) - 1; i >= 0; i--)
+        {
+            if (FindDisabledControl(VisualTreeHelper.GetChild(node, i), pointer, clipBounds) is { } match)
+                return match;
+        }
+
+        return disabledItem;
+    }
+
+    private static Rect IntersectRects(Rect a, Rect b)
+    {
+        var left = Math.Max(a.Left, b.Left);
+        var top = Math.Max(a.Top, b.Top);
+        var right = Math.Min(a.Right, b.Right);
+        var bottom = Math.Min(a.Bottom, b.Bottom);
+        return right > left && bottom > top
+            ? new Rect(left, top, right - left, bottom - top)
+            : Rect.Empty;
     }
 
     private static bool TryHitSurfaceVisualTree(

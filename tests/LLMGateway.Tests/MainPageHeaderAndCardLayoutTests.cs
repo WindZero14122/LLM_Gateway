@@ -88,6 +88,55 @@ public sealed class MainPageHeaderAndCardLayoutTests
         }
     }
 
+    [Fact]
+    public void Antigravity_mode_bar_uses_content_card_glass_surface_and_refreshes_button_state_in_finally()
+    {
+        var source = AppDirectory();
+        var skills = XDocument.Load(Path.Combine(source, "SkillsPage.xaml"));
+        XNamespace local = "using:LLMGateway.App";
+        var surface = Assert.Single(skills.Descendants(Ui + "Border"),
+            node => (string?)node.Attribute(Xaml + "Name") == "AntigravityModeSurface");
+        var infoBar = Assert.Single(surface.Elements(Ui + "InfoBar"));
+        Assert.Equal("AntigravityModeBar", (string?)infoBar.Attribute(Xaml + "Name"));
+        Assert.Equal("Collapsed", (string?)surface.Attribute("Visibility"));
+        Assert.Equal("10", (string?)surface.Attribute("CornerRadius"));
+        Assert.Equal("True", (string?)surface.Attribute(local + "ContentCard.IsSurface"));
+        Assert.Equal("Transparent", (string?)infoBar.Attribute("Background"));
+        Assert.Equal("0", (string?)infoBar.Attribute("BorderThickness"));
+        var severityBrushes = infoBar.Descendants(Ui + "SolidColorBrush")
+            .Where(el => ((string?)el.Attribute(Xaml + "Key"))?.StartsWith("InfoBar", StringComparison.Ordinal) == true)
+            .ToArray();
+        Assert.Equal(4, severityBrushes.Length);
+        Assert.All(severityBrushes, brush => Assert.Equal("Transparent", (string?)brush.Attribute("Color")));
+
+        var code = File.ReadAllText(Path.Combine(source, "SkillsPage.xaml.cs"));
+        var refreshIndex = code.IndexOf("public async Task RefreshAsync()", StringComparison.Ordinal);
+        var refreshEnd = code.IndexOf("private async Task RefreshCoreAsync()", refreshIndex, StringComparison.Ordinal);
+        var refreshBody = code[refreshIndex..refreshEnd];
+        Assert.Contains("_refreshing = false;", refreshBody, StringComparison.Ordinal);
+        Assert.Contains("UpdateAntigravityModeBar();", refreshBody, StringComparison.Ordinal);
+        Assert.True(refreshBody.IndexOf("UpdateAntigravityModeBar();", StringComparison.Ordinal) >
+                    refreshBody.IndexOf("_refreshing = false;", StringComparison.Ordinal));
+
+        var toggleIndex = code.IndexOf("private async Task ApplyHarnessToggleAsync(", StringComparison.Ordinal);
+        Assert.True(toggleIndex >= 0);
+        var toggleEnd = code.IndexOf("private bool IsHarnessSnapshotReady(", toggleIndex, StringComparison.Ordinal);
+        var toggleBody = code[toggleIndex..toggleEnd];
+        Assert.Contains("AntigravityModeActionButton.IsEnabled = false;", toggleBody, StringComparison.Ordinal);
+        var toggleFinally = toggleBody[toggleBody.LastIndexOf("finally", StringComparison.Ordinal)..];
+        Assert.Contains("_harnessToggleInFlight = false;", toggleFinally, StringComparison.Ordinal);
+        Assert.Contains("UpdateAntigravityModeBar();", toggleFinally, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Element_marker_falls_back_to_disabled_controls_outside_dialogs()
+    {
+        var markerCode = File.ReadAllText(Path.Combine(AppDirectory(), "ElementMarker.cs"));
+        Assert.Contains("scope is not ContentDialog && innerControl is null", markerCode, StringComparison.Ordinal);
+        Assert.Contains("FindDisabledControl(leaf, pointer, GetElementHostBounds(leaf))", markerCode, StringComparison.Ordinal);
+        Assert.Contains("fe is Control { IsEnabled: false }", markerCode, StringComparison.Ordinal);
+    }
+
     private static void CheckTitle(XDocument page, string name)
     {
         var node = Assert.Single(page.Descendants(Ui + "TextBlock"), element => (string?)element.Attribute(Xaml + "Name") == name);

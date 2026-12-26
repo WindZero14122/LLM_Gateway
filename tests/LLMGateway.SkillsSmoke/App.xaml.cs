@@ -373,14 +373,18 @@ public partial class App : Application
 
                 // Migrate Antigravity from whole-directory junction to per-skill entries, toggle off, and restore.
                 await page.NavigateBackToCatalogAsync();
-                await UntilAsync(() => Control<InfoBar>(page, "AntigravityModeBar").IsOpen &&
-                    Equals(Control<Button>(page, "AntigravityModeActionButton").Content, "切换为逐技能映射"), "Antigravity 整目录联接提示栏可见");
+                await UntilAsync(() => Control<Border>(page, "AntigravityModeSurface").Visibility == Visibility.Visible &&
+                    Control<InfoBar>(page, "AntigravityModeBar").IsOpen &&
+                    Equals(Control<Button>(page, "AntigravityModeActionButton").Content, "切换为逐技能映射") &&
+                    Control<Button>(page, "AntigravityModeActionButton").IsEnabled, "Antigravity 整目录联接提示栏可见且操作按钮可用");
                 await page.MigrateAntigravityToPerSkillAsync(skipConfirmation: true);
                 var geminiSkillsPath = Path.Combine(_root, "profile", ".gemini", "config", "skills");
                 Check(Directory.Exists(geminiSkillsPath) && (File.GetAttributes(geminiSkillsPath) & FileAttributes.ReparsePoint) == 0,
                     "迁移后 .gemini/config/skills 为空普通目录");
-                await UntilAsync(() => Control<InfoBar>(page, "AntigravityModeBar").IsOpen &&
-                    Equals(Control<Button>(page, "AntigravityModeActionButton").Content, "恢复整目录联接"), "切换后显示恢复整目录联接入口");
+                await UntilAsync(() => Control<Border>(page, "AntigravityModeSurface").Visibility == Visibility.Visible &&
+                    Control<InfoBar>(page, "AntigravityModeBar").IsOpen &&
+                    Equals(Control<Button>(page, "AntigravityModeActionButton").Content, "恢复整目录联接") &&
+                    Control<Button>(page, "AntigravityModeActionButton").IsEnabled, "切换后显示恢复整目录联接入口且按钮可用");
                 var betaMigratedCard = grid.Items.Cast<SkillCardViewModel>().Single(card => card.Item.Name == "beta");
                 await page.OpenSkillDetailAsync(betaMigratedCard.Item);
                 await UntilAsync(() => Control<ToggleSwitch>(page, "AntigravityEnablementSwitch").IsOn, "迁移后 beta 保持启用");

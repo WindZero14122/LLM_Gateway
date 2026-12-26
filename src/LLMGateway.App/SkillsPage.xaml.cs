@@ -125,7 +125,11 @@ public sealed partial class SkillsPage : Page
         if (_refreshing) return;
         _refreshing = true;
         try { await RefreshCoreAsync(); }
-        finally { _refreshing = false; }
+        finally
+        {
+            _refreshing = false;
+            UpdateAntigravityModeBar();
+        }
     }
 
     private async Task RefreshCoreAsync()
@@ -1090,6 +1094,7 @@ public sealed partial class SkillsPage : Page
         CodexEnablementSwitch.IsEnabled = false;
         AntigravityEnablementSwitch.IsEnabled = false;
         DshEnablementSwitch.IsEnabled = false;
+        AntigravityModeActionButton.IsEnabled = false;
 
         try
         {
@@ -1175,6 +1180,7 @@ public sealed partial class SkillsPage : Page
             _harnessToggleInFlight = false;
             if (cardViewModel is not null) cardViewModel.GetChip(harness).IsBusy = false;
             if (_selectedSkill is not null) UpdateDetailHarnessControls(_selectedSkill);
+            UpdateAntigravityModeBar();
         }
     }
 
@@ -1191,6 +1197,7 @@ public sealed partial class SkillsPage : Page
         if (InCustomMode || LibraryRecoveryRequired || _libraryStateError is not null || _antigravitySnapshot is null)
         {
             AntigravityModeBar.IsOpen = false;
+            AntigravityModeSurface.Visibility = Visibility.Collapsed;
             return;
         }
 
@@ -1202,6 +1209,7 @@ public sealed partial class SkillsPage : Page
             AntigravityModeActionButton.Content = "切换为逐技能映射";
             AntigravityModeActionButton.IsEnabled = !_libraryOperation && !_refreshing && !_harnessToggleInFlight;
             AntigravityModeBar.IsOpen = true;
+            AntigravityModeSurface.Visibility = Visibility.Visible;
             return;
         }
 
@@ -1213,10 +1221,12 @@ public sealed partial class SkillsPage : Page
             AntigravityModeActionButton.Content = "恢复整目录联接";
             AntigravityModeActionButton.IsEnabled = !_libraryOperation && !_refreshing && !_harnessToggleInFlight;
             AntigravityModeBar.IsOpen = true;
+            AntigravityModeSurface.Visibility = Visibility.Visible;
             return;
         }
 
         AntigravityModeBar.IsOpen = false;
+        AntigravityModeSurface.Visibility = Visibility.Collapsed;
     }
 
     private void AntigravityModeActionButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
