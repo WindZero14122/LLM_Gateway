@@ -149,7 +149,7 @@ public sealed class WebDavSyncTransport : IDisposable
                 return new WebDavFileResponse(false, response.StatusCode, null, null, response.ReasonPhrase);
             }
 
-            var etag = response.Headers.ETag?.ToString();
+            var etag = ReadETag(response.Headers);
             if (response.Content.Headers.ContentLength is { } contentLength && contentLength > maximumBytes)
             {
                 return TooLarge(maximumBytes, etag);
@@ -182,7 +182,7 @@ public sealed class WebDavSyncTransport : IDisposable
         CancellationToken cancellationToken = default)
     {
         var hasIfMatch = !string.IsNullOrWhiteSpace(ifMatchETag);
-        if (ifNoneMatch == hasIfMatch || (hasIfMatch && ifMatchETag!.StartsWith("W/", StringComparison.OrdinalIgnoreCase)))
+        if (ifNoneMatch == hasIfMatch || (hasIfMatch && !IsStrongETag(ifMatchETag)))
         {
             return new WebDavFileResponse(false, HttpStatusCode.PreconditionFailed, null, null,
                 "A conditional PUT with If-None-Match: * or a strong If-Match ETag is required.");
@@ -204,7 +204,7 @@ public sealed class WebDavSyncTransport : IDisposable
             }
 
             using var response = await _httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-            var etag = response.Headers.ETag?.ToString();
+            var etag = ReadETag(response.Headers);
 
             return new WebDavFileResponse(response.IsSuccessStatusCode, response.StatusCode, null, etag, response.ReasonPhrase);
         }
@@ -232,6 +232,66 @@ public sealed class WebDavSyncTransport : IDisposable
     public void Dispose()
     {
         _httpClient.Dispose();
+    }
+
+    private const int MaximumETagLength = 256;
+
+    internal static string? ReadETag(HttpResponseHeaders headers)
+    {
+        if (headers.ETag is { } parsed)
+        {
+            return parsed.ToString();
+        }
+
+        if (!headers.TryGetValues("ETag", out var rawValues))
+        {
+            return null;
+        }
+
+        string? single = null;
+        foreach (var value in rawValues)
+        {
+            if (single is not null)
+            {
+                return null;
+            }
+            single = value.Trim(' ', '\t');
+        }
+
+        return string.IsNullOrEmpty(single) ? null : single;
+    }
+
+    internal static bool IsStrongETag(string? etag)
+    {
+        if (string.IsNullOrEmpty(etag) || etag.Length > MaximumETagLength)
+        {
+            return false;
+        }
+
+        if (etag == "*" || etag.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (etag[0] == '"')
+        {
+            return EntityTagHeaderValue.TryParse(etag, out var parsed)
+                && !parsed.IsWeak
+                && parsed.Tag != "*"
+                && string.Equals(parsed.Tag, etag, StringComparison.Ordinal);
+        }
+
+        // Preserve unquoted strong validators (e.g. Nutstore/Jianguoyun) verbatim for If-Match
+        // while still rejecting weak tags, wildcards, multi-value lists, and control characters.
+        foreach (var ch in etag)
+        {
+            if (ch is < '!' or > '~' or '"' or ',' or '\\')
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static int GetMaximumBytes(WebDavObjectKind objectKind)

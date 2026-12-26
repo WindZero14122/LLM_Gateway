@@ -270,6 +270,96 @@ public sealed class WebDavPreferencesTests : IDisposable
         Assert.Equal("light",await a.Settings.GetAppSettingAsync(Theme));
         Assert.Equal(8,_server.Items[Root+"head.bin"].version);
     }
+    [Fact]
+    public async Task PreferencesSync_WorksWithUnquotedStrongETagAndSendsItVerbatim()
+    {
+        var objects = new Dictionary<string, (byte[] bytes, string etag)>(StringComparer.Ordinal);
+        var headIfMatches = new List<string>();
+        var seq = 0;
+        var handler = new UnquotedServer(objects, headIfMatches, () => $"raw_etag_{++seq}");
+        using var dav = new WebDavSyncTransport("https://example.invalid/dav", "user", "pass", handler);
+
+        var aDirs = new LocalAppDataDirectoryProvider("GatewayData", Path.Combine(_root, "unquoted-a"));
+        var aSettings = new SqliteGatewayConfigurationRepository(aDirs);
+        await aSettings.InitializeAsync();
+        var a = new Device(aSettings, new(new SqliteSyncRepository(aDirs), aDirs, new Protector()), new SqliteSyncRepository(aDirs));
+
+        await a.Settings.SetAppSettingAsync(Theme, "dark");
+        var first = await a.Coordinator.ExecuteSyncAsync(dav, Space, "test-passphrase", new(SyncSettings: true));
+        Assert.True(first.Succeeded, first.ErrorMessage);
+        var firstPrefETag = objects[Root + "head.bin"].etag;
+
+        await a.Settings.SetAppSettingAsync(Theme, "light");
+        var second = await a.Coordinator.ExecuteSyncAsync(dav, Space, "test-passphrase", new(SyncSettings: true));
+        Assert.True(second.Succeeded, second.ErrorMessage);
+        Assert.Contains(firstPrefETag, headIfMatches);
+    }
+
+    private sealed class UnquotedServer(
+        Dictionary<string, (byte[] bytes, string etag)> items,
+        List<string> headIfMatches,
+        Func<string> nextETag) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage r, CancellationToken ct)
+        {
+            var path = r.RequestUri!.AbsolutePath;
+            if (r.Method.Method == "MKCOL") return new(HttpStatusCode.MethodNotAllowed);
+            var exists = items.TryGetValue(path, out var current);
+            if (r.Method == HttpMethod.Get)
+            {
+                if (!exists) return new(HttpStatusCode.NotFound);
+                var getResp = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(current.bytes) };
+                Assert.True(getResp.Headers.TryAddWithoutValidation("ETag", current.etag));
+                return getResp;
+            }
+            Assert.Equal(HttpMethod.Put, r.Method);
+            if (r.Headers.IfNoneMatch.Any())
+            {
+                if (exists) return new(HttpStatusCode.PreconditionFailed);
+            }
+            else
+            {
+                var ifMatch = Assert.Single(r.Headers.GetValues("If-Match"));
+                if (path == Root + "head.bin") headIfMatches.Add(ifMatch);
+                if (!exists || !string.Equals(ifMatch, current.etag, StringComparison.Ordinal))
+                    return new(HttpStatusCode.PreconditionFailed);
+            }
+            var tag = nextETag();
+            items[path] = (await r.Content!.ReadAsByteArrayAsync(ct), tag);
+            var putResp = new HttpResponseMessage(HttpStatusCode.Created);
+            Assert.True(putResp.Headers.TryAddWithoutValidation("ETag", tag));
+            return putResp;
+        }
+    }
+
+    [Fact]
+    public async Task PreferencesSync_AcceptsCurrentSidebarDefaultOrderIncludingGitAndHiddenGit()
+    {
+        var a = await Open("git-tabs-a");
+        var b = await Open("git-tabs-b");
+        var defaultOrder = SidebarTabStripLogic.SerializeOrder(SidebarTabStripLogic.DefaultOrder);
+        var reversedOrder = SidebarTabStripLogic.SerializeOrder(SidebarTabStripLogic.DefaultOrder.Reverse());
+        var hideAllButGit = string.Join(',', SidebarTabStripLogic.DefaultOrder
+            .Where(tab => tab != SidebarTab.Git)
+            .Select(SidebarTabStripLogic.ToId));
+
+        await a.Settings.SetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey, reversedOrder);
+        await a.Settings.SetAppSettingAsync(Hidden, "git");
+        await Run(a);
+        await Run(b);
+
+        Assert.Equal(reversedOrder, await b.Settings.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey));
+        Assert.Equal("git", await b.Settings.GetAppSettingAsync(Hidden));
+
+        await b.Settings.SetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey, defaultOrder);
+        await b.Settings.SetAppSettingAsync(Hidden, hideAllButGit);
+        await Run(b);
+        await Run(a);
+
+        Assert.Equal(defaultOrder, await a.Settings.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey));
+        Assert.Equal(hideAllButGit, await a.Settings.GetAppSettingAsync(Hidden));
+    }
+
     public void Dispose()
     {
         _dav.Dispose(); Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();

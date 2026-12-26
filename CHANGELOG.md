@@ -1,11 +1,19 @@
 # Changelog
 
-## 1.14.1
+## 1.14.3
 
 - 修复 Basalt（及通过传输尝试采集耗时的流式请求）无法统计 API 性能的问题：
   - `UsageAttemptMapper` 在存在 `UpstreamTransportAttempt` 记录时，最终尝试的耗时改为使用端到端请求耗时（扣除先前失败重试耗时），不再误用停在响应头到达时刻的 `DurationMs`，避免 `DurationMilliseconds <= TTFT` 导致输出速度样本全部被丢弃。
   - `/v1/responses` 转 Chat Completions（及 Anthropic Messages）适配器现在将首字延迟（TTFT）写入用量捕获容器。
   - 流式转发至 Basalt 时，若调用方未显式请求 `stream_options.include_usage: true`，网关向上游补充该参数以采集最终 Token 用量；直连 `/v1/chat/completions`（及经其桥接的 `/v1/messages`）会在调用方未请求时隐藏注入产生的纯 usage 尾帧（`choices: []`），不改变下游响应结构。
+
+## 1.14.2
+
+- 修复 WebDAV 偏好同步遗漏侧栏 `git` 标签页的问题：同步 `Inspiration.TabOrder` 与 `Inspiration.HiddenTabs` 现识别 `git`，避免在包含 Git 标签页的设备上报「本机偏好值无法识别：Inspiration.TabOrder」。
+
+## 1.14.1
+
+- 兼容坚果云等 WebDAV 服务返回的不带双引号强 `ETag`：传输层保留原始单值 `ETag` 并在条件写入 `If-Match` 中原样透传；主同步、偏好同步与项目记忆同步共用同一强 `ETag` 校验，继续严格拒绝弱 `ETag`、`*`、多值/非法字符以及无条件 `PUT`。
 
 ## 1.14.0
 
