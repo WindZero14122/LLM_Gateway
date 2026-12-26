@@ -319,7 +319,6 @@ jobs:
           python -c "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); assert con.execute('SELECT COUNT(*) FROM __EFMigrationsHistory').fetchone()[0] > 0; con.execute('INSERT INTO app_settings (Key, Value, UpdatedAtUtc) VALUES (?, ?, datetime(0, ?))', ('Dot.ReleaseSmoke.Sentinel', 'synthetic', 'unixepoch')); con.commit(); con.close()" $db
           if ($LASTEXITCODE -ne 0) { throw 'Could not seed the real 0.97.6 SQLite schema.' }
           Set-Content -LiteralPath $attachment -Value 'synthetic companion file'
-          $databaseHash = (Get-FileHash -LiteralPath $db).Hash
           $attachmentHash = (Get-FileHash -LiteralPath $attachment).Hash
 
           # Use the old client's arguments and the actual pinned app's identity.
@@ -327,9 +326,10 @@ jobs:
           if ((Get-FileHash -LiteralPath $program).Hash -ne $expectedHash) {
             throw 'Upgrade did not replace the program in the previous custom directory.'
           }
-          if ((Get-FileHash -LiteralPath $db).Hash -ne $databaseHash -or
-              (Get-FileHash -LiteralPath $attachment).Hash -ne $attachmentHash) {
-            throw 'Upgrade changed fixture data.'
+          # Shutdown and schema migration may rewrite SQLite bytes. Validate the
+          # database integrity and sentinel after the candidate starts below.
+          if ((Get-FileHash -LiteralPath $attachment).Hash -ne $attachmentHash) {
+            throw 'Upgrade changed the companion fixture file.'
           }
           if (@(Get-ChildItem -LiteralPath $target -Filter 'unins*.exe' -File).Count -ne 1) {
             throw 'Expected one in-place uninstaller.'
@@ -370,6 +370,8 @@ jobs:
               -not (Test-Path -LiteralPath $attachment -PathType Leaf)) {
             throw 'Uninstall removed the user database or companion data file.'
           }
+          python -c "import sqlite3, sys; con = sqlite3.connect(sys.argv[1]); assert con.execute('PRAGMA quick_check').fetchone() == ('ok',); assert con.execute('SELECT Value FROM app_settings WHERE Key = ?', ('Dot.ReleaseSmoke.Sentinel',)).fetchone() == ('synthetic',); con.close()" $database
+          if ($LASTEXITCODE -ne 0) { throw 'Uninstall did not preserve the readable user database and sentinel.' }
 
       - name: Open the final Fluent installer and cancel without installing
         if: matrix.architecture == 'x64' && matrix.smoke == 'clean'
