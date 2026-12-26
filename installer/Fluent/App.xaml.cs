@@ -28,6 +28,7 @@ public sealed partial class MainWindow : Window
     private readonly Version product = typeof(App).Assembly.GetName().Version ?? throw new InvalidOperationException();
     private readonly nint hwnd;
     private bool busy;
+    private string? installedDirectory;
     private readonly string engine;
     private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\{A4DD2E28-7463-4C51-9C6B-2B4171495BC2}_is1";
 
@@ -81,6 +82,28 @@ public sealed partial class MainWindow : Window
         Notice.IsOpen = true;
     }
     private void Dismiss(object sender,RoutedEventArgs e) => Close();
+
+    private void Finish(object sender, RoutedEventArgs e)
+    {
+        if (installedDirectory is not { } directory) return;
+        if (LaunchGateway.IsChecked == true)
+        {
+            try
+            {
+                using var process = Process.Start(new ProcessStartInfo(Path.Combine(directory, "LLMGateway.exe"))
+                {
+                    UseShellExecute = false,
+                    WorkingDirectory = directory
+                }) ?? throw new InvalidOperationException();
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+                Error("安装已完成，但无法启动 LLM Gateway。请重试，或取消勾选后关闭安装程序。");
+                return;
+            }
+        }
+        Close();
+    }
     private async void Pick(object sender,RoutedEventArgs e)
     {
         Browse.IsEnabled = false;
@@ -112,7 +135,7 @@ public sealed partial class MainWindow : Window
             if (Directory.Exists(path) && !File.Exists(Path.Combine(path,"LLMGateway.exe")) && Directory.EnumerateFileSystemEntries(path).Any())
             { Error("该文件夹已有其他文件，请选择空文件夹或原安装目录。"); return; }
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "确认安装 LLM Gateway？",
-                Content = $"安装位置：{path}\n\n安装程序将请求退出正在运行的网关，当前连接可能中断。安装后不会自动启动。",
+                Content = $"安装位置：{path}\n\n安装程序将请求退出正在运行的网关，当前连接可能中断。",
                 PrimaryButtonText = "继续安装", CloseButtonText = "返回", DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             Cancel.IsEnabled = Location.IsEnabled = Browse.IsEnabled = Desktop.IsEnabled = false;
@@ -152,11 +175,13 @@ public sealed partial class MainWindow : Window
             }
             await exit;
             if (process.ExitCode != 0) { Error($"安装未完成（代码 {process.ExitCode}）。请检查目录权限、空间或文件占用。"); return; }
-            Options.Visibility = Install.Visibility = Visibility.Collapsed;
+            installedDirectory = path;
+            Options.Visibility = Install.Visibility = Cancel.Visibility = Visibility.Collapsed;
+            LaunchGateway.Visibility = Done.Visibility = Visibility.Visible;
             Notice.Severity = InfoBarSeverity.Success;
-            Notice.Message = "安装已完成，可从开始菜单启动 LLM Gateway。";
+            Notice.Message = "安装已完成。";
             Notice.IsOpen = true;
-            Cancel.Content = "完成";
+            Done.Focus(FocusState.Programmatic);
             }
             finally
             {
@@ -171,7 +196,7 @@ public sealed partial class MainWindow : Window
             busy = false;
             Progress.Visibility = ProgressText.Visibility = Visibility.Collapsed;
             Cancel.IsEnabled = Install.IsEnabled = Location.IsEnabled = Browse.IsEnabled = Desktop.IsEnabled = true;
-            if (Notice.IsOpen) Install.Content = "重试";
+            if (installedDirectory is null && Notice.IsOpen) Install.Content = "重试";
         }
     }
 }

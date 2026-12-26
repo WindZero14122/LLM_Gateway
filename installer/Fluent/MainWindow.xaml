@@ -25,6 +25,7 @@
             <ToggleSwitch x:Name="Desktop" Grid.Column="2" OffContent="" OnContent="" MinWidth="0" AutomationProperties.Name="创建桌面快捷方式" AutomationProperties.AutomationId="Desktop"/>
           </Grid>
         </StackPanel>
+        <CheckBox x:Name="LaunchGateway" Content="启动 LLM Gateway" IsChecked="True" Visibility="Collapsed" AutomationProperties.AutomationId="LaunchGateway"/>
       </StackPanel>
     </ScrollViewer>
     <StackPanel Grid.Row="2" Margin="28,0,28,8" Spacing="8">
@@ -35,6 +36,7 @@
     <Grid Grid.Row="3" Padding="28,18" ColumnDefinitions="*,*" ColumnSpacing="10" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
       <Button x:Name="Install" Content="安装" Click="Confirm" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="Install"/>
       <Button Grid.Column="1" x:Name="Cancel" Content="取消" Click="Dismiss" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="Cancel"/>
+      <Button Grid.ColumnSpan="2" x:Name="Done" Content="完成" Click="Finish" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" Visibility="Collapsed" AutomationProperties.AutomationId="Done"/>
     </Grid>
   </Grid>
 </Window>

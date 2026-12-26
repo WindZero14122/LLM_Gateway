@@ -58,7 +58,7 @@ pwsh -File eng/Validate-Project.ps1
 
 - 所有安装包适配简体中文，固定复用仓库内 `installer/ChineseSimplified.isl` 及 MIT 许可证/来源文件；更新语言文件时同步保留 `ChineseSimplified.LICENSE.txt` 和 `ChineseSimplified.SOURCE.md` 的 attribution。
 - 安装器保持稳定 AppId，使后续版本可原地更新现有安装；默认按当前用户安装到用户可选的目录，注册 Windows 卸载项。不要为了测试或“更干净”任意更换 AppId。
-- 双击默认打开 WinUI 3，安装时直接显示 Inno 回传的文件部署进度，成功以 Inno 退出码为准。带参数的调用转发给 Inno 并返回相同退出码，旧客户端的 `/SILENT`、`/DIR`、`/UPDATEPID`、`/UPDATESTART` 不变。静默安装和 Fluent 安装均不会自动启动 Gateway；旧版 Inno 排障界面仍保留原启动复选框及 `nowait postinstall skipifsilent`。
+- 双击默认打开 WinUI 3，安装时直接显示 Inno 回传的文件部署进度，成功以 Inno 退出码为准。Fluent 完成页默认勾选「启动 LLM Gateway」，点击「完成」才会从实际安装目录启动。带参数的调用转发给 Inno 并返回相同退出码，旧客户端的 `/SILENT`、`/DIR`、`/UPDATEPID`、`/UPDATESTART` 不变。静默安装不启动 Gateway；旧版 Inno 排障界面仍保留原启动复选框及 `nowait postinstall skipifsilent`。
 - 单 EXE 使用系统 `tar.exe` 离线解包，前端与应用路径分开，仅对同路径且 SHA-256 相同的文件做硬链接去重。运行需要 Windows 11 系统组件和支持硬链接的临时盘（通常为 NTFS）。版本、资源、原生架构及产物 SHA-256 仍须核验，不设置体积门槛。
 
 ## 产物与清理
