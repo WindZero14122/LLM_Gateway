@@ -9,9 +9,13 @@ namespace LLMGateway.App;
 public sealed class TrayIcon : IDisposable
 {
     private const int WmTrayIcon = 0x8000 + 100; // WM_USER + 100
+    private const int WmQuotaResetNotification = 0x8000 + 101;
     private const int NifMessage = 0x00000001;
     private const int NifIcon = 0x00000002;
     private const int NifTip = 0x00000004;
+    private const int NifInfo = 0x00000010;
+    private const int NiifInfo = 0x00000001;
+    private const int NiifRespectQuietTime = 0x00000080;
     private const int NimAdd = 0x00000000;
     private const int NimModify = 0x00000001;
     private const int NimDelete = 0x00000002;
@@ -44,6 +48,7 @@ public sealed class TrayIcon : IDisposable
     private NotifyIconData _data;
     private bool _registered;
     private bool _disposed;
+    private int _pendingQuotaResetCount;
     private long _lastOpenTick;
 
     public TrayIcon(IntPtr windowHandle, IntPtr icon, string tooltip, Action onOpen, Action onInspiration, Action onExit, Func<bool> isGatewayRunning, Func<Task> startGateway, Func<Task> stopGateway, Func<bool> hideWindow, Action? onUnavailable = null)
@@ -80,6 +85,28 @@ public sealed class TrayIcon : IDisposable
     }
 
     public bool IsAvailable => !_disposed && _registered;
+
+    internal void QueueQuotaResetNotification(int windowCount)
+    {
+        Interlocked.Exchange(ref _pendingQuotaResetCount, windowCount);
+        PostMessage(_hWnd, WmQuotaResetNotification, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    private void ShowPendingQuotaResetNotification()
+    {
+        var count = Interlocked.Exchange(ref _pendingQuotaResetCount, 0);
+        if (count <= 0 || !IsAvailable) return;
+
+        // Use a copy: subsequent tooltip changes and Explorer recovery must not resend the notification.
+        var data = _data;
+        data.uFlags = NifInfo;
+        data.szInfoTitle = "OpenAI 额度重置提醒";
+        data.szInfo = count == 1
+            ? "一个 Codex 额度时段已到重置时间。"
+            : $"{count} 个 Codex 额度时段已到重置时间。";
+        data.dwInfoFlags = NiifInfo | NiifRespectQuietTime;
+        Shell_NotifyIcon(NimModify, ref data);
+    }
 
     private bool TryRegisterIcon()
     {
@@ -127,6 +154,12 @@ public sealed class TrayIcon : IDisposable
 
     private IntPtr TrayWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, UIntPtr uIdSubclass, UIntPtr dwRefData)
     {
+        if (msg == WmQuotaResetNotification)
+        {
+            ShowPendingQuotaResetNotification();
+            return IntPtr.Zero;
+        }
+
         if (!_disposed && _taskbarCreatedMessage != 0 && msg == _taskbarCreatedMessage)
         {
             // Explorer discards notification icons when it recreates the taskbar.
@@ -310,6 +343,9 @@ public sealed class TrayIcon : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern uint RegisterWindowMessage(string message);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern bool PostMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
 
     [DllImport("user32.dll")]
     private static extern IntPtr CreatePopupMenu();

@@ -446,6 +446,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 stopGateway: StopAndRefreshAsync,
                 hideWindow: HideToTray,
                 onUnavailable: RestoreWindowIfTrayUnavailable);
+            Program.SetQuotaResetTray(_trayIcon);
         }
         catch (Exception exception)
         {
@@ -462,6 +463,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     private void DisposeTrayIcon()
     {
+        Program.SetQuotaResetTray(null);
         _trayIcon?.Dispose();
         _trayIcon = null;
         var icon = _ownedTrayIconHandle;
@@ -1043,7 +1045,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 _gatewayPortLoaded = true;
             }
 
-            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories, progressChecks: _progressChecks);
+            host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories, progressChecks: _progressChecks,
+                notifyCodexQuotaReset: Program.NotifyCodexQuotaReset);
             // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
             // DispatcherQueueSynchronizationContext 卡住请求处理；挪到线程池执行。
             await Task.Run(async () => await host.StartAsync());

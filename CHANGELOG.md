@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.0
+
+- Windows 桌面网关新增 OpenAI/Codex OAuth 额度重置提醒：按最近一次读取到的重置时间通知，同一轮到点的时段合并为一条；无需打开额度页面，网关运行在托盘时也会检查。不额外查询 OpenAI，不补发启动前的旧提醒。
+
 ## 1.14.10
 
 - 修复「供应商列表」「项目」「技能」三个页面的顶部（及技能页底部）留白位于滚动视口之外，导致内容滚动时提前在 `ContentGrid` 边框下方被裁切、出现一段空白断层的问题：将留白移入各页滚动内容自身（`ProviderList.Padding`、`ProjectMemoryPage.PageRoot.Margin`、`SkillsPage.CatalogScrollHeader.Padding` 与 `SkillsGrid.Padding`），滚动视口现与 `关于` / `首页` 等页面一样贴合 `ContentGrid` 边框。

@@ -12,6 +12,13 @@ namespace LLMGateway.App;
 // credential partitions and in-flight requests stay in the same host.
 internal static class Program
 {
+    private static TrayIcon? _quotaResetTray;
+
+    internal static void SetQuotaResetTray(TrayIcon? tray) => Volatile.Write(ref _quotaResetTray, tray);
+
+    internal static void NotifyCodexQuotaReset(int windowCount) =>
+        Volatile.Read(ref _quotaResetTray)?.QueueQuotaResetNotification(windowCount);
+
     [STAThread]
     private static void Main()
     {
@@ -81,7 +88,8 @@ internal sealed class SilentSession : IDisposable
                 string.Equals(Setting(Controls.WebDavSyncPanel.AutoSyncEnabledSettingKey), "true", StringComparison.OrdinalIgnoreCase))
                 return true;
             Port = GatewayHost.ParsePort(Setting(GatewayHost.PortSettingKey));
-            Host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(Port), data, progressChecks: Checks);
+            Host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(Port), data, progressChecks: Checks,
+                notifyCodexQuotaReset: Program.NotifyCodexQuotaReset);
             var host = Host;
             try { Task.Run(() => host.StartAsync()).GetAwaiter().GetResult(); }
             catch
@@ -145,6 +153,7 @@ internal sealed class SilentSession : IDisposable
                 () => { Sidebar = true; _wake.Set(); }, Quit, () => true, () => Task.CompletedTask,
                 () => { StopRequested = true; _wake.Set(); return Task.CompletedTask; },
                 () => true, Open);
+            Program.SetQuotaResetTray(tray);
             var handle = _wake.SafeWaitHandle.DangerousGetHandle();
             while (!_wake.WaitOne(0))
             {
@@ -163,6 +172,7 @@ internal sealed class SilentSession : IDisposable
         }
         finally
         {
+            Program.SetQuotaResetTray(null);
             if (icon != 0) App.DestroyIcon(icon);
             DestroyWindow(window);
         }
