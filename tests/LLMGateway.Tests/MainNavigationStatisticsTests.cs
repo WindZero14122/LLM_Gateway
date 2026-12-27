@@ -141,6 +141,21 @@ public sealed class MainNavigationStatisticsTests
         => Assert.Equal(DefaultTags, MainNavigationOrder.Resolve(saved, DefaultTags));
 
     [Fact]
+    public void Quota_reset_reminder_has_its_own_switch_in_window_settings()
+    {
+        var app = Path.Combine(RepositoryRoot(), "src", "LLMGateway.App");
+        var doc = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        var panel = Assert.Single(doc.Descendants(), e => (string?)e.Attribute(Xaml + "Name") == "SettingsWindowPanel");
+        var reminder = Assert.Single(panel.Descendants(), e =>
+            (string?)e.Attribute("AutomationProperties.AutomationId") == "QuotaResetNotificationSwitch");
+
+        Assert.Equal("ToggleSwitch", reminder.Name.LocalName);
+        Assert.Equal("False", (string?)reminder.Attribute("IsEnabled"));
+        Assert.Equal("QuotaResetNotificationSwitch_Loaded", (string?)reminder.Attribute("Loaded"));
+        Assert.Equal("QuotaResetNotificationSwitch_Toggled", (string?)reminder.Attribute("Toggled"));
+    }
+
+    [Fact]
     public void Customized_profiles_keep_existing_relative_order_and_append_missing_items()
     {
         var order = MainNavigationOrder.Resolve(

@@ -350,9 +350,10 @@ public sealed partial class MainPage
 
     internal void ApplyCodexQuotaProtectionState(bool enabled)
     {
-        if (CodexQuotaProtectionSwitch is null) return;
+        // ConnectionsSection is lazy-loaded. The panel reads the saved value when opened.
+        if (CodexConnectionView?.CodexQuotaProtectionSwitch is not { } toggle) return;
         _updatingCodexQuotaProtection = true;
-        try { CodexQuotaProtectionSwitch.IsOn = enabled; }
+        try { toggle.IsOn = enabled; }
         finally { _updatingCodexQuotaProtection = false; }
     }
 

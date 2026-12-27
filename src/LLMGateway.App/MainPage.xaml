@@ -1156,6 +1156,10 @@
                                     <ToggleSwitch x:Name="CloseToTraySwitch" Header="关闭窗口时最小化到托盘" Toggled="CloseToTraySwitch_Toggled" />
                                     <ToggleSwitch x:Name="AutoStartSwitch" Header="开机自动启动" Toggled="AutoStartSwitch_Toggled" />
                                     <ToggleSwitch x:Name="AutoStartSilentSwitch" Header="开机静默启动到托盘" Toggled="AutoStartSilentSwitch_Toggled" Margin="24,0,0,0" />
+                                    <ToggleSwitch x:Name="QuotaResetNotificationSwitch" Header="OpenAI 额度重置提醒"
+                                                  AutomationProperties.AutomationId="QuotaResetNotificationSwitch"
+                                                  IsEnabled="False" Loaded="QuotaResetNotificationSwitch_Loaded"
+                                                  Toggled="QuotaResetNotificationSwitch_Toggled" />
                                     <TextBlock Text="关闭托盘最小化后，点关闭按钮会退出网关。" Opacity="0.68" TextWrapping="Wrap" />
 
                                     <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">

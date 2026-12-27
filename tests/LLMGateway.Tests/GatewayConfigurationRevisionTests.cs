@@ -1,6 +1,8 @@
 using System.Text.Json;
+using LLMGateway.App;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
+using LLMGateway.Server;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
@@ -115,6 +117,33 @@ public sealed class GatewayConfigurationRevisionTests : IDisposable
         db.Remove(row);
         await db.SaveChangesAsync();
         Assert.Equal(baseline + 3, await store.ReadSavedRevisionAsync());
+    }
+
+    [Fact]
+    public async Task SidebarQuotaToggle_PersistsBothDirectionsAndPreservesThresholds()
+    {
+        var (directories, revisions, _) = await OpenAsync();
+        var repository = new SqliteGatewayConfigurationRepository(directories);
+        var coordinator = new CodexQuotaProtectionCoordinator(repository.GetAppSettingAsync, repository.SetAppSettingsAsync);
+        var fiveHour = GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey;
+        var weekly = GatewayRuntimeConfiguration.QuotaProtectionWeeklyThresholdSettingKey;
+        await repository.SetAppSettingsAsync(new Dictionary<string, string> { [fiveHour] = "12.5", [weekly] = "37.5" });
+        var baseline = await revisions.ReadSavedRevisionAsync();
+        Assert.True(await coordinator.LoadEnabledAsync());
+
+        await coordinator.SetEnabledAsync(false);
+        var reopened = new SqliteGatewayConfigurationRepository(directories);
+        var reopenedCoordinator = new CodexQuotaProtectionCoordinator(reopened.GetAppSettingAsync, reopened.SetAppSettingsAsync);
+        Assert.False(await reopenedCoordinator.LoadEnabledAsync());
+        Assert.Equal(baseline + 1, await revisions.ReadSavedRevisionAsync());
+
+        await reopenedCoordinator.SetEnabledAsync(false);
+        Assert.Equal(baseline + 1, await revisions.ReadSavedRevisionAsync());
+        await reopenedCoordinator.SetEnabledAsync(true);
+        Assert.True(await coordinator.LoadEnabledAsync());
+        Assert.Equal(baseline + 2, await revisions.ReadSavedRevisionAsync());
+        Assert.Equal("12.5", await repository.GetAppSettingAsync(fiveHour));
+        Assert.Equal("37.5", await repository.GetAppSettingAsync(weekly));
     }
 
     private async Task<(IDataDirectoryProvider Directories, GatewayConfigurationRevisionStore Store,

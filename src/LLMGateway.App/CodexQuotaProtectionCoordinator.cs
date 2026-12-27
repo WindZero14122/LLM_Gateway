@@ -6,21 +6,17 @@ namespace LLMGateway.App;
 internal sealed class CodexQuotaProtectionCoordinator
 {
     private readonly Func<string, CancellationToken, Task<string?>> _getAppSettingAsync;
-    private readonly Func<string, string, CancellationToken, Task> _setAppSettingAsync;
     private readonly Func<IReadOnlyDictionary<string, string>, CancellationToken, Task> _setAppSettingsAsync;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     internal CodexQuotaProtectionCoordinator(
         Func<string, CancellationToken, Task<string?>> getAppSettingAsync,
-        Func<string, string, CancellationToken, Task> setAppSettingAsync,
         Func<IReadOnlyDictionary<string, string>, CancellationToken, Task> setAppSettingsAsync)
     {
         ArgumentNullException.ThrowIfNull(getAppSettingAsync);
-        ArgumentNullException.ThrowIfNull(setAppSettingAsync);
         ArgumentNullException.ThrowIfNull(setAppSettingsAsync);
 
         _getAppSettingAsync = getAppSettingAsync;
-        _setAppSettingAsync = setAppSettingAsync;
         _setAppSettingsAsync = setAppSettingsAsync;
     }
 
@@ -45,10 +41,11 @@ internal sealed class CodexQuotaProtectionCoordinator
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await _setAppSettingAsync(
-                GatewayRuntimeConfiguration.QuotaProtectionSettingKey,
-                enabled ? "true" : "false",
-                cancellationToken).ConfigureAwait(false);
+            // Begin the write transaction before looking up the setting, including on first save.
+            await _setAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = enabled ? "true" : "false"
+            }, cancellationToken).ConfigureAwait(false);
         }
         finally
         {

@@ -20,6 +20,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 - `GatewayHost.CreateHost()` 是唯一网关 host 构建点。Server 独立入口、桌面内嵌 host、测试和 smoke 必须共用该路径；新增端点、middleware、hosted service 和 DI 注册接入此处，并复用现有 `Map*Endpoint()` 模式。
 - 启动阶段必须防止重复创建网关 host。桌面壳和独立 Server 不应同时绑定默认端口或同一数据根。
+- Windows 桌面入口（含静默托盘入口）注入 Codex OAuth 额度重置通知；独立 Server 不启用。桌面通知开关保存在 `app_settings` 的 `CodexQuotaResetNotifications.Enabled`，缺省开启；保存后直接更新桌面通知状态，无需重载网关。后台按当前启用账号及其身份分区读取已有额度快照，不获取 token、不请求上游、不写入新数据。只报告运行中观察到的重置时段，同一轮合并通知，不在启动或重新打开开关时补发，通知不含账号标识。
 - `GatewayRuntimeConfiguration` 是持久化配置的只读运行快照。保存后 App 写数据目录下的 `reload.requested` 信号文件，`GatewayReloadWatcher` 以去重锁轮询并调用 `ReloadAsync()`；信号只跨进程传递“有变化”，不得写入配置正文或密钥。
 - 运行期配置按单一不可变快照发布，并为每次发布分配递增 revision。仓储在一致性数据库读取中加载供应商、模型、凭据、路由、搜索配置和相关设置；运行时完成构建与关联完整性校验后，在数据库配置指纹仍匹配的串行化门内原子发布。HTTP 请求入口固定捕获一个快照，目录、路由与配置读取在该请求结束前共用相同 revision。
 - Provider API Key 的撤销、禁用、端点改绑和密钥轮换须在每次实际上游 HTTP 发送前从仓储重新核验，包括传输重试与 401 凭据切换；无法验证的旧凭据不发送。该检查不改变显式 Direct 映射和 Race 池候选/胜出规则。

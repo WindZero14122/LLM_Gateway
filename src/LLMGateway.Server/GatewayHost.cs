@@ -54,14 +54,16 @@ public static class GatewayHost
     public static WebApplication CreateHost(
         string? listenUrl = null,
         IDataDirectoryProvider? dataDirectories = null,
-        ProgressCheckController? progressChecks = null)
-        => CreateHost(listenUrl, dataDirectories, progressChecks, configureServices: null);
+        ProgressCheckController? progressChecks = null,
+        Action<int>? notifyCodexQuotaReset = null)
+        => CreateHost(listenUrl, dataDirectories, progressChecks, configureServices: null, notifyCodexQuotaReset);
 
     internal static WebApplication CreateHost(
         string? listenUrl,
         IDataDirectoryProvider? dataDirectories,
         ProgressCheckController? progressChecks,
-        Action<IServiceCollection>? configureServices)
+        Action<IServiceCollection>? configureServices,
+        Action<int>? notifyCodexQuotaReset = null)
     {
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
@@ -99,6 +101,15 @@ public static class GatewayHost
         builder.Services.AddSingleton<LLMGateway.Core.Inspirations.IInspirationProjectRepository>(static services => services.GetRequiredService<SqliteInspirationProjectRepository>());
         builder.Services.AddSingleton<SqliteCodexOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<ICodexOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteCodexOAuthQuotaHistoryStore>());
+        if (notifyCodexQuotaReset is not null)
+        {
+            builder.Services.AddHostedService(services => new CodexQuotaResetMonitor(
+                services.GetRequiredService<GatewayRuntimeConfiguration>(),
+                services.GetRequiredService<IOAuthCredentialRepository>(),
+                services.GetRequiredService<ICodexOAuthQuotaHistoryStore>(),
+                services.GetRequiredService<ILogger<CodexQuotaResetMonitor>>(),
+                notifyCodexQuotaReset));
+        }
         builder.Services.AddSingleton<CodexLiveQuotaPreflightCache>();
         builder.Services.AddSingleton<SqliteAntigravityOAuthQuotaHistoryStore>();
         builder.Services.AddSingleton<IAntigravityOAuthQuotaHistoryStore>(static services => services.GetRequiredService<SqliteAntigravityOAuthQuotaHistoryStore>());
