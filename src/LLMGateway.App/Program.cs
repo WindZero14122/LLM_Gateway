@@ -13,11 +13,26 @@ namespace LLMGateway.App;
 internal static class Program
 {
     private static TrayIcon? _quotaResetTray;
+    private static bool _quotaResetNotificationsEnabled;
+
+    internal const string QuotaResetNotificationSettingKey = "CodexQuotaResetNotifications.Enabled";
+
+    internal static bool QuotaResetNotificationsEnabled
+    {
+        get => Volatile.Read(ref _quotaResetNotificationsEnabled);
+        set => Volatile.Write(ref _quotaResetNotificationsEnabled, value);
+    }
+
+    internal static bool ParseQuotaResetNotificationSetting(string? value) =>
+        !bool.TryParse(value, out var enabled) || enabled;
 
     internal static void SetQuotaResetTray(TrayIcon? tray) => Volatile.Write(ref _quotaResetTray, tray);
 
-    internal static void NotifyCodexQuotaReset(int windowCount) =>
-        Volatile.Read(ref _quotaResetTray)?.QueueQuotaResetNotification(windowCount);
+    internal static void NotifyCodexQuotaReset(int windowCount)
+    {
+        if (QuotaResetNotificationsEnabled)
+            Volatile.Read(ref _quotaResetTray)?.QueueQuotaResetNotification(windowCount);
+    }
 
     [STAThread]
     private static void Main()
@@ -88,6 +103,8 @@ internal sealed class SilentSession : IDisposable
                 string.Equals(Setting(Controls.WebDavSyncPanel.AutoSyncEnabledSettingKey), "true", StringComparison.OrdinalIgnoreCase))
                 return true;
             Port = GatewayHost.ParsePort(Setting(GatewayHost.PortSettingKey));
+            Program.QuotaResetNotificationsEnabled = Program.ParseQuotaResetNotificationSetting(
+                Setting(Program.QuotaResetNotificationSettingKey));
             Host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(Port), data, progressChecks: Checks,
                 notifyCodexQuotaReset: Program.NotifyCodexQuotaReset);
             var host = Host;

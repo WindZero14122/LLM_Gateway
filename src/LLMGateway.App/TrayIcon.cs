@@ -95,7 +95,7 @@ public sealed class TrayIcon : IDisposable
     private void ShowPendingQuotaResetNotification()
     {
         var count = Interlocked.Exchange(ref _pendingQuotaResetCount, 0);
-        if (count <= 0 || !IsAvailable) return;
+        if (count <= 0 || !IsAvailable || !Program.QuotaResetNotificationsEnabled) return;
 
         // Use a copy: subsequent tooltip changes and Explorer recovery must not resend the notification.
         var data = _data;

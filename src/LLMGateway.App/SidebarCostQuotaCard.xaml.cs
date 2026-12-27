@@ -185,10 +185,7 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             var result = QuotaProtectionRequested is { } requestedHandler
                 ? await requestedHandler(requested)
                 : new CodexQuotaProtectionOperationResult(false, previous, "无法保存额度保护设置，请重试。");
-            var value = SidebarCodexQuickControlRules.ResolveToggleValue(
-                result.Succeeded,
-                previous,
-                result.Enabled);
+            var value = result.Enabled;
             _quotaProtectionEnabled = value;
             SetQuotaProtectionSwitch(value);
             _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(

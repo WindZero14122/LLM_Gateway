@@ -51,8 +51,9 @@ public sealed class CodexQuotaProtectionCoordinatorTests
         };
         var writes = new List<KeyValuePair<string, string>>();
         var coordinator = Create(
-            set: (key, value, _) =>
+            setAll: (settings, _) =>
             {
+                var (key, value) = Assert.Single(settings);
                 writes.Add(new KeyValuePair<string, string>(key, value));
                 storedSettings[key] = value;
                 return Task.CompletedTask;
@@ -69,7 +70,7 @@ public sealed class CodexQuotaProtectionCoordinatorTests
     public async Task SetEnabledAsync_PropagatesWriteFailure()
     {
         var coordinator = Create(
-            set: (_, _, _) => Task.FromException(new IOException("write failed")));
+            setAll: (_, _) => Task.FromException(new IOException("write failed")));
 
         await Assert.ThrowsAsync<IOException>(() => coordinator.SetEnabledAsync(false));
     }
@@ -107,8 +108,9 @@ public sealed class CodexQuotaProtectionCoordinatorTests
         var activeWrites = 0;
         var overlappingWrites = 0;
         var coordinator = Create(
-            set: async (key, value, _) =>
+            setAll: async (settings, _) =>
             {
+                var (key, value) = Assert.Single(settings);
                 Assert.Equal(ProtectionKey, key);
                 if (Interlocked.Increment(ref activeWrites) != 1)
                 {
@@ -146,10 +148,8 @@ public sealed class CodexQuotaProtectionCoordinatorTests
 
     private static CodexQuotaProtectionCoordinator Create(
         Func<string, CancellationToken, Task<string?>>? get = null,
-        Func<string, string, CancellationToken, Task>? set = null,
         Func<IReadOnlyDictionary<string, string>, CancellationToken, Task>? setAll = null)
         => new(
             get ?? ((_, _) => Task.FromResult<string?>(null)),
-            set ?? ((_, _, _) => Task.CompletedTask),
             setAll ?? ((_, _) => Task.CompletedTask));
 }

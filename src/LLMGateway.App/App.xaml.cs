@@ -262,7 +262,6 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 MicrosoftToDoClientConfiguration.DefaultClientId);
             _codexQuotaProtectionCoordinator = new CodexQuotaProtectionCoordinator(
                 (key, cancellationToken) => _configurationRepository.GetAppSettingAsync(key, cancellationToken),
-                (key, value, cancellationToken) => _configurationRepository.SetAppSettingAsync(key, value, cancellationToken),
                 (settings, cancellationToken) => _configurationRepository.SetAppSettingsAsync(settings, cancellationToken));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
@@ -291,6 +290,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         SetPreferredAppMode(2 /* AllowDark */);
         var isSilent = AutoStartManager.IsSilentLaunch(Environment.GetCommandLineArgs());
         _mainWindowVisible = !isSilent;
+        _ = EnsureQuotaResetNotificationSettingLoadedAsync();
         _ = UiAsyncEventGuard.RunSafeAsync(ElementMarkerPreferences.LoadAsync, "ElementMarkerSettings.Load");
         _ = UiAsyncEventGuard.RunSafeAsync(MainWindowBackgroundPreferences.LoadAsync, "MainWindowBackgroundSettings.Load");
         _window = new MainWindow();
@@ -573,38 +573,60 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     internal async Task<CodexQuotaProtectionOperationResult> SetCodexQuotaProtectionAsync(bool enabled)
     {
+        var previous = _codexQuotaProtectionEnabled;
         var intentRevision = SetCodexQuotaProtectionIntent(enabled);
         BeginCodexQuotaProtectionWrite();
         try
         {
-            await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled).ConfigureAwait(false);
-            if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
-                await ApplyCodexQuotaProtectionStateToMainPageAsync(enabled).ConfigureAwait(false);
+            try
+            {
+                await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled);
+            }
+            catch (Exception exception)
+            {
+                WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "SidebarQuotaProtection.Save");
+                var persisted = previous;
+                try
+                {
+                    persisted = await _codexQuotaProtectionCoordinator.LoadEnabledAsync();
+                }
+                catch (Exception readException)
+                {
+                    WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, readException, "SidebarQuotaProtection.ReadBack");
+                }
+
+                if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
+                {
+                    _codexQuotaProtectionEnabled = persisted;
+                    await SyncSidebarQuotaProtectionToMainPageAsync(persisted);
+                }
+
+                return new(false, _codexQuotaProtectionEnabled, "保存额度保护设置失败，请重试。");
+            }
+
+            if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision &&
+                !await SyncSidebarQuotaProtectionToMainPageAsync(enabled))
+                return new(true, _codexQuotaProtectionEnabled, "额度保护已保存，主窗口暂未刷新。");
             var current = _codexQuotaProtectionEnabled;
             return new(true, current, current ? "额度保护已开启。" : "额度保护已关闭。");
         }
-        catch
-        {
-            if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
-            {
-                try
-                {
-                    _codexQuotaProtectionEnabled = await _codexQuotaProtectionCoordinator.LoadEnabledAsync()
-                        .ConfigureAwait(false);
-                    await ApplyCodexQuotaProtectionStateToMainPageAsync(_codexQuotaProtectionEnabled)
-                        .ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Preserve the original write failure for the inline status message.
-                }
-            }
-
-            return new(false, _codexQuotaProtectionEnabled, "保存额度保护设置失败，请重试。");
-        }
         finally
         {
-            EndCodexQuotaProtectionWrite();
+            UiAsyncEventGuard.RunSafe(EndCodexQuotaProtectionWrite, "SidebarQuotaProtection.EndWrite");
+        }
+    }
+
+    private async Task<bool> SyncSidebarQuotaProtectionToMainPageAsync(bool enabled)
+    {
+        try
+        {
+            await ApplyCodexQuotaProtectionStateToMainPageAsync(enabled);
+            return true;
+        }
+        catch (Exception exception)
+        {
+            WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "SidebarQuotaProtection.SyncMainPage");
+            return false;
         }
     }
 
@@ -755,7 +777,8 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     private void BeginCodexQuotaProtectionWrite()
     {
         Interlocked.Increment(ref _codexQuotaProtectionWritesInFlight);
-        ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, busy: true);
+        UiAsyncEventGuard.RunSafe(() => ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, busy: true),
+            "SidebarQuotaProtection.BeginWrite");
     }
 
     private void EndCodexQuotaProtectionWrite()
@@ -775,11 +798,12 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
 
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!window.DispatcherQueue.TryEnqueue(() =>
+        if (!window.DispatcherQueue.TryEnqueue(() => UiAsyncEventGuard.RunSafe(() =>
         {
             window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled);
             completion.TrySetResult();
-        })) completion.TrySetResult();
+        }, "App.ApplyCodexQuotaProtectionState", exception => { completion.TrySetException(exception); })))
+            completion.TrySetResult();
         return completion.Task;
     }
 
@@ -1045,6 +1069,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 _gatewayPortLoaded = true;
             }
 
+            await EnsureQuotaResetNotificationSettingLoadedAsync();
             host = GatewayHost.CreateHost(GatewayHost.BuildListenUrl(GatewayPort), _dataDirectories, progressChecks: _progressChecks,
                 notifyCodexQuotaReset: Program.NotifyCodexQuotaReset);
             // ASP.NET Core host 在 UI（STA）线程上创建/启动可能因
