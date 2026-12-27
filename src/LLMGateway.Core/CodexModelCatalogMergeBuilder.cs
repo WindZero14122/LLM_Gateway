@@ -92,9 +92,9 @@ public static class CodexModelCatalogMergeBuilder
 
         if (ReadString(gatewayRoot, "connection_mode") == "statistics")
         {
-            // The installed client owns these declarations in statistics mode.
-            // Preserve every matching native row; do not promote a hidden
-            // native model just because the Gateway inventory contains it.
+            // The installed client owns these declarations in statistics mode,
+            // except when the user explicitly enables the unified context cap.
+            var unifiedContextCap = ReadPositiveInt(gatewayRoot[CodexInternalModels.UnifiedContextWindowCapProperty]);
             var nativeModels = new JsonArray();
             var selectableCount = 0;
             var reviewAvailable = gatewayRoot["native_auto_review_available"] is JsonValue review &&
@@ -104,12 +104,19 @@ public static class CodexModelCatalogMergeBuilder
                 var slug = ReadRequiredString(native, "slug", nameof(bundledCatalogJson));
                 if (CodexInternalModels.IsAutoReviewModel(slug))
                 {
-                    if (reviewAvailable && IsNativeHidden(native)) nativeModels.Add(native.DeepClone());
+                    if (reviewAvailable && IsNativeHidden(native))
+                    {
+                        var clonedReview = (JsonObject)native.DeepClone();
+                        if (unifiedContextCap is { } reviewCap) ApplyStatisticsUnifiedContextCap(clonedReview, reviewCap);
+                        nativeModels.Add(clonedReview);
+                    }
                     continue;
                 }
 
                 if (slug == "gpt-reserve" || !exposedBySlug.ContainsKey(slug)) continue;
-                nativeModels.Add(native.DeepClone());
+                var clonedNative = (JsonObject)native.DeepClone();
+                if (unifiedContextCap is { } nativeCap) ApplyStatisticsUnifiedContextCap(clonedNative, nativeCap);
+                nativeModels.Add(clonedNative);
                 if (ReadString(native, "visibility") == "list") selectableCount++;
             }
             // An alias may select another OAuth account for a known native
@@ -135,6 +142,7 @@ public static class CodexModelCatalogMergeBuilder
                     added["slug"] = slug;
                     added["display_name"] = ReadString(model, "display_name") ?? slug;
                     if (added.ContainsKey("public_model_id")) added["public_model_id"] = slug;
+                    if (unifiedContextCap is { } aliasCap) ApplyStatisticsUnifiedContextCap(added, aliasCap);
                 }
                 else
                 {
@@ -151,6 +159,7 @@ public static class CodexModelCatalogMergeBuilder
                 throw new ArgumentException("No locally installed Codex model matches the usable GPT OAuth inventory.", nameof(gatewayCatalogJson));
 
             var nativeResult = (JsonObject)bundledRoot.DeepClone();
+            nativeResult.Remove(CodexInternalModels.UnifiedContextWindowCapProperty);
             nativeResult["models"] = nativeModels;
             return nativeResult.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
         }
@@ -299,6 +308,31 @@ public static class CodexModelCatalogMergeBuilder
         var autoCompactLimit = (long)effectiveWindow * 9 / 10;
         var existingCompactLimit = ReadPositiveInt(native["auto_compact_token_limit"]);
         native["auto_compact_token_limit"] = existingCompactLimit is { } existing
+            ? Math.Min(autoCompactLimit, existing)
+            : autoCompactLimit;
+    }
+
+    private static void ApplyStatisticsUnifiedContextCap(JsonObject model, int cap)
+    {
+        var originalContext = ReadPositiveInt(model["context_window"]);
+        var ceiling = ReadPositiveInt(model["max_context_window"]) ?? originalContext;
+        if (ceiling is null)
+        {
+            return;
+        }
+
+        var effectiveWindow = Math.Min(ceiling.Value, cap);
+        model["context_window"] = effectiveWindow;
+        model["max_context_window"] = effectiveWindow;
+        if (ReadPositiveInt(model["effective_context_window_percent"]) is null)
+        {
+            model["effective_context_window_percent"] = 95;
+        }
+
+        var autoCompactLimit = (long)effectiveWindow * 9 / 10;
+        var existingCompactLimit = ReadPositiveInt(model["auto_compact_token_limit"]);
+        var expanded = originalContext is { } original && effectiveWindow > original;
+        model["auto_compact_token_limit"] = !expanded && existingCompactLimit is { } existing
             ? Math.Min(autoCompactLimit, existing)
             : autoCompactLimit;
     }

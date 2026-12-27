@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.17.1
+
+- 修复 Codex 统计模式下「统一上下文长度」（`CodexUnifiedContextComboBox`）不生效的问题：开启时按 `min(原生 max_context_window 或 context_window, 所选上限)` 统一收口原生行、别名行、隐藏 `codex-auto-review` 行及未收录路由模型的 `context_window` / `max_context_window`，并在扩大至模型原生上限内时同步更新 90% 的 `auto_compact_token_limit`；关闭时仍完全保留原生值。
+- 统计模式同步校验增加根级与模型级 `unified_context_window_cap` 防泄漏检查，并在开启上限时验证输出目录内模型不超过所选上限且压缩阈值合法。
+
 ## 1.17.0
 
 - 丰富侧边栏「文件」页文件管理能力：新增新建文件/文件夹、重命名（含 NTFS 仅大小写重命名）、剪切/复制/粘贴、创建副本与删除（默认移至回收站，可选彻底删除）。

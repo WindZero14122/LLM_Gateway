@@ -59,7 +59,28 @@ public sealed class CodexModelCatalogDeclarationSyncTests
         const string gateway = """{"models":[{"slug":"codex-auto-review","visibility":"hide","unified_context_window_cap":400000}]}""";
         const string nativeMerged = """{"models":[{"slug":"codex-auto-review","visibility":"hide","context_window":512000,"max_context_window":512000}]}""";
         const string leakedMerged = """{"models":[{"slug":"codex-auto-review","visibility":"hide","unified_context_window_cap":400000}]}""";
+        const string rootLeakedMerged = """{"unified_context_window_cap":400000,"models":[{"slug":"codex-auto-review","visibility":"hide","context_window":400000,"max_context_window":400000}]}""";
         Assert.Empty(CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, nativeMerged));
         Assert.Throws<InvalidOperationException>(() => CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, leakedMerged));
+        Assert.Throws<InvalidOperationException>(() => CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, rootLeakedMerged));
+    }
+
+    [Fact]
+    public void Statistics_unified_cap_rejects_exceeding_rows_and_accepts_capped_rows()
+    {
+        const string gateway = """
+            {"connection_mode":"statistics","unified_context_window_cap":400000,
+             "models":[{"slug":"gpt-native","context_window":400000}]}
+            """;
+        const string validMerged = """{"models":[{"slug":"gpt-native","context_window":400000,"max_context_window":400000,"auto_compact_token_limit":360000}]}""";
+        const string exceedingMerged = """{"models":[{"slug":"gpt-native","context_window":500000,"max_context_window":872000}]}""";
+        const string exceedingCompact = """{"models":[{"slug":"gpt-native","context_window":400000,"max_context_window":400000,"auto_compact_token_limit":410000}]}""";
+
+        var declaration = Assert.Single(CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, validMerged));
+        Assert.Equal(400_000, declaration.ContextWindow);
+        Assert.Equal(400_000, declaration.MaxContextWindow);
+        Assert.Equal(360_000, declaration.AutoCompactTokenLimit);
+        Assert.Throws<InvalidOperationException>(() => CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, exceedingMerged));
+        Assert.Throws<InvalidOperationException>(() => CodexModelCatalogSyncService.ValidateContextDeclarations(gateway, exceedingCompact));
     }
 }

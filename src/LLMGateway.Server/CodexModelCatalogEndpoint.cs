@@ -26,10 +26,12 @@ public static class CodexModelCatalogEndpoint
             return;
         }
 
-        var contextWindowSettings = runtimeConfiguration.CodexContextWindowSettings;
-        var statistics = runtimeConfiguration.CodexConnectionMode == CodexConnectionMode.Statistics;
+        var runtimeSnapshot = runtimeConfiguration.CurrentSnapshot;
+        var contextWindowSettings = runtimeSnapshot.CodexContextWindowSettings;
+        var statistics = CodexConnectionModeSettings.Parse(
+            runtimeSnapshot.AppSettings.GetValueOrDefault(CodexConnectionModeSettings.SettingKey)) == CodexConnectionMode.Statistics;
         var statisticsEntries = statistics
-            ? await CodexStatisticsCatalog.BuildAsync(runtimeConfiguration.CurrentSnapshot.Catalog, accounts,
+            ? await CodexStatisticsCatalog.BuildAsync(runtimeSnapshot.Catalog, accounts,
                 CodexClientToken.GetAuthenticated(context), context.RequestAborted,
                 context.RequestServices.GetService<ICodexStatisticsModelDiscovery>(),
                 CodexStatisticsCatalog.ReadClientVersion(context)).ConfigureAwait(false)
@@ -44,7 +46,7 @@ public static class CodexModelCatalogEndpoint
                 .Select(model => CreateModelInfo(model, catalog))
                 .OfType<CodexCatalogModel>();
         var models = catalogModels
-            .Select(model => statistics ? model : model with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
+            .Select(model => model with { ContextWindowTokens = contextWindowSettings.Resolve(model.ContextWindowTokens) })
             .DistinctBy(static model => model.PublicModelId, StringComparer.OrdinalIgnoreCase)
             .Select((model, priority) => (object)new
             {
@@ -113,18 +115,30 @@ public static class CodexModelCatalogEndpoint
             models.Add(internalModel);
         }
 
-        var orderedCatalogJson = statisticsEntries is not null
-            ? JsonSerializer.Serialize(new
+        string orderedCatalogJson;
+        if (statisticsEntries is not null)
+        {
+            var payload = new Dictionary<string, object?>
             {
-                models,
-                connection_mode = "statistics",
-                native_auto_review_available = nativeReviewAvailable,
-                native_model_slugs = statisticsEntries.ToDictionary(
+                ["models"] = models,
+                ["connection_mode"] = "statistics",
+                ["native_auto_review_available"] = nativeReviewAvailable,
+                ["native_model_slugs"] = statisticsEntries.ToDictionary(
                     entry => CodexModelIdAlias.ToCatalogSlug(entry.Exposed.PublicModelId, entry.Exposed.StableId),
                     entry => entry.Model.ModelId, StringComparer.Ordinal)
-            })
-            : CodexModelSelectorOrder.Apply(JsonSerializer.Serialize(new { models }),
+            };
+            if (contextWindowSettings.Enabled)
+            {
+                payload[CodexInternalModels.UnifiedContextWindowCapProperty] = contextWindowSettings.TokenCount;
+            }
+
+            orderedCatalogJson = JsonSerializer.Serialize(payload);
+        }
+        else
+        {
+            orderedCatalogJson = CodexModelSelectorOrder.Apply(JsonSerializer.Serialize(new { models }),
                 await runtimeConfiguration.GetCodexModelSelectorOrderAsync(context.RequestAborted).ConfigureAwait(false));
+        }
         context.Response.ContentType = "application/json; charset=utf-8";
         await context.Response.WriteAsync(orderedCatalogJson, context.RequestAborted).ConfigureAwait(false);
     }

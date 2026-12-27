@@ -193,10 +193,12 @@ public sealed class CodexModelCatalogSyncService
     {
         using var gateway = JsonDocument.Parse(gatewayJson);
         using var merged = JsonDocument.Parse(mergedJson);
+        if (merged.RootElement.TryGetProperty(CodexInternalModels.UnifiedContextWindowCapProperty, out _))
+            throw new InvalidOperationException("A merge-only context cap leaked into the final Codex catalog.");
         var finalModels = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         foreach (var model in merged.RootElement.GetProperty("models").EnumerateArray())
         {
-            if (model.TryGetProperty("unified_context_window_cap", out _))
+            if (model.TryGetProperty(CodexInternalModels.UnifiedContextWindowCapProperty, out _))
                 throw new InvalidOperationException("A merge-only context cap leaked into the final Codex catalog.");
             if (!model.TryGetProperty("slug", out var modelSlug) || modelSlug.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(modelSlug.GetString()) ||
                 !finalModels.TryAdd(modelSlug.GetString()!, model))
@@ -205,8 +207,30 @@ public sealed class CodexModelCatalogSyncService
 
         if (IsStatisticsCatalog(gateway.RootElement))
         {
-            // Native declarations may differ or omit fields and Codex supplies
-            // the defaults. Do not require the Gateway's external-mode values.
+            // Native declarations may differ or omit fields when no unified cap
+            // is enabled. When the user enables the unified cap, verify no
+            // emitted model exceeds it.
+            var unifiedCap = gateway.RootElement.TryGetProperty(CodexInternalModels.UnifiedContextWindowCapProperty, out var capNode) &&
+                             capNode.ValueKind == JsonValueKind.Number &&
+                             capNode.TryGetInt32(out var parsedCap) && parsedCap > 0
+                ? (int?)parsedCap
+                : null;
+            if (unifiedCap is { } cap)
+            {
+                foreach (var entry in finalModels.Values)
+                {
+                    var context = ReadNullableInt64(entry, "context_window");
+                    var maximum = ReadNullableInt64(entry, "max_context_window");
+                    var compact = ReadNullableInt64(entry, "auto_compact_token_limit");
+                    if ((context is not null && (context <= 0 || context > cap)) ||
+                        (maximum is not null && (maximum <= 0 || maximum > cap)) ||
+                        (compact is not null && (compact <= 0 || (maximum is not null && compact > maximum))))
+                    {
+                        throw new InvalidOperationException("A Gateway context declaration does not match the final Codex catalog.");
+                    }
+                }
+            }
+
             return finalModels.Where(static entry => !CodexInternalModels.IsAutoReviewModel(entry.Key))
                 .Select(static entry => ReadContextDeclaration(entry.Key, entry.Value))
                 .OrderBy(static declaration => declaration.Slug, StringComparer.Ordinal).ToArray();

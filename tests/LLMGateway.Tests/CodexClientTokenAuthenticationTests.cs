@@ -349,6 +349,109 @@ public sealed class CodexClientTokenAuthenticationTests : IAsyncLifetime
         Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(native, gateway));
     }
 
+    [Theory]
+    [InlineData(256_000, 256_000, 230_400, 256_000, 100_000, 256_000, 230_400)]
+    [InlineData(400_000, 400_000, 360_000, 400_000, 360_000, 400_000, 360_000)]
+    [InlineData(1_024_000, 872_000, 784_800, 872_000, 784_800, 872_000, 784_800)]
+    public void Statistics_sync_applies_unified_context_cap_to_native_alias_review_and_routed_rows(
+        int cap,
+        int expectedDefaultWindow,
+        int expectedDefaultCompact,
+        int expectedTightWindow,
+        int expectedTightCompact,
+        int expectedReviewWindow,
+        int expectedReviewCompact)
+    {
+        const string bundled = """
+            {"models":[
+              {"slug":"gpt-native","visibility":"list","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95},
+              {"slug":"gpt-tight","visibility":"list","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95,"auto_compact_token_limit":100000},
+              {"slug":"codex-auto-review","visibility":"hide","context_window":272000,"max_context_window":872000,"effective_context_window_percent":95}
+            ]}
+            """;
+        var routedWindow = Math.Min(1_024_000, cap);
+        var routedCompact = (long)routedWindow * 9 / 10;
+        var gateway = $$"""
+            {"connection_mode":"statistics",
+             "native_auto_review_available":true,
+             "unified_context_window_cap":{{cap}},
+             "native_model_slugs":{"llmgw_stats_native":"gpt-native"},
+             "models":[
+               {"slug":"gpt-native","visibility":"list","context_window":{{routedWindow}}},
+               {"slug":"gpt-tight","visibility":"list","context_window":{{routedWindow}}},
+               {"slug":"llmgw_stats_native","display_name":"Account 2","visibility":"list","context_window":{{routedWindow}}},
+               {"slug":"gpt-new-routed","display_name":"New Routed","visibility":"list","context_window":{{routedWindow}},"max_context_window":{{routedWindow}},"effective_context_window_percent":95,"auto_compact_token_limit":{{routedCompact}}}
+             ]}
+            """;
+
+        using var merged = JsonDocument.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway));
+        Assert.False(merged.RootElement.TryGetProperty(CodexInternalModels.UnifiedContextWindowCapProperty, out _));
+        var rows = merged.RootElement.GetProperty("models").EnumerateArray()
+            .ToDictionary(static row => row.GetProperty("slug").GetString()!, StringComparer.Ordinal);
+        Assert.All(rows.Values, row =>
+            Assert.False(row.TryGetProperty(CodexInternalModels.UnifiedContextWindowCapProperty, out _)));
+
+        Assert.Equal(expectedDefaultWindow, rows["gpt-native"].GetProperty("context_window").GetInt32());
+        Assert.Equal(expectedDefaultWindow, rows["gpt-native"].GetProperty("max_context_window").GetInt32());
+        Assert.Equal(expectedDefaultCompact, rows["gpt-native"].GetProperty("auto_compact_token_limit").GetInt64());
+        Assert.Equal(95, rows["gpt-native"].GetProperty("effective_context_window_percent").GetInt32());
+
+        Assert.Equal(expectedTightWindow, rows["gpt-tight"].GetProperty("context_window").GetInt32());
+        Assert.Equal(expectedTightWindow, rows["gpt-tight"].GetProperty("max_context_window").GetInt32());
+        Assert.Equal(expectedTightCompact, rows["gpt-tight"].GetProperty("auto_compact_token_limit").GetInt64());
+
+        Assert.Equal(expectedDefaultWindow, rows["llmgw_stats_native"].GetProperty("context_window").GetInt32());
+        Assert.Equal(expectedDefaultCompact, rows["llmgw_stats_native"].GetProperty("auto_compact_token_limit").GetInt64());
+
+        Assert.Equal(expectedReviewWindow, rows["codex-auto-review"].GetProperty("context_window").GetInt32());
+        Assert.Equal(expectedReviewCompact, rows["codex-auto-review"].GetProperty("auto_compact_token_limit").GetInt64());
+
+        Assert.Equal(routedWindow, rows["gpt-new-routed"].GetProperty("context_window").GetInt32());
+        Assert.Equal(routedCompact, rows["gpt-new-routed"].GetProperty("auto_compact_token_limit").GetInt64());
+    }
+
+    [Fact]
+    public async Task Statistics_catalog_endpoint_applies_unified_context_cap_only_when_enabled()
+    {
+        await _app.Services.GetRequiredService<GatewayReloadWatcher>().StopAsync(CancellationToken.None);
+        await _configurationRepository.SetAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [CodexConnectionModeSettings.SettingKey] = "statistics",
+            [CodexContextWindowSettings.EnabledSettingKey] = "false",
+            [CodexContextWindowSettings.TokenCountSettingKey] = "400000"
+        });
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+
+        using (var disabledRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/models/codex"))
+        {
+            disabledRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", RawLocalApiKey);
+            using var disabledResponse = await _client.SendAsync(disabledRequest);
+            Assert.Equal(HttpStatusCode.OK, disabledResponse.StatusCode);
+            using var disabledDoc = JsonDocument.Parse(await disabledResponse.Content.ReadAsStringAsync());
+            Assert.False(disabledDoc.RootElement.TryGetProperty(CodexInternalModels.UnifiedContextWindowCapProperty, out _));
+            Assert.All(disabledDoc.RootElement.GetProperty("models").EnumerateArray(), row =>
+                Assert.True(row.GetProperty("context_window").GetInt32() > 400_000));
+        }
+
+        await _configurationRepository.SetAppSettingAsync(CodexContextWindowSettings.EnabledSettingKey, "true");
+        await _app.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+
+        using (var enabledRequest = new HttpRequestMessage(HttpMethod.Get, "/v1/models/codex"))
+        {
+            enabledRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", RawLocalApiKey);
+            using var enabledResponse = await _client.SendAsync(enabledRequest);
+            Assert.Equal(HttpStatusCode.OK, enabledResponse.StatusCode);
+            using var enabledDoc = JsonDocument.Parse(await enabledResponse.Content.ReadAsStringAsync());
+            Assert.Equal(400_000, enabledDoc.RootElement.GetProperty(CodexInternalModels.UnifiedContextWindowCapProperty).GetInt32());
+            Assert.All(enabledDoc.RootElement.GetProperty("models").EnumerateArray(), row =>
+            {
+                Assert.Equal(400_000, row.GetProperty("context_window").GetInt32());
+                Assert.Equal(400_000, row.GetProperty("max_context_window").GetInt32());
+                Assert.Equal(360_000, row.GetProperty("auto_compact_token_limit").GetInt32());
+            });
+        }
+    }
+
     [Fact]
     public async Task Statistics_keeps_native_review_available_without_a_public_model_mapping()
     {
