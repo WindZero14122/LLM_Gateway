@@ -23,6 +23,7 @@ public sealed partial class MainPage
         CodexConnectionView.CodexRepairConfigurationButton.Click += CodexRepairConfigurationButton_Click;
         CodexCatalogSyncButton.Click += CodexIntegrationApplyButton_Click;
         CodexConnectionView.ModeChanged += CodexConnectionView_ModeChanged;
+        CodexQuotaProtectionSmartSwitch.Toggled += CodexQuotaProtectionSmartSwitch_Toggled;
         CodexQuotaProtectionSwitch.Toggled += CodexQuotaProtectionSwitch_Toggled;
         CodexQuotaProtectionFiveHourThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
         CodexQuotaProtectionWeeklyThresholdBox.ValueChanged += CodexQuotaProtectionThreshold_ValueChanged;
@@ -83,7 +84,9 @@ public sealed partial class MainPage
     private ComboBox CodexSubagentReasoningEffortComboBox => CodexConnectionView.CodexSubagentReasoningEffortComboBox;
     private TextBlock CodexSubagentStatusText => CodexConnectionView.CodexSubagentStatusText;
     private Button CodexSubagentApplyButton => CodexConnectionView.CodexSubagentApplyButton;
+    private ToggleSwitch CodexQuotaProtectionSmartSwitch => CodexConnectionView.CodexQuotaProtectionSmartSwitch;
     private ToggleSwitch CodexQuotaProtectionSwitch => CodexConnectionView.CodexQuotaProtectionSwitch;
+    private TextBlock CodexQuotaProtectionModeText => CodexConnectionView.CodexQuotaProtectionModeText;
     private NumberBox CodexQuotaProtectionFiveHourThresholdBox => CodexConnectionView.CodexQuotaProtectionFiveHourThresholdBox;
     private NumberBox CodexQuotaProtectionWeeklyThresholdBox => CodexConnectionView.CodexQuotaProtectionWeeklyThresholdBox;
 }

@@ -31,6 +31,7 @@ public sealed class GatewayRuntimeConfiguration(
     public const string PortableContextSettingKey = "Codex.PortableContextEnabled";
     public const string CodexModelSelectorOrderSettingKey = CodexModelSelectorOrder.SettingKey;
     public const string QuotaProtectionSettingKey = "Codex.QuotaProtectionEnabled";
+    public const string QuotaProtectionSmartEnabledSettingKey = "Codex.QuotaProtection.SmartEnabled";
     public const string QuotaProtectionFiveHourThresholdSettingKey = "Codex.QuotaProtection.FiveHourThresholdPercent";
     public const string QuotaProtectionWeeklyThresholdSettingKey = "Codex.QuotaProtection.WeeklyThresholdPercent";
     private static readonly string[] RuntimeAppSettingKeys =
@@ -51,6 +52,7 @@ public sealed class GatewayRuntimeConfiguration(
         .. CodexContextWindowSettings.SettingKeys,
         CodexModelSelectorOrderSettingKey,
         QuotaProtectionSettingKey,
+        QuotaProtectionSmartEnabledSettingKey,
         QuotaProtectionFiveHourThresholdSettingKey,
         QuotaProtectionWeeklyThresholdSettingKey,
         .. CodexOAuthRuntimeConfiguration.SettingKeys
@@ -227,6 +229,7 @@ public sealed class GatewayRuntimeConfiguration(
         var contextWindowSettings = CodexContextWindowSettings.FromSettings(settings);
         var quotaProtection = ParseQuotaProtection(
             Setting(QuotaProtectionSettingKey),
+            Setting(QuotaProtectionSmartEnabledSettingKey),
             Setting(QuotaProtectionFiveHourThresholdSettingKey),
             Setting(QuotaProtectionWeeklyThresholdSettingKey));
         var searchStrategy = SearchRoutingStrategy.PriorityFailover;
@@ -316,10 +319,12 @@ public sealed class GatewayRuntimeConfiguration(
 
     private CodexQuotaProtectionSettings ParseQuotaProtection(
         string? enabledSetting,
+        string? smartEnabledSetting,
         string? fiveHourThresholdSetting,
         string? weeklyThresholdSetting)
     {
         var enabled = !string.Equals(enabledSetting, "false", StringComparison.OrdinalIgnoreCase);
+        var smartEnabled = !string.Equals(smartEnabledSetting, "false", StringComparison.OrdinalIgnoreCase);
         if (!CodexQuotaProtectionSettings.TryParseThreshold(fiveHourThresholdSetting, out var fiveHourThreshold))
         {
             _logger.LogWarning(
@@ -334,7 +339,7 @@ public sealed class GatewayRuntimeConfiguration(
                 CodexQuotaProtectionSettings.DefaultThresholdPercent);
         }
 
-        return new CodexQuotaProtectionSettings(enabled, fiveHourThreshold, weeklyThreshold);
+        return new CodexQuotaProtectionSettings(enabled, fiveHourThreshold, weeklyThreshold, smartEnabled);
     }
 
     private static bool IsRetiredSenseNovaBuiltIn(string providerId)
@@ -366,9 +371,9 @@ public sealed class GatewayRuntimeConfiguration(
     public CodexQuotaProtectionSettings QuotaProtection
         => CurrentSnapshot.QuotaProtection;
 
-    /// <summary>Whether OpenAI OAuth quota protection is currently enabled.</summary>
+    /// <summary>Whether OpenAI OAuth quota protection is currently active (manual or smart mode).</summary>
     public bool QuotaProtectionEnabled
-        => QuotaProtection.Enabled;
+        => QuotaProtection.IsActive;
 
     /// <summary>Whether the gateway appends request/response bodies to request-bodies.log（默认关闭，临时排查用）。</summary>
     public bool DetailedRequestLoggingEnabled

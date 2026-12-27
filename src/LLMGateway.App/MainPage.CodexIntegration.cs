@@ -196,8 +196,11 @@ public sealed partial class MainPage
         _updatingCodexQuotaProtection = true;
         try
         {
-            CodexQuotaProtectionSwitch.IsOn = await ((App)Application.Current)
-                .LoadCodexQuotaProtectionAsync().ConfigureAwait(true);
+            var state = await ((App)Application.Current)
+                .LoadCodexQuotaProtectionStateAsync().ConfigureAwait(true);
+            CodexQuotaProtectionSmartSwitch.IsOn = state.SmartEnabled;
+            CodexQuotaProtectionSwitch.IsOn = state.ManualEnabled;
+            UpdateCodexQuotaProtectionModeUi(state.SmartEnabled);
             CodexQuotaProtectionFiveHourThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
                 GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey).ConfigureAwait(true);
             CodexQuotaProtectionWeeklyThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
@@ -216,6 +219,25 @@ public sealed partial class MainPage
             ? (double)threshold
             : (double)CodexQuotaProtectionSettings.DefaultThresholdPercent;
     }
+
+    private void CodexQuotaProtectionSmartSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_updatingCodexQuotaProtection || sender is not ToggleSwitch toggle)
+        {
+            return;
+        }
+
+        UpdateCodexQuotaProtectionModeUi(toggle.IsOn);
+        ((App)Application.Current).SetCodexQuotaProtectionSmartIntent(toggle.IsOn);
+
+        if (_savingCodexQuotaProtection)
+        {
+            _codexQuotaProtectionSavePending = true;
+            return;
+        }
+
+        await SaveCodexQuotaProtectionAsync();
+    }, nameof(CodexQuotaProtectionSmartSwitch_Toggled), ShowAsyncEventFailure);
 
     private void CodexQuotaProtectionSwitch_Toggled(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
@@ -348,13 +370,29 @@ public sealed partial class MainPage
         CodexIntegrationStatusText.Text = result;
     }, nameof(CodexRepairConfigurationButton_Click), ShowAsyncEventFailure);
 
-    internal void ApplyCodexQuotaProtectionState(bool enabled)
+    internal void ApplyCodexQuotaProtectionState(bool enabled, bool smartEnabled)
     {
         // ConnectionsSection is lazy-loaded. The panel reads the saved value when opened.
-        if (CodexConnectionView?.CodexQuotaProtectionSwitch is not { } toggle) return;
+        if (CodexConnectionView?.CodexQuotaProtectionSwitch is not { } toggle ||
+            CodexConnectionView.CodexQuotaProtectionSmartSwitch is not { } smartToggle) return;
         _updatingCodexQuotaProtection = true;
-        try { toggle.IsOn = enabled; }
+        try
+        {
+            smartToggle.IsOn = smartEnabled;
+            toggle.IsOn = enabled;
+            UpdateCodexQuotaProtectionModeUi(smartEnabled);
+        }
         finally { _updatingCodexQuotaProtection = false; }
+    }
+
+    private void UpdateCodexQuotaProtectionModeUi(bool smartEnabled)
+    {
+        if (CodexConnectionView?.CodexQuotaProtectionSwitch is { } toggle)
+            toggle.IsEnabled = !smartEnabled;
+        if (CodexConnectionView?.CodexQuotaProtectionModeText is { } text)
+            text.Text = smartEnabled
+                ? "智能模式已开启：任一周期重置时间小于 10 分钟时自动关闭额度保护，其他时间自动开启；关闭上方开关可切换回手动。"
+                : "手动模式：由上方开关直接控制额度保护；重新开启「智能额度保护」可恢复自动切换。";
     }
 
     internal SidebarCodexConnectionQuickState GetCodexConnectionQuickState()

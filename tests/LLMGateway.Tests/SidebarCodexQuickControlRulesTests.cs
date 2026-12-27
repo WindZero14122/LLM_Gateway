@@ -74,4 +74,12 @@ public sealed class SidebarCodexQuickControlRulesTests
         Assert.Equal("Save failed.", SidebarCodexQuickControlRules.ResolveActionStatus(false, " Save failed. "));
         Assert.Equal("Connected; restart Codex.", SidebarCodexQuickControlRules.ResolveActionStatus(true, "Connected; restart Codex."));
     }
+
+    [Theory]
+    [InlineData(false, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, "智能保护 · 重置前 10 分钟自动关闭")]
+    [InlineData(true, true, "智能保护 · 重置不足 10 分钟，已临时关闭")]
+    public void ResolveSmartQuotaHint_ReturnsExpectedText(bool smartEnabled, bool bypassActive, string? expected)
+        => Assert.Equal(expected, SidebarCodexQuickControlRules.ResolveSmartQuotaHint(smartEnabled, bypassActive));
 }

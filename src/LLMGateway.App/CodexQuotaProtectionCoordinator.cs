@@ -3,6 +3,14 @@ using LLMGateway.Server.OAuth;
 
 namespace LLMGateway.App;
 
+internal readonly record struct CodexQuotaProtectionState(
+    bool ManualEnabled,
+    bool SmartEnabled)
+{
+    internal static CodexQuotaProtectionState Default => new(ManualEnabled: true, SmartEnabled: true);
+    internal bool IsEffectivelyEnabled => ManualEnabled || SmartEnabled;
+}
+
 internal sealed class CodexQuotaProtectionCoordinator
 {
     private readonly Func<string, CancellationToken, Task<string?>> _getAppSettingAsync;
@@ -25,10 +33,43 @@ internal sealed class CodexQuotaProtectionCoordinator
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var value = await _getAppSettingAsync(
+            return await LoadBooleanSettingUnsafeAsync(
                 GatewayRuntimeConfiguration.QuotaProtectionSettingKey,
                 cancellationToken).ConfigureAwait(false);
-            return !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task<bool> LoadSmartEnabledAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await LoadBooleanSettingUnsafeAsync(
+                GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey,
+                cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal async Task<CodexQuotaProtectionState> LoadStateAsync(CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var manualEnabled = await LoadBooleanSettingUnsafeAsync(
+                GatewayRuntimeConfiguration.QuotaProtectionSettingKey,
+                cancellationToken).ConfigureAwait(false);
+            var smartEnabled = await LoadBooleanSettingUnsafeAsync(
+                GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey,
+                cancellationToken).ConfigureAwait(false);
+            return new(manualEnabled, smartEnabled);
         }
         finally
         {
@@ -53,8 +94,33 @@ internal sealed class CodexQuotaProtectionCoordinator
         }
     }
 
+    internal async Task SetManualOverrideAsync(bool enabled, CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _setAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = enabled ? "true" : "false",
+                [GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey] = "false"
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    internal Task SaveAllAsync(
+        bool enabled,
+        decimal fiveHourThreshold,
+        decimal weeklyThreshold,
+        CancellationToken cancellationToken = default)
+        => SaveAllAsync(enabled, smartEnabled: true, fiveHourThreshold, weeklyThreshold, cancellationToken);
+
     internal async Task SaveAllAsync(
         bool enabled,
+        bool smartEnabled,
         decimal fiveHourThreshold,
         decimal weeklyThreshold,
         CancellationToken cancellationToken = default)
@@ -65,6 +131,7 @@ internal sealed class CodexQuotaProtectionCoordinator
             var settings = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = enabled ? "true" : "false",
+                [GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey] = smartEnabled ? "true" : "false",
                 [GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey] =
                     CodexQuotaProtectionSettings.FormatThreshold(fiveHourThreshold),
                 [GatewayRuntimeConfiguration.QuotaProtectionWeeklyThresholdSettingKey] =
@@ -77,5 +144,11 @@ internal sealed class CodexQuotaProtectionCoordinator
         {
             _gate.Release();
         }
+    }
+
+    private async Task<bool> LoadBooleanSettingUnsafeAsync(string key, CancellationToken cancellationToken)
+    {
+        var value = await _getAppSettingAsync(key, cancellationToken).ConfigureAwait(false);
+        return !string.Equals(value, "false", StringComparison.OrdinalIgnoreCase);
     }
 }

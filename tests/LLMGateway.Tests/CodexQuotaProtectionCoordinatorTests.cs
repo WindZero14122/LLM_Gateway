@@ -8,6 +8,7 @@ namespace LLMGateway.Tests;
 public sealed class CodexQuotaProtectionCoordinatorTests
 {
     private const string ProtectionKey = GatewayRuntimeConfiguration.QuotaProtectionSettingKey;
+    private const string SmartKey = GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey;
     private const string FiveHourKey = GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey;
     private const string WeeklyKey = GatewayRuntimeConfiguration.QuotaProtectionWeeklyThresholdSettingKey;
 
@@ -75,6 +76,62 @@ public sealed class CodexQuotaProtectionCoordinatorTests
         await Assert.ThrowsAsync<IOException>(() => coordinator.SetEnabledAsync(false));
     }
 
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("false", false)]
+    [InlineData("FALSE", false)]
+    [InlineData("true", true)]
+    [InlineData("0", true)]
+    public async Task LoadSmartEnabledAsync_DefaultsToTrueAndOnlyTreatsLiteralFalseAsDisabled(string? value, bool expected)
+    {
+        var coordinator = Create(get: (key, _) =>
+        {
+            Assert.Equal(SmartKey, key);
+            return Task.FromResult(value);
+        });
+
+        Assert.Equal(expected, await coordinator.LoadSmartEnabledAsync());
+    }
+
+    [Fact]
+    public async Task LoadStateAsync_ReadsManualAndSmartSettings()
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            [ProtectionKey] = "false",
+            [SmartKey] = "true"
+        };
+        var coordinator = Create(get: (key, _) => Task.FromResult(values.GetValueOrDefault(key)));
+
+        var state = await coordinator.LoadStateAsync();
+
+        Assert.False(state.ManualEnabled);
+        Assert.True(state.SmartEnabled);
+        Assert.True(state.IsEffectivelyEnabled);
+    }
+
+    [Fact]
+    public async Task SetManualOverrideAsync_AtomicallyWritesManualAndDisablesSmart()
+    {
+        IReadOnlyDictionary<string, string>? savedSettings = null;
+        var saveCount = 0;
+        var coordinator = Create(
+            setAll: (settings, _) =>
+            {
+                saveCount++;
+                savedSettings = settings.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+                return Task.CompletedTask;
+            });
+
+        await coordinator.SetManualOverrideAsync(false);
+
+        Assert.Equal(1, saveCount);
+        var actual = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(savedSettings);
+        Assert.Equal(2, actual.Count);
+        Assert.Equal("false", actual[ProtectionKey]);
+        Assert.Equal("false", actual[SmartKey]);
+    }
+
     [Fact]
     public async Task SaveAllAsync_WritesAllSettingsTogether()
     {
@@ -88,12 +145,13 @@ public sealed class CodexQuotaProtectionCoordinatorTests
                 return Task.CompletedTask;
             });
 
-        await coordinator.SaveAllAsync(true, 12.345m, 87.6m);
+        await coordinator.SaveAllAsync(true, false, 12.345m, 87.6m);
 
         Assert.Equal(1, saveCount);
         var actualSettings = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(savedSettings);
-        Assert.Equal(3, actualSettings.Count);
+        Assert.Equal(4, actualSettings.Count);
         Assert.Equal("true", actualSettings[ProtectionKey]);
+        Assert.Equal("false", actualSettings[SmartKey]);
         Assert.Equal(CodexQuotaProtectionSettings.FormatThreshold(12.345m), actualSettings[FiveHourKey]);
         Assert.Equal(CodexQuotaProtectionSettings.FormatThreshold(87.6m), actualSettings[WeeklyKey]);
     }

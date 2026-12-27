@@ -402,14 +402,15 @@ public sealed partial class InspirationWindow : Window
 
     internal void ApplyCodexQuickControlState(
         SidebarCodexConnectionQuickState connectionState,
-        bool quotaProtectionEnabled)
-        => CostPageContent.SetCodexQuickControlState(connectionState, quotaProtectionEnabled);
+        bool quotaProtectionEnabled,
+        bool quotaProtectionSmartEnabled)
+        => CostPageContent.SetCodexQuickControlState(connectionState, quotaProtectionEnabled, quotaProtectionSmartEnabled);
 
     internal void ApplyCodexConnectionQuickState(SidebarCodexConnectionQuickState connectionState)
         => CostPageContent.SetCodexConnectionQuickState(connectionState);
 
-    internal void ApplyCodexQuotaProtectionState(bool enabled, bool busy)
-        => CostPageContent.SetCodexQuotaProtectionState(enabled, busy);
+    internal void ApplyCodexQuotaProtectionState(bool enabled, bool smartEnabled, bool busy)
+        => CostPageContent.SetCodexQuotaProtectionState(enabled, smartEnabled, busy);
 
     public async Task CloseForApplicationExitAsync()
     {

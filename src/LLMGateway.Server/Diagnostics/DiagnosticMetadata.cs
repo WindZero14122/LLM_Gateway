@@ -20,7 +20,7 @@ internal static partial class DiagnosticMetadata
         "gateway.auto_review_route", "gateway.detailed_body_logging_enabled", "gateway.portable_context_enabled",
         "gateway.provider_queue_ms", "gateway.provider_timeout_seconds", "gateway.quota_protection_enabled",
         "gateway.session_title_replay_storage", "gateway.session_title_request_detected", "gateway.session_title_route",
-        "quota_protection.remaining_percent", "quota_protection.threshold_percent", "quota_protection.window",
+        "quota_protection.remaining_percent", "quota_protection.smart_bypass", "quota_protection.threshold_percent", "quota_protection.window",
         "race.competition_timeout_seconds", "race.fallback_mode", "race.fallback_timeout_seconds", "race.public_model",
         "replay.agent_message.count", "replay.agent_message.encrypted_content_blocks", "replay.agent_message.input_text_blocks",
         "replay.native_agent_message_count", "replay.native_reasoning_attachment", "replay.portable_foreign_tool_count",

@@ -551,6 +551,90 @@ public sealed class CodexResponsesExecutorTests
             new InMemoryOAuthLoginTransactionStore());
     }
 
+    [Fact]
+    public async Task Smart_quota_protection_allows_request_when_reset_is_under_ten_minutes_even_below_threshold()
+    {
+        var tokens = new FakeTokens();
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+        })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var now = DateTimeOffset.UtcNow;
+        var quotaProvider = CreateQuotaProvider(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                "{\"rate_limits\":{\"primary\":{\"used_percent\":99,\"window_minutes\":300,\"reset_at\":\"" +
+                now.AddMinutes(5).ToString("O") +
+                "\"},\"secondary\":{\"used_percent\":99,\"window_minutes\":10080,\"reset_at\":\"" +
+                now.AddDays(3).ToString("O") + "\"}}}",
+                Encoding.UTF8,
+                "application/json")
+        });
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+        var capture = new CodexExecutionCapture();
+        var (context, store, session, output) = DiagnosticResponseTests.Fixture("/v1/responses", 200, "application/json");
+        var previousDiagnostic = DiagnosticExecution.Current;
+        DiagnosticExecution.Current = session;
+        try
+        {
+            using var response = await executor.ExecuteAsync(
+                new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+                "a",
+                "{\"model\":\"m\"}",
+                streaming: false,
+                useFastMode: false,
+                allowTransportRetry: true,
+                executionCapture: capture,
+                sessionId: null);
+
+            Assert.Equal(HttpStatusCode.OK, (HttpStatusCode)response.StatusCode);
+            Assert.Equal(1, sends);
+            Assert.Null(capture.FailureReason);
+
+            session.Fail(502, "simulated_after_bypass");
+            await session.SaveAsync();
+            var record = Assert.Single(store.Records);
+            Assert.Equal("True", record.Configuration["quota_protection.smart_bypass"]);
+        }
+        finally
+        {
+            DiagnosticExecution.Current = previousDiagnostic;
+        }
+    }
+
+    [Fact]
+    public async Task Smart_quota_protection_fails_closed_when_usage_cannot_be_verified()
+    {
+        var tokens = new FakeTokens();
+        var sends = 0;
+        var client = new CodexResponsesClient(new HttpClient(new Handler(_ =>
+        {
+            sends++;
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        })),
+            CodexCompatibilityProfile.Create(new Uri("https://example.test/responses"), "test", "test"));
+        var quotaProvider = CreateQuotaProvider(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        var executor = new CodexResponsesExecutor(tokens, client, oauthProvider: quotaProvider);
+        var capture = new CodexExecutionCapture();
+
+        using var response = await executor.ExecuteAsync(
+            new Provider("p", "P", "https://example.test", ProviderKind.CodexOAuth),
+            "a",
+            "{\"model\":\"m\"}",
+            streaming: false,
+            useFastMode: false,
+            allowTransportRetry: true,
+            executionCapture: capture,
+            sessionId: null);
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, (HttpStatusCode)response.StatusCode);
+        Assert.Equal("codex_quota_protection_unavailable", capture.FailureReason);
+        Assert.Equal(0, sends);
+    }
+
     private static HttpResponseMessage UsageResponse(HttpStatusCode status, decimal usedPercent = 10m)
         => new(status)
         {

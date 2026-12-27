@@ -6,19 +6,25 @@ namespace LLMGateway.Server.OAuth;
 /// <summary>
 /// Runtime settings for the first-party Codex quota reserve. Thresholds are
 /// remaining-percent values in the inclusive range 0-100; zero disables a
-/// window without turning off the other window.
+/// window without turning off the other window. When <paramref name="SmartResetWindowEnabled"/>
+/// is true, protection stays active except when any non-expired periodic window
+/// resets in less than 10 minutes.
 /// </summary>
 public readonly record struct CodexQuotaProtectionSettings(
     bool Enabled,
     decimal FiveHourRemainingThresholdPercent,
-    decimal WeeklyRemainingThresholdPercent)
+    decimal WeeklyRemainingThresholdPercent,
+    bool SmartResetWindowEnabled = false)
 {
     public const decimal DefaultThresholdPercent = 3m;
+
+    public bool IsActive => Enabled || SmartResetWindowEnabled;
 
     public static CodexQuotaProtectionSettings Default => new(
         Enabled: true,
         FiveHourRemainingThresholdPercent: DefaultThresholdPercent,
-        WeeklyRemainingThresholdPercent: DefaultThresholdPercent);
+        WeeklyRemainingThresholdPercent: DefaultThresholdPercent,
+        SmartResetWindowEnabled: true);
 
     public static bool TryParseThreshold(string? value, out decimal thresholdPercent)
     {
@@ -60,13 +66,19 @@ public static class CodexQuotaProtectionRules
 {
     public const int FiveHourWindowMinutes = 300;
     public const int WeeklyWindowMinutes = 10_080;
+    public static readonly TimeSpan SmartResetDisableLeadTime = TimeSpan.FromMinutes(10);
 
     public static CodexQuotaProtectionDecision Evaluate(
         CodexOAuthUsageSnapshot? snapshot,
         CodexQuotaProtectionSettings settings,
         DateTimeOffset now)
     {
-        if (!settings.Enabled || snapshot is null)
+        if (!settings.IsActive || snapshot is null)
+        {
+            return CodexQuotaProtectionDecision.Allow;
+        }
+
+        if (IsSmartResetBypassActive(snapshot, settings, now))
         {
             return CodexQuotaProtectionDecision.Allow;
         }
@@ -109,15 +121,42 @@ public static class CodexQuotaProtectionRules
         CodexQuotaProtectionSettings settings,
         DateTimeOffset now)
     {
-        if (!settings.Enabled || snapshot is null)
+        if (!settings.IsActive || snapshot is null)
         {
             return false;
         }
 
         var (fiveHourWindow, weeklyWindow) = ResolveWindows(snapshot);
-        return settings.FiveHourRemainingThresholdPercent > 0m && IsUsable(fiveHourWindow, now) ||
-               settings.WeeklyRemainingThresholdPercent > 0m && IsUsable(weeklyWindow, now);
+        return (settings.FiveHourRemainingThresholdPercent > 0m && IsUsable(fiveHourWindow, now)) ||
+               (settings.WeeklyRemainingThresholdPercent > 0m && IsUsable(weeklyWindow, now)) ||
+               (settings.SmartResetWindowEnabled &&
+                (IsResetWithinLeadTime(fiveHourWindow, now) || IsResetWithinLeadTime(weeklyWindow, now)));
     }
+
+    public static bool IsSmartResetBypassActive(
+        CodexOAuthUsageSnapshot? snapshot,
+        CodexQuotaProtectionSettings settings,
+        DateTimeOffset now)
+        => settings.SmartResetWindowEnabled && IsSmartResetBypassActive(snapshot, now);
+
+    public static bool IsSmartResetBypassActive(
+        CodexOAuthUsageSnapshot? snapshot,
+        DateTimeOffset now)
+    {
+        if (snapshot is null)
+        {
+            return false;
+        }
+
+        var (fiveHourWindow, weeklyWindow) = ResolveWindows(snapshot);
+        return IsResetWithinLeadTime(fiveHourWindow, now) ||
+               IsResetWithinLeadTime(weeklyWindow, now);
+    }
+
+    private static bool IsResetWithinLeadTime(CodexOAuthUsageWindow? window, DateTimeOffset now)
+        => window is { ResetsAtUtc: { } resetsAt } &&
+           resetsAt > now &&
+           resetsAt - now < SmartResetDisableLeadTime;
 
     private static bool IsUsable(CodexOAuthUsageWindow? window, DateTimeOffset now)
         => window is not null &&

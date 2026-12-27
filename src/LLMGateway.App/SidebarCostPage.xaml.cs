@@ -23,6 +23,7 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
     private SidebarQuotaVisibilitySettings _quotaVisibility = SidebarQuotaVisibilitySettings.AllVisible;
     private SidebarCodexConnectionQuickState _codexConnectionState = new(false, false, false);
     private bool _codexQuotaProtectionEnabled = true;
+    private bool _codexQuotaProtectionSmartEnabled = true;
     private bool _codexQuotaProtectionBusy;
     private bool _activationRequested;
     private bool _active;
@@ -106,23 +107,26 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
 
     internal void SetCodexQuickControlState(
         SidebarCodexConnectionQuickState connectionState,
-        bool quotaProtectionEnabled)
+        bool quotaProtectionEnabled,
+        bool quotaProtectionSmartEnabled)
     {
         _codexConnectionState = connectionState;
         _codexQuotaProtectionEnabled = quotaProtectionEnabled;
+        _codexQuotaProtectionSmartEnabled = quotaProtectionSmartEnabled;
         foreach (var card in _quotaCards.Values)
         {
-            card.SetCodexQuickControlState(connectionState, quotaProtectionEnabled);
-            card.SetCodexQuotaProtectionState(quotaProtectionEnabled, _codexQuotaProtectionBusy);
+            card.SetCodexQuickControlState(connectionState, quotaProtectionEnabled, quotaProtectionSmartEnabled);
+            card.SetCodexQuotaProtectionState(quotaProtectionEnabled, quotaProtectionSmartEnabled, _codexQuotaProtectionBusy);
         }
     }
 
-    internal void SetCodexQuotaProtectionState(bool enabled, bool busy)
+    internal void SetCodexQuotaProtectionState(bool enabled, bool smartEnabled, bool busy)
     {
         _codexQuotaProtectionEnabled = enabled;
+        _codexQuotaProtectionSmartEnabled = smartEnabled;
         _codexQuotaProtectionBusy = busy;
         foreach (var card in _quotaCards.Values)
-            card.SetCodexQuotaProtectionState(enabled, busy);
+            card.SetCodexQuotaProtectionState(enabled, smartEnabled, busy);
     }
 
     internal void SetCodexConnectionQuickState(SidebarCodexConnectionQuickState connectionState)
@@ -289,8 +293,8 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
                 }
                 card.SetProvider(provider);
                 if (!card.HasSnapshot) card.NotifyPageEntered(_now());
-                card.SetCodexQuickControlState(_codexConnectionState, _codexQuotaProtectionEnabled);
-                card.SetCodexQuotaProtectionState(_codexQuotaProtectionEnabled, _codexQuotaProtectionBusy);
+                card.SetCodexQuickControlState(_codexConnectionState, _codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled);
+                card.SetCodexQuotaProtectionState(_codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled, _codexQuotaProtectionBusy);
                 if (card.HasSnapshot) continue;
                 try
                 {

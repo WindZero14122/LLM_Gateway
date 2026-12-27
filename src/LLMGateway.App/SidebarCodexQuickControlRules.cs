@@ -16,7 +16,8 @@ internal sealed record CodexConnectionOperationResult(
 internal sealed record CodexQuotaProtectionOperationResult(
     bool Succeeded,
     bool Enabled,
-    string? StatusMessage);
+    string? StatusMessage,
+    bool SmartEnabled = false);
 
 internal static class SidebarCodexQuickControlRules
 {
@@ -54,4 +55,11 @@ internal static class SidebarCodexQuickControlRules
             ? "operation_failed"
             : statusMessage.Trim();
     }
+
+    internal static string? ResolveSmartQuotaHint(bool smartEnabled, bool bypassActive)
+        => smartEnabled
+            ? bypassActive
+                ? "智能保护 · 重置不足 10 分钟，已临时关闭"
+                : "智能保护 · 重置前 10 分钟自动关闭"
+            : null;
 }

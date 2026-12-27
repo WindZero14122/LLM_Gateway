@@ -51,6 +51,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     internal WebDavAutoSyncController? WebDavAutoSync { get; private set; }
     private CodexQuotaProtectionCoordinator _codexQuotaProtectionCoordinator = null!;
     private volatile bool _codexQuotaProtectionEnabled = true;
+    private volatile bool _codexQuotaProtectionSmartEnabled = true;
     private long _codexQuotaProtectionIntentRevision;
     private int _codexQuotaProtectionWritesInFlight;
     private FreshInstallLocalKeyBootstrap? _freshInstallLocalKey;
@@ -574,21 +575,25 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     internal async Task<CodexQuotaProtectionOperationResult> SetCodexQuotaProtectionAsync(bool enabled)
     {
         var previous = _codexQuotaProtectionEnabled;
-        var intentRevision = SetCodexQuotaProtectionIntent(enabled);
+        var previousSmart = _codexQuotaProtectionSmartEnabled;
+        var intentRevision = SetCodexQuotaProtectionStateIntent(enabled, smartEnabled: false);
         BeginCodexQuotaProtectionWrite();
         try
         {
             try
             {
-                await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled);
+                if (previousSmart)
+                    await _codexQuotaProtectionCoordinator.SetManualOverrideAsync(enabled);
+                else
+                    await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled);
             }
             catch (Exception exception)
             {
                 WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "SidebarQuotaProtection.Save");
-                var persisted = previous;
+                var persisted = new CodexQuotaProtectionState(previous, previousSmart);
                 try
                 {
-                    persisted = await _codexQuotaProtectionCoordinator.LoadEnabledAsync();
+                    persisted = await _codexQuotaProtectionCoordinator.LoadStateAsync();
                 }
                 catch (Exception readException)
                 {
@@ -597,18 +602,23 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
                 if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
                 {
-                    _codexQuotaProtectionEnabled = persisted;
-                    await SyncSidebarQuotaProtectionToMainPageAsync(persisted);
+                    _codexQuotaProtectionEnabled = persisted.ManualEnabled;
+                    _codexQuotaProtectionSmartEnabled = persisted.SmartEnabled;
+                    await SyncSidebarQuotaProtectionToMainPageAsync(persisted.ManualEnabled, persisted.SmartEnabled);
                 }
 
-                return new(false, _codexQuotaProtectionEnabled, "保存额度保护设置失败，请重试。");
+                return new(false, _codexQuotaProtectionEnabled, "保存额度保护设置失败，请重试。", _codexQuotaProtectionSmartEnabled);
             }
 
             if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision &&
-                !await SyncSidebarQuotaProtectionToMainPageAsync(enabled))
-                return new(true, _codexQuotaProtectionEnabled, "额度保护已保存，主窗口暂未刷新。");
+                !await SyncSidebarQuotaProtectionToMainPageAsync(enabled, smartEnabled: false))
+                return new(true, _codexQuotaProtectionEnabled, "额度保护已保存，主窗口暂未刷新。", _codexQuotaProtectionSmartEnabled);
             var current = _codexQuotaProtectionEnabled;
-            return new(true, current, current ? "额度保护已开启。" : "额度保护已关闭。");
+            var currentSmart = _codexQuotaProtectionSmartEnabled;
+            var message = previousSmart && !currentSmart
+                ? (current ? "已切换为手动，额度保护已开启。" : "已切换为手动，额度保护已关闭。")
+                : (current ? "额度保护已开启。" : "额度保护已关闭。");
+            return new(true, current, message, currentSmart);
         }
         finally
         {
@@ -616,11 +626,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         }
     }
 
-    private async Task<bool> SyncSidebarQuotaProtectionToMainPageAsync(bool enabled)
+    private async Task<bool> SyncSidebarQuotaProtectionToMainPageAsync(bool enabled, bool smartEnabled)
     {
         try
         {
-            await ApplyCodexQuotaProtectionStateToMainPageAsync(enabled);
+            await ApplyCodexQuotaProtectionStateToMainPageAsync(enabled, smartEnabled);
             return true;
         }
         catch (Exception exception)
@@ -631,8 +641,15 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     }
 
     internal long SetCodexQuotaProtectionIntent(bool enabled)
+        => SetCodexQuotaProtectionStateIntent(enabled, _codexQuotaProtectionSmartEnabled);
+
+    internal long SetCodexQuotaProtectionSmartIntent(bool smartEnabled)
+        => SetCodexQuotaProtectionStateIntent(_codexQuotaProtectionEnabled, smartEnabled);
+
+    private long SetCodexQuotaProtectionStateIntent(bool enabled, bool smartEnabled)
     {
         _codexQuotaProtectionEnabled = enabled;
+        _codexQuotaProtectionSmartEnabled = smartEnabled;
         return Interlocked.Increment(ref _codexQuotaProtectionIntentRevision);
     }
 
@@ -640,10 +657,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     {
         var intentRevision = Interlocked.Read(ref _codexQuotaProtectionIntentRevision);
         var enabled = _codexQuotaProtectionEnabled;
+        var smartEnabled = _codexQuotaProtectionSmartEnabled;
         BeginCodexQuotaProtectionWrite();
         try
         {
-            await _codexQuotaProtectionCoordinator.SaveAllAsync(enabled, fiveHourThreshold, weeklyThreshold)
+            await _codexQuotaProtectionCoordinator.SaveAllAsync(enabled, smartEnabled, fiveHourThreshold, weeklyThreshold)
                 .ConfigureAwait(false);
         }
         catch
@@ -652,9 +670,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             {
                 try
                 {
-                    _codexQuotaProtectionEnabled = await _codexQuotaProtectionCoordinator.LoadEnabledAsync()
+                    var state = await _codexQuotaProtectionCoordinator.LoadStateAsync()
                         .ConfigureAwait(false);
-                    await ApplyCodexQuotaProtectionStateToMainPageAsync(_codexQuotaProtectionEnabled)
+                    _codexQuotaProtectionEnabled = state.ManualEnabled;
+                    _codexQuotaProtectionSmartEnabled = state.SmartEnabled;
+                    await ApplyCodexQuotaProtectionStateToMainPageAsync(state.ManualEnabled, state.SmartEnabled)
                         .ConfigureAwait(false);
                 }
                 catch
@@ -672,12 +692,18 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     }
 
     internal async Task<bool> LoadCodexQuotaProtectionAsync()
+        => (await LoadCodexQuotaProtectionStateAsync().ConfigureAwait(false)).ManualEnabled;
+
+    internal async Task<CodexQuotaProtectionState> LoadCodexQuotaProtectionStateAsync()
     {
         var intentRevision = Interlocked.Read(ref _codexQuotaProtectionIntentRevision);
-        var enabled = await _codexQuotaProtectionCoordinator.LoadEnabledAsync().ConfigureAwait(false);
+        var state = await _codexQuotaProtectionCoordinator.LoadStateAsync().ConfigureAwait(false);
         if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision)
-            _codexQuotaProtectionEnabled = enabled;
-        return _codexQuotaProtectionEnabled;
+        {
+            _codexQuotaProtectionEnabled = state.ManualEnabled;
+            _codexQuotaProtectionSmartEnabled = state.SmartEnabled;
+        }
+        return new(_codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled);
     }
 
     internal Task<CodexConnectionOperationResult> SetCodexConnectionAsync(bool connect, bool interactiveDialogs)
@@ -731,14 +757,14 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         var window = _inspirationWindow;
         if (window is null) return;
 
-        bool quotaProtectionEnabled;
+        CodexQuotaProtectionState quotaProtectionState;
         try
         {
-            quotaProtectionEnabled = await LoadCodexQuotaProtectionAsync().ConfigureAwait(false);
+            quotaProtectionState = await LoadCodexQuotaProtectionStateAsync().ConfigureAwait(false);
         }
         catch
         {
-            quotaProtectionEnabled = _codexQuotaProtectionEnabled;
+            quotaProtectionState = new(_codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled);
         }
 
         SidebarCodexConnectionQuickState connectionState;
@@ -750,57 +776,57 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         {
             connectionState = new(false, false, false, "main_unavailable");
         }
-        await ApplyCodexQuotaProtectionStateToMainPageAsync(quotaProtectionEnabled).ConfigureAwait(false);
+        await ApplyCodexQuotaProtectionStateToMainPageAsync(quotaProtectionState.ManualEnabled, quotaProtectionState.SmartEnabled).ConfigureAwait(false);
         window.DispatcherQueue.TryEnqueue(() =>
         {
             if (ReferenceEquals(_inspirationWindow, window))
-                window.ApplyCodexQuickControlState(connectionState, quotaProtectionEnabled);
+                window.ApplyCodexQuickControlState(connectionState, quotaProtectionState.ManualEnabled, quotaProtectionState.SmartEnabled);
         });
     }
 
-    private void ApplySidebarCodexQuotaProtectionState(bool enabled, bool busy)
+    private void ApplySidebarCodexQuotaProtectionState(bool enabled, bool smartEnabled, bool busy)
     {
         var window = _inspirationWindow;
         if (window is null) return;
         if (window.DispatcherQueue.HasThreadAccess)
         {
-            window.ApplyCodexQuotaProtectionState(enabled, busy);
+            window.ApplyCodexQuotaProtectionState(enabled, smartEnabled, busy);
             return;
         }
         window.DispatcherQueue.TryEnqueue(() =>
         {
             if (ReferenceEquals(_inspirationWindow, window))
-                window.ApplyCodexQuotaProtectionState(enabled, busy);
+                window.ApplyCodexQuotaProtectionState(enabled, smartEnabled, busy);
         });
     }
 
     private void BeginCodexQuotaProtectionWrite()
     {
         Interlocked.Increment(ref _codexQuotaProtectionWritesInFlight);
-        UiAsyncEventGuard.RunSafe(() => ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, busy: true),
+        UiAsyncEventGuard.RunSafe(() => ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled, busy: true),
             "SidebarQuotaProtection.BeginWrite");
     }
 
     private void EndCodexQuotaProtectionWrite()
     {
         var busy = Interlocked.Decrement(ref _codexQuotaProtectionWritesInFlight) > 0;
-        ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, busy);
+        ApplySidebarCodexQuotaProtectionState(_codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled, busy);
     }
 
-    private Task ApplyCodexQuotaProtectionStateToMainPageAsync(bool enabled)
+    private Task ApplyCodexQuotaProtectionStateToMainPageAsync(bool enabled, bool smartEnabled)
     {
         var window = _window as MainWindow;
         if (window is null) return Task.CompletedTask;
         if (window.DispatcherQueue.HasThreadAccess)
         {
-            window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled);
+            window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled, smartEnabled);
             return Task.CompletedTask;
         }
 
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         if (!window.DispatcherQueue.TryEnqueue(() => UiAsyncEventGuard.RunSafe(() =>
         {
-            window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled);
+            window.CurrentPage?.ApplyCodexQuotaProtectionState(enabled, smartEnabled);
             completion.TrySetResult();
         }, "App.ApplyCodexQuotaProtectionState", exception => { completion.TrySetException(exception); })))
             completion.TrySetResult();

@@ -13,6 +13,7 @@ public sealed class CodexQuotaProtectionCardUiTests
         Assert.NotNull(dir);
         var xml = XDocument.Load(Path.Combine(dir.FullName, path));
         var w = xml.Root!.Name.Namespace;
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
         var card = Assert.Single(xml.Descendants(w + "Border"),
             e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CodexQuotaProtectionCard");
         Assert.Equal("{ThemeResource CardBackgroundFillColorDefaultBrush}", (string?)card.Attribute("Background"));
@@ -20,7 +21,11 @@ public sealed class CodexQuotaProtectionCardUiTests
         Assert.DoesNotContain(card.Ancestors(), element => element.Name == w + "Expander");
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "OpenAI 额度保护");
         Assert.Single(card.Descendants(w + "ToggleSwitch"),
+            e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CodexQuotaProtectionSmartSwitch");
+        Assert.Single(card.Descendants(w + "ToggleSwitch"),
             e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CodexQuotaProtectionSwitch");
+        Assert.Single(card.Descendants(w + "TextBlock"),
+            e => (string?)e.Attribute(x + "Name") == "CodexQuotaProtectionModeText");
         foreach (var id in new[] { "CodexQuotaProtectionFiveHourThresholdBox", "CodexQuotaProtectionWeeklyThresholdBox" })
         {
             var threshold = Assert.Single(card.Descendants(w + "NumberBox"),

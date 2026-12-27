@@ -160,6 +160,113 @@ public sealed class CodexQuotaProtectionRulesTests
         Assert.False(decision.Blocked);
     }
 
+    [Fact]
+    public void Smart_mode_bypasses_both_windows_when_five_hour_reset_is_under_ten_minutes()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.FiveHourWindowMinutes, Now.AddMinutes(9).AddSeconds(59)),
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.WeeklyWindowMinutes, Now.AddDays(3)));
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.True(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        Assert.True(CodexQuotaProtectionRules.HasUsableWindow(snapshot, settings, Now));
+        Assert.False(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+    }
+
+    [Fact]
+    public void Smart_mode_bypasses_both_windows_when_weekly_reset_is_under_ten_minutes()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.FiveHourWindowMinutes, Now.AddHours(3)),
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.WeeklyWindowMinutes, Now.AddMinutes(5)));
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.True(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        Assert.False(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+    }
+
+    [Fact]
+    public void Smart_mode_keeps_protection_active_at_exact_ten_minutes()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.FiveHourWindowMinutes, Now.AddMinutes(10)),
+            Weekly(usedPercent: 50m));
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.False(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        var decision = CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now);
+        Assert.True(decision.Blocked);
+        Assert.Equal("5-hour", decision.WindowName);
+    }
+
+    [Fact]
+    public void Smart_mode_keeps_protection_active_when_reset_time_is_missing()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.FiveHourWindowMinutes, null),
+            new CodexOAuthUsageWindow(50m, CodexQuotaProtectionRules.WeeklyWindowMinutes, null));
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.False(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        Assert.True(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+    }
+
+    [Fact]
+    public void Smart_mode_ignores_expired_window_when_checking_other_active_window()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.FiveHourWindowMinutes, Now.AddSeconds(-1)),
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.WeeklyWindowMinutes, Now.AddDays(2)));
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.False(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        var decision = CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now);
+        Assert.True(decision.Blocked);
+        Assert.Equal("weekly", decision.WindowName);
+    }
+
+    [Fact]
+    public void Smart_mode_marks_snapshot_usable_when_reset_is_under_ten_minutes_without_remaining_percent()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(null, CodexQuotaProtectionRules.FiveHourWindowMinutes, Now.AddMinutes(4)),
+            null);
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.True(CodexQuotaProtectionRules.HasUsableWindow(snapshot, settings, Now));
+        Assert.False(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+    }
+
+    [Fact]
+    public void Smart_mode_runs_even_when_manual_enabled_is_false()
+    {
+        var snapshot = Snapshot(FiveHour(usedPercent: 99m), Weekly(usedPercent: 50m));
+        var settings = new CodexQuotaProtectionSettings(false, 3m, 3m, SmartResetWindowEnabled: true);
+
+        Assert.True(settings.IsActive);
+        Assert.True(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+    }
+
+    [Fact]
+    public void Smart_mode_disabled_still_blocks_when_reset_is_under_ten_minutes()
+    {
+        var snapshot = Snapshot(
+            new CodexOAuthUsageWindow(99m, CodexQuotaProtectionRules.FiveHourWindowMinutes, Now.AddMinutes(4)),
+            Weekly(usedPercent: 50m));
+        var settings = new CodexQuotaProtectionSettings(true, 3m, 3m, SmartResetWindowEnabled: false);
+
+        Assert.False(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        Assert.True(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+    }
+
+    [Fact]
+    public void Default_settings_enable_smart_mode()
+    {
+        Assert.True(CodexQuotaProtectionSettings.Default.Enabled);
+        Assert.True(CodexQuotaProtectionSettings.Default.SmartResetWindowEnabled);
+        Assert.True(CodexQuotaProtectionSettings.Default.IsActive);
+    }
+
     private static CodexOAuthUsageSnapshot Snapshot(
         CodexOAuthUsageWindow? primary,
         CodexOAuthUsageWindow? secondary)

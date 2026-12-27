@@ -229,13 +229,13 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         var quotaSettings = _runtimeConfiguration?.QuotaProtection ??
             (_oauthProvider is not null
                 ? CodexQuotaProtectionSettings.Default
-                : new CodexQuotaProtectionSettings(false, 0m, 0m));
+                : new CodexQuotaProtectionSettings(false, 0m, 0m, false));
         // Native relay preserves the wire payload; it does not opt out of quota checks.
         var exemptAutoReview = passthrough
             ? executionCapture?.HasAuthenticatedAutoReviewRoute == true
             : executionCapture?.IsAutoReviewRequest == true;
         var shouldRunQuotaProtection = !exemptAutoReview &&
-            quotaSettings.Enabled &&
+            quotaSettings.IsActive &&
             (quotaSettings.FiveHourRemainingThresholdPercent > 0m || quotaSettings.WeeklyRemainingThresholdPercent > 0m) &&
             (_runtimeConfiguration is not null || _oauthProvider is not null);
 
@@ -482,6 +482,11 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
         var decision = CodexQuotaProtectionRules.Evaluate(result.Snapshot, settings, now);
         if (!decision.Blocked)
         {
+            if (CodexQuotaProtectionRules.IsSmartResetBypassActive(result.Snapshot, settings, now))
+            {
+                DiagnosticSession.Current?.Set("quota_protection.smart_bypass", true);
+            }
+
             return new(activeLease, null);
         }
 

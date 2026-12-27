@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Server.OAuth;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -11,6 +12,8 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     private SidebarQuotaProvider? _provider;
     private SidebarCodexConnectionQuickState _connectionState = new(false, false, false);
     private bool _quotaProtectionEnabled = true;
+    private bool _quotaProtectionSmartEnabled = true;
+    private DateTimeOffset _lastNow = DateTimeOffset.UtcNow;
     private bool _updatingCodexConnection;
     private bool _updatingQuotaProtection;
     private bool _codexConnectionBusy;
@@ -63,32 +66,41 @@ public sealed partial class SidebarCostQuotaCard : UserControl
 
     internal void SetCodexQuickControlState(
         SidebarCodexConnectionQuickState connectionState,
-        bool quotaProtectionEnabled)
+        bool quotaProtectionEnabled,
+        bool quotaProtectionSmartEnabled)
     {
+        var switchedToSmart = !_quotaProtectionSmartEnabled && quotaProtectionSmartEnabled;
         _connectionState = connectionState;
         _quotaProtectionEnabled = quotaProtectionEnabled;
+        _quotaProtectionSmartEnabled = quotaProtectionSmartEnabled;
+        if (switchedToSmart) _actionStatusMessage = null;
         ApplyQuickControlState();
-        SetInlineStatus(FormatStatusMessage(connectionState.StatusMessage ?? _actionStatusMessage));
+        SetInlineStatus(ResolveInlineStatusMessage());
     }
 
     internal void SetCodexConnectionQuickState(SidebarCodexConnectionQuickState connectionState)
     {
         _connectionState = connectionState;
         ApplyQuickControlState();
-        SetInlineStatus(FormatStatusMessage(connectionState.StatusMessage ?? _actionStatusMessage));
+        SetInlineStatus(ResolveInlineStatusMessage());
     }
 
-    internal void SetCodexQuotaProtectionState(bool enabled, bool busy)
+    internal void SetCodexQuotaProtectionState(bool enabled, bool smartEnabled, bool busy)
     {
+        var switchedToSmart = !_quotaProtectionSmartEnabled && smartEnabled;
         _quotaProtectionEnabled = enabled;
+        _quotaProtectionSmartEnabled = smartEnabled;
         _quotaProtectionBusy = busy;
+        if (switchedToSmart) _actionStatusMessage = null;
         ApplyQuickControlState();
+        SetInlineStatus(ResolveInlineStatusMessage());
     }
 
     internal void ApplySnapshot(SidebarQuotaSnapshot snapshot, DateTimeOffset now, bool isCached = false)
     {
         if (_snapshot?.FetchedAtUtc >= snapshot.FetchedAtUtc) return;
         _snapshot = snapshot;
+        _lastNow = now;
         _presentation = snapshot switch
         {
             { Codex: { } codex } => OAuthQuotaReferencePresentation.FromCodex(_provider?.Name ?? "OpenAI", codex),
@@ -96,10 +108,23 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             _ => OAuthQuotaReferencePresentation.Empty(_provider?.Name ?? "额度", "尚未获取额度")
         };
         QuotaReference.Apply(_presentation, now, showGroupDescription: false, isCached: isCached);
+        if (_quotaProtectionSmartEnabled && !_quotaProtectionBusy && SidebarCodexQuickControlRules.IsVisible(_provider?.Kind))
+        {
+            ApplyQuickControlState();
+            SetInlineStatus(ResolveInlineStatusMessage());
+        }
     }
 
     internal void UpdateCountdowns(DateTimeOffset now)
-        => QuotaReference.UpdateCountdowns(now);
+    {
+        _lastNow = now;
+        QuotaReference.UpdateCountdowns(now);
+        if (_quotaProtectionSmartEnabled && !_quotaProtectionBusy && SidebarCodexQuickControlRules.IsVisible(_provider?.Kind))
+        {
+            ApplyQuickControlState();
+            SetInlineStatus(ResolveInlineStatusMessage());
+        }
+    }
 
     internal void NotifyPageEntered(DateTimeOffset now)
         => QuotaReference.NotifyPageEntered(now);
@@ -175,7 +200,9 @@ public sealed partial class SidebarCostQuotaCard : UserControl
             return;
 
         var requested = toggle.IsOn;
-        var previous = !requested;
+        var previousManual = _quotaProtectionEnabled;
+        var previousSmart = _quotaProtectionSmartEnabled;
+        var previousDisplayed = !requested;
         _actionStatusMessage = null;
         SetInlineStatus(null);
         _quotaProtectionBusy = true;
@@ -184,23 +211,24 @@ public sealed partial class SidebarCostQuotaCard : UserControl
         {
             var result = QuotaProtectionRequested is { } requestedHandler
                 ? await requestedHandler(requested)
-                : new CodexQuotaProtectionOperationResult(false, previous, "无法保存额度保护设置，请重试。");
-            var value = result.Enabled;
-            _quotaProtectionEnabled = value;
-            SetQuotaProtectionSwitch(value);
+                : new CodexQuotaProtectionOperationResult(false, previousDisplayed, "无法保存额度保护设置，请重试。", previousSmart);
+            _quotaProtectionEnabled = result.Enabled;
+            _quotaProtectionSmartEnabled = result.SmartEnabled;
+            SetQuotaProtectionSwitch(ResolveDisplayedQuotaProtectionValue());
             _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(
                 result.Succeeded,
                 result.StatusMessage);
-            SetInlineStatus(FormatStatusMessage(_actionStatusMessage));
+            SetInlineStatus(ResolveInlineStatusMessage());
         }
         catch
         {
-            _quotaProtectionEnabled = previous;
-            SetQuotaProtectionSwitch(previous);
+            _quotaProtectionEnabled = previousManual;
+            _quotaProtectionSmartEnabled = previousSmart;
+            SetQuotaProtectionSwitch(ResolveDisplayedQuotaProtectionValue());
             _actionStatusMessage = SidebarCodexQuickControlRules.ResolveActionStatus(
                 succeeded: false,
                 "保存额度保护设置失败，请重试。");
-            SetInlineStatus(FormatStatusMessage(_actionStatusMessage));
+            SetInlineStatus(ResolveInlineStatusMessage());
         }
         finally
         {
@@ -213,12 +241,29 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     {
         if (CodexConnectionSwitch is null || CodexQuotaProtectionSwitch is null) return;
         if (!_codexConnectionBusy) SetConnectionSwitch(_connectionState.IsConnected);
-        if (!_quotaProtectionBusy) SetQuotaProtectionSwitch(_quotaProtectionEnabled);
+        if (!_quotaProtectionBusy) SetQuotaProtectionSwitch(ResolveDisplayedQuotaProtectionValue());
         CodexConnectionSwitch.IsEnabled = SidebarCodexQuickControlRules.CanToggleConnection(_connectionState) && !_codexConnectionBusy;
         CodexQuotaProtectionSwitch.IsEnabled = SidebarCodexQuickControlRules.CanToggleQuotaProtection(
             SidebarCodexQuickControlRules.IsVisible(_provider?.Kind),
             _quotaProtectionBusy);
     }
+
+    private bool IsSmartResetBypassed()
+        => _quotaProtectionSmartEnabled &&
+           CodexQuotaProtectionRules.IsSmartResetBypassActive(_snapshot?.Codex, _lastNow);
+
+    private bool ResolveDisplayedQuotaProtectionValue()
+        => _quotaProtectionSmartEnabled
+            ? !IsSmartResetBypassed()
+            : _quotaProtectionEnabled;
+
+    private string? ResolveInlineStatusMessage()
+        => FormatStatusMessage(
+            _connectionState.StatusMessage ??
+            _actionStatusMessage ??
+            (SidebarCodexQuickControlRules.IsVisible(_provider?.Kind)
+                ? SidebarCodexQuickControlRules.ResolveSmartQuotaHint(_quotaProtectionSmartEnabled, IsSmartResetBypassed())
+                : null));
 
     private void SetConnectionSwitch(bool value)
     {

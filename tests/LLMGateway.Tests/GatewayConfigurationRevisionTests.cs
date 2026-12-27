@@ -146,6 +146,35 @@ public sealed class GatewayConfigurationRevisionTests : IDisposable
         Assert.Equal("37.5", await repository.GetAppSettingAsync(weekly));
     }
 
+    [Fact]
+    public async Task SmartQuotaProtectionSetting_UpdatesRevisionOnlyForRealChanges()
+    {
+        var (_, store, options) = await OpenAsync();
+        await using var db = new GatewayDbContext(options);
+        var baseline = await store.ReadSavedRevisionAsync();
+        var row = new AppSettingRow
+        {
+            Key = GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey,
+            Value = "false",
+            UpdatedAtUtc = DateTime.UtcNow
+        };
+        db.Add(row);
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 1, await store.ReadSavedRevisionAsync());
+
+        row.UpdatedAtUtc = row.UpdatedAtUtc.AddSeconds(1);
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 1, await store.ReadSavedRevisionAsync());
+
+        row.Value = "true";
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 2, await store.ReadSavedRevisionAsync());
+
+        db.Remove(row);
+        await db.SaveChangesAsync();
+        Assert.Equal(baseline + 3, await store.ReadSavedRevisionAsync());
+    }
+
     private async Task<(IDataDirectoryProvider Directories, GatewayConfigurationRevisionStore Store,
         DbContextOptions<GatewayDbContext> Options)> OpenAsync()
     {
