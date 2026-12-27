@@ -1,16 +1,22 @@
 using System.Diagnostics;
+using Microsoft.VisualBasic.FileIO;
 using Windows.Storage;
 using Windows.System;
 
 namespace LLMGateway.App;
 
 /// <summary>
-/// Opens files, folders and the file location through Windows shell semantics.
-/// The service never builds command lines and only launches entries the access
-/// policy classifies as safe to open.
+/// Opens files, folders and the file location through Windows shell semantics,
+/// and delegates recycle-bin deletion to the Windows Shell file API.
 /// </summary>
-public sealed class ProjectFileShellService
+public sealed class ProjectFileShellService : IProjectFileTrashService
 {
+    public void MoveFileToTrash(string fullPath) =>
+        FileSystem.DeleteFile(fullPath, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+
+    public void MoveDirectoryToTrash(string fullPath) =>
+        FileSystem.DeleteDirectory(fullPath, UIOption.OnlyErrorDialogs, RecycleOption.SendToRecycleBin);
+
     public async Task<string?> OpenFileAsync(string fullPath, string name)
     {
         if (!ProjectFileAccessPolicy.CanOpenExternally(name))

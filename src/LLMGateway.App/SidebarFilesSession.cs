@@ -111,6 +111,28 @@ public sealed class SidebarFilesSession
     public void MarkCollapsed(string relativeDirectory) =>
         _expandedDirectories.Remove(ProjectFileAccessPolicy.NormalizeRelativePath(relativeDirectory));
 
+    public void InvalidateDirectory(string relativeDirectory)
+    {
+        var key = ProjectFileAccessPolicy.NormalizeRelativePath(relativeDirectory);
+        _directories.Remove(key);
+        _cacheOrder.Remove(key);
+    }
+
+    public void InvalidateSubtree(string relativeDirectory)
+    {
+        var key = ProjectFileAccessPolicy.NormalizeRelativePath(relativeDirectory);
+        var prefix = key.Length == 0 ? string.Empty : key + "/";
+        foreach (var candidate in _directories.Keys.ToArray())
+        {
+            if (string.Equals(candidate, key, StringComparison.Ordinal) ||
+                candidate.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                _directories.Remove(candidate);
+                _cacheOrder.Remove(candidate);
+            }
+        }
+    }
+
     /// <summary>
     /// Clears displayed counts for a directory and every cached descendant and
     /// returns how many created nodes the caller should release.

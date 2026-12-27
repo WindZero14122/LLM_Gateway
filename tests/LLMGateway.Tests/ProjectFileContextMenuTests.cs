@@ -14,7 +14,7 @@ public sealed class ProjectFileContextMenuTests
         Assert.Single(items, item => item.Command == command);
 
     [Fact]
-    public void File_menu_offers_read_only_commands_in_a_stable_order()
+    public void File_menu_offers_expected_commands_in_a_stable_order()
     {
         var items = ProjectFileContextMenu.Build(File("app.cs"), ProjectFileMenuContext.None);
         var commands = items.Where(item => item.Command is not null).Select(item => item.Command!.Value).ToArray();
@@ -24,6 +24,11 @@ public sealed class ProjectFileContextMenuTests
             ProjectFileMenuCommand.Open,
             ProjectFileMenuCommand.Preview,
             ProjectFileMenuCommand.Reveal,
+            ProjectFileMenuCommand.Rename,
+            ProjectFileMenuCommand.Cut,
+            ProjectFileMenuCommand.Copy,
+            ProjectFileMenuCommand.Duplicate,
+            ProjectFileMenuCommand.Delete,
             ProjectFileMenuCommand.CopyFullPath,
             ProjectFileMenuCommand.CopyRelativePath,
             ProjectFileMenuCommand.FileInfo
@@ -32,14 +37,44 @@ public sealed class ProjectFileContextMenuTests
     }
 
     [Fact]
-    public void Menu_never_offers_mutating_commands()
+    public void Root_menu_offers_create_paste_open_and_refresh_commands()
     {
-        // The sidebar file browser is read-only by contract: no delete, rename or move.
-        foreach (var entry in new[] { File("a.txt"), Directory("src"), File("link") })
+        var withoutPaste = ProjectFileContextMenu.BuildRootMenu(new ProjectFileMenuContext(false, false, CanPaste: false));
+        Assert.True(Item(withoutPaste, ProjectFileMenuCommand.NewFile).IsEnabled);
+        Assert.True(Item(withoutPaste, ProjectFileMenuCommand.NewFolder).IsEnabled);
+        var disabledPaste = Item(withoutPaste, ProjectFileMenuCommand.Paste);
+        Assert.False(disabledPaste.IsEnabled);
+        Assert.False(string.IsNullOrWhiteSpace(disabledPaste.DisabledReason));
+        Assert.True(Item(withoutPaste, ProjectFileMenuCommand.OpenContainingFolder).IsEnabled);
+        Assert.True(Item(withoutPaste, ProjectFileMenuCommand.RefreshDirectory).IsEnabled);
+
+        var withPaste = ProjectFileContextMenu.BuildRootMenu(new ProjectFileMenuContext(false, false, CanPaste: true));
+        Assert.True(Item(withPaste, ProjectFileMenuCommand.Paste).IsEnabled);
+        Assert.Null(Item(withPaste, ProjectFileMenuCommand.Paste).DisabledReason);
+    }
+
+    [Fact]
+    public void Link_and_unavailable_menus_never_offer_mutating_commands()
+    {
+        var mutating = new[]
         {
-            var items = ProjectFileContextMenu.Build(entry, new ProjectFileMenuContext(true, true));
-            foreach (var item in items.Where(item => item.Command is not null))
-                Assert.Contains(item.Command!.Value, Enum.GetValues<ProjectFileMenuCommand>());
+            ProjectFileMenuCommand.NewFile,
+            ProjectFileMenuCommand.NewFolder,
+            ProjectFileMenuCommand.Rename,
+            ProjectFileMenuCommand.Cut,
+            ProjectFileMenuCommand.Copy,
+            ProjectFileMenuCommand.Paste,
+            ProjectFileMenuCommand.Duplicate,
+            ProjectFileMenuCommand.Delete
+        };
+        foreach (var entry in new[]
+                 {
+                     new ProjectFileEntry("link", "link", ProjectFileEntryKind.Link, null, null, "链接"),
+                     new ProjectFileEntry("gone", "gone", ProjectFileEntryKind.Unavailable, null, null, "不可访问")
+                 })
+        {
+            var items = ProjectFileContextMenu.Build(entry, new ProjectFileMenuContext(true, true, CanPaste: true));
+            Assert.DoesNotContain(items, item => item.Command is { } cmd && mutating.Contains(cmd));
         }
     }
 
@@ -164,16 +199,27 @@ public sealed class ProjectFileContextMenuTests
     }
 
     [Fact]
-    public void Directory_menu_offers_shell_and_refresh_actions()
+    public void Directory_menu_offers_file_management_shell_and_refresh_actions()
     {
-        var items = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false));
+        var items = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false, CanPaste: true));
         var open = Item(items, ProjectFileMenuCommand.OpenContainingFolder);
         Assert.True(open.IsEnabled);
         Assert.Equal("在资源管理器中打开", open.Text);
         Assert.DoesNotContain(items, item => item.Text == "用默认应用打开");
+        Assert.True(Item(items, ProjectFileMenuCommand.NewFile).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.NewFolder).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Rename).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Cut).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Copy).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Paste).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Duplicate).IsEnabled);
+        Assert.True(Item(items, ProjectFileMenuCommand.Delete).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.RefreshDirectory).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
         Assert.True(Item(items, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
+
+        var noPaste = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false, CanPaste: false));
+        Assert.False(Item(noPaste, ProjectFileMenuCommand.Paste).IsEnabled);
     }
 
     [Fact]

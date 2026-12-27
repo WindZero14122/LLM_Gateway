@@ -13,7 +13,15 @@ public enum ProjectFileMenuCommand
     Collapse,
     RefreshDirectory,
     FileInfo,
-    LoadMore
+    LoadMore,
+    NewFile,
+    NewFolder,
+    Rename,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    Delete
 }
 
 /// <summary>
@@ -36,24 +44,26 @@ public sealed record ProjectFileMenuItem(
 /// </summary>
 public sealed record ProjectFileMenuContext(
     bool CanExpand,
-    bool CanCollapse)
+    bool CanCollapse,
+    bool CanPaste = false)
 {
     public static ProjectFileMenuContext None { get; } = new(false, false);
 }
 
 /// <summary>
-/// Builds the file tree context menu for one entry. Platform-neutral on purpose
-/// so tests can link it; the page only maps the returned rows onto MenuFlyoutItem.
-/// Nothing here mutates the filesystem: the menu is read-only by contract, and
-/// open/reveal commands must be re-validated against the access policy on click.
+/// Builds the file tree context menu for one entry or the empty root area.
+/// Platform-neutral on purpose so tests can link it; the page only maps the
+/// returned rows onto MenuFlyoutItem. Every command must be re-validated
+/// against ProjectPathPolicy / ProjectFileOperations on click.
 /// </summary>
 public static class ProjectFileContextMenu
 {
-    private const string LinkReason = "链接或快捷方式，暂不支持打开或预览。";
+    private const string LinkReason = "链接或快捷方式，暂不支持打开、预览或修改。";
     private const string UnavailableReason = "当前无法访问此项。";
     private const string OpenNotAllowedReason = "暂不支持直接打开此类型文件，可复制路径或在资源管理器中定位。";
     private const string NoPreviewReason = "暂不支持预览此类型文件。";
     private const string NoPreviewWithDefaultAppReason = "暂不支持预览此类型文件，可用默认应用打开。";
+    private const string NothingToPasteReason = "剪贴板中没有待粘贴的文件或文件夹。";
 
     public static IReadOnlyList<ProjectFileMenuItem> Build(ProjectFileEntry entry, ProjectFileMenuContext context)
     {
@@ -69,6 +79,23 @@ public static class ProjectFileContextMenu
         };
     }
 
+    public static IReadOnlyList<ProjectFileMenuItem> BuildRootMenu(ProjectFileMenuContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return new[]
+        {
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFile, "新建文件", ProjectFileVisuals.NewFileGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFolder, "新建文件夹", ProjectFileVisuals.NewFolderGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Paste, "粘贴", ProjectFileVisuals.PasteGlyph,
+                context.CanPaste, context.CanPaste ? null : NothingToPasteReason),
+            ProjectFileMenuItem.Separator,
+            new ProjectFileMenuItem(ProjectFileMenuCommand.OpenContainingFolder, "在资源管理器中打开",
+                ProjectFileVisuals.OpenFolderGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.RefreshDirectory, "刷新列表",
+                ProjectFileVisuals.RefreshGlyph, true)
+        };
+    }
+
     private static IReadOnlyList<ProjectFileMenuItem> BuildDirectoryMenu(ProjectFileMenuContext context)
     {
         return new[]
@@ -77,6 +104,17 @@ public static class ProjectFileContextMenu
                 context.CanExpand, context.CanExpand ? null : "已展开或没有子项。"),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Collapse, "折叠", ProjectFileVisuals.CollapseGlyph,
                 context.CanCollapse, context.CanCollapse ? null : "当前未展开。"),
+            ProjectFileMenuItem.Separator,
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFile, "新建文件", ProjectFileVisuals.NewFileGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFolder, "新建文件夹", ProjectFileVisuals.NewFolderGlyph, true),
+            ProjectFileMenuItem.Separator,
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Rename, "重命名", ProjectFileVisuals.RenameGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Cut, "剪切", ProjectFileVisuals.CutGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Copy, "复制", ProjectFileVisuals.CopyGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Paste, "粘贴", ProjectFileVisuals.PasteGlyph,
+                context.CanPaste, context.CanPaste ? null : NothingToPasteReason),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Duplicate, "创建副本", ProjectFileVisuals.DuplicateGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Delete, "删除", ProjectFileVisuals.DeleteGlyph, true),
             ProjectFileMenuItem.Separator,
             new ProjectFileMenuItem(ProjectFileMenuCommand.OpenContainingFolder, "在资源管理器中打开",
                 ProjectFileVisuals.OpenFolderGlyph, true),
@@ -113,6 +151,12 @@ public static class ProjectFileContextMenu
             new ProjectFileMenuItem(ProjectFileMenuCommand.Reveal, "在资源管理器中定位",
                 ProjectFileVisuals.OpenFolderGlyph, true),
             ProjectFileMenuItem.Separator,
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Rename, "重命名", ProjectFileVisuals.RenameGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Cut, "剪切", ProjectFileVisuals.CutGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Copy, "复制", ProjectFileVisuals.CopyGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Duplicate, "创建副本", ProjectFileVisuals.DuplicateGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Delete, "删除", ProjectFileVisuals.DeleteGlyph, true),
+            ProjectFileMenuItem.Separator,
             new ProjectFileMenuItem(ProjectFileMenuCommand.CopyFullPath, "复制完整路径", ProjectFileVisuals.CopyGlyph, true),
             new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true),
             ProjectFileMenuItem.Separator,
@@ -124,7 +168,7 @@ public static class ProjectFileContextMenu
     {
         new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true),
         ProjectFileMenuItem.Separator,
-        new ProjectFileMenuItem(null, "链接或快捷方式不支持打开或预览", string.Empty, false, LinkReason)
+        new ProjectFileMenuItem(null, "链接或快捷方式不支持打开、预览或修改", string.Empty, false, LinkReason)
     };
 
     private static IReadOnlyList<ProjectFileMenuItem> BuildUnavailableMenu(ProjectFileEntry entry) => new[]

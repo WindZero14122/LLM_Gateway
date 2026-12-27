@@ -123,6 +123,7 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesRootState.cs" Link="SidebarFiles\SidebarFilesRootState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarFilesHeaderState.cs" Link="SidebarFiles\SidebarFilesHeaderState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\LocalProjectFileSource.cs" Link="SidebarFiles\LocalProjectFileSource.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\ProjectFileOperations.cs" Link="SidebarFiles\ProjectFileOperations.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileVisuals.cs" Link="SidebarFiles\ProjectFileVisuals.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectFileContextMenu.cs" Link="SidebarFiles\ProjectFileContextMenu.cs" />
     <Compile Include="../../src/LLMGateway.App/ElementMarkerCoordinates.cs" Link="Marker/ElementMarkerCoordinates.cs" />

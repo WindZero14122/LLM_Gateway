@@ -214,6 +214,41 @@ public sealed class SidebarFilesToolbarTests
         Assert.DoesNotContain("NotifyWebViewZoomFactorChanged", browserCode, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Files_status_toast_floats_bottom_right_with_material_surface_and_preserves_tree_layout()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
+        var filesXaml = File.ReadAllText(Path.Combine(appDir, "SidebarFilesPage.xaml"));
+        var filesCode = File.ReadAllText(Path.Combine(appDir, "SidebarFilesPage.xaml.cs"));
+
+        var doc = XDocument.Parse(filesXaml);
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var toastSurface = Assert.Single(doc.Descendants(), e => (string?)e.Attribute(x + "Name") == "FilesStatusToastSurface");
+        Assert.Equal("Right", (string?)toastSurface.Attribute("HorizontalAlignment"));
+        Assert.Equal("Bottom", (string?)toastSurface.Attribute("VerticalAlignment"));
+        var statusBar = Assert.Single(toastSurface.Descendants(), e => (string?)e.Attribute(x + "Name") == "StatusBar");
+        Assert.Equal("Transparent", (string?)statusBar.Attribute("Background"));
+        Assert.Contains("InfoBarWarningSeverityBackgroundBrush", filesXaml, StringComparison.Ordinal);
+        Assert.Contains("TreeLoadingRing", filesXaml, StringComparison.Ordinal);
+
+        Assert.Contains("MaterialSurface.Apply(FilesStatusToastSurface, state, floating: true);", filesCode, StringComparison.Ordinal);
+        Assert.Contains("RegisterPropertyChangedCallback(VisibilityProperty, (_, _) => UpdateActivation());", filesCode, StringComparison.Ordinal);
+        Assert.Contains("AppendSnapshotEntriesAsync", filesCode, StringComparison.Ordinal);
+        Assert.Contains("CaptureScrollOffset", filesCode, StringComparison.Ordinal);
+        Assert.Contains("RestoreScrollOffset", filesCode, StringComparison.Ordinal);
+        Assert.Contains("ListView.ItemContainerTransitions", filesXaml, StringComparison.Ordinal);
+        Assert.Contains("ReplaceRangeIncremental", filesCode, StringComparison.Ordinal);
+        Assert.Contains("ReconcileInPlace", filesCode, StringComparison.Ordinal);
+        Assert.Contains("FileSystemWatcher", filesCode, StringComparison.Ordinal);
+        Assert.Contains("StopDirectoryWatcher", filesCode, StringComparison.Ordinal);
+        Assert.Contains("NotifyFilters.FileName | NotifyFilters.DirectoryName", filesCode, StringComparison.Ordinal);
+        var refreshStart = filesCode.IndexOf("private async Task RefreshRootPreservingExpansionAsync", StringComparison.Ordinal);
+        var refreshEnd = filesCode.IndexOf("private async Task AppendSnapshotEntriesAsync", refreshStart, StringComparison.Ordinal);
+        Assert.True(refreshStart >= 0 && refreshEnd > refreshStart);
+        Assert.DoesNotContain("ResetTree();", filesCode[refreshStart..refreshEnd], StringComparison.Ordinal);
+    }
+
     private static string FindRepositoryRoot()
     {
         for (var current = AppContext.BaseDirectory; !string.IsNullOrEmpty(current); current = Directory.GetParent(current)?.FullName)

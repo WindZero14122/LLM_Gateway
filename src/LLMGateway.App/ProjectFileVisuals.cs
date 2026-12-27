@@ -59,7 +59,7 @@ public static class ProjectFileVisuals
     public const string UnavailableGlyph = "\uE7BA";
     public const string LoadMoreGlyph = "\uE710";
 
-    // Command glyphs for the file tree context menu.
+    // Command glyphs for the file tree context menu and toolbar.
     public const string ExpandGlyph = "\uE70D";
     public const string CollapseGlyph = "\uE70E";
     public const string OpenGlyph = "\uE8E5";
@@ -68,6 +68,13 @@ public static class ProjectFileVisuals
     public const string CopyGlyph = "\uE8C8";
     public const string RefreshGlyph = "\uE72C";
     public const string InfoGlyph = "\uE946";
+    public const string NewFileGlyph = "\uE8A5";
+    public const string NewFolderGlyph = "\uE8F4";
+    public const string RenameGlyph = "\uE8AC";
+    public const string CutGlyph = "\uE8C6";
+    public const string DuplicateGlyph = "\uE8C8";
+    public const string PasteGlyph = "\uE77F";
+    public const string DeleteGlyph = "\uE74D";
 
     private static readonly (ProjectFileCategory Category, string Glyph, string Label)[] EntryVisuals =
     {
