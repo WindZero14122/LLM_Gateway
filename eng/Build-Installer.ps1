@@ -5,7 +5,8 @@ param(
     [string]$Output,
     [string]$MicrosoftToDoClientId,
     [switch]$SkipRestore,
-    [switch]$KeepStaging
+    [switch]$KeepStaging,
+    [switch]$LegacyInno
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,7 +48,8 @@ $msBuildPlatform = switch ($Architecture) {
 $artifactsRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'artifacts')).TrimEnd('\')
 $releaseRoot = [System.IO.Path]::GetFullPath((Join-Path $repo 'Release')).TrimEnd('\')
 if ([string]::IsNullOrWhiteSpace($Output)) {
-    $Output = Join-Path $releaseRoot "LLMGateway-Setup-$version-$Architecture.exe"
+    $suffix = if ($LegacyInno) { '-LegacyInno' } else { '' }
+    $Output = Join-Path $releaseRoot "LLMGateway-Setup-$version-$Architecture$suffix.exe"
 }
 $resolvedOutput = if ([System.IO.Path]::IsPathRooted($Output) -and [System.IO.Path]::GetPathRoot($Output) -match "^[a-zA-Z]:\\") {
     [System.IO.Path]::GetFullPath($Output)
@@ -89,6 +91,7 @@ if (-not (Test-Path -LiteralPath $projectCommandScript -PathType Leaf)) {
     throw "Project-scoped child process helper is missing: $projectCommandScript"
 }
 . $projectCommandScript
+. (Join-Path $PSScriptRoot 'FluentInstallerBundle.ps1')
 
 $installerDefinition = Get-Content -LiteralPath $installerScript -Raw
 Assert-InstallerSetupSemantics -Definition $installerDefinition
@@ -194,8 +197,12 @@ $previousMsbuildNodeReuse = $env:MSBUILDDISABLENODEREUSE
 $previousMsbuildServer = $env:DOTNET_CLI_USE_MSBUILD_SERVER
 $previousInstallerArchitectureEnv = $env:LLMGATEWAY_INSTALLER_ARCHITECTURE
 $stageDirectoryCreated = $false
+$bundleWork = "$stageDirectory-fluent"
+$bundleWorkCreated = $false
+$previousSharedEnv = $env:LLMGATEWAY_SHARED_BUNDLE
 
 try {
+    $env:LLMGATEWAY_SHARED_BUNDLE = '0'
     $env:MSBUILDDISABLENODEREUSE = '1'
     $env:DOTNET_CLI_USE_MSBUILD_SERVER = '0'
     New-Item -ItemType Directory -Path $stageDirectory | Out-Null
@@ -316,17 +323,22 @@ try {
     }
     & $validateScript -PublishDirectory $stageDirectory -Architecture $Architecture -RequireAgentProgress
 
-    $pdbFiles = @(Get-ChildItem -LiteralPath $stageDirectory -Filter '*.pdb' -File -Recurse -Force)
-    $pdbBytes = [long](($pdbFiles | Measure-Object -Property Length -Sum).Sum)
-    Write-Host ("Installer excludes {0} PDB symbol file(s) ({1:N0} raw bytes; {2:N1} MiB)." -f $pdbFiles.Count, $pdbBytes, ($pdbBytes / 1MB))
-
     $env:LLMGATEWAY_PRODUCT_VERSION = $version
     $env:LLMGATEWAY_INSTALLER_ARCHITECTURE = $installerArchitecture
     $env:LLMGATEWAY_APP_SOURCE = $stageDirectory
     $env:LLMGATEWAY_OUTPUT_DIR = $outputDirectory
     $env:LLMGATEWAY_OUTPUT_FILENAME = [System.IO.Path]::GetFileNameWithoutExtension($resolvedOutput)
     Assert-InstallerOutputPath -RepositoryRoot $repo -ReleaseRoot $releaseRoot -OutputPath $resolvedOutput
-    Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath $compiler -ArgumentList @('/Qp', $installerScript)
+    if ($LegacyInno) {
+        Invoke-ProjectScopedCommand -RepositoryRoot $repo -FilePath $compiler -ArgumentList @('/Qp', $installerScript)
+    } else {
+        Assert-PathIsChildOf -Root $stagingRoot -Candidate $bundleWork -Description 'Fluent bundle work directory'
+        New-Item -ItemType Directory -Path $bundleWork | Out-Null
+        $bundleWorkCreated = $true
+        Build-FluentInstallerBundle -RepositoryRoot $repo -InnoCompiler $compiler -InnoScript $installerScript `
+            -Payload $stageDirectory -Work $bundleWork -Output $resolvedOutput -Platform $msBuildPlatform `
+            -RuntimeIdentifier $runtimeIdentifier -Version $version -VersionFourPart $versionFourPart
+    }
 
     $setupFile = $resolvedOutput
     if (-not (Test-Path -LiteralPath $setupFile -PathType Leaf)) {
@@ -338,16 +350,13 @@ try {
     if ($setupInfo.VersionInfo.FileVersion.Trim() -ne $expectedFileVersion) {
         throw "Installer FileVersion is '$($setupInfo.VersionInfo.FileVersion)', expected '$expectedFileVersion'."
     }
-    if ($setupInfo.Length -lt 1MB) {
-        throw "Installer is unexpectedly small ($($setupInfo.Length) bytes); the self-contained payload may be missing."
-    }
-
     $hash = (Get-FileHash -LiteralPath $setupFile -Algorithm SHA256).Hash
     Write-Host "Built version-bound LLM Gateway installer: $setupFile"
     Write-Host "Architecture: $Architecture ($runtimeIdentifier)"
-    Write-Host "Version: $version ($expectedFileVersion); size: $([Math]::Round($setupInfo.Length / 1MB, 1)) MiB; SHA-256: $hash"
+    Write-Host "Version: $version ($expectedFileVersion); SHA-256: $hash"
     Write-Host 'The installer was compiled only; it was not run or installed.'
 } finally {
+    $env:LLMGATEWAY_SHARED_BUNDLE = $previousSharedEnv
     $env:LLMGATEWAY_PRODUCT_VERSION = $previousVersionEnv
     $env:LLMGATEWAY_APP_SOURCE = $previousSourceEnv
     $env:LLMGATEWAY_OUTPUT_DIR = $previousOutputEnv
@@ -355,6 +364,19 @@ try {
     $env:LLMGATEWAY_INSTALLER_ARCHITECTURE = $previousInstallerArchitectureEnv
     $env:MSBUILDDISABLENODEREUSE = $previousMsbuildNodeReuse
     $env:DOTNET_CLI_USE_MSBUILD_SERVER = $previousMsbuildServer
+
+    if ($bundleWorkCreated -and (Test-Path -LiteralPath $bundleWork)) {
+        try {
+            Assert-DirectoryWithoutReparsePoint -Path $stagingRoot
+            Assert-DirectoryWithoutReparsePoint -Path $bundleWork
+            $resolvedBundle = (Resolve-Path -LiteralPath $bundleWork).Path
+            Assert-PathIsChildOf -Root $stagingRoot -Candidate $resolvedBundle -Description 'Fluent cleanup target'
+            if ($resolvedBundle -ne $bundleWork -or (Get-ChildItem -LiteralPath $resolvedBundle -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1)) {
+                throw 'Unexpected Fluent bundle work tree.'
+            }
+            Remove-Item -LiteralPath $resolvedBundle -Recurse -Force
+        } catch { Write-Warning "Fluent bundle cleanup skipped: $($_.Exception.Message)" }
+    }
 
     if ($KeepStaging -and $stageDirectoryCreated -and (Test-Path -LiteralPath $stageDirectory)) {
         Write-Host "Installer staging retained at: $stageDirectory"

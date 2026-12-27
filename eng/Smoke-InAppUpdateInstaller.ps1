@@ -20,15 +20,20 @@ if($code.Contains('A4DD2E28-7463-4C51-9C6B-2B4171495BC2') -or $code.Contains('[I
 [IO.File]::WriteAllText((Join-Path $source 'success-marker.txt'),'fixture')
 $env:LLMGATEWAY_PRODUCT_VERSION='1.7.8'
 $env:LLMGATEWAY_APP_SOURCE=$source
-$env:LLMGATEWAY_OUTPUT_DIR=$stage
-$env:LLMGATEWAY_OUTPUT_FILENAME='gate-fixture'
+$layout=(New-Item -ItemType Directory -Path (Join-Path $stage 'layout')).FullName
+$env:LLMGATEWAY_OUTPUT_DIR=(New-Item -ItemType Directory -Path (Join-Path $layout 'Engine')).FullName
+$env:LLMGATEWAY_OUTPUT_FILENAME='Setup'
 $env:LLMGATEWAY_INSTALLER_ARCHITECTURE='x64compatible'
+$env:LLMGATEWAY_SHARED_BUNDLE='0'
 $compiler=(Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 if(!$compiler){$compiler='D:\Inno Setup\ISCC.exe'}
 if(!(Test-Path -LiteralPath $compiler -PathType Leaf)){throw 'ISCC.exe was not found'}
 & $compiler /Qp $installerInput
 if($LASTEXITCODE){throw "fixture installer compile failed: $LASTEXITCODE"}
 $exe=Join-Path $stage 'gate-fixture.exe'
+. (Join-Path $PSScriptRoot 'FluentInstallerBundle.ps1')
+New-FluentInstallerExecutable -RepositoryRoot (Split-Path -Parent $original) -Layout $layout -Work $stage `
+    -Output $exe -FileVersion '1.7.8.0' -ProductVersion '1.7.8'
 function New-Destination([string]$name) {
     $path=(New-Item -ItemType Directory -Force -Path (Join-Path $stage $name)).FullName
     Copy-Item -LiteralPath (Join-Path $env:WINDIR 'System32\ping.exe') -Destination (Join-Path $path 'LLMGateway.exe')
@@ -42,11 +47,12 @@ function Start-FixtureProcess([string]$path,[int]$n) {
 function Run-Case([string]$name,[string]$path,[int]$parentPid,[string]$created,[bool]$expectOk) {
     if(!(Get-Item -LiteralPath $path).FullName.StartsWith($stage,[StringComparison]::OrdinalIgnoreCase)){throw 'Unsafe path'}
     $log=Join-Path $stage "$name.log"
-    $arguments=@('/VERYSILENT','/SUPPRESSMSGBOXES','/NOCLOSEAPPLICATIONS','/NORESTART','/NORESTARTAPPLICATIONS',
+    $arguments=@('/SILENT','/SUPPRESSMSGBOXES','/NOCLOSEAPPLICATIONS','/NORESTART','/NORESTARTAPPLICATIONS',
       ('/DIR="' + $path + '"'),('/LOG="' + $log + '"'),"/UPDATEPID=$parentPid","/UPDATESTART=$created")
     $process=Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru
     if(!$process.WaitForExit(45000)){throw "Timed out: $name"}
     $marker=Test-Path -LiteralPath (Join-Path $path 'success-marker.txt')
+    if (!(Test-Path -LiteralPath $log -PathType Leaf)) { throw "Missing forwarded /LOG output: $name" }
     [pscustomobject]@{Case=$name; Exit=$process.ExitCode; Marker=$marker}
     if ($expectOk -ne ($process.ExitCode -eq 0) -or $expectOk -ne $marker){
       Get-Content -LiteralPath $log -Tail 22

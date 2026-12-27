@@ -225,6 +225,14 @@ begin
   end;
 end;
 
+#if GetEnv("LLMGATEWAY_SHARED_BUNDLE") == "1"
+#include "Fluent\Progress.iss"
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+begin
+  ReportInstallProgress(CurProgress, MaxProgress);
+end;
+#endif
+
 [Setup]
 AppId={{A4DD2E28-7463-4C51-9C6B-2B4171495BC2}
 AppName=LLM Gateway
@@ -259,7 +267,11 @@ ArchitecturesInstallIn64BitMode={#InstallerArchitecture}
 Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加快捷方式："; Flags: unchecked
 
 [Files]
+#if GetEnv("LLMGATEWAY_SHARED_BUNDLE") == "1"
+Source: "{src}\..\Payload\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: external ignoreversion recursesubdirs createallsubdirs
+#else
 Source: "{#AppSource}\*"; Excludes: "*.pdb"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 
 [InstallDelete]
 Type: files; Name: "{app}\App.xbf"

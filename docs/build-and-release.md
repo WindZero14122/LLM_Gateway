@@ -40,7 +40,7 @@ pwsh -File eng/Validate-Project.ps1
 
 - 不要删除 App publish 的 WinUI XAML/PRI 复制目标，`PublishTrimmed` 必须保持 `false`，self-contained 运行时库修正目标必须保留。这些目标避免未打包 WinUI 的 `0xc000027b` 启动崩溃和错误 .NET 运行时覆盖。
 - 正式发布不使用 `bin/Release` 下的 framework-dependent apphost，也不把 loose publish 目录当交付物。`eng/Build-Installer.ps1` 负责 self-contained staging、版本、XBF/PRI、运行时、资源和 PE 架构门禁；`eng/Publish-App.ps1` 只是兼容入口。
-- `eng/Build-Installer.ps1` 只构建安装器，不自动运行/安装/启动 setup。构建默认输出 `Release/LLMGateway-Setup-<version>-<arch>.exe`；`-Output` 只接受仓库 `Release/` 下的 `.exe`。`artifacts/installer-staging` 是可再生临时区，不能在仍有构建/测试或证据需要时清空。
+- `eng/Build-Installer.ps1` 默认构建共享运行库的离线 Fluent 单 EXE，不自动运行或安装。输出仍为 `Release/LLMGateway-Setup-<version>-<arch>.exe`；`-Output` 只接受仓库 `Release/` 下的 `.exe`。仅排障可显式用 `-LegacyInno`，默认生成带 `-LegacyInno` 后缀的文件，不用于发布。`artifacts/installer-staging` 是可再生临时区，不能在仍有构建/测试或证据需要时清空。
 - 发布路径、staging 路径和 Recycle/清理目标必须拒绝重解析点并验证位于预期根目录。脚本在 `finally` 重新解析精确 stage 路径后只删本次唯一目录。
 - 不要移除现有无代理配置。后台/沙箱环境的继承代理可能改写本地或官方上游请求；只对明确需要用户代理或代理兼容的 client 使用 `UseProxy=true`，修改网络策略时说明覆盖范围。
 - HTTP 客户端使用有界响应、明确 Timeout/截止时间和取消令牌；重试只在幂等或有明确安全证据的阶段。收到响应头或已向客户端交付后，不重放整个请求。
@@ -58,7 +58,8 @@ pwsh -File eng/Validate-Project.ps1
 
 - 所有安装包适配简体中文，固定复用仓库内 `installer/ChineseSimplified.isl` 及 MIT 许可证/来源文件；更新语言文件时同步保留 `ChineseSimplified.LICENSE.txt` 和 `ChineseSimplified.SOURCE.md` 的 attribution。
 - 安装器保持稳定 AppId，使后续版本可原地更新现有安装；默认按当前用户安装到用户可选的目录，注册 Windows 卸载项。不要为了测试或“更干净”任意更换 AppId。
-- 安装完成页提供默认勾选的“启动 Gateway”，用户可取消；`[Run]` 必须保留 `nowait postinstall skipifsilent`，所以静默安装不会启动。语言、唯一语言声明、AppId、启动项和用户选择目录语义由构建门禁检查。
+- 双击默认打开 WinUI 3，安装时直接显示 Inno 回传的文件部署进度，成功以 Inno 退出码为准。Fluent 完成页默认勾选「启动 LLM Gateway」，点击「完成」才会从实际安装目录启动。带参数的调用转发给 Inno 并返回相同退出码，旧客户端的 `/SILENT`、`/DIR`、`/UPDATEPID`、`/UPDATESTART` 不变。静默安装不启动 Gateway；旧版 Inno 排障界面仍保留原启动复选框及 `nowait postinstall skipifsilent`。
+- 单 EXE 使用系统 `tar.exe` 离线解包，前端与应用路径分开，仅对同路径且 SHA-256 相同的文件做硬链接去重。运行需要 Windows 11 系统组件和支持硬链接的临时盘（通常为 NTFS）。版本、资源、原生架构及产物 SHA-256 仍须核验，不设置体积门槛。
 
 ## 产物与清理
 
