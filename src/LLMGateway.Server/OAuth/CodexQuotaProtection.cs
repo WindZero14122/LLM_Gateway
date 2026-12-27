@@ -18,7 +18,7 @@ public readonly record struct CodexQuotaProtectionSettings(
 {
     public const decimal DefaultThresholdPercent = 3m;
 
-    public bool IsActive => Enabled || SmartResetWindowEnabled;
+    public bool IsActive => Enabled;
 
     public static CodexQuotaProtectionSettings Default => new(
         Enabled: true,
@@ -73,7 +73,7 @@ public static class CodexQuotaProtectionRules
         CodexQuotaProtectionSettings settings,
         DateTimeOffset now)
     {
-        if (!settings.IsActive || snapshot is null)
+        if (!settings.Enabled || snapshot is null)
         {
             return CodexQuotaProtectionDecision.Allow;
         }
@@ -121,7 +121,7 @@ public static class CodexQuotaProtectionRules
         CodexQuotaProtectionSettings settings,
         DateTimeOffset now)
     {
-        if (!settings.IsActive || snapshot is null)
+        if (!settings.Enabled || snapshot is null)
         {
             return false;
         }
@@ -137,7 +137,7 @@ public static class CodexQuotaProtectionRules
         CodexOAuthUsageSnapshot? snapshot,
         CodexQuotaProtectionSettings settings,
         DateTimeOffset now)
-        => settings.SmartResetWindowEnabled && IsSmartResetBypassActive(snapshot, now);
+        => settings.Enabled && settings.SmartResetWindowEnabled && IsSmartResetBypassActive(snapshot, now);
 
     public static bool IsSmartResetBypassActive(
         CodexOAuthUsageSnapshot? snapshot,

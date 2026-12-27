@@ -249,20 +249,21 @@ public sealed partial class SidebarCostQuotaCard : UserControl
     }
 
     private bool IsSmartResetBypassed()
-        => _quotaProtectionSmartEnabled &&
+        => _quotaProtectionEnabled &&
+           _quotaProtectionSmartEnabled &&
            CodexQuotaProtectionRules.IsSmartResetBypassActive(_snapshot?.Codex, _lastNow);
 
     private bool ResolveDisplayedQuotaProtectionValue()
-        => _quotaProtectionSmartEnabled
-            ? !IsSmartResetBypassed()
-            : _quotaProtectionEnabled;
+        => _quotaProtectionEnabled;
 
     private string? ResolveInlineStatusMessage()
         => FormatStatusMessage(
             _connectionState.StatusMessage ??
             _actionStatusMessage ??
             (SidebarCodexQuickControlRules.IsVisible(_provider?.Kind)
-                ? SidebarCodexQuickControlRules.ResolveSmartQuotaHint(_quotaProtectionSmartEnabled, IsSmartResetBypassed())
+                ? SidebarCodexQuickControlRules.ResolveSmartQuotaHint(
+                    _quotaProtectionEnabled && _quotaProtectionSmartEnabled,
+                    IsSmartResetBypassed())
                 : null));
 
     private void SetConnectionSwitch(bool value)

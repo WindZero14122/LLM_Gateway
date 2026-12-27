@@ -371,9 +371,9 @@ public sealed class GatewayRuntimeConfiguration(
     public CodexQuotaProtectionSettings QuotaProtection
         => CurrentSnapshot.QuotaProtection;
 
-    /// <summary>Whether OpenAI OAuth quota protection is currently active (manual or smart mode).</summary>
+    /// <summary>Whether OpenAI OAuth quota protection is currently enabled.</summary>
     public bool QuotaProtectionEnabled
-        => QuotaProtection.IsActive;
+        => QuotaProtection.Enabled;
 
     /// <summary>Whether the gateway appends request/response bodies to request-bodies.log（默认关闭，临时排查用）。</summary>
     public bool DetailedRequestLoggingEnabled

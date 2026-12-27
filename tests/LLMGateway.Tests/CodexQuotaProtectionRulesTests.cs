@@ -238,13 +238,15 @@ public sealed class CodexQuotaProtectionRulesTests
     }
 
     [Fact]
-    public void Smart_mode_runs_even_when_manual_enabled_is_false()
+    public void Master_switch_disabled_turns_off_smart_mode_too()
     {
         var snapshot = Snapshot(FiveHour(usedPercent: 99m), Weekly(usedPercent: 50m));
         var settings = new CodexQuotaProtectionSettings(false, 3m, 3m, SmartResetWindowEnabled: true);
 
-        Assert.True(settings.IsActive);
-        Assert.True(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
+        Assert.False(settings.IsActive);
+        Assert.False(CodexQuotaProtectionRules.IsSmartResetBypassActive(snapshot, settings, Now));
+        Assert.False(CodexQuotaProtectionRules.HasUsableWindow(snapshot, settings, Now));
+        Assert.False(CodexQuotaProtectionRules.Evaluate(snapshot, settings, Now).Blocked);
     }
 
     [Fact]

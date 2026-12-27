@@ -235,7 +235,7 @@ public sealed class CodexResponsesExecutor : ICodexResponsesExecutor
             ? executionCapture?.HasAuthenticatedAutoReviewRoute == true
             : executionCapture?.IsAutoReviewRequest == true;
         var shouldRunQuotaProtection = !exemptAutoReview &&
-            quotaSettings.IsActive &&
+            quotaSettings.Enabled &&
             (quotaSettings.FiveHourRemainingThresholdPercent > 0m || quotaSettings.WeeklyRemainingThresholdPercent > 0m) &&
             (_runtimeConfiguration is not null || _oauthProvider is not null);
 

@@ -8,7 +8,8 @@ internal readonly record struct CodexQuotaProtectionState(
     bool SmartEnabled)
 {
     internal static CodexQuotaProtectionState Default => new(ManualEnabled: true, SmartEnabled: true);
-    internal bool IsEffectivelyEnabled => ManualEnabled || SmartEnabled;
+    internal bool IsEffectivelyEnabled => ManualEnabled;
+    internal bool IsSmartActive => ManualEnabled && SmartEnabled;
 }
 
 internal sealed class CodexQuotaProtectionCoordinator
@@ -86,23 +87,6 @@ internal sealed class CodexQuotaProtectionCoordinator
             await _setAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = enabled ? "true" : "false"
-            }, cancellationToken).ConfigureAwait(false);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    internal async Task SetManualOverrideAsync(bool enabled, CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await _setAppSettingsAsync(new Dictionary<string, string>(StringComparer.Ordinal)
-            {
-                [GatewayRuntimeConfiguration.QuotaProtectionSettingKey] = enabled ? "true" : "false",
-                [GatewayRuntimeConfiguration.QuotaProtectionSmartEnabledSettingKey] = "false"
             }, cancellationToken).ConfigureAwait(false);
         }
         finally

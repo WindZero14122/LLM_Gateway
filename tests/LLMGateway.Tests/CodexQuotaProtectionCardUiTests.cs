@@ -20,10 +20,15 @@ public sealed class CodexQuotaProtectionCardUiTests
         Assert.Null(card.Attribute("Visibility"));
         Assert.DoesNotContain(card.Ancestors(), element => element.Name == w + "Expander");
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "OpenAI 额度保护");
-        Assert.Single(card.Descendants(w + "ToggleSwitch"),
-            e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CodexQuotaProtectionSmartSwitch");
-        Assert.Single(card.Descendants(w + "ToggleSwitch"),
+        var toggleRow = Assert.Single(card.Descendants(w + "Grid"),
+            e => (string?)e.Attribute("ColumnDefinitions") == "*,*");
+        var mainToggle = Assert.Single(toggleRow.Elements(w + "ToggleSwitch"),
             e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CodexQuotaProtectionSwitch");
+        Assert.Null(mainToggle.Attribute("Grid.Column"));
+        var smartToggle = Assert.Single(toggleRow.Elements(w + "ToggleSwitch"),
+            e => (string?)e.Attribute("AutomationProperties.AutomationId") == "CodexQuotaProtectionSmartSwitch");
+        Assert.Equal("1", (string?)smartToggle.Attribute("Grid.Column"));
+        Assert.Equal("False", (string?)smartToggle.Attribute("IsEnabled"));
         Assert.Single(card.Descendants(w + "TextBlock"),
             e => (string?)e.Attribute(x + "Name") == "CodexQuotaProtectionModeText");
         foreach (var id in new[] { "CodexQuotaProtectionFiveHourThresholdBox", "CodexQuotaProtectionWeeklyThresholdBox" })

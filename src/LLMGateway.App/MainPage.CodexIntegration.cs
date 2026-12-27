@@ -198,9 +198,9 @@ public sealed partial class MainPage
         {
             var state = await ((App)Application.Current)
                 .LoadCodexQuotaProtectionStateAsync().ConfigureAwait(true);
-            CodexQuotaProtectionSmartSwitch.IsOn = state.SmartEnabled;
             CodexQuotaProtectionSwitch.IsOn = state.ManualEnabled;
-            UpdateCodexQuotaProtectionModeUi(state.SmartEnabled);
+            CodexQuotaProtectionSmartSwitch.IsOn = state.SmartEnabled;
+            UpdateCodexQuotaProtectionModeUi(state.ManualEnabled, state.SmartEnabled);
             CodexQuotaProtectionFiveHourThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
                 GatewayRuntimeConfiguration.QuotaProtectionFiveHourThresholdSettingKey).ConfigureAwait(true);
             CodexQuotaProtectionWeeklyThresholdBox.Value = await LoadCodexQuotaProtectionThresholdAsync(
@@ -227,7 +227,7 @@ public sealed partial class MainPage
             return;
         }
 
-        UpdateCodexQuotaProtectionModeUi(toggle.IsOn);
+        UpdateCodexQuotaProtectionModeUi(CodexQuotaProtectionSwitch.IsOn, toggle.IsOn);
         ((App)Application.Current).SetCodexQuotaProtectionSmartIntent(toggle.IsOn);
 
         if (_savingCodexQuotaProtection)
@@ -246,6 +246,7 @@ public sealed partial class MainPage
             return;
         }
 
+        UpdateCodexQuotaProtectionModeUi(toggle.IsOn, CodexQuotaProtectionSmartSwitch.IsOn);
         ((App)Application.Current).SetCodexQuotaProtectionIntent(toggle.IsOn);
 
         if (_savingCodexQuotaProtection)
@@ -378,21 +379,25 @@ public sealed partial class MainPage
         _updatingCodexQuotaProtection = true;
         try
         {
-            smartToggle.IsOn = smartEnabled;
             toggle.IsOn = enabled;
-            UpdateCodexQuotaProtectionModeUi(smartEnabled);
+            smartToggle.IsOn = smartEnabled;
+            UpdateCodexQuotaProtectionModeUi(enabled, smartEnabled);
         }
         finally { _updatingCodexQuotaProtection = false; }
     }
 
-    private void UpdateCodexQuotaProtectionModeUi(bool smartEnabled)
+    private void UpdateCodexQuotaProtectionModeUi(bool manualEnabled, bool smartEnabled)
     {
         if (CodexConnectionView?.CodexQuotaProtectionSwitch is { } toggle)
-            toggle.IsEnabled = !smartEnabled;
+            toggle.IsEnabled = true;
+        if (CodexConnectionView?.CodexQuotaProtectionSmartSwitch is { } smartToggle)
+            smartToggle.IsEnabled = manualEnabled;
         if (CodexConnectionView?.CodexQuotaProtectionModeText is { } text)
-            text.Text = smartEnabled
-                ? "智能模式已开启：任一周期重置时间小于 10 分钟时自动关闭额度保护，其他时间自动开启；关闭上方开关可切换回手动。"
-                : "手动模式：由上方开关直接控制额度保护；重新开启「智能额度保护」可恢复自动切换。";
+            text.Text = !manualEnabled
+                ? "额度保护已关闭；开启「启用额度保护」后可启用智能模式。"
+                : smartEnabled
+                    ? "智能模式已开启：任一周期重置时间小于 10 分钟时自动关闭额度保护，其他时间自动开启。"
+                    : "手动模式：额度保护始终按下方阈值拦截请求；开启「智能额度保护」可自动在重置前 10 分钟关闭。";
     }
 
     internal SidebarCodexConnectionQuickState GetCodexConnectionQuickState()

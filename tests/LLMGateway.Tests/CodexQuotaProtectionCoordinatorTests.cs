@@ -107,29 +107,8 @@ public sealed class CodexQuotaProtectionCoordinatorTests
 
         Assert.False(state.ManualEnabled);
         Assert.True(state.SmartEnabled);
-        Assert.True(state.IsEffectivelyEnabled);
-    }
-
-    [Fact]
-    public async Task SetManualOverrideAsync_AtomicallyWritesManualAndDisablesSmart()
-    {
-        IReadOnlyDictionary<string, string>? savedSettings = null;
-        var saveCount = 0;
-        var coordinator = Create(
-            setAll: (settings, _) =>
-            {
-                saveCount++;
-                savedSettings = settings.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
-                return Task.CompletedTask;
-            });
-
-        await coordinator.SetManualOverrideAsync(false);
-
-        Assert.Equal(1, saveCount);
-        var actual = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(savedSettings);
-        Assert.Equal(2, actual.Count);
-        Assert.Equal("false", actual[ProtectionKey]);
-        Assert.Equal("false", actual[SmartKey]);
+        Assert.False(state.IsEffectivelyEnabled);
+        Assert.False(state.IsSmartActive);
     }
 
     [Fact]

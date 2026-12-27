@@ -576,16 +576,13 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     {
         var previous = _codexQuotaProtectionEnabled;
         var previousSmart = _codexQuotaProtectionSmartEnabled;
-        var intentRevision = SetCodexQuotaProtectionStateIntent(enabled, smartEnabled: false);
+        var intentRevision = SetCodexQuotaProtectionIntent(enabled);
         BeginCodexQuotaProtectionWrite();
         try
         {
             try
             {
-                if (previousSmart)
-                    await _codexQuotaProtectionCoordinator.SetManualOverrideAsync(enabled);
-                else
-                    await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled);
+                await _codexQuotaProtectionCoordinator.SetEnabledAsync(enabled);
             }
             catch (Exception exception)
             {
@@ -611,14 +608,11 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             }
 
             if (Interlocked.Read(ref _codexQuotaProtectionIntentRevision) == intentRevision &&
-                !await SyncSidebarQuotaProtectionToMainPageAsync(enabled, smartEnabled: false))
+                !await SyncSidebarQuotaProtectionToMainPageAsync(enabled, _codexQuotaProtectionSmartEnabled))
                 return new(true, _codexQuotaProtectionEnabled, "额度保护已保存，主窗口暂未刷新。", _codexQuotaProtectionSmartEnabled);
             var current = _codexQuotaProtectionEnabled;
             var currentSmart = _codexQuotaProtectionSmartEnabled;
-            var message = previousSmart && !currentSmart
-                ? (current ? "已切换为手动，额度保护已开启。" : "已切换为手动，额度保护已关闭。")
-                : (current ? "额度保护已开启。" : "额度保护已关闭。");
-            return new(true, current, message, currentSmart);
+            return new(true, current, current ? "额度保护已开启。" : "额度保护已关闭。", currentSmart);
         }
         finally
         {
