@@ -53,6 +53,9 @@ public interface IStoredGatewayConfigurationRepository
 {
     Task InitializeAsync(CancellationToken cancellationToken = default);
     Task<StoredGatewaySnapshot> LoadAsync(CancellationToken cancellationToken = default);
+    async Task<IReadOnlyList<StoredProviderModel>> ReadProviderModelBindingsAsync(string modelId, CancellationToken cancellationToken)
+        => (await LoadAsync(cancellationToken).ConfigureAwait(false)).ProviderModels
+            .Where(model => string.Equals(model.Id, modelId, StringComparison.OrdinalIgnoreCase)).Take(2).ToArray();
     async Task<StoredGatewaySnapshot> LoadRuntimeSnapshotAsync(
         IReadOnlyCollection<string> appSettingKeys,
         CancellationToken cancellationToken = default)
@@ -369,6 +372,15 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         return await db.SyncDatabaseStates.AsNoTracking()
             .Select(static row => (long?)row.DataRevision)
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false) ?? 1L;
+    }
+
+    public async Task<IReadOnlyList<StoredProviderModel>> ReadProviderModelBindingsAsync(string modelId, CancellationToken cancellationToken)
+    {
+        await using var db = new GatewayDbContext(_options);
+        var rows = await db.ProviderModels.AsNoTracking()
+            .Where(row => EF.Functions.Collate(row.Id, "NOCASE") == modelId).Take(2)
+            .ToArrayAsync(cancellationToken).ConfigureAwait(false);
+        return rows.Select(ToStored).ToArray();
     }
 
     public async Task<bool> TryPublishIfConfigurationRevisionMatchesAsync(

@@ -70,6 +70,21 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _searchQuotaInitialized;
     public long Revision => _snapshots.Current.Revision;
     public GatewayRuntimeSnapshot CurrentSnapshot => _snapshots.Current;
+
+    // Native routes can keep the original provider credential after a model is rebound.
+    internal async Task<bool> IsCurrentForNativeMediaDispatchAsync(GatewayRuntimeSnapshot snapshot, StoredProvider provider,
+        BailianNativeModel native, CancellationToken cancellationToken)
+    {
+        var id = native.GetProviderModelId(provider.Id);
+        var bindings = await _repository.ReadProviderModelBindingsAsync(id, cancellationToken).ConfigureAwait(false);
+        return bindings.Count switch
+        {
+            0 => native.AllowsImplicitLegacy && !snapshot.NativeMediaModels.ContainsKey(id),
+            1 => Media.BailianNativeModelResolver.MatchesExplicitModel(bindings[0], provider, native),
+            _ => false
+        };
+    }
+
     public bool DiagnosticsEnabled => CurrentSnapshot.DiagnosticsEnabled;
     public VideoAnalysisSettings VideoAnalysisSettings => CurrentSnapshot.VideoAnalysisSettings;
     public string? VideoAnalysisSettingsError => CurrentSnapshot.VideoAnalysisSettingsError;

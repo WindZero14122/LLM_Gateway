@@ -51,7 +51,6 @@ internal sealed class BailianImageGenerationService(
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(provider.TimeoutSeconds ?? 120, 1, 600)));
-        using var client = clients.CreateClient(HttpClientName);
         using var request = new HttpRequestMessage(HttpMethod.Post,
             native.TokenPlanEndpoint)
         {
@@ -71,7 +70,10 @@ internal sealed class BailianImageGenerationService(
             credential.ApiKey, provider.BaseUrl, provider.Protocol ?? UpstreamProtocol.ChatCompletions,
             credential.CredentialRevision, timeout.Token).ConfigureAwait(false);
         if (invalidCode is not null) return new(503, invalidCode);
+        if (!await runtime.IsCurrentForNativeMediaDispatchAsync(snapshot, provider, native, timeout.Token).ConfigureAwait(false))
+            return new(422, "bailian_image_generation_model_unavailable");
         timeout.Token.ThrowIfCancellationRequested();
+        using var client = clients.CreateClient(HttpClientName);
         var started = DateTimeOffset.UtcNow;
         var timer = Stopwatch.StartNew();
         var usage = UsageTokens.Unknown;

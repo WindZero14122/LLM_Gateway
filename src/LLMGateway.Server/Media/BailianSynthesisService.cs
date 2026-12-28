@@ -67,6 +67,8 @@ internal sealed class BailianSynthesisService(
             credential.ApiKey, provider.BaseUrl, provider.Protocol ?? UpstreamProtocol.ChatCompletions,
             credential.CredentialRevision, timeout.Token).ConfigureAwait(false);
         if (invalidCode is not null) return new(503, invalidCode);
+        if (!await runtime.IsCurrentForNativeMediaDispatchAsync(snapshot, provider, native, timeout.Token).ConfigureAwait(false))
+            return new(422, "bailian_synthesis_model_unavailable");
         timeout.Token.ThrowIfCancellationRequested();
         var started = DateTimeOffset.UtcNow;
         var timer = Stopwatch.StartNew();
