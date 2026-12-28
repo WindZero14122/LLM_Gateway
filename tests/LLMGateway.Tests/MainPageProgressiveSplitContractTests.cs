@@ -7,6 +7,24 @@ public sealed class MainPageProgressiveSplitContractTests
     private static readonly XNamespace XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml";
 
     [Fact]
+    public void Configuration_reload_does_not_render_codex_controls_before_the_connection_view_exists()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var subagents = File.ReadAllText(Path.Combine(app, "MainPage.CodexSubagents.cs"));
+        var refresh = subagents[subagents.IndexOf("private async Task RefreshCodexSubagentModelListIfLoadedAsync()", StringComparison.Ordinal)..];
+        Assert.Contains("CodexConnectionView is not { } view", refresh, StringComparison.Ordinal);
+        Assert.True(refresh.IndexOf("!ReferenceEquals(view, CodexConnectionView)", StringComparison.Ordinal) <
+                    refresh.IndexOf("CodexNativeSubagentModelComboBox.SelectedItem", StringComparison.Ordinal));
+
+        var sync = File.ReadAllText(Path.Combine(app, "MainPage.CodexIntegration.cs"));
+        var backgroundSync = sync[sync.IndexOf("private async Task<CodexCatalogSyncOutcome> RefreshCodexCatalogAfterModelSaveAsync(", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("CodexIntegrationStatusText.Text =", backgroundSync.Replace("view.CodexIntegrationStatusText.Text =", "", StringComparison.Ordinal), StringComparison.Ordinal);
+        var state = File.ReadAllText(Path.Combine(app, "MainPage.CodexConnectionState.cs"));
+        Assert.True(state.IndexOf("CodexConnectionView is null) return", StringComparison.Ordinal) <
+                    state.IndexOf("CodexUnifiedContextSwitch.IsEnabled", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void Every_non_home_navigation_section_is_loaded_on_first_access_and_kept_loaded()
     {
         var repoRoot = FindRepositoryRoot();

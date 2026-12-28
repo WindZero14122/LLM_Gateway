@@ -521,7 +521,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.DoesNotContain("BailianProfilePrefix", source, StringComparison.Ordinal);
 
         var add = ExtractMethod(source, "private async Task ShowAddProviderDialogAsync(", "private static void ReportProviderAddStatus(");
-        Assert.Contains("BailianSystemOneProtocol.IsEndpoint(baseUrl)", add, StringComparison.Ordinal);
+        Assert.Contains("DecisionModelProtocolPolicy.IsExplicitSystemOneEndpoint(baseUrl)", add, StringComparison.Ordinal);
         Assert.Contains("Protocol: isSystemOne ? UpstreamProtocol.SystemOne :", add, StringComparison.Ordinal);
 
         var reload = ExtractMethod(source, "private async Task ReloadAsync()", "private async Task LoadSidebarQuotaVisibilityAsync(");
@@ -546,9 +546,14 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("Header = \"决策协议\"", editor, StringComparison.Ordinal);
         Assert.Contains("DecisionModelProtocolPolicy.Labels", editor, StringComparison.Ordinal);
         Assert.Contains("AutomationProperties.SetAutomationId(decisionProtocolCombo, \"DecisionProtocolSelector\")", editor, StringComparison.Ordinal);
-        Assert.Contains("decisionProtocolCombo.Visibility = isDecision && !protocolControlsFixed", editor, StringComparison.Ordinal);
-        Assert.Contains("protocolCombo.Visibility = !isDecision && !protocolControlsFixed", editor, StringComparison.Ordinal);
-        Assert.Contains("Protocol = primaryModelType == ModelType.Decision", editor, StringComparison.Ordinal);
+        Assert.Contains("decisionProtocolCombo.Visibility = isDecision && decisionProtocolCombo.Items.Count > 0", editor, StringComparison.Ordinal);
+        Assert.Contains("protocolCombo.Visibility = isText", editor, StringComparison.Ordinal);
+        Assert.Contains("CustomModelProtocolEditor.AddOption(protocolCombo", editor, StringComparison.Ordinal);
+        Assert.Contains("Protocol = primaryModelType switch", editor, StringComparison.Ordinal);
+        Assert.Contains("ModelType.Decision when decisionProtocolCombo.SelectedItem", editor, StringComparison.Ordinal);
+        Assert.Contains("ModelType.Embedding or ModelType.Rerank when specialTextProtocolCombo.SelectedIndex >= 0", editor, StringComparison.Ordinal);
+        Assert.Contains("_ => primaryModelType == originalModelType ? model.Protocol : null", editor, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetAutomationId(specialProtocolInfo, \"ModelSpecialRequestProtocol\")", editor, StringComparison.Ordinal);
         Assert.Contains("ModelEditorProtocolLabels.ModelTypeLabel(optionType", editor, StringComparison.Ordinal);
         Assert.Contains("ModelEditorProtocolLabels.ProtocolLabel(type", editor, StringComparison.Ordinal);
         Assert.Contains("ModelEditorProtocolLabels.ProtocolLabel(ModelType.Decision", editor, StringComparison.Ordinal);
@@ -683,7 +688,7 @@ public sealed class ProviderDetailUiContractTests
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelToggleContainer_Tapped(");
-        Assert.Matches(@"modelTypeEditor\.Root,\s+capabilitySection,\s+otherCapabilities,", editor);
+        Assert.Matches(@"modelTypeEditor\.Root,\s+protocolCombo, decisionProtocolCombo, specialTextProtocolCombo, customEditor\.Root, specialProtocolInfo,\s+capabilitySection,\s+otherCapabilities,", editor);
         Assert.Contains("Header = \"其他能力\"", editor);
         Assert.Contains("IsExpanded = false", editor);
         Assert.Contains("Children = { BuildToggleRow(\"音频输入\", audioInputSwitch), BuildToggleRow(\"视频输入\", videoInputSwitch) }", editor);

@@ -43,7 +43,39 @@ public static class ModelEditorProtocolLabels
             : $"{InheritProviderProtocol}（{callable} · {model}模型类型）";
     }
 
-    private static string? CallableProtocolLabel(ModelType type, in ModelEditorProtocolContext context, UpstreamProtocol? choice)
+    public static string? SpecialTextRequestPath(ModelType type, in ModelEditorProtocolContext context)
+    {
+        if (type is not (ModelType.Embedding or ModelType.Rerank) ||
+            CallableProtocolLabel(type, context, UpstreamProtocol.ChatCompletions) is null)
+            return null;
+        return BailianSpecialTextCatalog.TryResolve(context.BaseUrl!, context.UpstreamModelId!, type, out var special, out _)
+            ? special!.EndpointPath : "/v1/embeddings";
+    }
+
+    public static UpstreamProtocol? SpecialProtocolChoice(ModelType type, in ModelEditorProtocolContext context)
+        => SpecialProtocolChoices(type, context) is { Count: > 0 } choices ? choices[0] : null;
+
+    public static IReadOnlyList<UpstreamProtocol> SpecialProtocolChoices(ModelType type, in ModelEditorProtocolContext context)
+    {
+        var choices = CustomModelProtocolPolicy.Choices(type)
+            .Where(static choice => CompatibleModelProtocolPolicy.IsDedicated(choice.Protocol))
+            .Select(static choice => choice.Protocol).ToList();
+        if (SpecialTextRequestPath(type, context) is not null &&
+            Uri.TryCreate(context.BaseUrl, UriKind.Absolute, out var legacy) && BailianSpecialTextCatalog.IsBailianHost(legacy))
+            choices.Add(UpstreamProtocol.ChatCompletions);
+        return choices;
+    }
+
+    public static string? SpecialRequestPath(ModelType type, in ModelEditorProtocolContext context, UpstreamProtocol? protocol = null)
+        => (protocol ?? SpecialProtocolChoice(type, context)) switch
+        {
+            null => null,
+            UpstreamProtocol.ChatCompletions => SpecialTextRequestPath(type, context),
+            var vendor when VendorModelProtocols.Find(vendor) is { } descriptor => descriptor.GatewayPath,
+            _ => CompatibleModelProtocolPolicy.RequestPath(type)
+        };
+
+    public static string? CallableProtocolLabel(ModelType type, in ModelEditorProtocolContext context, UpstreamProtocol? choice)
     {
         if (context.ProviderKind is not { } kind)
             return null;
@@ -52,19 +84,27 @@ public static class ModelEditorProtocolLabels
             return choice is null ? context.NativeProtocol!.Value.ProtocolDisplayName : null;
 
         var effective = choice ?? context.ProviderProtocol;
+        if (SpecialModelEndpointPolicy.SupportsApiKeyDispatch(kind) &&
+            VendorModelProtocols.Find(effective) is { } vendor && vendor.Type == type && VendorModelProtocols.TryResolve(vendor, context.BaseUrl, out _))
+            return vendor.Label;
+        if (SpecialModelEndpointPolicy.SupportsApiKeyDispatch(kind) &&
+            effective is { } specialProtocol && specialProtocol == CompatibleModelProtocolPolicy.ProtocolFor(type) &&
+            CompatibleModelProtocolPolicy.TryResolve(type, context.BaseUrl, out _))
+            return CompatibleModelProtocolPolicy.LabelFor(specialProtocol);
+
         if (type == ModelType.Decision)
         {
-            if (kind != ProviderKind.OpenAiCompatibleApiKey ||
+            if (!SpecialModelEndpointPolicy.SupportsApiKeyDispatch(kind) ||
                 effective is not { } protocol || !DecisionModelProtocolPolicy.IsSupported(protocol))
                 return null;
 
-            var isSystemOneEndpoint = context.BaseUrl is { } url && BailianSystemOneProtocol.IsEndpoint(url);
-            var supported = protocol == UpstreamProtocol.SystemOne
-                ? isSystemOneEndpoint
-                : context.ProviderProtocol != UpstreamProtocol.SystemOne && !isSystemOneEndpoint &&
-                  Uri.TryCreate(context.BaseUrl, UriKind.Absolute, out var https) &&
-                  https.Scheme == Uri.UriSchemeHttps && https.UserInfo.Length == 0 &&
-                  https.Query.Length == 0 && https.Fragment.Length == 0;
+            var isSystemOneEndpoint = DecisionModelProtocolPolicy.IsExplicitSystemOneEndpoint(context.BaseUrl);
+            var supported = protocol switch
+            {
+                UpstreamProtocol.SystemOne => isSystemOneEndpoint,
+                UpstreamProtocol.CompatibleSystemOne => DecisionModelProtocolPolicy.TryResolveSystemOneEndpoint(context.BaseUrl, allowVersionBase: true, out _),
+                _ => SpecialModelEndpointPolicy.TryReadBaseUrl(context.BaseUrl, out _)
+            };
             return supported ? DecisionModelProtocolPolicy.LabelFor(protocol) : null;
         }
 
@@ -84,7 +124,7 @@ public static class ModelEditorProtocolLabels
 
         // Do not infer a callable text protocol from arbitrary non-text model metadata.
         if (type != ModelType.TextGeneration || context.ProviderProtocol == UpstreamProtocol.SystemOne ||
-            (context.BaseUrl is { } baseUrl && BailianSystemOneProtocol.IsEndpoint(baseUrl)))
+            DecisionModelProtocolPolicy.IsExplicitSystemOneEndpoint(context.BaseUrl))
             return null;
 
         return kind switch
@@ -125,6 +165,6 @@ public static class ModelEditorProtocolLabels
             UpstreamProtocol.AnthropicMessages => "Anthropic Messages",
             UpstreamProtocol.GoogleGemini => "Google Gemini",
             _ when DecisionModelProtocolPolicy.IsSupported(protocol) => DecisionModelProtocolPolicy.LabelFor(protocol),
-            _ => NoCallingProtocol
+            _ => CompatibleModelProtocolPolicy.LabelFor(protocol) ?? NoCallingProtocol
         };
 }

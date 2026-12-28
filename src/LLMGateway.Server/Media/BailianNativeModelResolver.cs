@@ -27,7 +27,7 @@ internal static class BailianNativeModelResolver
     }
 
     internal static bool MatchesExplicitModel(StoredProviderModel stored, StoredProvider provider, BailianNativeModel native)
-        => stored.Enabled && MatchesId(stored.ProviderId, provider.Id) && stored.PrimaryModelType == native.ModelType &&
+        => stored.CustomConnectionJson is null && stored.Enabled && MatchesId(stored.ProviderId, provider.Id) && stored.PrimaryModelType == native.ModelType &&
            string.Equals(stored.UpstreamModelId, native.UpstreamModelId, StringComparison.Ordinal) &&
            (native.ModelType != ModelType.SpeechRecognition ||
             GatewayConfigurationJson.DeserializeCapabilities(stored.CapabilitiesJson).GetState(Capability.Audio) != CapabilityState.Unsupported);

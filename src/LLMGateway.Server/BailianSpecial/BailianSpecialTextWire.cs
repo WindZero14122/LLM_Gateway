@@ -101,14 +101,15 @@ internal static class BailianSpecialTextWire
     }
 
     internal static bool TryValidateResponse(JsonElement body, TextSpecialRequest request, string providerKey,
-        out UsageTokens tokens)
+        out UsageTokens tokens, bool genericRerank = false)
     {
         tokens = UsageTokens.Unknown;
         var keyBytes = Encoding.UTF8.GetBytes(providerKey);
         try
         {
             if (body.ValueKind != JsonValueKind.Object || !HasUnambiguousSafeJson(body, providerKey) ||
-                ReadString(body, "object") != "list" || !IsResponseIdentifier(ReadString(body, "model")) ||
+                ((!genericRerank || body.TryGetProperty("object", out _)) && ReadString(body, "object") != "list") ||
+                ((!genericRerank || body.TryGetProperty("model", out _)) && !IsResponseIdentifier(ReadString(body, "model"))) ||
                 body.TryGetProperty("id", out _) && !IsResponseIdentifier(ReadString(body, "id")))
                 return false;
 
@@ -167,7 +168,7 @@ internal static class BailianSpecialTextWire
         }
     }
 
-    private static bool HasUnambiguousSafeJson(JsonElement value, string providerKey)
+    internal static bool HasUnambiguousSafeJson(JsonElement value, string providerKey)
     {
         bool IsSafe(string? text) => text is not null &&
             (providerKey.Length == 0 || !text.Contains(providerKey, StringComparison.Ordinal));

@@ -13,6 +13,9 @@ public sealed class DiagnosticMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context, GatewayRuntimeConfiguration runtime, IDiagnosticStore store)
     {
         if (LLMGateway.Server.BailianSpecial.BailianSpecialTextEndpoints.IsSpecialTextPath(context.Request.Path) ||
+            LLMGateway.Server.Media.VendorNativeEndpoints.IsVendorNativePath(context.Request.Path) ||
+            LLMGateway.Server.Media.Compatible.CompatibleMediaEndpoints.IsCompatibleMediaPath(context.Request.Path) ||
+            context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.Compatible.CompatibleVideoEndpoints.Route) ||
             context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianTranscriptionEndpoints.Route) ||
             context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianSynthesisEndpoints.Route) ||
             context.Request.Path.StartsWithSegments(LLMGateway.Server.Media.BailianImageGenerationEndpoints.Route) ||

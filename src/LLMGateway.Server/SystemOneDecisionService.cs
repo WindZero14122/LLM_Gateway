@@ -108,22 +108,27 @@ public sealed class SystemOneDecisionService(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
         try
         {
-            if (provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
+            if (!SpecialModelEndpointPolicy.SupportsApiKeyDispatch(provider.Kind))
                 return result = new(422, "systemone_route_unsupported");
 
             var protocol = model.ProtocolOverride ?? provider.Protocol;
             if (!DecisionModelProtocolPolicy.IsSupported(protocol))
                 return result = new(422, "decision_protocol_unsupported");
-            if (protocol == UpstreamProtocol.SystemOne && !BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl))
+            Uri? systemOneEndpoint = null;
+            var isSystemOne = protocol is UpstreamProtocol.SystemOne or UpstreamProtocol.CompatibleSystemOne;
+            if (isSystemOne &&
+                (!DecisionModelProtocolPolicy.TryResolveSystemOneEndpoint(provider.BaseUrl,
+                     allowVersionBase: model.ProtocolOverride == UpstreamProtocol.CompatibleSystemOne,
+                     out systemOneEndpoint) ||
+                 (!BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl) &&
+                  !DecisionModelProtocolPolicy.IsDecisionModel(model.ModelTypes, model.PrimaryModelType))))
                 return result = new(422, "systemone_route_unsupported");
             if (protocol == UpstreamProtocol.OpenAiDecisions &&
-                (provider.Protocol == UpstreamProtocol.SystemOne || BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl) ||
-                 provider.EndpointUri.Scheme != Uri.UriSchemeHttps || provider.EndpointUri.UserInfo.Length != 0 ||
-                 provider.EndpointUri.Query.Length != 0 || provider.EndpointUri.Fragment.Length != 0))
+                !SpecialModelEndpointPolicy.TryReadBaseUrl(provider.BaseUrl, out _))
                 return result = new(422, "decision_endpoint_mismatch");
 
             string payload;
-            if (protocol == UpstreamProtocol.SystemOne)
+            if (isSystemOne)
             {
                 try
                 {
@@ -155,11 +160,14 @@ public sealed class SystemOneDecisionService(
             var credential = credentials.Select(provider, requiredCredentialId);
             if (!ProviderCredentialEndpoint.Matches(provider.BaseUrl, credential.EndpointBinding))
                 return result = new(503, "provider_credential_binding_mismatch");
-            using var clientLease = clients.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.Inference);
+            if (isSystemOne && !BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl) &&
+                credential.ApiKey.StartsWith("sk-sp-", StringComparison.Ordinal))
+                return result = new(503, "provider_credential_binding_mismatch");
+            using var clientLease = clients.AcquireClient(provider.NetworkOptions, ProviderHttpPurpose.SpecialTextInference);
             var client = clientLease.Client;
             var endpoint = protocol == UpstreamProtocol.OpenAiDecisions
                 ? ProviderUpstreamRequestFactory.DecisionsEndpoint(provider)
-                : provider.EndpointUri;
+                : systemOneEndpoint!;
             var first = await SendOnceAsync(client, endpoint, credential.ApiKey, credential.CredentialId, credential.CredentialRevision).ConfigureAwait(false);
             if (first.StatusCode == 401 && credential.AllowsAuthenticationFailover && !linked.IsCancellationRequested &&
                 credentials.SelectAlternative(provider, new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -203,6 +211,12 @@ public sealed class SystemOneDecisionService(
                     bool valid;
                     try
                     {
+                        if (isSystemOne && !BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl))
+                        {
+                            using var responseJson = JsonDocument.Parse(body);
+                            if (!BailianSpecial.BailianSpecialTextWire.HasUnambiguousSafeJson(responseJson.RootElement, key))
+                                return send = new(502, "systemone_invalid_response");
+                        }
                         tokens = protocol == UpstreamProtocol.OpenAiDecisions
                             ? ParseOpenAiDecisionUsage(body)
                             : BailianSystemOneProtocol.ReadUsage(body);

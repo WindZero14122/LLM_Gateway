@@ -45,6 +45,13 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
         }
 
         var execution = request.ExecutionContext;
+        var customModel = CustomModelProtocolPolicy.IsRouteId(execution?.ProviderId);
+        if (customModel && (_credentialDispatchValidator is null || request.ApiKey.StartsWith("sk-sp-", StringComparison.Ordinal) ||
+            execution?.Kind != ProviderKind.OpenAiCompatibleApiKey ||
+            !SpecialModelEndpointPolicy.TryReadBaseUrl(execution.BaseUrl, out var customEndpoint) ||
+            request.Endpoint.UserInfo.Length != 0 ||
+            !string.Equals(customEndpoint!.GetLeftPart(UriPartial.Authority), request.Endpoint.GetLeftPart(UriPartial.Authority), StringComparison.OrdinalIgnoreCase)))
+            throw new ProviderCredentialDispatchException("provider_credential_binding_mismatch");
         var gemini = execution?.Protocol == UpstreamProtocol.GoogleGemini;
         var includeGeminiUsage = false;
         if (gemini)
@@ -62,7 +69,7 @@ public sealed class OpenAiCompatibleUpstreamClient : IUpstreamClient
 
                 request = request with
                 {
-                    Endpoint = GeminiTextProtocolAdapter.CreateEndpoint(new Uri(execution!.BaseUrl), execution.UpstreamModelId!, request.IsStreaming),
+                    Endpoint = GeminiTextProtocolAdapter.CreateEndpoint(new Uri(execution!.BaseUrl), execution.UpstreamModelId!, request.IsStreaming, customModel),
                     RawJson = GeminiTextProtocolAdapter.BuildRequest(rawChat),
                     Utf8Body = null,
                     Authentication = UpstreamAuthentication.GoogleApiKeyHeader,

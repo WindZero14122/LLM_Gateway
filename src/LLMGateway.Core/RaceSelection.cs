@@ -168,6 +168,13 @@ public sealed class RaceCandidateSelector
                 continue;
             }
 
+            if (CompatibleModelProtocolPolicy.IsDedicated(model.ProtocolOverride))
+            {
+                rejected.Add(new RaceCandidateRejection(member, RaceCandidateRejectionReason.UnsupportedCapability,
+                    $"Provider model '{member.ProviderModelId}' requires a dedicated endpoint."));
+                continue;
+            }
+
             var match = CapabilityMatchResult.Evaluate(model.Capabilities, requirements, allowUnknown);
             if (!match.IsMatch)
             {

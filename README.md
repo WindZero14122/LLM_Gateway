@@ -17,6 +17,25 @@
 
 > **说明**：部分适用供应商支持 OAuth 认证。供应商侧的 OAuth 登录与客户端侧的连接配置是两件事——客户端接入网关仍通过本地地址、网关 Key 与网关公开 ID 完成。
 
+普通 API Key 供应商可在模型编辑页显式配置图像、视频、语音合成、语音识别、向量嵌入、重排或 System One 决策协议。供应商必须实际实现所选接口：网关不会把聊天模型转成媒体或决策模型。启用后用模型卡片里的调用 ID 和本地网关 Key 请求；示例见「Key → 接入说明」。原有百炼原生协议仍使用各自的入口。
+
+专用协议不再按厂商域名过滤。在模型编辑页的协议下拉框选「自定义」时，可为该模型单独填写实际协议、目标地址和 API Key。支持 HTTPS 地址、端口和反向代理路径前缀（本机回环也可用 HTTP）；网关在同一地址上派生所选协议的标准路径。OAuth、ACP 和固定 Token Plan 的原凭据不参与自定义派发。切回原生选项后恢复原认证；自定义 Key 只保存在本机，不随 WebDAV 同步。视频需用提交时的同一网关 Key 查询，不支持跨网关重启续查。
+
+直连百炼按量时使用该地域的百炼 Key 和业务空间域名；直连小米用 `https://api.xiaomimimo.com/v1` 和 MiMo Key。也可让支持对应报文的兼容代理提供这些协议；代理地址须绑定自己的 API Key。模型编辑页按模型类型列出专用协议；只看选项无法判断上游是否真正实现它。百炼 Token Plan 的固定模型、专用密钥和旧入口不变。
+
+| 模型协议 | 网关入口（从服务根地址拼接） |
+| --- | --- |
+| 百炼原生文本向量 | `POST /api/v1/services/embeddings/text-embedding/text-embedding` |
+| 百炼原生多模态向量 | `POST /api/v1/services/embeddings/multimodal-embedding/multimodal-embedding` |
+| 百炼原生文本重排 | `POST /api/v1/services/rerank/text-rerank/text-rerank` |
+| 百炼原生图片 / 千问兼容文生图 | `POST /v1/bailian/images` / `POST /v1/images/generations` |
+| 百炼原生视频 | `POST /v1/bailian/videos`，用同一网关 Key `GET /v1/bailian/videos/{id}` 查询 |
+| 百炼原生 TTS / ASR | `POST /v1/bailian/audio/speech` / `POST /v1/bailian/audio/transcriptions` |
+| 小米 MiMo TTS / ASR | `POST /v1/mimo/audio/speech` / `POST /v1/mimo/audio/transcriptions` |
+| 百炼 System One | `POST /v1/systemone` |
+
+在有可用 API Key 的供应商模型上选择协议。原生请求使用供应商 JSON，`model` 填网关调用 ID。原生媒体和多模态向量请求需要 `X-LLMGateway-Allow-Cloud-Processing: true`，百炼视频提交另加 `X-DashScope-Async: enable`。当前支持非流式合成、单段内联 WAV 转写、文本与内联 PNG/JPEG 多模态向量、文生图和文生视频；不支持实时语音、远程输入素材、MiMo 复刻音色或视频回调。视频返回上游结果链接，网关不代下载。
+
 ---
 
 ## 哪些能做

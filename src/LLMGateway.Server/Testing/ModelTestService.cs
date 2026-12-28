@@ -68,6 +68,10 @@ public sealed class ModelTestService(
             return testKeys.Distinct(StringComparer.Ordinal).ToDictionary(static key => key,
                 static key => ModelTestResult.Inconclusive(key, "请使用模型卡片上的原生判断测试。", TestSource.AutoTest),
                 StringComparer.Ordinal);
+        if (CompatibleModelProtocolPolicy.IsDedicated(model.ProtocolOverride ?? provider.Protocol))
+            return testKeys.Distinct(StringComparer.Ordinal).ToDictionary(static key => key,
+                static key => ModelTestResult.Inconclusive(key, "此模型使用专用请求协议，不执行聊天能力测试。", TestSource.AutoTest),
+                StringComparer.Ordinal);
 
         // Per-run state keeps concurrent tests isolated and prevents stale usage after a failure.
         var runState = new ModelTestRunState { ExpectedCredentialRevision = expectedCredentialRevision };

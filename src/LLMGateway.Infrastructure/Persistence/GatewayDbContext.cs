@@ -174,6 +174,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.ContextWindowTokens);
             entity.Property(row => row.ModelTypesJson).HasMaxLength(1024);
             entity.Property(row => row.PrimaryModelType).HasConversion<string>().HasMaxLength(64);
+            entity.Property(row => row.CustomConnectionJson).HasMaxLength(32768);
             entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -656,6 +657,7 @@ public sealed class ProviderModelRow
     public int? ContextWindowTokens { get; set; }
     public string? ModelTypesJson { get; set; }
     public ModelType? PrimaryModelType { get; set; }
+    public string? CustomConnectionJson { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }

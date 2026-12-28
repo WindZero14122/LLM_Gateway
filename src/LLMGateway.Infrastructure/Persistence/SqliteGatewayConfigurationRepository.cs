@@ -21,7 +21,7 @@ public sealed record ProviderConfigurationSaveRequest(
     string? AppSettingKey = null,
     string? AppSettingValue = null,
     StoredProvider? ExpectedProvider = null);
-public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null, bool UseFastMode = false, int? ContextWindowTokens = null, string? ModelTypesJson = null, ModelType? PrimaryModelType = null);
+public sealed record StoredProviderModel(string Id, string ProviderId, string UpstreamModelId, string DisplayName, string CapabilitiesJson, bool Enabled, int SortOrder, string? PricingJson = null, string? PublicModelId = null, string? TestResultsJson = null, string? ReasoningEffortsJson = null, string? ReasoningHandlingJson = null, UpstreamProtocol? Protocol = null, bool UseFastMode = false, int? ContextWindowTokens = null, string? ModelTypesJson = null, ModelType? PrimaryModelType = null, string? CustomConnectionJson = null);
 public sealed record StoredExposedModel(string Id, string PublicModelId, string DisplayName, string Kind, string? DirectProviderModelId, string? RaceConfigJson, bool Enabled, int SortOrder, string? RacePoolId = null);
 public sealed record StoredLocalApiKey(
     string Id,
@@ -105,6 +105,8 @@ public interface IStoredGatewayConfigurationRepository
     Task SaveProviderAndAppSettingAsync(StoredProvider provider, string settingKey, string settingValue, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This repository does not support atomic provider-setting saves.");
     Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default);
+    Task SaveProviderModelConnectionAsync(StoredProviderModel expected, StoredProviderModel updated, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("This repository does not support custom model connections.");
     Task MergeProviderModelTestResultsAsync(string providerModelId, CapabilityProfile capabilities, string testResultsJson, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("This repository does not support atomic test-result merges.");
     Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default);
@@ -424,6 +426,23 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken)
             .ConfigureAwait(false);
+        if (StoredCustomModelConnection.TryGetModelId(providerId, out var modelId))
+        {
+            if (await db.Providers.AsNoTracking().AnyAsync(row => row.Id.ToUpper() == providerId.ToUpperInvariant(), cancellationToken).ConfigureAwait(false))
+                return null;
+            var model = await db.ProviderModels.AsNoTracking().SingleOrDefaultAsync(row => row.Id == modelId, cancellationToken)
+                .ConfigureAwait(false);
+            var owner = model is null ? null : await db.Providers.AsNoTracking()
+                .SingleOrDefaultAsync(row => row.Id == model.ProviderId, cancellationToken).ConfigureAwait(false);
+            var custom = owner is null || model is null ? null :
+                StoredCustomModelConnection.Read(model.CustomConnectionJson)?.Bind(ToStored(model), ToStored(owner));
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            if (custom?.PrimaryCredentialId is not { } id || custom.Id != providerId || custom.Protocol is not { } protocol)
+                return null;
+            return new StoredProviderCredentialDispatchState(custom, credentialId == id
+                ? new StoredProviderCredential(id, custom.Id, "Custom", custom.ProtectedApiKey, custom.BaseUrl, protocol, true, 0)
+                : null);
+        }
         var providerRow = await db.Providers.AsNoTracking()
             .SingleOrDefaultAsync(row => row.Id == providerId, cancellationToken).ConfigureAwait(false);
         if (providerRow is null)
@@ -948,6 +967,9 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
     public Task UpsertProviderModelAsync(StoredProviderModel providerModel, CancellationToken cancellationToken = default)
         => UpsertAsync(providerModel, cancellationToken);
 
+    public Task SaveProviderModelConnectionAsync(StoredProviderModel expected, StoredProviderModel updated, CancellationToken cancellationToken = default)
+        => UpsertAsync(updated, cancellationToken, expected);
+
     public Task UpsertExposedModelAsync(StoredExposedModel exposedModel, CancellationToken cancellationToken = default)
         => UpsertAsync(exposedModel, cancellationToken);
 
@@ -1422,11 +1444,25 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task UpsertAsync(StoredProviderModel source, CancellationToken cancellationToken)
+    private async Task UpsertAsync(StoredProviderModel source, CancellationToken cancellationToken, StoredProviderModel? expected = null)
     {
         await using var db = new GatewayDbContext(_options);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var row = await db.ProviderModels.FindAsync([source.Id], cancellationToken).ConfigureAwait(false) ?? new ProviderModelRow { Id = source.Id, CreatedAtUtc = DateTime.UtcNow };
+        if (expected is not null)
+        {
+            if (db.Entry(row).State == EntityState.Detached || ToStored(row) != expected || source.ProviderId != expected.ProviderId)
+                throw new InvalidOperationException("The model settings changed. Reopen the editor and try again.");
+            var owner = await db.Providers.FindAsync([source.ProviderId], cancellationToken).ConfigureAwait(false);
+            var next = StoredCustomModelConnection.Read(source.CustomConnectionJson);
+            if (owner is null || source.CustomConnectionJson is not null && next?.Bind(source, ToStored(owner)) is null)
+                throw new InvalidOperationException("The custom model connection is invalid.");
+            var previous = StoredCustomModelConnection.Read(row.CustomConnectionJson);
+            if (next is not null && previous is not null && next != previous &&
+                (next.CredentialId == previous.CredentialId || next.ProtectedApiKey == previous.ProtectedApiKey))
+                throw new InvalidOperationException("A changed custom model connection requires a new credential.");
+            row.CustomConnectionJson = source.CustomConnectionJson;
+        }
         var oldPublicModelId = row.PublicModelId;
         row.ProviderId = Required(source.ProviderId); row.UpstreamModelId = Required(source.UpstreamModelId); row.DisplayName = Required(source.DisplayName); row.PublicModelId = source.PublicModelId; row.CapabilitiesJson = Required(source.CapabilitiesJson); row.PricingJson = source.PricingJson; row.TestResultsJson = source.TestResultsJson; row.ReasoningEffortsJson = source.ReasoningEffortsJson; row.ReasoningHandlingJson = source.ReasoningHandlingJson; row.Protocol = source.Protocol; row.UseFastMode = source.UseFastMode; row.ContextWindowTokens = source.ContextWindowTokens; row.ModelTypesJson = source.ModelTypesJson; row.PrimaryModelType = source.PrimaryModelType; row.Enabled = source.Enabled; row.SortOrder = source.SortOrder; row.UpdatedAtUtc = DateTime.UtcNow;
         if (db.Entry(row).State == EntityState.Detached) db.ProviderModels.Add(row);
@@ -1567,7 +1603,7 @@ public sealed class SqliteGatewayConfigurationRepository : IStoredGatewayConfigu
 
     private static StoredProvider ToStored(ProviderRow row) => new(row.Id, row.Name, row.BaseUrl, row.ProtectedApiKey, row.Enabled, row.SortOrder, row.TestConcurrency, row.TimeoutSeconds, row.Kind, row.QuotaReferenceJson, row.Protocol, row.CredentialStrategy, row.PrimaryCredentialId, row.CredentialRevision);
     private static StoredProviderCredential ToStored(ProviderCredentialRow row) => new(row.Id, row.ProviderId, row.Alias, row.ProtectedApiKey, row.BaseUrlBinding, row.ProtocolBinding, row.Enabled, row.SortOrder, row.LastTestedAtUtc, row.LastTestSucceeded, row.LastTestCode);
-    private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson, row.Protocol, row.UseFastMode, row.ContextWindowTokens, row.ModelTypesJson, row.PrimaryModelType);
+    private static StoredProviderModel ToStored(ProviderModelRow row) => new(row.Id, row.ProviderId, row.UpstreamModelId, row.DisplayName, row.CapabilitiesJson, row.Enabled, row.SortOrder, row.PricingJson, row.PublicModelId, row.TestResultsJson, row.ReasoningEffortsJson, row.ReasoningHandlingJson, row.Protocol, row.UseFastMode, row.ContextWindowTokens, row.ModelTypesJson, row.PrimaryModelType, row.CustomConnectionJson);
     private static StoredExposedModel ToStored(ExposedModelRow row) => new(row.Id, row.PublicModelId, row.DisplayName, row.Kind, row.DirectProviderModelId, row.RaceConfigJson, row.Enabled, row.SortOrder, row.RacePoolId);
     private static StoredLocalApiKey ToStored(LocalApiKeyRow row) => new(row.Id, row.Name, row.KeyHash, row.Enabled, row.CreatedAtUtc, row.LastUsedAtUtc, row.ProtectedRawKey);
     private static StoredRacePool ToStored(RacePoolRow row, RacePoolMemberRow[] members) => new(row.Id, row.Name, row.AllowUnknownCapabilities, members.Select(member => new StoredRacePoolMember(member.Id, member.PoolId, member.ProviderModelId, member.Priority, member.IsEnabled, member.Stage)).ToArray(), row.FallbackMode, row.EnableInternalReuse, row.CompetitionFirstOutputTimeoutSeconds, row.FallbackFirstOutputTimeoutSeconds, ReasoningDefaults.Normalize(row.DefaultReasoningEffort));

@@ -44,7 +44,7 @@ public sealed class BailianSpecialTextEndpointsTests
         Assert.Equal(HttpStatusCode.OK, ranking.StatusCode);
         Assert.Equal(RerankReply, await ranking.Content.ReadAsStringAsync());
         using var portableNotSupported = await fixture.PostAsync("/v1/rerank", RerankBody);
-        Assert.Equal(HttpStatusCode.NotFound, portableNotSupported.StatusCode);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, portableNotSupported.StatusCode);
         Assert.False(embedding.Headers.Contains("X-LLMGateway-Trace-Id"));
 
         var usage = (await fixture.Ledger.GetRecentAsync()).ToArray();
@@ -79,6 +79,51 @@ public sealed class BailianSpecialTextEndpointsTests
         using var result = await fixture.PostAsync("/v1/embeddings", body);
         Assert.Equal(HttpStatusCode.OK, result.StatusCode);
         Assert.Equal(fixture.Upstream.Reply, await result.Content.ReadAsStringAsync());
+        VerifyOutgoing(Assert.Single(fixture.Upstream.Requests), "https://generic.example/v1/embeddings",
+            "fixture-generic-key", body, "fixture-embedding");
+    }
+
+    [Fact]
+    public async Task Generic_rerank_requires_explicit_protocol_and_preserves_minimal_compatible_response()
+    {
+        await using var fixture = await OpenAsync();
+        await fixture.Store.UpsertProviderModelAsync(new("generic-rank-m", "generic-p", "fixture-rank", "Rerank model", "{}", true, 0,
+            Protocol: UpstreamProtocol.CompatibleRerank, PrimaryModelType: ModelType.Rerank,
+            ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Rerank])));
+        await fixture.Runtime.ReloadAsync();
+        fixture.Upstream.Reply = """{"id":"ranking","results":[{"index":1,"relevance_score":0.88}]}""";
+        const string body = """{"model":"generic-p/Rerank model","query":"question","documents":["a","b"],"top_n":1}""";
+        using var unbound = await fixture.PostAsync("/v1/rerank", body.Replace("generic-p/Rerank model", "fixture-rank"));
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, unbound.StatusCode);
+        using var wrongWire = await fixture.PostAsync("/compatible-api/v1/reranks", body);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, wrongWire.StatusCode);
+        using var chat = await fixture.PostAsync("/v1/chat/completions",
+            """{"model":"generic-p/Rerank model","messages":[{"role":"user","content":"test"}]}""");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, chat.StatusCode);
+        Assert.Contains("model_protocol_wrong_endpoint", await chat.Content.ReadAsStringAsync());
+
+        using var result = await fixture.PostAsync("/v1/rerank", body);
+
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Equal(fixture.Upstream.Reply, await result.Content.ReadAsStringAsync());
+        VerifyOutgoing(Assert.Single(fixture.Upstream.Requests), "https://generic.example/v1/rerank",
+            "fixture-generic-key", body, "fixture-rank");
+    }
+
+    [Fact]
+    public async Task Explicit_compatible_embedding_uses_canonical_card_id_without_legacy_mapping()
+    {
+        await using var fixture = await OpenAsync();
+        await fixture.Store.UpsertProviderModelAsync(new("explicit-embed-m", "generic-p", "fixture-embedding", "Embeddings", "{}", true, 0,
+            Protocol: UpstreamProtocol.OpenAiEmbeddings, PrimaryModelType: ModelType.Embedding,
+            ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Embedding])));
+        await fixture.Runtime.ReloadAsync();
+        fixture.Upstream.Reply = EmbedReply;
+        const string body = """{"model":"generic-p/Embeddings","input":"fixture"}""";
+
+        using var result = await fixture.PostAsync("/v1/embeddings", body);
+
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
         VerifyOutgoing(Assert.Single(fixture.Upstream.Requests), "https://generic.example/v1/embeddings",
             "fixture-generic-key", body, "fixture-embedding");
     }

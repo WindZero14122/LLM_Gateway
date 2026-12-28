@@ -12,6 +12,17 @@ internal static class ProviderModelClipboardId
         var targetProviderId = target.ProviderId.Trim();
         var targetId = target.Id.Trim();
         var owner = snapshot.Providers.FirstOrDefault(provider => comparer.Equals(provider.Id.Trim(), targetProviderId));
+        if (target.CustomConnectionJson is { } configuration)
+        {
+            var route = owner is null ? null : StoredCustomModelConnection.Read(configuration)?.Bind(target, owner);
+            if (route is not { Enabled: true } || snapshot.Providers.Any(provider => comparer.Equals(provider.Id, route.Id))) return null;
+            var mappings = snapshot.ExposedModels.Where(model => comparer.Equals(model.Kind, nameof(ExposedModelKind.Direct)) &&
+                comparer.Equals(model.DirectProviderModelId, target.Id)).ToArray();
+            var explicitId = mappings.FirstOrDefault(static model => model.Enabled)?.PublicModelId;
+            if (explicitId is not null || mappings.Length > 0) return explicitId;
+            if (BailianMediaProvider.IsNativeMedia(owner!.Kind))
+                return snapshot.ExposedModels.Any(model => comparer.Equals(model.PublicModelId, target.Id)) ? null : target.Id;
+        }
         if (owner is null || RacePoolPickerCatalog.IsRetiredSenseNovaBuiltIn(owner.Id) ||
             BailianMediaProvider.IsNativeMedia(owner.Kind))
         {

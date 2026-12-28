@@ -363,7 +363,8 @@ public sealed class ImageRecognitionTools(
             throw new InvalidOperationException("vision_provider_unavailable");
         }
 
-        if (BailianSystemOneProtocol.IsRoute(provider, model))
+        if (BailianSystemOneProtocol.IsRoute(provider, model) ||
+            CompatibleModelProtocolPolicy.IsDedicated(model.ProtocolOverride ?? provider.Protocol))
             throw new InvalidOperationException("provider_model_capability_mismatch");
 
         return (exposed, model, provider, exposed.PublicModelId, exposed.DirectMapping.ResolveModelId(model));

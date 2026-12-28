@@ -569,20 +569,20 @@ public sealed partial class MainPage
         var app = (App)Application.Current;
         if (!app.GatewayRunning)
         {
-            CodexIntegrationStatusText.Text = "模型设置已保存。请先启动网关，再同步模型目录。";
+            SetCodexCatalogSyncStatus("模型设置已保存。请先启动网关，再同步模型目录。");
             return CodexCatalogSyncOutcome.GatewayUnavailable;
         }
 
         if (!await WaitForGatewayReloadAsync(app))
         {
-            CodexIntegrationStatusText.Text = "模型设置已保存，但网关尚未自动生效。请稍后手动同步模型目录。";
+            SetCodexCatalogSyncStatus("模型设置已保存，但网关尚未自动生效。请稍后手动同步模型目录。");
             return CodexCatalogSyncOutcome.ReloadPending;
         }
 
         if (_snapshot?.LocalApiKeys.Any(static key =>
                 key.Enabled && WindowsDpapiSecretProtector.IsProtectedEnvelope(key.ProtectedRawKey)) != true)
         {
-            CodexIntegrationStatusText.Text = "模型设置已保存，但没有可用的 Local API Key。请先启用密钥，再同步模型目录。";
+            SetCodexCatalogSyncStatus("模型设置已保存，但没有可用的 Local API Key。请先启用密钥，再同步模型目录。");
             return CodexCatalogSyncOutcome.CredentialsUnavailable;
         }
 
@@ -596,6 +596,11 @@ public sealed partial class MainPage
             interactiveDialogs: origin != CodexCatalogSyncOrigin.Normal,
             origin: origin,
             confirmedSubagentSelection: confirmedSubagentSelection);
+    }
+
+    private void SetCodexCatalogSyncStatus(string message)
+    {
+        if (CodexConnectionView is { } view) view.CodexIntegrationStatusText.Text = message;
     }
 
     private async Task<bool> WaitForGatewayReloadAsync(App app, CancellationToken cancellationToken = default)
@@ -657,13 +662,13 @@ public sealed partial class MainPage
         var status = _codexIntegrationManager.GetStatus();
         if (status.ConfigStatus == CodexUserConfigStatus.Invalid)
         {
-            RefreshCodexIntegrationStatus();
+            if (CodexConnectionView is not null) RefreshCodexIntegrationStatus();
             return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
         if (!applyConfiguration && (!status.IsApplied || !status.SupportFilesPresent))
         {
-            RefreshCodexIntegrationStatus();
+            if (CodexConnectionView is not null) RefreshCodexIntegrationStatus();
             return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
@@ -708,7 +713,7 @@ public sealed partial class MainPage
             if (interactiveDialogs)
                 await ShowMessageAsync("无法同步子代理配置", "请选择有效的子代理模型和思考强度。", exception);
             else
-                CodexIntegrationStatusText.Text = "模型设置已保存，但无法读取子代理设置，未同步模型目录。请在连接页检查后手动同步。";
+                SetCodexCatalogSyncStatus("模型设置已保存，但无法读取子代理设置，未同步模型目录。请在连接页检查后手动同步。");
             return CodexCatalogSyncOutcome.ConfigurationInvalid;
         }
 
@@ -717,7 +722,7 @@ public sealed partial class MainPage
 
         var catalogApplied = false;
         SetCodexIntegrationBusy(true);
-        CodexIntegrationStatusText.Text = "正在同步 Codex 模型目录…";
+        SetCodexCatalogSyncStatus("正在同步 Codex 模型目录…");
         try
         {
             // Codex keeps its own ChatGPT login and sends that token instead of
@@ -731,7 +736,7 @@ public sealed partial class MainPage
             }
             if (!await WaitForGatewayReloadAsync(app))
             {
-                CodexIntegrationStatusText.Text = "网关尚未确认应用设置。请稍后重试同步模型目录。";
+                SetCodexCatalogSyncStatus("网关尚未确认应用设置。请稍后重试同步模型目录。");
                 return CodexCatalogSyncOutcome.ReloadPending;
             }
 
@@ -745,7 +750,7 @@ public sealed partial class MainPage
             var sync = await SubagentConfiguration.ApplyIntegrationAndRefreshAsync(
                 protectedEnvelope, catalogJson, app.GatewayPort, applyConfiguration, requested, async () =>
                 {
-                    if (!_codexConnectionControlsInitialized)
+                    if (!_codexConnectionControlsInitialized || CodexConnectionView is null)
                     {
                         return;
                     }
@@ -757,20 +762,21 @@ public sealed partial class MainPage
             catalogApplied = sync.Outcome.WasCatalogApplied();
             if (sync.Warning is { } warning)
             {
-                CodexIntegrationStatusText.Text = warning is CodexSubagentPreferenceSaveException
+                var message = warning is CodexSubagentPreferenceSaveException
                     ? "模型目录已同步，重启 Codex 生效。请重试保存子代理偏好。"
                     : "模型目录已同步，重启 Codex 生效。请重新打开连接页刷新显示。";
+                SetCodexCatalogSyncStatus(message);
                 if (interactiveDialogs)
-                    await ShowMessageAsync("模型目录已同步", CodexIntegrationStatusText.Text, warning);
+                    await ShowMessageAsync("模型目录已同步", message, warning);
                 return sync.Outcome;
             }
             if (applyConfiguration)
             {
-                CodexIntegrationStatusText.Text = $"已连接 Codex 并同步 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}），请重启 Codex 生效。";
+                SetCodexCatalogSyncStatus($"已连接 Codex 并同步 {result.ModelCount} 个模型（Codex CLI {result.CliVersion}），请重启 Codex 生效。");
             }
             else
             {
-                CodexIntegrationStatusText.Text = $"已同步 {result.ModelCount} 个模型与子代理配置（Codex CLI {result.CliVersion}），请重启 Codex 刷新选择器；切换模型不改变已打开会话的供应商。";
+                SetCodexCatalogSyncStatus($"已同步 {result.ModelCount} 个模型与子代理配置（Codex CLI {result.CliVersion}），请重启 Codex 刷新选择器；切换模型不改变已打开会话的供应商。");
             }
 
             return sync.Outcome;
@@ -782,7 +788,7 @@ public sealed partial class MainPage
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            CodexIntegrationStatusText.Text = "同步失败，未写入新配置。请检查网关状态、Local API Key 与 config.toml 后重试。";
+            SetCodexCatalogSyncStatus("同步失败，未写入新配置。请检查网关状态、Local API Key 与 config.toml 后重试。");
             if (interactiveDialogs)
                 await ShowMessageAsync(
                     applyConfiguration ? "未能连接 Codex" : "未能刷新模型目录",

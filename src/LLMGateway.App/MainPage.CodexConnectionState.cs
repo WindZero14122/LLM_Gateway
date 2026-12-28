@@ -15,6 +15,7 @@ public sealed partial class MainPage
     private void SetCodexIntegrationBusy(bool busy)
     {
         _codexIntegrationBusy = busy;
+        if (!_codexConnectionControlsInitialized || CodexConnectionView is null) return;
         var blocked = CodexSyncState.IsBlocked();
         CodexUnifiedContextSwitch.IsEnabled = _codexUnifiedContextLoaded && !blocked;
         CodexUnifiedContextComboBox.IsEnabled = _codexUnifiedContextLoaded && !blocked && CodexUnifiedContextSwitch.IsOn;
@@ -53,7 +54,8 @@ public sealed partial class MainPage
 
     private void RefreshCodexConnectionBadge(CodexIntegrationStatus status)
     {
-        CodexConnectionView.ConnectionStateText.Text = status.ConfigStatus == CodexUserConfigStatus.Invalid
+        if (CodexConnectionView is not { } view) return;
+        view.ConnectionStateText.Text = status.ConfigStatus == CodexUserConfigStatus.Invalid
             ? "配置冲突"
             : status.IsApplied ? (status.SupportFilesPresent ? "已连接" : "需要修复") : "未连接";
     }

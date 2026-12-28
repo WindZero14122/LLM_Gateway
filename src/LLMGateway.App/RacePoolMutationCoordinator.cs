@@ -103,6 +103,8 @@ public sealed class RacePoolMutationCoordinator
                     throw new InvalidOperationException($"Provider '{model.ProviderId}' for model '{id}' no longer exists.");
                 if (RacePoolPickerCatalog.IsDecisionModel(provider, model))
                     throw new InvalidOperationException("判断模型不能加入对话竞争池。");
+                if (CompatibleModelProtocolPolicy.IsDedicated(model.Protocol ?? provider.Protocol))
+                    throw new InvalidOperationException("使用专用请求协议的模型不能加入对话竞争池。");
                 if (!RacePoolUiRules.IsSelectableForRacePool(
                         modelEnabled: model.Enabled,
                         modelId: model.Id,

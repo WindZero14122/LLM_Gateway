@@ -58,6 +58,9 @@ public sealed class AnthropicMessagesProxy(
             case DirectRouteFailureReason.ProviderUnavailable:
                 await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider model is unavailable.", "api_error").ConfigureAwait(false);
                 return;
+            case DirectRouteFailureReason.DedicatedProtocolWrongEndpoint:
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use this model's dedicated API endpoint.", "invalid_request_error").ConfigureAwait(false);
+                return;
             case DirectRouteFailureReason.SystemOneWrongEndpoint:
                 await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "invalid_request_error").ConfigureAwait(false);
                 return;

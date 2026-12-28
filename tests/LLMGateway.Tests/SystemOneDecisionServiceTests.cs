@@ -23,6 +23,40 @@ public sealed class SystemOneDecisionServiceTests
     private const string Response = """{"answers":{"q":{"type":"choice","choice":"a","confidence":0.9,"probabilities":{"a":0.9,"b":0.1}}},"usage":{"input_tokens":1234}}""";
 
     [Theory]
+    [InlineData("https://compatible.example/api/v1", UpstreamProtocol.CompatibleSystemOne, ModelType.Decision, 200)]
+    [InlineData("https://compatible.example/api/v1", UpstreamProtocol.SystemOne, ModelType.Decision, 422)]
+    [InlineData("https://compatible.example/api/v1/systemone", UpstreamProtocol.SystemOne, ModelType.Decision, 200)]
+    [InlineData("https://compatible.example/api/v1", UpstreamProtocol.CompatibleSystemOne, ModelType.TextGeneration, 422)]
+    [InlineData("https://compatible.example/api/v1?token=bad", UpstreamProtocol.CompatibleSystemOne, ModelType.Decision, 422)]
+    public async Task Ordinary_provider_SystemOne_requires_explicit_decision_model_and_matching_endpoint(
+        string endpoint, UpstreamProtocol protocol, ModelType type, int expectedStatus)
+    {
+        var directories = new LocalAppDataDirectoryProvider("LLMGateway", Path.Combine(Path.GetTempPath(), "gateway-generic-systemone-" + Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", directories);
+        var repository = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await repository.InitializeAsync();
+        await repository.UpsertProviderAsync(new("compatible", "Compatible", endpoint, protector.Protect("fixture-compat-key"), true, 0,
+            Protocol: UpstreamProtocol.Responses));
+        await repository.UpsertProviderModelAsync(new("model", "compatible", "judge-v2", "Judge", "{}", true, 0,
+            Protocol: protocol, PrimaryModelType: type,
+            ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([type])));
+        await repository.UpsertExposedModelAsync(new("exposed", "bailian-judge", "Judge", "Direct", "model", null, true, 0));
+        await app.Services.GetRequiredService<GatewayRuntimeConfiguration>().InitializeAsync();
+        var handler = new CompatibleSystemOneHandler();
+        using var client = new HttpClient(handler);
+        var service = new SystemOneDecisionService(app.Services.GetRequiredService<GatewayCatalog>(),
+            app.Services.GetRequiredService<ProviderCredentialSelector>(), new Resolver(client), new TestConcurrencyGate(),
+            new InMemoryUsageLedger(), NullLogger<SystemOneDecisionService>.Instance);
+
+        var result = await service.ExecutePublicAsync(Request, "generic-systemone", CancellationToken.None);
+
+        Assert.Equal(expectedStatus, result.StatusCode);
+        Assert.Equal(expectedStatus == 200 ? 1 : 0, handler.SendCount);
+        Assert.Equal(expectedStatus == 200 ? Response : null, result.Body);
+    }
+
+    [Theory]
     [InlineData(401, 200, 2, "backup")]
     [InlineData(429, 429, 1, "primary")]
     [InlineData(403, 403, 1, "primary")]
@@ -310,6 +344,24 @@ public sealed class SystemOneDecisionServiceTests
         {
             SendCount++;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Response) });
+        }
+    }
+
+    private sealed class CompatibleSystemOneHandler : HttpMessageHandler
+    {
+        public int SendCount { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            SendCount++;
+            Assert.Equal("https://compatible.example/api/v1/systemone", request.RequestUri!.AbsoluteUri);
+            Assert.Equal("fixture-compat-key", request.Headers.Authorization?.Parameter);
+            using var sent = JsonDocument.Parse(await request.Content!.ReadAsStringAsync(cancellationToken));
+            Assert.Equal("judge-v2", sent.RootElement.GetProperty("model").GetString());
+            using var original = JsonDocument.Parse(Request);
+            Assert.True(JsonElement.DeepEquals(original.RootElement.GetProperty("questions"), sent.RootElement.GetProperty("questions")));
+            Assert.True(JsonElement.DeepEquals(original.RootElement.GetProperty("state"), sent.RootElement.GetProperty("state")));
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(Response) };
         }
     }
 

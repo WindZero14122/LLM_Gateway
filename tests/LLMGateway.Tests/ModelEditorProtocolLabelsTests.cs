@@ -78,6 +78,9 @@ public sealed class ModelEditorProtocolLabelsTests
         Assert.Equal($"{expected}（{model}模型类型）",
             ModelEditorProtocolLabels.ProtocolLabel(type, context, UpstreamProtocol.ChatCompletions));
         Assert.Contains(expected, ModelEditorProtocolLabels.ProtocolLabel(type, context, null));
+        Assert.Equal(type == ModelType.Embedding ? "/compatible-mode/v1/embeddings" : "/compatible-api/v1/reranks",
+            ModelEditorProtocolLabels.SpecialTextRequestPath(type, context));
+        Assert.Null(ModelEditorProtocolLabels.SpecialTextRequestPath(type, context with { UpstreamModelId = "unknown" }));
         Assert.Equal("Responses", ModelEditorProtocolLabels.ProtocolLabel(type, context, UpstreamProtocol.Responses));
         Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
             ModelEditorProtocolLabels.ModelTypeLabel(type, context with { UpstreamModelId = "unknown" }));
@@ -94,6 +97,12 @@ public sealed class ModelEditorProtocolLabelsTests
             ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Embedding, context));
         Assert.Contains("OpenAI Embeddings",
             ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Embedding, context, UpstreamProtocol.ChatCompletions));
+        Assert.Equal("/v1/embeddings", ModelEditorProtocolLabels.SpecialTextRequestPath(ModelType.Embedding, context));
+        Assert.Null(ModelEditorProtocolLabels.SpecialTextRequestPath(ModelType.Rerank, context));
+        Assert.Null(ModelEditorProtocolLabels.SpecialTextRequestPath(ModelType.Embedding,
+            context with { ProviderProtocol = UpstreamProtocol.AnthropicMessages }));
+        Assert.Null(ModelEditorProtocolLabels.SpecialTextRequestPath(ModelType.Embedding,
+            context with { BaseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1" }));
         Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
             ModelEditorProtocolLabels.ModelTypeLabel(ModelType.Rerank, context, UpstreamProtocol.ChatCompletions));
         Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
@@ -111,8 +120,10 @@ public sealed class ModelEditorProtocolLabelsTests
         Assert.Contains("System One", ModelEditorProtocolLabels.ModelTypeLabel(type, native));
         Assert.Equal($"System One（{ModelTypeEditorPolicy.LabelFor(type)}模型类型）",
             ModelEditorProtocolLabels.ProtocolLabel(type, native, UpstreamProtocol.SystemOne));
-        Assert.Equal("OpenAI Decisions", ModelEditorProtocolLabels.ProtocolLabel(type, native, UpstreamProtocol.OpenAiDecisions));
-        Assert.Equal("System One", ModelEditorProtocolLabels.ProtocolLabel(type, generic, UpstreamProtocol.SystemOne));
+        Assert.Equal($"OpenAI Decisions（{ModelTypeEditorPolicy.LabelFor(type)}模型类型）",
+            ModelEditorProtocolLabels.ProtocolLabel(type, native, UpstreamProtocol.OpenAiDecisions));
+        Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol, ModelEditorProtocolLabels.ModelTypeLabel(type, generic, UpstreamProtocol.SystemOne));
+        Assert.Contains("System One", ModelEditorProtocolLabels.ModelTypeLabel(type, generic, UpstreamProtocol.CompatibleSystemOne));
         Assert.Contains("OpenAI Decisions", ModelEditorProtocolLabels.ModelTypeLabel(type, generic, UpstreamProtocol.OpenAiDecisions));
         Assert.Contains(ModelEditorProtocolLabels.NoCallingProtocol,
             ModelEditorProtocolLabels.ModelTypeLabel(type, generic with { BaseUrl = "http://example.org" }, UpstreamProtocol.OpenAiDecisions));

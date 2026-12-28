@@ -16,7 +16,10 @@ public static class ProjectContextPolicies
                model.ModelTypes.Contains(ModelType.Embedding) &&
                provider.IsEnabled &&
                provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
-               (model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.ChatCompletions;
+               ((model.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.ChatCompletions ||
+                model.ProtocolOverride == UpstreamProtocol.OpenAiEmbeddings &&
+                CompatibleModelProtocolPolicy.IsCompatibleProviderProtocol(provider.Protocol) &&
+                CompatibleModelProtocolPolicy.TryResolve(ModelType.Embedding, provider.BaseUrl, out _));
     }
 
     public static bool MatchesDocument(
