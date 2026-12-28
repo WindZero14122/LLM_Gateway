@@ -11,7 +11,8 @@ internal enum DirectRouteFailureReason
     ProviderModelUnavailable,
     CapabilityMismatch,
     ProviderUnavailable,
-    SystemOneWrongEndpoint
+    SystemOneWrongEndpoint,
+    DedicatedProtocolWrongEndpoint
 }
 
 internal sealed record DirectRouteResolution(
@@ -134,6 +135,10 @@ internal static class DirectRouteResolver
                 ProviderModel: providerModel,
                 Provider: resolvedProvider);
         }
+
+        if (CompatibleModelProtocolPolicy.IsDedicated(providerModel.ProtocolOverride ?? resolvedProvider.Protocol))
+            return new DirectRouteResolution(DirectRouteFailureReason.DedicatedProtocolWrongEndpoint,
+                ExposedModel: exposedModel, ProviderModel: providerModel, Provider: resolvedProvider);
 
         var effectiveProtocol = UpstreamProtocolResolver.Resolve(resolvedProvider, providerModel);
         var effectiveUpstreamModelId = string.IsNullOrWhiteSpace(upstreamModelId)

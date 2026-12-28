@@ -151,7 +151,8 @@ public static class CodexModelCatalogEndpoint
                 .Select(member => catalog.FindById(member.ProviderModelId))
                 .Where(model => model is { IsEnabled: true } &&
                     catalog.FindProviderById(model.ProviderId) is { IsEnabled: true, Kind: not ProviderKind.AcpAgent } source &&
-                    !BailianSystemOneProtocol.IsRoute(source, model))
+                    !BailianSystemOneProtocol.IsRoute(source, model) &&
+                    !CompatibleModelProtocolPolicy.IsDedicated(model.ProtocolOverride ?? source.Protocol))
                 .Cast<ProviderModel>().ToArray();
             if (members.Length == 0) return null;
             var efforts = members.Select(model => ModelCapabilityEditorDefaults.ResolveProviderReasoningEfforts(
@@ -183,7 +184,7 @@ public static class CodexModelCatalogEndpoint
             providerModel.Capabilities.GetState(Capability.TextGeneration) == CapabilityState.Unsupported ||
             catalog.FindProviderById(providerModel.ProviderId) is not { IsEnabled: true } provider ||
             provider.Kind == ProviderKind.AcpAgent || BailianSystemOneProtocol.IsRoute(provider, providerModel) ||
-            (providerModel.ProtocolOverride ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions)
+            CompatibleModelProtocolPolicy.IsDedicated(providerModel.ProtocolOverride ?? provider.Protocol))
         {
             return null;
         }

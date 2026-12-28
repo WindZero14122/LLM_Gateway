@@ -315,7 +315,7 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
     private IEnumerable<(ProviderModel Model, string PublicModelId)> BuildImplicitModelsLocked(HashSet<string> usedIds)
     {
         foreach (var model in _providerModelOrder
-                     .OrderBy(static model => model.ProviderId, StringComparer.OrdinalIgnoreCase)
+                     .OrderBy(static model => model.CatalogOwnerId ?? model.ProviderId, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(static model => model.Id, StringComparer.OrdinalIgnoreCase))
         {
             if (!model.IsEnabled || _providers.GetValueOrDefault(model.ProviderId) is not { IsEnabled: true } provider)
@@ -324,7 +324,7 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
             }
 
             yield return (model, ImplicitModelPublicId.Allocate(
-                usedIds, provider.Id, provider.Name, model.Id, model.DisplayName));
+                usedIds, model.CatalogOwnerId ?? provider.Id, provider.Name, model.Id, model.DisplayName));
         }
     }
 

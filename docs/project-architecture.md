@@ -34,6 +34,12 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 
 ## 下游协议与竞争池
 
+- 模型自定义连接在模型记录上独立保存上游协议、规范化地址和 DPAPI 密文凭据。运行时保持原模型 ID，用独立出站标识和凭据 ID 隔离验权、重试和续聊状态；每次派发前重读已保存模型、所属供应商和凭据绑定。撤销或绑定失效后拒绝发送，不回退到 OAuth、ACP、固定套餐或供应商级 Key。模型自定义连接不进入 WebDAV 同步快照。固定套餐模型启用自定义连接后不再使用该模型的原生入口。
+
+- 百炼与小米 MiMo 专用模型协议只在模型显式配置后使用。可在供应商已配置的任意 HTTPS origin（回环可用 HTTP）上派生该协议的标准操作路径，不按品牌域名过滤，不跟随重定向，不接收请求时提供的上游地址。派发仍要求当前供应商绑定且可验证的 API Key；不会将 OAuth、ACP 或 Token Plan 专用认证作为通用 Bearer 凭据使用。原生语音、图像、向量、重排和视频保留各自报文；视频任务查询仍绑定提交时的本地 Key、供应商、模型、端点和上游凭据。
+
+- 普通 API Key 供应商可通过显式模型级协议接入 `/v1/images/generations`、`/v1/audio/speech`、`/v1/audio/transcriptions`、`/v1/videos`、`/v1/embeddings` 和 `/v1/rerank`。只接受对应模型类型及目录中已启用的 Direct 调用 ID，不接受竞争池或旧兼容别名；百炼旧适配保留原有端点限制。只在已配置的上游 origin 派生对应路径，不跟随跳转，不使用上下游同一个 Key，不保存请求素材或响应。媒体非流式；视频查询和取回必须匹配原 Local API Key、模型、供应商端点和上游凭据，任务表进程内有界，重启后不恢复。
+
 - 判断 / 决策模型使用独立的 `POST /v1/systemone` 下游入口，模型级 `ProtocolOverride` 决定上游协议：`SystemOne` 使用通过契约校验的端点并保持原生请求；`OpenAiDecisions` 使用同一供应商的 Base URL 派生 `/decisions`，把结构化 `state/questions` 转成 OpenAI Decisions choice 问题。两者都只支持非流式 Direct，使用供应商凭据分区，不能作为对话或竞争池候选。灵感优先级用稳定 ProviderModel ID 调用同一执行服务；OpenAI Decisions 不支持的 System One `noul` / `score` 题型必须明确拒绝，不静默降级。
 
 - 下游协议包括 `/v1/chat/completions`、`/v1/responses`、`/v1/models`、`/v1/models/codex`、Anthropic `/v1/messages` 和 Streamable HTTP `/mcp`。协议转换必须区分原生透传、等义兼容转换与明确拒绝，不得静默丢弃结构化输出、thinking 签名、工具历史、缓存控制或其他不可等义表达的语义。

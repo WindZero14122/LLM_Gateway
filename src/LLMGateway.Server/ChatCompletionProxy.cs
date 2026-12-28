@@ -235,6 +235,10 @@ public sealed class ChatCompletionProxy(
                     await RecordRejectedAsync(StatusCodes.Status503ServiceUnavailable).ConfigureAwait(false);
                     await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider is unavailable.", "provider_unavailable").ConfigureAwait(false);
                     return;
+                case DirectRouteFailureReason.DedicatedProtocolWrongEndpoint:
+                    await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
+                    await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use this model's dedicated API endpoint.", "model_protocol_wrong_endpoint", "model").ConfigureAwait(false);
+                    return;
                 case DirectRouteFailureReason.SystemOneWrongEndpoint:
                     await RecordRejectedAsync(StatusCodes.Status422UnprocessableEntity).ConfigureAwait(false);
                     await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "systemone_wrong_endpoint", "model").ConfigureAwait(false);

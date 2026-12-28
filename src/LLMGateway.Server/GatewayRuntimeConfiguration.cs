@@ -70,6 +70,21 @@ public sealed class GatewayRuntimeConfiguration(
     private bool _searchQuotaInitialized;
     public long Revision => _snapshots.Current.Revision;
     public GatewayRuntimeSnapshot CurrentSnapshot => _snapshots.Current;
+
+    // Native routes can keep the original provider credential after a model is rebound.
+    internal async Task<bool> IsCurrentForNativeMediaDispatchAsync(GatewayRuntimeSnapshot snapshot, StoredProvider provider,
+        BailianNativeModel native, CancellationToken cancellationToken)
+    {
+        var id = native.GetProviderModelId(provider.Id);
+        var bindings = await _repository.ReadProviderModelBindingsAsync(id, cancellationToken).ConfigureAwait(false);
+        return bindings.Count switch
+        {
+            0 => native.AllowsImplicitLegacy && !snapshot.NativeMediaModels.ContainsKey(id),
+            1 => Media.BailianNativeModelResolver.MatchesExplicitModel(bindings[0], provider, native),
+            _ => false
+        };
+    }
+
     public bool DiagnosticsEnabled => CurrentSnapshot.DiagnosticsEnabled;
     public VideoAnalysisSettings VideoAnalysisSettings => CurrentSnapshot.VideoAnalysisSettings;
     public string? VideoAnalysisSettingsError => CurrentSnapshot.VideoAnalysisSettingsError;
@@ -164,12 +179,13 @@ public sealed class GatewayRuntimeConfiguration(
             .ToArray();
         var providers = runtimeProviders
             .Where(static provider => !BailianMediaProvider.IsNativeMedia(provider.Kind))
+            .Where(static provider => !StoredCustomModelConnection.TryGetModelId(provider.Id, out _))
             .Select(provider => new Provider(provider.Id, provider.Name, provider.BaseUrl, provider.Kind, provider.Enabled,
                 provider.TestConcurrency, provider.TimeoutSeconds, provider.Protocol)
             {
                 NetworkOptions = networkOptions.GetValueOrDefault(provider.Id, ProviderNetworkOptions.Direct)
             })
-            .ToArray();
+            .ToList();
         var providersById = providers.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
         var nativeMediaProviderIds = runtimeProviders
             .Where(static provider => BailianMediaProvider.IsNativeMedia(provider.Kind))
@@ -184,10 +200,29 @@ public sealed class GatewayRuntimeConfiguration(
             .SelectMany(static provider => BailianNativeModelCatalog.Models.Select(model => model.GetProviderModelId(provider.Id)))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var providerModels = new List<ProviderModel>();
+        var ownersById = runtimeProviders.ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+        var customProviders = new List<StoredProvider>();
+        var customNativeIds = new List<string>();
         foreach (var model in stored.ProviderModels)
         {
-            if (nativeMediaModelIds.Contains(model.Id)) continue;
-            if (!providersById.TryGetValue(model.ProviderId, out var provider))
+            var providerId = model.ProviderId;
+            var modelProtocol = model.Protocol;
+            if (model.CustomConnectionJson is { } configuration)
+            {
+                var custom = ownersById.TryGetValue(model.ProviderId, out var owner)
+                    ? StoredCustomModelConnection.Read(configuration)?.Bind(model, owner) : null;
+                if (custom is null || ownersById.ContainsKey(custom.Id)) continue;
+                var route = new Provider(custom.Id, custom.Name, custom.BaseUrl, custom.Kind, custom.Enabled,
+                    custom.TestConcurrency, custom.TimeoutSeconds, custom.Protocol);
+                providers.Add(route);
+                providersById.Add(route.Id, route);
+                customProviders.Add(custom);
+                if (nativeMediaModelIds.Remove(model.Id)) customNativeIds.Add(model.Id);
+                providerId = custom.Id;
+                modelProtocol = custom.Protocol;
+            }
+            else if (nativeMediaModelIds.Contains(model.Id)) continue;
+            if (!providersById.TryGetValue(providerId, out var provider))
             {
                 _logger.LogWarning("Ignoring provider model {ProviderModelId} because provider {ProviderId} is retired or missing.", model.Id, model.ProviderId);
                 continue;
@@ -198,18 +233,29 @@ public sealed class GatewayRuntimeConfiguration(
             var capabilities = GatewayConfigurationJson.DeserializeCapabilities(model.CapabilitiesJson);
             if (acp) capabilities = AcpAgentOptions.ConstrainCapabilities(capabilities);
             providerModels.Add(new ProviderModel(
-                model.Id, model.ProviderId, model.UpstreamModelId, capabilities, model.Enabled, model.DisplayName,
+                model.Id, providerId, model.UpstreamModelId, capabilities, model.Enabled, model.DisplayName,
                 GatewayConfigurationJson.DeserializePricing(model.PricingJson) ?? (acp || provider.Kind == ProviderKind.Basalt ? null : ModelPricePresets.TryGet(model.UpstreamModelId, provider.Kind)),
                 model.PublicModelId,
                 GatewayConfigurationJson.DeserializeReasoningEfforts(model.ReasoningEffortsJson), reasoningHandling,
-                defaultEffort, model.Protocol, model.UseFastMode,
+                defaultEffort, modelProtocol, model.UseFastMode,
                 ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, provider.Kind),
                 GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType,
-                preserveContextWindow: provider.Kind == ProviderKind.Basalt));
+                preserveContextWindow: provider.Kind == ProviderKind.Basalt)
+            {
+                CatalogOwnerId = providerId == model.ProviderId ? null : model.ProviderId
+            });
         }
 
         var providerModelIds = providerModels.Select(static model => model.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var exposedModels = GatewayExplicitModelCatalog.Build(stored, providerModelIds, nativeMediaModelIds, _logger);
+        var exposedModels = GatewayExplicitModelCatalog.Build(stored, providerModelIds, nativeMediaModelIds, _logger).ToList();
+        var reservedPublicIds = stored.ExposedModels.Select(static model => model.PublicModelId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in customNativeIds)
+        {
+            if (stored.ExposedModels.Any(model => string.Equals(model.DirectProviderModelId, id, StringComparison.OrdinalIgnoreCase)) ||
+                !reservedPublicIds.Add(id)) continue;
+            var model = providerModels.Single(model => model.Id == id);
+            exposedModels.Add(ExposedModel.Direct(id, model.DisplayName, new DirectModelMapping(id), model.IsEnabled));
+        }
 
         var catalogSnapshot = new GatewayCatalogSnapshot(providers, providerModels, exposedModels);
         ValidateSnapshotIntegrity(catalogSnapshot);
@@ -271,7 +317,7 @@ public sealed class GatewayRuntimeConfiguration(
             sourceConfigurationRevision: stored.ConfigurationRevision,
             catalog: catalogSnapshot,
             appSettings: settings,
-            providers: runtimeProviders,
+            providers: runtimeProviders.Where(static provider => !StoredCustomModelConnection.TryGetModelId(provider.Id, out _)).Concat(customProviders),
             credentialsByProvider: credentials,
             localApiKeys: stored.LocalApiKeys,
             diagnosticsEnabled: string.Equals(Setting(DiagnosticsSettingKey), "true", StringComparison.Ordinal),

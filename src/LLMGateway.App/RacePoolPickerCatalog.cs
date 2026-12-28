@@ -29,7 +29,8 @@ public static class RacePoolPickerCatalog
         return snapshot.ProviderModels
             .Where(model => providers.TryGetValue(model.ProviderId, out var provider) &&
                             provider.Enabled &&
-                            !IsRetiredSenseNovaBuiltIn(provider.Id) && !IsDecisionModel(provider, model))
+                            !IsRetiredSenseNovaBuiltIn(provider.Id) && !IsDecisionModel(provider, model) &&
+                            !CompatibleModelProtocolPolicy.IsDedicated(model.Protocol ?? provider.Protocol))
             .Select(model =>
             {
                 var provider = providers[model.ProviderId];

@@ -7,12 +7,13 @@ namespace LLMGateway.Server.BailianSpecial;
 internal static class BailianSpecialTextEndpoints
 {
     internal const string GenericEmbeddingsRoute = "/v1/embeddings";
+    internal const string GenericRerankRoute = "/v1/rerank";
     internal const string BailianEmbeddingsRoute = "/compatible-mode/v1/embeddings";
     internal const string BailianReranksRoute = "/compatible-api/v1/reranks";
 
     internal static bool IsSpecialTextPath(PathString path)
         => path.StartsWithSegments(GenericEmbeddingsRoute) || path.StartsWithSegments(BailianEmbeddingsRoute) ||
-           path.StartsWithSegments(BailianReranksRoute);
+           path.StartsWithSegments(BailianReranksRoute) || path.StartsWithSegments(GenericRerankRoute);
 
     internal static IEndpointRouteBuilder MapBailianSpecialTextEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -22,6 +23,8 @@ internal static class BailianSpecialTextEndpoints
             => ExecuteAsync(context, auth, service, ModelType.Embedding, bailianWire: true));
         endpoints.MapPost(BailianReranksRoute, static (HttpContext context, GatewayAuthenticator auth, BailianSpecialTextService service)
             => ExecuteAsync(context, auth, service, ModelType.Rerank, bailianWire: true));
+        endpoints.MapPost(GenericRerankRoute, static (HttpContext context, GatewayAuthenticator auth, BailianSpecialTextService service)
+            => ExecuteAsync(context, auth, service, ModelType.Rerank, bailianWire: false));
         return endpoints;
     }
 

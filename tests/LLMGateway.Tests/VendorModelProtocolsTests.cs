@@ -1,0 +1,45 @@
+using LLMGateway.Core;
+
+namespace LLMGateway.Tests;
+
+public sealed class VendorModelProtocolsTests
+{
+    [Theory]
+    [InlineData(UpstreamProtocol.BailianImages, ModelType.ImageGeneration, VendorModelProtocols.MultimodalPath)]
+    [InlineData(UpstreamProtocol.BailianSpeech, ModelType.SpeechSynthesis, VendorModelProtocols.MultimodalPath)]
+    [InlineData(UpstreamProtocol.BailianTranscriptions, ModelType.SpeechRecognition, VendorModelProtocols.MultimodalPath)]
+    [InlineData(UpstreamProtocol.BailianVideos, ModelType.VideoGeneration, VendorModelProtocols.VideoPath)]
+    [InlineData(UpstreamProtocol.BailianTextEmbedding, ModelType.Embedding, VendorModelProtocols.TextEmbeddingPath)]
+    [InlineData(UpstreamProtocol.BailianMultimodalEmbedding, ModelType.Embedding, VendorModelProtocols.MultimodalEmbeddingPath)]
+    [InlineData(UpstreamProtocol.BailianRerank, ModelType.Rerank, VendorModelProtocols.RerankPath)]
+    [InlineData(UpstreamProtocol.BailianCompatibleImages, ModelType.ImageGeneration, "/compatible-mode/v1/images/generations")]
+    public void Bailian_choices_are_bound_to_the_selected_workspace_origin(UpstreamProtocol protocol, ModelType type, string path)
+    {
+        const string origin = "https://fixture.cn-beijing.maas.aliyuncs.com";
+        var descriptor = Assert.IsType<VendorModelProtocol>(VendorModelProtocols.Find(protocol));
+        Assert.True(VendorModelProtocols.TryResolve(descriptor, origin + "/compatible-mode/v1", out var endpoint));
+        Assert.Equal(origin + path, endpoint!.AbsoluteUri);
+        Assert.True(VendorModelProtocols.TryResolve(descriptor, "https://relay.example:8443/proxy/compatible-mode/v1", out var relay));
+        Assert.Equal("https://relay.example:8443/proxy" + path, relay!.AbsoluteUri);
+        Assert.False(VendorModelProtocols.TryResolve(descriptor, origin + "/api/v1?api_key=fixture", out _));
+        var context = new ModelEditorProtocolContext(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.Responses, origin + "/compatible-mode/v1");
+        Assert.Contains(protocol, ModelEditorProtocolLabels.SpecialProtocolChoices(type, context));
+        Assert.Equal(descriptor.GatewayPath, ModelEditorProtocolLabels.SpecialRequestPath(type, context, protocol));
+    }
+
+    [Theory]
+    [InlineData(UpstreamProtocol.MiMoSpeech, ModelType.SpeechSynthesis)]
+    [InlineData(UpstreamProtocol.MiMoTranscriptions, ModelType.SpeechRecognition)]
+    public void MiMo_speech_uses_official_chat_wire_without_enabling_chat_routing(UpstreamProtocol protocol, ModelType type)
+    {
+        var descriptor = Assert.IsType<VendorModelProtocol>(VendorModelProtocols.Find(protocol));
+        Assert.True(VendorModelProtocols.TryResolve(descriptor, "https://api.xiaomimimo.com/v1", out var endpoint));
+        Assert.Equal("https://api.xiaomimimo.com/v1/chat/completions", endpoint!.AbsoluteUri);
+        Assert.True(CompatibleModelProtocolPolicy.IsDedicated(protocol));
+        Assert.True(VendorModelProtocols.TryResolve(descriptor, "https://relay.example:8443/api/v1", out var relay));
+        Assert.Equal("https://relay.example:8443/api/v1/chat/completions", relay!.AbsoluteUri);
+        var context = new ModelEditorProtocolContext(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.ChatCompletions, "https://api.xiaomimimo.com/v1");
+        Assert.Contains(protocol, ModelEditorProtocolLabels.SpecialProtocolChoices(type, context));
+        Assert.Contains(protocol, ModelEditorProtocolLabels.SpecialProtocolChoices(type, context with { ProviderKind = ProviderKind.CodexOAuth, BaseUrl = null }));
+    }
+}

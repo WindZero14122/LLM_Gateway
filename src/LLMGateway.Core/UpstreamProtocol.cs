@@ -11,5 +11,22 @@ public enum UpstreamProtocol
     AnthropicMessages = 2,
     SystemOne = 3,
     OpenAiDecisions = 4,
-    GoogleGemini = 5
+    GoogleGemini = 5,
+    OpenAiImages = 6,
+    OpenAiVideos = 7,
+    OpenAiSpeech = 8,
+    OpenAiTranscriptions = 9,
+    CompatibleRerank = 10,
+    OpenAiEmbeddings = 11,
+    CompatibleSystemOne = 12,
+    BailianTextEmbedding = 13,
+    BailianMultimodalEmbedding = 14,
+    BailianRerank = 15,
+    BailianImages = 16,
+    BailianSpeech = 17,
+    BailianTranscriptions = 18,
+    BailianVideos = 19,
+    MiMoSpeech = 20,
+    MiMoTranscriptions = 21,
+    BailianCompatibleImages = 22
 }

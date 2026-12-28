@@ -24,8 +24,14 @@ internal static class KeySpecialModelHelp
         Anthropic 预估输入 token 数：POST /messages/count_tokens
         {"model":"<MODEL_ID>","messages":[{"role":"user","content":"你好"}]}
 
-        百炼 System One 决策：POST /systemone
+        System One 判断／决策：POST /systemone
         {"model":"<MODEL_ID>","state":{"data":"示例文本"},"questions":{"relevant":{"type":"choice","criteria":{"yes":"相关","no":"不相关"}}}}
+
+        普通 API Key 供应商（先在模型编辑页选对应专用协议）：
+        向量嵌入：POST /embeddings
+        {"model":"<MODEL_ID>","input":["文本示例"]}
+        重排：POST /rerank
+        {"model":"<MODEL_ID>","query":"查询","documents":["文档甲","文档乙"],"top_n":1}
         """;
 
     internal static string SearchAndUsageRequests(string apiBaseUrl) => $$"""
@@ -113,5 +119,27 @@ internal static class KeySpecialModelHelp
         取得返回的 job_id 后，用同一个 Local API Key 查询，不要重复提交。
         视频查询：POST /media/videos/status
         {"job_id":"<JOB_ID_FROM_SUBMIT>"}
+
+        普通 API Key 供应商（模型编辑页先选专用协议；使用模型卡片中的调用 ID）：
+        图片：POST /images/generations
+        {"model":"<MODEL_ID>","prompt":"一片星空"}
+        语音合成：POST /audio/speech
+        {"model":"<MODEL_ID>","input":"你好","voice":"<VOICE>","response_format":"wav"}
+        语音识别：POST /audio/transcriptions，发送 multipart/form-data 的 model 和 file，不要使用 JSON。
+        兼容视频提交：POST /videos
+        {"model":"<MODEL_ID>","prompt":"星空缓缓移动"}
+        查询：GET /videos/<ID>；完成后取回：GET /videos/<ID>/content。用同一个 Local API Key。
+        普通媒体接口会将请求发送到所选供应商，可能产生费用。视频不自动重试；网关重启后旧任务不可继续查询。
+
+        另可在模型编辑页选择百炼按量、小米 MiMo 的专用协议：
+        百炼原生图片：POST /bailian/images
+        百炼原生 TTS：POST /bailian/audio/speech
+        百炼原生 ASR：POST /bailian/audio/transcriptions
+        百炼原生视频：POST /bailian/videos；查询 GET /bailian/videos/<ID>。
+        百炼原生媒体 POST 加 X-LLMGateway-Allow-Cloud-Processing: true；提交视频还须加 X-DashScope-Async: enable。
+        小米 MiMo TTS：POST /mimo/audio/speech
+        小米 MiMo ASR：POST /mimo/audio/transcriptions
+        小米 MiMo 语音 POST 也须加 X-LLMGateway-Allow-Cloud-Processing: true。
+        以上入口使用供应商原生 JSON 格式，只把 model 替换为模型卡片中的调用 ID。
         """;
 }

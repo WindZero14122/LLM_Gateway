@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using LLMGateway.Core;
 
 namespace LLMGateway.Providers.Protocols;
 
@@ -13,7 +14,7 @@ public static class GeminiTextProtocolAdapter
         catch (ArgumentException) { return false; }
     }
 
-    public static Uri CreateEndpoint(Uri serviceRoot, string modelId, bool streaming)
+    public static Uri CreateEndpoint(Uri serviceRoot, string modelId, bool streaming, bool customModelEndpoint = false)
     {
         ArgumentNullException.ThrowIfNull(serviceRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(modelId);
@@ -23,18 +24,20 @@ public static class GeminiTextProtocolAdapter
             name.Any(c => !(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')))
             throw new ArgumentException("Gemini requires a Gemini Developer API model ID.", nameof(modelId));
 
-        if (!serviceRoot.IsAbsoluteUri || serviceRoot.Scheme != Uri.UriSchemeHttps ||
+        if (customModelEndpoint && (!serviceRoot.IsAbsoluteUri || !SpecialModelEndpointPolicy.TryReadBaseUrl(serviceRoot.AbsoluteUri, out _)))
+            throw new ArgumentException("Use a valid custom Gemini API base URL.", nameof(serviceRoot));
+        if (!customModelEndpoint && (!serviceRoot.IsAbsoluteUri || serviceRoot.Scheme != Uri.UriSchemeHttps ||
             !string.Equals(serviceRoot.IdnHost, "generativelanguage.googleapis.com", StringComparison.OrdinalIgnoreCase) ||
             !serviceRoot.IsDefaultPort || serviceRoot.UserInfo.Length != 0 ||
-            serviceRoot.Query.Length != 0 || serviceRoot.Fragment.Length != 0)
+            serviceRoot.Query.Length != 0 || serviceRoot.Fragment.Length != 0))
             throw new ArgumentException("Use the official HTTPS Gemini Developer API base URL.", nameof(serviceRoot));
 
         var path = serviceRoot.AbsolutePath.TrimEnd('/');
         if (path.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ||
             path.EndsWith("/v1beta", StringComparison.OrdinalIgnoreCase))
             path += "/";
-        else if (path.Length == 0)
-            path = "/v1beta/";
+        else if (path.Length == 0 || customModelEndpoint)
+            path += "/v1beta/";
         else
             throw new ArgumentException("Use the Gemini API root or a v1/v1beta base URL.", nameof(serviceRoot));
 

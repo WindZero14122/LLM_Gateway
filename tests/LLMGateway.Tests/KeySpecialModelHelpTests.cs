@@ -20,7 +20,7 @@ public sealed class KeySpecialModelHelpTests
         Assert.Contains("POST /media/videos\n", text.Replace("\r\n", "\n"));
         Assert.Contains("POST /media/videos/status", text);
         var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
-        Assert.Equal(5, rows.Length);
+        Assert.Equal(8, rows.Length);
         foreach (var row in rows.Take(4))
         {
             using var json = JsonDocument.Parse(row);
@@ -29,6 +29,13 @@ public sealed class KeySpecialModelHelpTests
         }
         using var poll = JsonDocument.Parse(rows[4]);
         Assert.Equal("<JOB_ID_FROM_SUBMIT>", poll.RootElement.GetProperty("job_id").GetString());
+        foreach (var row in rows.Skip(5))
+        {
+            using var document = JsonDocument.Parse(row);
+            Assert.Equal("<MODEL_ID>", document.RootElement.GetProperty("model").GetString());
+        }
+        Assert.Contains("POST /audio/transcriptions", text);
+        Assert.Contains("GET /videos/<ID>/content", text);
     }
 
     [Fact]
@@ -40,7 +47,7 @@ public sealed class KeySpecialModelHelpTests
         foreach (var route in new[] { "/chat/completions", "/responses", "/messages", "/messages/count_tokens", "/systemone" })
             Assert.Contains("POST " + route + "\n", text.Replace("\r\n", "\n"));
         var rows = text.Split('\n').Where(line => line.StartsWith('{')).ToArray();
-        Assert.Equal(5, rows.Length);
+        Assert.Equal(7, rows.Length);
         foreach (var row in rows)
         {
             using var json = JsonDocument.Parse(row);

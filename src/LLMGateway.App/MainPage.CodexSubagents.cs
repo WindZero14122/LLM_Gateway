@@ -465,10 +465,11 @@ public sealed partial class MainPage
 
     private async Task RefreshCodexSubagentModelListIfLoadedAsync()
     {
-        if (_loadingSubagentSettings || !SubagentConfiguration.IsLoaded) return;
+        if (!_codexConnectionControlsInitialized || !_codexSubagentSettingsInitialized ||
+            CodexConnectionView is not { } view || _loadingSubagentSettings || !SubagentConfiguration.IsLoaded) return;
         var snapshot = _snapshot;
         var statistics = await ReadStatisticsSubagentCandidatesAsync(snapshot);
-        if (_loadingSubagentSettings || !ReferenceEquals(snapshot, _snapshot)) return;
+        if (_loadingSubagentSettings || !ReferenceEquals(snapshot, _snapshot) || !ReferenceEquals(view, CodexConnectionView)) return;
         _statisticsSubagentCandidates = statistics;
         var nativeItem = (CodexNativeSubagentModelComboBox.SelectedItem as ComboBoxItem)?.Tag as SubagentModelItem;
         var nativeSlug = nativeItem?.ModelId;

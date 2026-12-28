@@ -2174,10 +2174,12 @@ private void UpdateGatewayStatus()
 
     private async Task ReloadAsync()
     {
+        var component = "Configuration.ReadSnapshot";
         try
         {
             await _repository.InitializeAsync();
             var snapshot = await _repository.LoadAsync();
+            component = "Configuration.RefreshProviderCards";
             _snapshot = snapshot;
             ((App)Application.Current).AgentProgressOAuthCatalog.RetainOnly(snapshot.Providers
                 .Where(static provider => provider is { Enabled: true, Kind: ProviderKind.CodexOAuth })
@@ -2212,8 +2214,10 @@ private void UpdateGatewayStatus()
             }
 
             ReloadModelCards(snapshot, namesByProviderId, modelNamesById);
+            component = "Configuration.RefreshCodexSubagents";
             await RefreshCodexSubagentModelListIfLoadedAsync();
 
+            component = "Configuration.RefreshRoutesAndKeys";
             RacePools.Clear();
             foreach (var exposedModel in snapshot.ExposedModels.OrderBy(static model => model.SortOrder))
             {
@@ -2241,6 +2245,7 @@ private void UpdateGatewayStatus()
 
             if (SettingsSectionState.IsLoaded)
             {
+                component = "Configuration.RefreshSettings";
                 _updatingDetailedLogging = true;
                 try
                 {
@@ -2257,11 +2262,13 @@ private void UpdateGatewayStatus()
 
             if (ConnectionsSectionState.IsLoaded)
             {
+                component = "Configuration.RefreshConnections";
                 await LoadCodexConnectionModeSettingAsync();
                 await LoadCodexQuotaProtectionSettingAsync();
             }
 
             // 设置：关闭最小化到托盘 + 开机自启动。
+            component = "Configuration.RefreshWindowSettings";
             _updatingWindowSettings = true;
             try
             {
@@ -2313,15 +2320,20 @@ private void UpdateGatewayStatus()
             await LoadSidebarQuotaVisibilityAsync();
 
             if (ConnectionsSectionState.IsLoaded)
+            {
+                component = "Configuration.RefreshMicrosoftToDo";
                 await LoadMicrosoftToDoSettingsAsync();
+            }
 
             // 连接页“MCP管理”：MCP 总开关回填（默认开，显式 false 才关）。
             if (ConnectionsSectionState.IsLoaded)
             {
+                component = "Configuration.RefreshMcp";
                 await LoadMcpEnabledAsync();
             }
 
             // 搜索中转：加载已配置上游搜索源与配额
+            component = "Configuration.RefreshSearch";
             _searchProviderCards.Clear();
             var quotaMap = (snapshot.SearchQuotas ?? []).ToDictionary(static q => q.ProviderId, StringComparer.OrdinalIgnoreCase);
             if (snapshot.SearchProviders is { Count: > 0 } searchProviders)
@@ -2338,7 +2350,13 @@ private void UpdateGatewayStatus()
         }
         catch (Exception exception)
         {
-            await ShowMessageAsync("无法加载配置", "无法读取配置数据库。请关闭可能占用它的程序后重试。", exception);
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception, component);
+            if (exception is Microsoft.Data.Sqlite.SqliteException { SqliteErrorCode: 5 or 6 })
+                await ShowMessageAsync("暂时无法读取配置", "配置数据库正忙，请稍后重试。", null);
+            else if (component == "Configuration.ReadSnapshot")
+                await ShowMessageAsync("无法加载配置", "读取配置失败，请检查数据目录权限后重试。错误已记录到应用日志。", null);
+            else
+                await ShowMessageAsync("配置页面未能刷新", "已读取配置，但页面未能完整更新。请重新打开该页面。错误已记录到应用日志。", null);
         }
     }
 
@@ -3098,8 +3116,12 @@ private void UpdateGatewayStatus()
         return snapshot.ProviderModels
             .Where(model => model.Enabled && providers.TryGetValue(model.ProviderId, out var provider) &&
                 provider.Enabled && provider.Kind == ProviderKind.OpenAiCompatibleApiKey &&
-                (model.Protocol ?? provider.Protocol) == UpstreamProtocol.SystemOne &&
-                BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl))
+                ((model.Protocol ?? provider.Protocol) switch
+                {
+                    UpstreamProtocol.SystemOne => DecisionModelProtocolPolicy.IsExplicitSystemOneEndpoint(provider.BaseUrl),
+                    UpstreamProtocol.CompatibleSystemOne => DecisionModelProtocolPolicy.TryResolveSystemOneEndpoint(provider.BaseUrl, allowVersionBase: true, out _),
+                    _ => false
+                }))
             .OrderBy(model => providers[model.ProviderId].Name, StringComparer.OrdinalIgnoreCase)
             .ThenBy(static model => model.DisplayName, StringComparer.OrdinalIgnoreCase)
             .ToArray();
@@ -3807,7 +3829,7 @@ private void UpdateGatewayStatus()
             var baseUrl = basalt ? BasaltProvider.BaseUrl(port) : bailian ? BailianMediaProvider.BaseUrl(BailianKind()) :
                 type == ProviderAddType.GoogleGemini ? "https://generativelanguage.googleapis.com/v1beta" : urlBox.Text.Trim();
             var key = keyBox.Password.Trim();
-            var isSystemOne = !bailian && !basalt && BailianSystemOneProtocol.IsEndpoint(baseUrl);
+            var isSystemOne = !bailian && !basalt && DecisionModelProtocolPolicy.IsExplicitSystemOneEndpoint(baseUrl);
             if (bailian && key.Length > 0 && !BailianMediaProvider.AcceptsApiKey(BailianKind(), key))
             {
                 args.Cancel = true;
@@ -5912,7 +5934,7 @@ private void UpdateGatewayStatus()
             : !isOAuth && protocol == UpstreamProtocol.GoogleGemini &&
                 (!GeminiTextProtocolAdapter.IsOfficialEndpoint(baseUrl) || provider.Kind != ProviderKind.OpenAiCompatibleApiKey)
                 ? "Gemini 原生协议须使用 Google 官方 Developer API 地址。"
-                : BailianSystemOneProtocol.IsEndpoint(baseUrl) != (protocol == UpstreamProtocol.SystemOne) ||
+                : DecisionModelProtocolPolicy.IsExplicitSystemOneEndpoint(baseUrl) != (protocol == UpstreamProtocol.SystemOne) ||
                     protocol == UpstreamProtocol.SystemOne && provider.Kind != ProviderKind.OpenAiCompatibleApiKey
                     ? "System One 协议须使用专用端点地址。"
                     : null;
@@ -9800,7 +9822,7 @@ private void UpdateGatewayStatus()
                     GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType))
             .ToArray() ?? [];
         if (decisionModels.Length > 0 && decisionModels.All(model =>
-                (model.Protocol ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions))
+                (model.Protocol ?? provider.Protocol) is { } protocol && DecisionModelProtocolPolicy.IsSupported(protocol)))
         {
             await TestDecisionModelAsync(provider, decisionModels[0], providerCredentialId, showDialog);
             return;
@@ -9995,7 +10017,7 @@ private void UpdateGatewayStatus()
             .ToArray() ?? [];
         if (provider.Protocol == UpstreamProtocol.SystemOne ||
             providerDecisionModels.Length > 0 && providerDecisionModels.All(model =>
-                (model.Protocol ?? provider.Protocol) == UpstreamProtocol.OpenAiDecisions))
+                (model.Protocol ?? provider.Protocol) is { } protocol && DecisionModelProtocolPolicy.IsSupported(protocol)))
         {
             await ShowMessageAsync("请单独测试判断模型", "判断模型使用原生判断测试，请使用模型卡片上的“测试”。", null);
             return;
@@ -10099,7 +10121,7 @@ private void UpdateGatewayStatus()
 
         var runningAliases = provider.Kind == ProviderKind.Basalt ? BasaltRunningAliases(provider) : null;
         var models = _snapshot?.ProviderModels
-            .Where(model => model.ProviderId == provider.Id && model.Enabled &&
+            .Where(model => model.ProviderId == provider.Id && model.Enabled && model.CustomConnectionJson is null &&
                 (runningAliases is null || runningAliases.Contains(model.UpstreamModelId)))
             .ToArray() ?? [];
         if (models.Length == 0)
@@ -10200,17 +10222,24 @@ private void UpdateGatewayStatus()
     private async Task AddSystemOneModelAsync(StoredProvider provider)
     {
         var hasDecisionModel = ProviderHasOpenAiDecisionModel(provider);
+        var protocolContext = new ModelEditorProtocolContext(provider.Kind, provider.Protocol ?? UpstreamProtocol.ChatCompletions, provider.BaseUrl);
         var addProtocolCombo = new ComboBox
         {
             Header = "模型协议",
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
         foreach (var (optionProtocol, label) in DecisionModelProtocolPolicy.Labels)
-            addProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = optionProtocol });
-        addProtocolCombo.SelectedItem = addProtocolCombo.Items.OfType<ComboBoxItem>()
-            .First(item => item.Tag is UpstreamProtocol protocol && protocol == UpstreamProtocol.SystemOne);
+            if (ModelEditorProtocolLabels.CallableProtocolLabel(ModelType.Decision, protocolContext, optionProtocol) is not null)
+                addProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = optionProtocol });
+        if (addProtocolCombo.Items.Count == 0)
+        {
+            await ShowMessageAsync("没有匹配的决策协议", "请检查供应商的端点地址。", null);
+            return;
+        }
+        addProtocolCombo.SelectedIndex = 0;
         AutomationProperties.SetAutomationId(addProtocolCombo, "DecisionAddProtocolSelector");
-        var input = new TextBox { Header = "上游模型 ID", Text = BailianSystemOneProtocol.DefaultModel, MaxLength = 256 };
+        var input = new TextBox { Header = "上游模型 ID", MaxLength = 256 };
+        if (BailianSystemOneProtocol.IsEndpoint(provider.BaseUrl)) input.Text = BailianSystemOneProtocol.DefaultModel;
         AutomationProperties.SetAutomationId(input, "SystemOneModelId");
         var content = new StackPanel { Spacing = 8 };
         content.Children.Add(addProtocolCombo);
@@ -10896,7 +10925,7 @@ private void UpdateGatewayStatus()
     {
         var model = GetLatestProviderModel(taggedModel);
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
-        if (provider is not null && BailianMediaProvider.IsNativeMedia(provider.Kind))
+        if (provider is { Kind: ProviderKind.BailianTokenPlan } && FindBailianNativeIdentity(model) is not null)
         {
             await ShowBailianNativeModelEditorAsync(provider, model);
             return;
@@ -10943,50 +10972,99 @@ private void UpdateGatewayStatus()
             UpstreamProtocol.AnthropicMessages => 3,
             _ => 0
         };
-        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.BailianTokenPlan or ProviderKind.BailianPayAsYouGo or ProviderKind.Basalt;
+        var protocolControlsFixed = provider?.Kind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth or ProviderKind.WorkBuddyOAuth or ProviderKind.AcpAgent or ProviderKind.SenseNovaLegacyApiKey or ProviderKind.SenseNovaResponsesApiKey or ProviderKind.BailianTokenPlan or ProviderKind.BailianPayAsYouGo or ProviderKind.Basalt;
         if (protocolControlsFixed)
         {
-            // OAuth 自有执行器不使用该设置；旧版融合模态 API 也仅实现 Chat 风格接口。
-            protocolCombo.Visibility = Visibility.Collapsed;
+            while (protocolCombo.Items.Count > 1) protocolCombo.Items.RemoveAt(protocolCombo.Items.Count - 1);
+            protocolCombo.SelectedIndex = 0;
         }
+        var customEditor = new CustomModelProtocolEditor(model);
+        CustomModelProtocolEditor.AddOption(protocolCombo, model.CustomConnectionJson is not null);
         var inheritedProtocol = provider?.Protocol ?? UpstreamProtocol.ChatCompletions;
+        var protocolLabelContext = new ModelEditorProtocolContext(provider?.Kind,
+            provider is null ? null : inheritedProtocol, provider?.BaseUrl,
+            OfficialGeminiEndpoint: GeminiTextProtocolAdapter.IsOfficialEndpoint(provider?.BaseUrl),
+            UpstreamModelId: model.UpstreamModelId);
+        var modelTypeEditor = BuildModelTypeEditor(model);
+        var originalModelType = ReadModelType(modelTypeEditor);
         var decisionProtocolCombo = new ComboBox
         {
             Header = "决策协议",
+            PlaceholderText = "选择决策协议",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             MinHeight = 36
         };
         foreach (var (protocol, label) in DecisionModelProtocolPolicy.Labels)
         {
-            decisionProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = protocol });
+            if (protocol != UpstreamProtocol.SystemOne || (model.Protocol ?? inheritedProtocol) == protocol)
+                decisionProtocolCombo.Items.Add(new ComboBoxItem { Content = label, Tag = protocol });
         }
-        var initialDecisionProtocol = DecisionModelProtocolPolicy.ResolveInitialProtocol(model.Protocol, inheritedProtocol);
         decisionProtocolCombo.SelectedItem = decisionProtocolCombo.Items.OfType<ComboBoxItem>()
-            .First(item => item.Tag is UpstreamProtocol protocol && protocol == initialDecisionProtocol);
+            .FirstOrDefault(item => item.Tag is UpstreamProtocol protocol && protocol == (model.Protocol ?? inheritedProtocol));
         AutomationProperties.SetAutomationId(decisionProtocolCombo, "DecisionProtocolSelector");
-        AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + DecisionModelProtocolPolicy.LabelFor(initialDecisionProtocol));
+        CustomModelProtocolEditor.AddOption(decisionProtocolCombo, model.CustomConnectionJson is not null);
         decisionProtocolCombo.Visibility = Visibility.Collapsed;
-        var modelTypeEditor = BuildModelTypeEditor(model);
-        var protocolLabelContext = new ModelEditorProtocolContext(provider?.Kind,
-            provider is null ? null : inheritedProtocol, provider?.BaseUrl,
-            OfficialGeminiEndpoint: GeminiTextProtocolAdapter.IsOfficialEndpoint(provider?.BaseUrl),
-            UpstreamModelId: model.UpstreamModelId);
+        var specialTextProtocolCombo = new ComboBox
+        {
+            Header = "该模型的请求协议",
+            PlaceholderText = "选择专用协议",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            MinHeight = 36
+        };
+        AutomationProperties.SetAutomationId(specialTextProtocolCombo, "ModelSpecialTextProtocolSelector");
+        var specialProtocolInfo = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        ComboBox ActiveProtocolCombo(ModelType type) => type switch
+        {
+            ModelType.TextGeneration => protocolCombo,
+            ModelType.Decision => decisionProtocolCombo,
+            _ => specialTextProtocolCombo
+        };
+        AutomationProperties.SetAutomationId(specialProtocolInfo, "ModelSpecialRequestProtocol");
         void RefreshProtocolAndModelTypeLabels()
         {
             var type = ReadModelType(modelTypeEditor);
+            customEditor.Refresh(ActiveProtocolCombo(type), type);
+            specialProtocolInfo.Visibility = type == ModelType.TextGeneration || CustomModelProtocolEditor.IsSelected(ActiveProtocolCombo(type))
+                ? Visibility.Collapsed : Visibility.Visible;
             var textProtocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
             var decisionProtocol = (decisionProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+            var compatibleDecision = decisionProtocolCombo.Items.OfType<ComboBoxItem>().FirstOrDefault()?.Tag as UpstreamProtocol?;
             foreach (var item in modelTypeEditor.Selector.Items.OfType<ComboBoxItem>())
             {
                 if (item.Tag is ModelType optionType)
                     item.Content = ModelEditorProtocolLabels.ModelTypeLabel(optionType, protocolLabelContext,
-                        optionType == ModelType.Decision ? decisionProtocol : textProtocol);
+                        optionType switch
+                        {
+                            ModelType.TextGeneration => textProtocol,
+                            ModelType.Decision => decisionProtocol ?? compatibleDecision,
+                            _ => ModelEditorProtocolLabels.SpecialProtocolChoice(optionType, protocolLabelContext)
+                        });
             }
             foreach (var item in protocolCombo.Items.OfType<ComboBoxItem>())
                 item.Content = ModelEditorProtocolLabels.ProtocolLabel(type, protocolLabelContext, item.Tag as UpstreamProtocol?);
             foreach (var item in decisionProtocolCombo.Items.OfType<ComboBoxItem>())
                 item.Content = ModelEditorProtocolLabels.ProtocolLabel(ModelType.Decision, protocolLabelContext, item.Tag as UpstreamProtocol?);
 
+            var selectedSpecial = (specialTextProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+            var requestPath = ModelEditorProtocolLabels.SpecialRequestPath(type, protocolLabelContext, selectedSpecial);
+            specialProtocolInfo.Text = type switch
+            {
+                _ when (decisionProtocol is not null && type == ModelType.Decision || selectedSpecial is not null) &&
+                    provider is not null && !SpecialModelEndpointPolicy.SupportsApiKeyDispatch(provider.Kind)
+                    => "可保存协议。当前供应商没有适用于此接口的 API Key 调用方式。",
+                ModelType.Decision when decisionProtocol is not null => "网关入口：POST /v1/systemone",
+                ModelType.Decision when compatibleDecision is not null => "当前未配置匹配的决策协议。",
+                ModelType.VideoGeneration when selectedSpecial == UpstreamProtocol.BailianVideos
+                    => $"网关入口：POST {requestPath}\n查询：GET /v1/bailian/videos/<ID>\n提交时使用模型卡片中的调用 ID。",
+                ModelType.VideoGeneration when selectedSpecial == UpstreamProtocol.OpenAiVideos
+                    => $"网关入口：POST {requestPath}\n查询：GET /v1/videos/<ID>\n取回视频：GET /v1/videos/<ID>/content\n提交时使用模型卡片中的调用 ID。",
+                _ when requestPath is not null && specialTextProtocolCombo.SelectedIndex >= 0
+                    => specialTextProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol.ChatCompletions }
+                        ? $"网关入口：POST {requestPath}\n调用时需使用已启用的直接映射公开 ID。"
+                        : $"网关入口：POST {requestPath}\n请求使用模型卡片中的调用 ID。",
+                _ when requestPath is not null => "当前未配置匹配的专用协议。",
+                _ => "请求协议：当前供应商和模型暂无可用协议"
+            };
             AutomationProperties.SetName(modelTypeEditor.Selector, "模型类型：" + (modelTypeEditor.Selector.SelectedItem as ComboBoxItem)?.Content);
             AutomationProperties.SetName(decisionProtocolCombo, "决策协议：" + (decisionProtocolCombo.SelectedItem as ComboBoxItem)?.Content);
         }
@@ -11017,17 +11095,55 @@ private void UpdateGatewayStatus()
         capabilitySection.Children.Add(capabilityEditor.Root);
         void UpdateModelEditorVisibility()
         {
-            var isDecision = ReadModelType(modelTypeEditor) == ModelType.Decision;
-            capabilitySection.Visibility = !isDecision && ReadModelType(modelTypeEditor) == ModelType.TextGeneration
+            var type = ReadModelType(modelTypeEditor);
+            var isDecision = type == ModelType.Decision;
+            var isText = type == ModelType.TextGeneration;
+            var choices = ModelEditorProtocolLabels.SpecialProtocolChoices(type, protocolLabelContext);
+            specialTextProtocolCombo.Items.Clear();
+            foreach (var choice in choices)
+            {
+                specialTextProtocolCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = ModelEditorProtocolLabels.CallableProtocolLabel(type, protocolLabelContext, choice) ??
+                        CompatibleModelProtocolPolicy.LabelFor(choice),
+                    Tag = choice
+                });
+            }
+            if (choices.Count > 0)
+            {
+                specialTextProtocolCombo.SelectedItem = type == originalModelType
+                    ? specialTextProtocolCombo.Items.OfType<ComboBoxItem>().FirstOrDefault(item =>
+                        item.Tag is UpstreamProtocol choice && choice == (model.Protocol ?? inheritedProtocol))
+                    : choices.Count == 1 && VendorModelProtocols.Find(choices[0]) is null ? specialTextProtocolCombo.Items[0] : null;
+                if (type == ModelType.Embedding && type == originalModelType &&
+                    choices.Contains(UpstreamProtocol.OpenAiEmbeddings) &&
+                    (model.Protocol ?? inheritedProtocol) == UpstreamProtocol.ChatCompletions &&
+                    ModelEditorProtocolLabels.SpecialTextRequestPath(type, protocolLabelContext) is not null &&
+                    _snapshot?.ExposedModels.Any(exposed => exposed.Enabled &&
+                        string.Equals(exposed.Kind, nameof(ExposedModelKind.Direct), StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(exposed.DirectProviderModelId, model.Id, StringComparison.OrdinalIgnoreCase)) == true)
+                {
+                    specialTextProtocolCombo.Items.Insert(0, new ComboBoxItem
+                    {
+                        Content = "OpenAI Embeddings（旧版直接映射）",
+                        Tag = UpstreamProtocol.ChatCompletions
+                    });
+                    specialTextProtocolCombo.SelectedIndex = 0;
+                }
+            }
+            if (choices.Count > 0)
+                CustomModelProtocolEditor.AddOption(specialTextProtocolCombo, model.CustomConnectionJson is not null);
+            capabilitySection.Visibility = isText
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            decisionProtocolCombo.Visibility = isDecision && !protocolControlsFixed
+            decisionProtocolCombo.Visibility = isDecision && decisionProtocolCombo.Items.Count > 0
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            protocolCombo.Visibility = !isDecision && !protocolControlsFixed
+            protocolCombo.Visibility = isText
                 ? Visibility.Visible
                 : Visibility.Collapsed;
-            modelTypeEditor.Selector.IsEnabled = !protocolControlsFixed;
+            specialTextProtocolCombo.Visibility = choices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            specialProtocolInfo.Visibility = isText ? Visibility.Collapsed : Visibility.Visible;
         }
         modelTypeEditor.Selector.SelectionChanged += (_, _) =>
         {
@@ -11036,6 +11152,7 @@ private void UpdateGatewayStatus()
         };
         protocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
         decisionProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
+        specialTextProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
         UpdateModelEditorVisibility();
         RefreshProtocolAndModelTypeLabels();
         var pricingPanel = BuildPricingEditor(model, provider?.Kind);
@@ -11058,8 +11175,8 @@ private void UpdateGatewayStatus()
             Spacing = 8,
             Children =
             {
-                displayNameBox, protocolCombo, decisionProtocolCombo,
-                modelTypeEditor.Root,
+                displayNameBox, modelTypeEditor.Root,
+                protocolCombo, decisionProtocolCombo, specialTextProtocolCombo, customEditor.Root, specialProtocolInfo,
                 capabilitySection,
                 otherCapabilities,
                 new TextBlock { Text = pricingHint, Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
@@ -11121,21 +11238,42 @@ private void UpdateGatewayStatus()
                     : ReadContextWindow(capabilityEditor),
                 ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(modelTypes),
                 PrimaryModelType = primaryModelType,
-                Protocol = primaryModelType == ModelType.Decision
-                    ? decisionProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol decisionProtocol } &&
-                      DecisionModelProtocolPolicy.IsSupported(decisionProtocol)
-                        ? decisionProtocol
-                        : DecisionModelProtocolPolicy.ResolveInitialProtocol(model.Protocol, inheritedProtocol)
-                    : provider?.Kind switch
+                Protocol = primaryModelType switch
                 {
-                    ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
-                    ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
-                    _ => protocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol selectedProtocol }
-                        ? selectedProtocol
-                        : null
+                    _ when CustomModelProtocolEditor.IsSelected(ActiveProtocolCombo(primaryModelType)) => model.Protocol,
+                    ModelType.Decision when decisionProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol decisionProtocol }
+                        => originalModelType == primaryModelType && (model.Protocol ?? inheritedProtocol) == decisionProtocol
+                            ? model.Protocol : decisionProtocol,
+                    // The existing specialized adapters use this stored compatibility value, not the chat endpoint.
+                    ModelType.Embedding or ModelType.Rerank when specialTextProtocolCombo.SelectedIndex >= 0
+                        && specialTextProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol.ChatCompletions }
+                        => inheritedProtocol != UpstreamProtocol.ChatCompletions ||
+                           (originalModelType == primaryModelType && model.Protocol == UpstreamProtocol.ChatCompletions)
+                            ? UpstreamProtocol.ChatCompletions : null,
+                    ModelType.TextGeneration => provider?.Kind switch
+                    {
+                        ProviderKind.SenseNovaLegacyApiKey => UpstreamProtocol.ChatCompletions,
+                        ProviderKind.SenseNovaResponsesApiKey => UpstreamProtocol.Responses,
+                        _ when protocolControlsFixed => model.Protocol,
+                        _ => (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?
+                    },
+                    _ when specialTextProtocolCombo.SelectedItem is ComboBoxItem { Tag: UpstreamProtocol explicitSpecialProtocol }
+                        => explicitSpecialProtocol,
+                    _ => primaryModelType == originalModelType ? model.Protocol : null
                 }
             };
         }
+
+        string? customConnection = null;
+        dialog.PrimaryButtonClick += (_, args) =>
+        {
+            var type = ReadModelType(modelTypeEditor);
+            args.Cancel = !customEditor.TryBuild(ActiveProtocolCombo(type), type, model, _secretProtector, out customConnection);
+        };
+        Task PersistEditedModelAsync(StoredProviderModel updated)
+            => customConnection is null && model.CustomConnectionJson is null
+                ? _repository.UpsertProviderModelAsync(updated)
+                : _repository.SaveProviderModelConnectionAsync(model, updated with { CustomConnectionJson = customConnection });
 
         var basaltSaveFlow = new BasaltModelEditSaveFlow();
         if (basaltModelSession is not null)
@@ -11143,6 +11281,7 @@ private void UpdateGatewayStatus()
             dialog.Closing += (_, args) => args.Cancel = basaltSaveFlow.IsSaving;
             dialog.PrimaryButtonClick += (sender, args) =>
             {
+                if (args.Cancel) return;
                 Action? completeDeferral = null;
                 _ = UiAsyncEventGuard.RunSafeAsync(async () =>
                 {
@@ -11174,7 +11313,7 @@ private void UpdateGatewayStatus()
                         saveResult =>
                         {
                             var updated = BuildUpdatedModel(displayName, saveResult.SavedAlias, saveResult.SavedContextTokens);
-                            return _repository.UpsertProviderModelAsync(updated);
+                            return PersistEditedModelAsync(updated);
                         },
                         basaltModelSession.SetError,
                         enabled => dialog.IsPrimaryButtonEnabled = enabled,
@@ -11215,7 +11354,7 @@ private void UpdateGatewayStatus()
         try
         {
             var updated = BuildUpdatedModel(displayName, savedAlias: null, savedContextTokens: null);
-            await _repository.UpsertProviderModelAsync(updated);
+            await PersistEditedModelAsync(updated);
             await ReloadAsync();
             await RefreshCodexCatalogAfterModelSaveAsync();
         }
@@ -11423,6 +11562,11 @@ private void UpdateGatewayStatus()
         }
 
         var model = GetLatestProviderModel(taggedModel);
+        if (model.CustomConnectionJson is not null)
+        {
+            await ShowMessageAsync("请通过网关测试自定义连接", "使用所选协议的网关接口和可调用的模型 ID。供应商测试不会使用自定义连接。", null);
+            return;
+        }
         var provider = _snapshot?.Providers.FirstOrDefault(candidate => candidate.Id == model.ProviderId);
         if (IsProviderDetailVisible() && provider?.Id == _currentProvider?.Id &&
             !await ResolveProviderCredentialDraftAsync("测试模型")) return;

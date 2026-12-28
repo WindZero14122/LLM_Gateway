@@ -9,7 +9,7 @@ public sealed class ModelTypeNormalizationTests
     [Fact]
     public void Decision_model_protocols_are_limited_to_system_one_and_openai_decisions()
     {
-        Assert.Equal(new[] { UpstreamProtocol.SystemOne, UpstreamProtocol.OpenAiDecisions },
+        Assert.Equal(new[] { UpstreamProtocol.SystemOne, UpstreamProtocol.CompatibleSystemOne, UpstreamProtocol.OpenAiDecisions },
             DecisionModelProtocolPolicy.Labels.Select(item => item.Protocol).ToArray());
         Assert.Equal(UpstreamProtocol.SystemOne,
             DecisionModelProtocolPolicy.ResolveInitialProtocol(null, UpstreamProtocol.ChatCompletions));

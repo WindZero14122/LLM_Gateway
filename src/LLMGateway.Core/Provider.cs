@@ -96,6 +96,9 @@ public sealed record ProviderModel
 
     public string ProviderId { get; }
 
+    /// <summary>Original owner used for public ID allocation when transport is isolated.</summary>
+    public string? CatalogOwnerId { get; init; }
+
     /// <summary>The model identifier understood by the upstream provider.</summary>
     public string ModelId { get; }
 

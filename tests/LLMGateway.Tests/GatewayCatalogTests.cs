@@ -59,6 +59,16 @@ public sealed class GatewayCatalogTests
             Assert.NotNull(resolved);
             Assert.Equal(model.DirectMapping!.ProviderModelId, resolved.DirectMapping!.ProviderModelId);
         }
+
+        var relay = new Provider(CustomModelProtocolPolicy.RoutePrefix + "model-b", "Same Provider", "https://relay.example");
+        catalog.UpsertProvider(relay);
+        catalog.UpsertProviderModel(new ProviderModel("model-b", relay.Id, "upstream-b", displayName: "Same Model")
+        {
+            CatalogOwnerId = "provider-b"
+        });
+        Assert.Equal(models.Select(model => model.PublicModelId), catalog.GetEnabledModels().Select(model => model.PublicModelId));
+        Assert.Equal("model-a", catalog.FindEnabledByPublicModelId(models[0].PublicModelId)!.DirectMapping!.ProviderModelId);
+        Assert.Equal("model-b", catalog.FindEnabledByPublicModelId(models[1].PublicModelId)!.DirectMapping!.ProviderModelId);
     }
 
     [Fact]

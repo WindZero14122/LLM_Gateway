@@ -314,6 +314,9 @@ public static class ResponsesEndpoint
             case DirectRouteFailureReason.ProviderUnavailable:
                 await WriteErrorAsync(context, StatusCodes.Status503ServiceUnavailable, "The mapped provider is unavailable.", "provider_unavailable").ConfigureAwait(false);
                 return;
+            case DirectRouteFailureReason.DedicatedProtocolWrongEndpoint:
+                await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use this model's dedicated API endpoint.", "model_protocol_wrong_endpoint", "model").ConfigureAwait(false);
+                return;
             case DirectRouteFailureReason.SystemOneWrongEndpoint:
                 await WriteErrorAsync(context, StatusCodes.Status422UnprocessableEntity, "Use /v1/systemone for this model.", "systemone_wrong_endpoint", "model").ConfigureAwait(false);
                 return;

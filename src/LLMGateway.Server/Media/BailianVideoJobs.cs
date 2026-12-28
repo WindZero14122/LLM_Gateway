@@ -10,12 +10,13 @@ internal sealed class BailianVideoJobs
     private readonly Dictionary<string, Entry> _jobs = new(StringComparer.Ordinal);
 
     internal sealed record Binding(string ProviderId, string? CredentialId, long Revision, string CredentialFingerprint,
-        string? ProviderModelId = null);
+        string? ProviderModelId = null, string? PublicModelId = null);
     internal sealed record Lookup(string UpstreamTaskId, Binding Binding);
     private sealed record Entry(string Owner, DateTimeOffset ExpiresAt, Binding Binding)
     {
         internal string? UpstreamTaskId { get; set; }
         internal DateTimeOffset NextPollAt { get; set; }
+        internal DateTimeOffset NextContentAt { get; set; }
         internal bool Polling { get; set; }
     }
 
@@ -47,26 +48,27 @@ internal sealed class BailianVideoJobs
         lock (_gate) _jobs.Remove(id);
     }
 
-    internal (int Status, Lookup? Job) BeginPoll(string id, string owner, DateTimeOffset now)
+    internal (int Status, Lookup? Job) BeginPoll(string id, string owner, DateTimeOffset now, bool content = false)
     {
         lock (_gate)
         {
             if (!_jobs.TryGetValue(id, out var entry) || entry.ExpiresAt <= now ||
                 !string.Equals(owner, entry.Owner, StringComparison.Ordinal) || entry.UpstreamTaskId is null)
                 return (404, null);
-            if (entry.Polling || now < entry.NextPollAt) return (429, null);
+            if (entry.Polling || now < (content ? entry.NextContentAt : entry.NextPollAt)) return (429, null);
             entry.Polling = true;
             return (200, new Lookup(entry.UpstreamTaskId, entry.Binding));
         }
     }
 
-    internal void EndPoll(string id, DateTimeOffset now)
+    internal void EndPoll(string id, DateTimeOffset now, bool content = false)
     {
         lock (_gate)
         {
             if (!_jobs.TryGetValue(id, out var entry)) return;
             entry.Polling = false;
-            entry.NextPollAt = now + PollInterval;
+            if (content) entry.NextContentAt = now + PollInterval;
+            else entry.NextPollAt = now + PollInterval;
         }
     }
 }

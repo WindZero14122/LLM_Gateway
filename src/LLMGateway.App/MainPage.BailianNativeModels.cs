@@ -77,22 +77,40 @@ public sealed partial class MainPage
                 Tag = native
             });
 
-        var protocolBox = new TextBox { Header = "该模型的请求协议", IsReadOnly = true };
+        var protocolBox = new ComboBox { Header = "该模型的请求协议", HorizontalAlignment = HorizontalAlignment.Stretch };
         AutomationProperties.SetAutomationId(protocolBox, "BailianNativeModelProtocol");
+        var nativeProtocolItem = new ComboBoxItem();
+        protocolBox.Items.Add(nativeProtocolItem);
+        protocolBox.SelectedIndex = 0;
+        var customEditor = existing is null ? null : new CustomModelProtocolEditor(existing);
+        if (existing is not null) CustomModelProtocolEditor.AddOption(protocolBox, existing.CustomConnectionJson is not null);
+        var requestPaths = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetAutomationId(requestPaths, "BailianNativeRequestPaths");
         var upstreamBox = new TextBox { Header = "上游模型 ID", IsReadOnly = true };
         AutomationProperties.SetAutomationId(upstreamBox, "BailianNativeUpstreamId");
         var nameBox = new TextBox { Header = "显示名称（可选）", MaxLength = 256, Text = existing?.DisplayName ?? string.Empty };
         void UpdateDetails()
         {
             if (typeBox.SelectedItem is not ComboBoxItem { Tag: BailianNativeModel native }) return;
-            protocolBox.Text = ModelEditorProtocolLabels.ProtocolLabel(native.ModelType, LabelContext(native), chosenProtocol: null);
+            nativeProtocolItem.Content = ModelEditorProtocolLabels.ProtocolLabel(native.ModelType, LabelContext(native), chosenProtocol: null);
+            customEditor?.Refresh(protocolBox, native.ModelType);
+            requestPaths.Visibility = CustomModelProtocolEditor.IsSelected(protocolBox) ? Visibility.Collapsed : Visibility.Visible;
+            requestPaths.Text = $"网关入口：POST {native.EndpointPath}";
+            if (native.ModelType == ModelType.VideoGeneration)
+                requestPaths.Text += $"\n任务查询：GET {BailianMediaProvider.VideoTaskPath}<TASK_ID>";
             upstreamBox.Text = native.UpstreamModelId;
             nameBox.PlaceholderText = native.DisplayName;
         }
 
         typeBox.SelectionChanged += (_, _) => UpdateDetails();
+        protocolBox.SelectionChanged += (_, _) => UpdateDetails();
         typeBox.SelectedIndex = 0;
         UpdateDetails();
+        var fields = new StackPanel { Spacing = 8, Children = { typeBox, protocolBox } };
+        if (customEditor is not null) fields.Children.Add(customEditor.Root);
+        fields.Children.Add(requestPaths);
+        fields.Children.Add(upstreamBox);
+        fields.Children.Add(nameBox);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -100,25 +118,32 @@ public sealed partial class MainPage
             PrimaryButtonText = existing is null ? "添加" : "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.None,
-            Content = new StackPanel
-            {
-                Spacing = 8,
-                Children =
-                {
-                    typeBox, protocolBox, upstreamBox, nameBox,
-                    new TextBlock
-                    {
-                        Text = "仅使用百炼 Token Plan 原生端点，不回退到普通百炼计费。是否启用由模型卡片上的开关控制。",
-                        TextWrapping = TextWrapping.Wrap
-                    }
-                }
-            }
+            Content = new ScrollViewer { HorizontalScrollMode = ScrollMode.Disabled, Content = fields }
         };
+        string? customConnection = null;
+        if (customEditor is not null && existing is { PrimaryModelType: { } modelType } original)
+            dialog.PrimaryButtonClick += (_, args) =>
+                args.Cancel = !customEditor.TryBuild(protocolBox, modelType, original, _secretProtector, out customConnection);
         if (await GatewayDialog.ShowWorkAsync(dialog, XamlRoot) != ContentDialogResult.Primary ||
             typeBox.SelectedItem is not ComboBoxItem { Tag: BailianNativeModel selected })
             return;
 
         var name = string.IsNullOrWhiteSpace(nameBox.Text) ? selected.DisplayName : nameBox.Text.Trim();
+        if (existing is not null && (customConnection is not null || existing.CustomConnectionJson is not null))
+        {
+            try
+            {
+                await _repository.SaveProviderModelConnectionAsync(existing,
+                    existing with { DisplayName = name, CustomConnectionJson = customConnection });
+            }
+            catch (InvalidOperationException)
+            {
+                await ShowMessageAsync("模型未保存", "配置已变更或无效，请重新打开模型编辑后重试。", null);
+                return;
+            }
+            await AfterSaveAsync();
+            return;
+        }
         if (existing is not null && string.Equals(existing.DisplayName, name, StringComparison.Ordinal))
             return;
         var saved = existing is null

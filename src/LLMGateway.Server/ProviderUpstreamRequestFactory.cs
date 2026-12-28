@@ -22,6 +22,8 @@ internal static class ProviderUpstreamRequestFactory
         ArgumentNullException.ThrowIfNull(provider);
         var builder = new UriBuilder(provider.EndpointUri);
         var path = builder.Path.TrimEnd('/');
+        if (CustomModelProtocolPolicy.IsRouteId(provider.Id) && !path.EndsWith("/chat/completions", StringComparison.OrdinalIgnoreCase))
+            return SpecialModelEndpointPolicy.ResolveOperation(provider.EndpointUri, "/v1/chat/completions");
         if (provider.Kind == ProviderKind.SenseNovaLegacyApiKey)
         {
             builder.Path = path.EndsWith("/chat-completions", StringComparison.OrdinalIgnoreCase)
@@ -41,6 +43,8 @@ internal static class ProviderUpstreamRequestFactory
         ArgumentNullException.ThrowIfNull(provider);
         var builder = new UriBuilder(provider.EndpointUri);
         var path = builder.Path.TrimEnd('/');
+        if (CustomModelProtocolPolicy.IsRouteId(provider.Id) && !path.EndsWith("/responses", StringComparison.OrdinalIgnoreCase))
+            return SpecialModelEndpointPolicy.ResolveOperation(provider.EndpointUri, "/v1/responses");
         builder.Path = path.EndsWith("/responses", StringComparison.OrdinalIgnoreCase)
             ? path
             : path + "/responses";
@@ -50,12 +54,7 @@ internal static class ProviderUpstreamRequestFactory
     public static Uri DecisionsEndpoint(Provider provider)
     {
         ArgumentNullException.ThrowIfNull(provider);
-        var builder = new UriBuilder(provider.EndpointUri);
-        var path = builder.Path.TrimEnd('/');
-        builder.Path = path.EndsWith("/decisions", StringComparison.OrdinalIgnoreCase)
-            ? path
-            : path + "/decisions";
-        return builder.Uri;
+        return SpecialModelEndpointPolicy.ResolveOperation(provider.EndpointUri, "/v1/decisions");
     }
 
     public static Uri EmbeddingsEndpoint(Provider provider)
@@ -83,6 +82,8 @@ internal static class ProviderUpstreamRequestFactory
         ArgumentNullException.ThrowIfNull(provider);
         var builder = new UriBuilder(provider.EndpointUri);
         var path = builder.Path.TrimEnd('/');
+        if (CustomModelProtocolPolicy.IsRouteId(provider.Id) && !path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase))
+            return SpecialModelEndpointPolicy.ResolveOperation(provider.EndpointUri, "/v1/messages");
         builder.Path = path.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
             ? path
             : string.IsNullOrEmpty(path) ? "/v1/messages" : path + "/messages";
