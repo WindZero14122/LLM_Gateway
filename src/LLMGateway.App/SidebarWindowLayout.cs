@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -41,10 +42,24 @@ internal readonly record struct SidebarJoinMetrics(double HeaderRadiusY, double 
 
 public static class SidebarWindowLayout
 {
+    public const string MinimumWidthSettingKey = "Inspiration.MinimumWidthDip";
     public const int MinimumWidthDip = 352;
     public const int MinimumHeightDip = 480;
     public const int MaximumWidthDip = 3840;
     public const int MaximumHeightDip = 2160;
+
+    public static int NormalizeMinimumWidth(double widthDip)
+        => double.IsFinite(widthDip)
+            ? (int)Math.Clamp(Math.Round(widthDip), MinimumWidthDip, MaximumWidthDip)
+            : MinimumWidthDip;
+
+    public static int ParseMinimumWidth(string? value)
+        => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var widthDip)
+            ? NormalizeMinimumWidth(widthDip)
+            : MinimumWidthDip;
+
+    public static int GetMinimumWidthPixels(int minimumWidthDip, double scale, int workAreaWidth = int.MaxValue)
+        => (int)Math.Min(Math.Ceiling(NormalizeMinimumWidth(minimumWidthDip) * scale), workAreaWidth);
 
     public static SidebarWindowBounds? ParseBounds(string? json)
     {
@@ -93,12 +108,13 @@ public static class SidebarWindowLayout
     public static bool ShouldBlockSystemCommand(bool locked, long command)
         => locked && SidebarWindowGeometryGuard.ShouldBlockSystemCommand(command);
 
-    public static (int Width, int Height) ScaleAndClampSize(double widthDip, double heightDip, double scale)
+    public static (int Width, int Height) ScaleAndClampSize(
+        double widthDip, double heightDip, double scale, int minimumWidthDip = MinimumWidthDip)
     {
         if (!double.IsFinite(widthDip) || !double.IsFinite(heightDip) || !double.IsFinite(scale) || scale <= 0)
             throw new ArgumentOutOfRangeException(nameof(widthDip), "侧边栏尺寸和缩放比例必须是有效正数。");
 
-        var minimumWidth = (int)Math.Ceiling(MinimumWidthDip * scale);
+        var minimumWidth = GetMinimumWidthPixels(minimumWidthDip, scale);
         var minimumHeight = (int)Math.Ceiling(MinimumHeightDip * scale);
         var maximumWidth = Math.Max(minimumWidth, (int)Math.Floor(MaximumWidthDip * scale));
         var maximumHeight = Math.Max(minimumHeight, (int)Math.Floor(MaximumHeightDip * scale));
@@ -115,14 +131,15 @@ public static class SidebarWindowLayout
         int height,
         int workAreaWidth,
         int workAreaHeight,
-        double dpiScale = 1.0)
+        double dpiScale = 1.0,
+        int minimumWidthDip = MinimumWidthDip)
     {
         if (workAreaWidth <= 0 || workAreaHeight <= 0)
             throw new ArgumentOutOfRangeException(nameof(workAreaWidth), "工作区尺寸必须为正数。");
         if (!double.IsFinite(dpiScale) || dpiScale <= 0)
             throw new ArgumentOutOfRangeException(nameof(dpiScale), "DPI 缩放比例必须为有效正数。");
 
-        var minimumWidth = (int)Math.Min(Math.Ceiling(MinimumWidthDip * dpiScale), workAreaWidth);
+        var minimumWidth = GetMinimumWidthPixels(minimumWidthDip, dpiScale, workAreaWidth);
         var minimumHeight = (int)Math.Min(Math.Ceiling(MinimumHeightDip * dpiScale), workAreaHeight);
         return (
             Math.Clamp(width, minimumWidth, workAreaWidth),
@@ -151,9 +168,10 @@ public static class SidebarWindowLayout
         int workHeight,
         double dpiScale = 1.0,
         int horizontalFrameInset = 0,
-        int bottomFrameInset = 0)
+        int bottomFrameInset = 0,
+        int minimumWidthDip = MinimumWidthDip)
     {
-        var (clampedWidth, clampedHeight) = ClampSize(width, height, workWidth, workHeight, dpiScale);
+        var (clampedWidth, clampedHeight) = ClampSize(width, height, workWidth, workHeight, dpiScale, minimumWidthDip);
         var horizontalInset = Math.Max(0, horizontalFrameInset);
         var bottomInset = Math.Max(0, bottomFrameInset);
         var minimumX = (long)workX - horizontalInset;

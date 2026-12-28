@@ -342,7 +342,7 @@ public sealed class SidebarWindowLayoutTests
     }
 
     [Fact]
-    public void Minimum_width_is_increased_by_exactly_ten_percent_everywhere_without_changing_tabs()
+    public void Default_minimum_width_is_exposed_separately_from_current_window_size()
     {
         Assert.Equal(352, SidebarWindowLayout.MinimumWidthDip);
         Assert.Equal(62, SidebarTabStripLogic.FixedTabWidthDip);
@@ -358,7 +358,31 @@ public sealed class SidebarWindowLayoutTests
         var widthBox = Assert.Single(mainPageXaml.Descendants(ui + "NumberBox"),
             box => (string?)box.Attribute(x + "Name") == "SidebarWidthBox");
         Assert.Equal("352", (string?)widthBox.Attribute("Minimum"));
+        var minimumWidthBox = Assert.Single(mainPageXaml.Descendants(ui + "NumberBox"),
+            box => (string?)box.Attribute(x + "Name") == "SidebarMinimumWidthBox");
+        Assert.Equal("352", (string?)minimumWidthBox.Attribute("Value"));
+        Assert.Equal("352", (string?)minimumWidthBox.Attribute("Minimum"));
+        Assert.Equal("3840", (string?)minimumWidthBox.Attribute("Maximum"));
         Assert.Contains("SidebarWindowLayout.MinimumWidthDip", mainPageSource, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(null, 352)]
+    [InlineData("invalid", 352)]
+    [InlineData("120", 352)]
+    [InlineData("640", 640)]
+    [InlineData("9000", 3840)]
+    public void Stored_minimum_width_is_independent_and_bounded(string? stored, int expected)
+        => Assert.Equal(expected, SidebarWindowLayout.ParseMinimumWidth(stored));
+
+    [Fact]
+    public void Custom_minimum_applies_in_physical_pixels_to_presets_and_restored_bounds()
+    {
+        Assert.Equal(902, SidebarWindowLayout.GetMinimumWidthPixels(601, 1.5));
+        Assert.Equal((902, 900), SidebarWindowLayout.ScaleAndClampSize(380, 600, 1.5, 601));
+        Assert.Equal((1020, 900), SidebarWindowLayout.ScaleAndClampSize(680, 600, 1.5, 601));
+        Assert.Equal((0, 0, 800, 760), SidebarWindowLayout.ClampBounds(
+            200, 0, 520, 760, 0, 0, 800, 900, 1.5, minimumWidthDip: 601));
     }
 
     [Fact]

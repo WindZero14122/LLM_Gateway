@@ -66,6 +66,7 @@ public sealed partial class InspirationWindow : Window
     private readonly WindowThemeBinding? _themeBinding;
     private XamlRoot? _dpiRoot;
     private double _preferredMinimumScale;
+    private int _minimumWidthDip = SidebarWindowLayout.MinimumWidthDip;
     private bool _layoutLocked;
     private bool _initialWindowSettingsRestored;
     private bool _restoringWindowSettings;
@@ -324,6 +325,8 @@ public sealed partial class InspirationWindow : Window
             var locked = bounds.Locked;
             if (_layoutLocked) SetLayoutLocked(false);
             else _geometryGuard.IsLocked = false;
+            if (locked && AppWindow.Presenter is OverlappedPresenter restoringPresenter)
+                restoringPresenter.PreferredMinimumWidth = null;
 
             try
             {
@@ -340,7 +343,7 @@ public sealed partial class InspirationWindow : Window
             Activate();
             try
             {
-                ApplyVisibleFrameClamp();
+                ApplyVisibleFrameClamp(locked);
             }
             catch (Exception exception)
             {
@@ -382,6 +385,7 @@ public sealed partial class InspirationWindow : Window
             _restoringWindowSettings = false;
         }
 
+        if (!_layoutLocked) TryEnforceMinimumWidth();
         UpdatePageActivation();
         if (_selectedTab == SidebarTab.Inspiration) PageContent.Refresh();
         if (_selectedTab == SidebarTab.Terminal) TerminalPageContent.OnActivated();
@@ -671,6 +675,8 @@ public sealed partial class InspirationWindow : Window
             await TrySelectProjectAsync(selectedProject, persistSelection: false, waitForInitialization: false);
 
             var saved = await _settingsRepository.GetAppSettingAsync(BoundsSettingKey);
+            _minimumWidthDip = SidebarWindowLayout.ParseMinimumWidth(
+                await _settingsRepository.GetAppSettingAsync(SidebarWindowLayout.MinimumWidthSettingKey));
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
             var savedTabOrder = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey);
             var savedTabVisibility = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
@@ -759,6 +765,7 @@ public sealed partial class InspirationWindow : Window
         var initialScale = GetWindowDpiScale(handle) ??
                            (IsValidDpiScale(bounds.DpiScale) ? bounds.DpiScale!.Value : 1.0);
         var initialInset = EstimateFrameInset(initialScale);
+        var minimumWidthDip = bounds.Locked ? SidebarWindowLayout.MinimumWidthDip : _minimumWidthDip;
         var work = area.WorkArea;
         var provisional = SidebarWindowLayout.ClampBounds(
             bounds.X,
@@ -771,7 +778,8 @@ public sealed partial class InspirationWindow : Window
             work.Height,
             initialScale,
             initialInset,
-            initialInset);
+            initialInset,
+            minimumWidthDip);
         AppWindow.MoveAndResize(new RectInt32(provisional.X, provisional.Y, provisional.Width, provisional.Height));
 
         // Let the HWND process WM_DPICHANGED after moving to the saved display.
@@ -784,7 +792,8 @@ public sealed partial class InspirationWindow : Window
         var (targetWidth, targetHeight) = SidebarWindowLayout.ScaleAndClampSize(
             bounds.Width / sourceScale,
             bounds.Height / sourceScale,
-            targetScale);
+            targetScale,
+            minimumWidthDip);
         var hasFrameInsets = TryGetFrameInsets(handle, out var horizontalInset, out var bottomInset);
         if (!hasFrameInsets)
         {
@@ -807,7 +816,8 @@ public sealed partial class InspirationWindow : Window
             work.Height,
             targetScale,
             horizontalInset,
-            bottomInset);
+            bottomInset,
+            minimumWidthDip);
 
         var currentPosition = AppWindow.Position;
         var currentSize = AppWindow.Size;
@@ -828,7 +838,7 @@ public sealed partial class InspirationWindow : Window
         };
     }
 
-    private void ApplyVisibleFrameClamp()
+    private void ApplyVisibleFrameClamp(bool locked = false, (int Width, int Height)? requestedSize = null)
     {
         if (AppWindow.Presenter is not OverlappedPresenter { State: OverlappedPresenterState.Restored }) return;
 
@@ -843,24 +853,23 @@ public sealed partial class InspirationWindow : Window
         }
 
         var current = _committedBounds;
-        var area = DisplayArea.GetFromRect(
-            new RectInt32(current.X, current.Y, current.Width, current.Height),
-            DisplayAreaFallback.Nearest);
+        var area = GetCurrentDisplayArea();
         if (area is null) return;
 
         var work = area.WorkArea;
         var target = SidebarWindowLayout.ClampBounds(
             current.X,
             current.Y,
-            current.Width,
-            current.Height,
+            requestedSize?.Width ?? current.Width,
+            requestedSize?.Height ?? current.Height,
             work.X,
             work.Y,
             work.Width,
             work.Height,
             dpiScale,
             horizontalInset,
-            bottomInset);
+            bottomInset,
+            locked ? SidebarWindowLayout.MinimumWidthDip : _minimumWidthDip);
         var position = AppWindow.Position;
         var size = AppWindow.Size;
         if (position.X == target.X && position.Y == target.Y &&
@@ -1052,7 +1061,8 @@ public sealed partial class InspirationWindow : Window
 
     private void OnSidebarXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs? args)
     {
-        if (_windowClosed || _layoutLocked || Math.Abs(sender.RasterizationScale - _preferredMinimumScale) < 0.001)
+        if (_windowClosed || _layoutLocked || _restoringWindowSettings ||
+            Math.Abs(sender.RasterizationScale - _preferredMinimumScale) < 0.001)
             return;
         if (AppWindow.Presenter is OverlappedPresenter presenter)
             ApplyPreferredMinimumSize(presenter);
@@ -1064,9 +1074,56 @@ public sealed partial class InspirationWindow : Window
                     PageContent.XamlRoot?.RasterizationScale ??
                     1.0;
         if (_layoutLocked) return;
-        presenter.PreferredMinimumWidth = (int)Math.Ceiling(SidebarWindowLayout.MinimumWidthDip * scale);
+        var minimumWidth = GetEffectiveMinimumWidthPixels(scale);
+        if (presenter.PreferredMinimumWidth != minimumWidth)
+            presenter.PreferredMinimumWidth = minimumWidth;
         presenter.PreferredMinimumHeight = (int)Math.Ceiling(SidebarWindowLayout.MinimumHeightDip * scale);
         _preferredMinimumScale = scale;
+    }
+
+    private int GetEffectiveMinimumWidthPixels(double scale)
+        => SidebarWindowLayout.GetMinimumWidthPixels(_minimumWidthDip, scale, GetCurrentWorkAreaWidth());
+
+    private int GetCurrentWorkAreaWidth()
+        => GetCurrentDisplayArea()?.WorkArea.Width ?? int.MaxValue;
+
+    private DisplayArea? GetCurrentDisplayArea()
+    {
+        var position = AppWindow.Position;
+        var size = AppWindow.Size;
+        return DisplayArea.GetFromRect(
+            new RectInt32(position.X, position.Y, size.Width, size.Height), DisplayAreaFallback.Nearest);
+    }
+
+    internal async Task ApplyMinimumWidthAsync(int minimumWidthDip)
+    {
+        await _initializationTask;
+        if (_windowClosed) return;
+
+        _minimumWidthDip = minimumWidthDip;
+        if (!_layoutLocked && !_restoringWindowSettings) EnforceMinimumWidth();
+    }
+
+    private void TryEnforceMinimumWidth()
+    {
+        try { EnforceMinimumWidth(); }
+        catch (Exception exception)
+        {
+            App.WriteDiagnosticLog(LLMGateway.Server.Logging.GatewayLogEvent.ApplicationFailure, exception);
+        }
+    }
+
+    private void EnforceMinimumWidth()
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+
+        ApplyPreferredMinimumSize(presenter);
+        if (presenter.State == OverlappedPresenterState.Restored && AppWindow.IsVisible &&
+            presenter.PreferredMinimumWidth is { } minimumWidth && AppWindow.Size.Width < minimumWidth)
+        {
+            _committedBounds = CaptureCurrentBoundsSnapshot();
+            ApplyVisibleFrameClamp();
+        }
     }
 
     private void LayoutLockButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -1080,7 +1137,11 @@ public sealed partial class InspirationWindow : Window
         {
             SetLayoutLocked(requestedLocked);
             _boundsDebounceTimer.Stop();
-            if (await PersistWindowSettingsAsync()) return;
+            if (await PersistWindowSettingsAsync())
+            {
+                if (!requestedLocked) TryEnforceMinimumWidth();
+                return;
+            }
 
             SetLayoutLocked(previousLocked);
             await ShowLayoutLockFailureAsync();
@@ -1916,6 +1977,8 @@ public sealed partial class InspirationWindow : Window
         }
 
         var geometryChanged = args.DidPositionChange || args.DidSizeChange;
+        if (args.DidPositionChange && !_layoutLocked && AppWindow.Presenter is OverlappedPresenter movedPresenter)
+            ApplyPreferredMinimumSize(movedPresenter);
         if (state == OverlappedPresenterState.Restored && geometryChanged)
         {
             _committedBounds = CaptureCurrentBoundsSnapshot();
@@ -1941,19 +2004,15 @@ public sealed partial class InspirationWindow : Window
         await _initializationTask;
         if (_layoutLocked)
             throw new SidebarLayoutLockedException();
-        var scale = PageContent.XamlRoot?.RasterizationScale ?? 1.0;
-        var (targetW, targetH) = SidebarWindowLayout.ScaleAndClampSize(widthDip, heightDip, scale);
-        AppWindow.Resize(new SizeInt32(targetW, targetH));
-        _committedBounds = _committedBounds with
-        {
-            X = AppWindow.Position.X,
-            Y = AppWindow.Position.Y,
-            Width = targetW,
-            Height = targetH,
-            Locked = false,
-            DpiScale = GetWindowDpiScale(WinRT.Interop.WindowNative.GetWindowHandle(this)) ?? scale,
-            IsMaximized = false
-        };
+        if (_restoringWindowSettings)
+            throw new InvalidOperationException("侧边栏正在恢复布局，请稍后重试。");
+        if (AppWindow.Presenter is OverlappedPresenter { State: not OverlappedPresenterState.Restored } presenter)
+            presenter.Restore();
+
+        var scale = GetWindowDpiScale(WinRT.Interop.WindowNative.GetWindowHandle(this)) ??
+                    PageContent.XamlRoot?.RasterizationScale ?? 1.0;
+        _committedBounds = CaptureCurrentBoundsSnapshot();
+        ApplyVisibleFrameClamp(requestedSize: SidebarWindowLayout.ScaleAndClampSize(widthDip, heightDip, scale, _minimumWidthDip));
         await PersistWindowSettingsAsync();
     }
 

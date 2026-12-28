@@ -472,6 +472,9 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
         if (icon != IntPtr.Zero) DestroyIcon(icon);
     }
 
+    internal Task ApplySidebarMinimumWidthAsync(int minimumWidthDip)
+        => _inspirationWindow?.ApplyMinimumWidthAsync(minimumWidthDip) ?? Task.CompletedTask;
+
     /// <summary>Applies sidebar dimensions live, or persists the unlocked preference when it is closed.</summary>
     public async Task<SidebarResizeResult> TryResizeInspirationWindowAsync(
         int widthDip,

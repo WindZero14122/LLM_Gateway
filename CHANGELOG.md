@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.17.2
+
+- 「设置 → 窗口与启动」可手动设置外置侧边栏最小宽度，默认 352 DIP。拖动、尺寸预设和重开窗口时均遵守此下限；布局锁定时不改动窗口，解锁后生效。
+
 ## 1.17.1
 
 - 修复 Codex 统计模式下「统一上下文长度」（`CodexUnifiedContextComboBox`）不生效的问题：开启时按 `min(原生 max_context_window 或 context_window, 所选上限)` 统一收口原生行、别名行、隐藏 `codex-auto-review` 行及未收录路由模型的 `context_window` / `max_context_window`，并在扩大至模型原生上限内时同步更新 90% 的 `auto_compact_token_limit`；关闭时仍完全保留原生值。

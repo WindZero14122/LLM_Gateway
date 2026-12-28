@@ -1175,7 +1175,7 @@
                                     </Border>
 
                                     <Border Margin="0,8,0,0" Padding="0,12,0,0" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
-                                        <StackPanel Spacing="10">
+                                        <StackPanel x:Name="SidebarSizeSettingsPanel" Spacing="10" SizeChanged="SidebarSizeSettingsPanel_SizeChanged">
                                             <TextBlock Text="外置侧边栏尺寸与位置" Style="{ThemeResource BodyStrongTextBlockStyle}" />
                                             <TextBlock Text="拖动或调整大小后会自动保存；锁定时无法调整。也可以选择预设尺寸。" Opacity="0.68" TextWrapping="Wrap" />
                                             <StackPanel x:Name="SidebarPresetsPanel" Orientation="Horizontal" Spacing="8">
@@ -1188,6 +1188,24 @@
                                                 <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="352" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
                                                 <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
                                                 <Button Content="应用尺寸" Click="ApplySidebarSizeButton_Click" VerticalAlignment="Bottom" Padding="16,6" Style="{ThemeResource AccentButtonStyle}" />
+                                            </StackPanel>
+                                            <StackPanel x:Name="SidebarMinimumWidthPanel" Orientation="Horizontal" Spacing="16">
+                                                <NumberBox x:Name="SidebarMinimumWidthBox"
+                                                           Header="最小宽度 (DIP)"
+                                                           AutomationProperties.AutomationId="SidebarMinimumWidthBox"
+                                                           Value="352"
+                                                           Minimum="352"
+                                                           Maximum="3840"
+                                                           SmallChange="10"
+                                                           LargeChange="50"
+                                                           SpinButtonPlacementMode="Inline"
+                                                           Width="140" HorizontalAlignment="Left" />
+                                                <Button x:Name="ApplySidebarMinimumWidthButton"
+                                                        Content="应用最小宽度"
+                                                        AutomationProperties.AutomationId="ApplySidebarMinimumWidthButton"
+                                                        Click="ApplySidebarMinimumWidthButton_Click"
+                                                        VerticalAlignment="Bottom"
+                                                        Padding="16,6" />
                                             </StackPanel>
                                         </StackPanel>
                                     </Border>

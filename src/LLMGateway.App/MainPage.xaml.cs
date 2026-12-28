@@ -564,18 +564,6 @@ public sealed partial class MainPage : Page
                 ProviderCredentialBulkActions.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
             }
 
-            if (SettingsSectionState.IsLoaded)
-            {
-                if (SidebarPresetsPanel is not null)
-                {
-                    SidebarPresetsPanel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-                }
-                if (SidebarDimensionsPanel is not null)
-                {
-                    SidebarDimensionsPanel.Orientation = compact ? Orientation.Vertical : Orientation.Horizontal;
-                }
-            }
-
             _responsiveAppliedNarrow = narrow;
             _responsiveAppliedCompact = compact;
             _responsiveAppliedWideMargin = _responsiveWideMargin;
@@ -1794,6 +1782,7 @@ private void UpdateGatewayStatus()
             if (autoStartEnabled)
                 App.SetAutoStart(true, autoStartSilentEnabled);
 
+            await LoadSidebarMinimumWidthAsync();
             var boundsJson = await _repository.GetAppSettingAsync("Inspiration.WindowBounds");
             if (!string.IsNullOrWhiteSpace(boundsJson))
             {
@@ -2300,6 +2289,7 @@ private void UpdateGatewayStatus()
 
                 if (SettingsSectionState.IsLoaded)
                 {
+                    await LoadSidebarMinimumWidthAsync();
                     var boundsJson = await _repository.GetAppSettingAsync("Inspiration.WindowBounds");
                     if (!string.IsNullOrWhiteSpace(boundsJson))
                     {
@@ -13019,13 +13009,85 @@ private void UpdateGatewayStatus()
         _ = ApplySidebarDimensionsAsync(680, 820);
     }
 
+    private void SidebarSizeSettingsPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.PreviousSize.Width == e.NewSize.Width) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (SidebarSizeSettingsPanel is not { } panel) return;
+            var orientation = panel.ActualWidth < 440 ? Orientation.Vertical : Orientation.Horizontal;
+            SidebarPresetsPanel.Orientation = orientation;
+            SidebarDimensionsPanel.Orientation = orientation;
+            SidebarMinimumWidthPanel.Orientation = orientation;
+        });
+    }
+
+    private int _savedSidebarMinimumWidthDip = SidebarWindowLayout.MinimumWidthDip;
+
+    private async Task LoadSidebarMinimumWidthAsync()
+    {
+        var stored = await _repository.GetAppSettingAsync(SidebarWindowLayout.MinimumWidthSettingKey);
+        if (!ApplySidebarMinimumWidthButton.IsEnabled) return;
+
+        _savedSidebarMinimumWidthDip = SidebarWindowLayout.ParseMinimumWidth(stored);
+        SidebarMinimumWidthBox.Value = _savedSidebarMinimumWidthDip;
+    }
+
+    private void ApplySidebarMinimumWidthButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (!ApplySidebarMinimumWidthButton.IsEnabled) return;
+        if (!double.IsFinite(SidebarMinimumWidthBox.Value))
+        {
+            SidebarMinimumWidthBox.Value = _savedSidebarMinimumWidthDip;
+            return;
+        }
+
+        var minimumWidth = SidebarWindowLayout.NormalizeMinimumWidth(SidebarMinimumWidthBox.Value);
+        ApplySidebarMinimumWidthButton.IsEnabled = false;
+        SidebarMinimumWidthBox.IsEnabled = false;
+        try
+        {
+            try
+            {
+                await _repository.SetAppSettingAsync(
+                    SidebarWindowLayout.MinimumWidthSettingKey,
+                    minimumWidth.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (Exception exception)
+            {
+                SidebarMinimumWidthBox.Value = _savedSidebarMinimumWidthDip;
+                await ShowMessageAsync("侧边栏最小宽度保存失败", exception.Message, exception);
+                return;
+            }
+
+            _savedSidebarMinimumWidthDip = minimumWidth;
+            SidebarMinimumWidthBox.Value = minimumWidth;
+            try
+            {
+                if (Application.Current is App app) await app.ApplySidebarMinimumWidthAsync(minimumWidth);
+            }
+            catch (Exception exception)
+            {
+                await ShowMessageAsync("最小宽度已保存", "当前侧边栏未能更新，请重新打开侧边栏或重试。", exception);
+                return;
+            }
+
+            await ShowMessageAsync("最小宽度已保存", $"侧边栏最小宽度设为 {minimumWidth} DIP。", null);
+        }
+        finally
+        {
+            SidebarMinimumWidthBox.IsEnabled = true;
+            ApplySidebarMinimumWidthButton.IsEnabled = true;
+        }
+    }, nameof(ApplySidebarMinimumWidthButton_Click), ShowAsyncEventFailure);
+
     private void ApplySidebarSizeButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         var w = (int)Math.Clamp(Math.Round(SidebarWidthBox.Value), SidebarWindowLayout.MinimumWidthDip, SidebarWindowLayout.MaximumWidthDip);
         var h = (int)Math.Clamp(Math.Round(SidebarHeightBox.Value), SidebarWindowLayout.MinimumHeightDip, SidebarWindowLayout.MaximumHeightDip);
         var applied = await ApplySidebarDimensionsAsync(w, h);
         if (applied)
-            await ShowMessageAsync("已应用尺寸", $"外置侧边栏已调整为 {w} × {h} 像素。", null);
+            await ShowMessageAsync("已应用尺寸", "外置侧边栏尺寸已保存，宽度以最小宽度和屏幕可用范围为准。", null);
     }, nameof(ApplySidebarSizeButton_Click), ShowAsyncEventFailure);
 
     private async Task<bool> ApplySidebarDimensionsAsync(int width, int height)
