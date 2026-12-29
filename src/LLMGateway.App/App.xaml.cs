@@ -97,6 +97,7 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
     internal ElementMarkerSettings ElementMarkerPreferences { get; private set; } = null!;
     internal MainWindowBackgroundImageStore MainWindowBackgroundImageStore { get; private set; } = null!;
     internal MainWindowBackgroundSettings MainWindowBackgroundPreferences { get; private set; } = null!;
+    internal UiTypographySettings UiTypographyPreferences { get; private set; } = null!;
 
     internal ProgressCheckController ProgressChecks => _progressChecks;
 
@@ -250,6 +251,15 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
                 values => _configurationRepository.SetAppSettingsAsync(values),
                 MainWindowBackgroundImageStore,
                 exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "MainWindowBackgroundSettings"));
+            UiTypographyPreferences = AppTypographyResources.InitializeStartup(
+                Resources,
+                keys => Task.Run(async () =>
+                {
+                    await _configurationRepository.InitializeAsync();
+                    return await _configurationRepository.GetAppSettingsAsync(keys);
+                }),
+                values => _configurationRepository.SetAppSettingsAsync(values),
+                exception => WriteDiagnosticLog(GatewayLogEvent.ApplicationFailure, exception, "UiTypographySettings"));
             MainWindowBackgroundPreferences.Changed += () =>
                 DropdownGlass.SetPreferences(MainWindowBackgroundPreferences.MaterialStyle, MainWindowBackgroundPreferences.Mode);
             GatewayDialog.AttachDialogAppearance = (dialog, root) =>

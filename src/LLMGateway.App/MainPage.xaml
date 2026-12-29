@@ -1148,6 +1148,9 @@
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="AppearanceSettingsCard">
                                 <controls:AppearanceSettingsControl x:Name="AppearanceSettingsPanel" Loaded="AppearanceSettingsControl_Loaded" />
                             </Border>
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="TypographySettingsCard">
+                                <controls:TypographySettingsControl x:Name="TypographySettingsPanel" Loaded="TypographySettingsControl_Loaded" />
+                            </Border>
                         </StackPanel>
                         <StackPanel x:Name="SettingsWindowPanel" Spacing="12" Visibility="Collapsed">
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">

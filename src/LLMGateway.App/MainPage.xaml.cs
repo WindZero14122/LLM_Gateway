@@ -12832,6 +12832,12 @@ private void UpdateGatewayStatus()
         }
     }
 
+    private void TypographySettingsControl_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is TypographySettingsControl control && Application.Current is App app)
+            control.Connect(app.UiTypographyPreferences);
+    }
+
     private readonly HashSet<Border> _materialCards = new();
 
     private void MaterialCard_Loaded(object sender, RoutedEventArgs args)

@@ -302,7 +302,8 @@ try {
     if ($null -ne $companionReparse) { throw 'Refusing to clean companion staging containing reparse points.' }
     Remove-Item -LiteralPath $resolvedCompanion -Recurse -Force
 
-    foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri', 'Assets/AppIcon.ico')) {
+    foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri', 'Assets/AppIcon.ico',
+            'Assets/Fonts/MiSansVF.ttf', 'ThirdPartyNotices/MiSans-LICENSE.pdf')) {
         $resourcePath = Join-Path $stageDirectory $requiredResource
         if (-not (Test-Path -LiteralPath $resourcePath -PathType Leaf)) {
             throw "Published app is missing UI resource $requiredResource."

@@ -115,6 +115,15 @@ public sealed partial class InspirationWindow : Window
         PageNavigationButton.AddHandler(UIElement.KeyDownEvent, _pageNavigationKeyDownHandler, true);
         if (Application.Current is App appearanceApp)
         {
+            AppTypographyResources.ApplyToWindowRoot(
+                appearanceApp.UiTypographyPreferences.StartupApplied,
+                WindowTitleBar,
+                PageContent,
+                FilesPageContent,
+                CostPageContent,
+                BrowserPageContent,
+                TerminalPageContent,
+                GitPageContent);
             _themeBinding = new WindowThemeBinding(WindowRoot, appearanceApp.MainWindowBackgroundPreferences);
             BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
             BackgroundSurface.Attach(appearanceApp.MainWindowBackgroundPreferences, appearanceApp.MainWindowBackgroundImageStore, isPreviewMode: false);

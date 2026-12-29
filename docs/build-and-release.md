@@ -39,6 +39,7 @@ pwsh -File eng/Validate-Project.ps1
 ## 构建脚本与实现陷阱
 
 - 不要删除 App publish 的 WinUI XAML/PRI 复制目标，`PublishTrimmed` 必须保持 `false`，self-contained 运行时库修正目标必须保留。这些目标避免未打包 WinUI 的 `0xc000027b` 启动崩溃和错误 .NET 运行时覆盖。
+- 安装包附带原版 MiSans 可变字体 `Assets/Fonts/MiSansVF.ttf`（字体族 `MiSans VF`）和 `ThirdPartyNotices/MiSans-LICENSE.pdf`。字体来自[小米官方合集](https://hyperos.mi.com/font-download/MiSans_Global_ALL.zip)中的 `MiSans.zip` → `MiSans/MiSans VF.ttf`，未修改、未注册为 Windows 系统字体。两项内容均须通过安装器资源门禁。
 - 正式发布不使用 `bin/Release` 下的 framework-dependent apphost，也不把 loose publish 目录当交付物。`eng/Build-Installer.ps1` 负责 self-contained staging、版本、XBF/PRI、运行时、资源和 PE 架构门禁；`eng/Publish-App.ps1` 只是兼容入口。
 - `eng/Build-Installer.ps1` 默认构建共享运行库的离线 Fluent 单 EXE，不自动运行或安装。输出仍为 `Release/LLMGateway-Setup-<version>-<arch>.exe`；`-Output` 只接受仓库 `Release/` 下的 `.exe`。仅排障可显式用 `-LegacyInno`，默认生成带 `-LegacyInno` 后缀的文件，不用于发布。`artifacts/installer-staging` 是可再生临时区，不能在仍有构建/测试或证据需要时清空。
 - 发布路径、staging 路径和 Recycle/清理目标必须拒绝重解析点并验证位于预期根目录。脚本在 `finally` 重新解析精确 stage 路径后只删本次唯一目录。

@@ -29,6 +29,8 @@
   <ItemGroup>
     <Compile Include="..\..\src\LLMGateway.App\BasaltDeploymentCoordinator.cs" Link="App\BasaltDeploymentCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\UiAsyncEventGuard.cs" Link="App\UiAsyncEventGuard.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\UiTypographyPolicy.cs" Link="App\UiTypographyPolicy.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\UiTypographySettings.cs" Link="App\UiTypographySettings.cs" />
     <Compile Include="..\..\src\LLMGateway.App\MediaMcpDesktopConfig.cs" Link="App\MediaMcpDesktopConfig.cs" />
     <Compile Include="..\..\src\LLMGateway.App\McpCredentialDialogPresentation.cs" Link="App\McpCredentialDialogPresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SpecialApiGrantEdit.cs" Link="App\SpecialApiGrantEdit.cs" />

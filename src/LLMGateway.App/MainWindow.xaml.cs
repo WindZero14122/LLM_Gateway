@@ -26,6 +26,7 @@ public sealed partial class MainWindow : Window
     {
         InitializeComponent();
         var app = (App)Application.Current;
+        AppTypographyResources.ApplyToWindowRoot(app.UiTypographyPreferences.StartupApplied, AppTitleBar, RootFrame);
         _themeBinding = new WindowThemeBinding(WindowRootGrid, app.MainWindowBackgroundPreferences);
         ElementMarker.Attach(this, app.ElementMarkerPreferences, () =>
         {

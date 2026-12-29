@@ -680,7 +680,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
 }
 
 // This partial is compiled only in the native geometry fixture. The real Settings
-// XAML expects these two preference services before entering the page. Use the
+// XAML expects these preference services before entering the page. Use the
 // existing fixture-only repository; do not call App.OnLaunched or start any broker.
 public partial class App
 {
@@ -695,6 +695,10 @@ public partial class App
             keys => repository.GetAppSettingsAsync(keys, token),
             values => repository.SetAppSettingsAsync(values, token),
             MainWindowBackgroundImageStore);
+        UiTypographyPreferences = AppTypographyResources.InitializeStartup(
+            Resources,
+            keys => repository.GetAppSettingsAsync(keys, token),
+            values => repository.SetAppSettingsAsync(values, token));
         await ElementMarkerPreferences.LoadAsync();
         await MainWindowBackgroundPreferences.LoadAsync();
     }
