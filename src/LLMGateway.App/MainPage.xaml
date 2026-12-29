@@ -1197,7 +1197,7 @@
                                                            Header="最小宽度 (DIP)"
                                                            AutomationProperties.AutomationId="SidebarMinimumWidthBox"
                                                            Value="352"
-                                                           Minimum="352"
+                                                           Minimum="100"
                                                            Maximum="3840"
                                                            SmallChange="10"
                                                            LargeChange="50"

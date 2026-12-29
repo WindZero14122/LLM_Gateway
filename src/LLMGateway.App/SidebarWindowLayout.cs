@@ -44,13 +44,14 @@ public static class SidebarWindowLayout
 {
     public const string MinimumWidthSettingKey = "Inspiration.MinimumWidthDip";
     public const int MinimumWidthDip = 352;
+    public const int MinimumAllowedWidthDip = 100;
     public const int MinimumHeightDip = 480;
     public const int MaximumWidthDip = 3840;
     public const int MaximumHeightDip = 2160;
 
     public static int NormalizeMinimumWidth(double widthDip)
         => double.IsFinite(widthDip)
-            ? (int)Math.Clamp(Math.Round(widthDip), MinimumWidthDip, MaximumWidthDip)
+            ? (int)Math.Clamp(Math.Round(widthDip), MinimumAllowedWidthDip, MaximumWidthDip)
             : MinimumWidthDip;
 
     public static int ParseMinimumWidth(string? value)

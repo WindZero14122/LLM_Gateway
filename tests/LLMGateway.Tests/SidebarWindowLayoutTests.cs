@@ -345,6 +345,7 @@ public sealed class SidebarWindowLayoutTests
     public void Default_minimum_width_is_exposed_separately_from_current_window_size()
     {
         Assert.Equal(352, SidebarWindowLayout.MinimumWidthDip);
+        Assert.Equal(100, SidebarWindowLayout.MinimumAllowedWidthDip);
         Assert.Equal(62, SidebarTabStripLogic.FixedTabWidthDip);
 
         var repoRoot = FindRepositoryRoot();
@@ -361,7 +362,7 @@ public sealed class SidebarWindowLayoutTests
         var minimumWidthBox = Assert.Single(mainPageXaml.Descendants(ui + "NumberBox"),
             box => (string?)box.Attribute(x + "Name") == "SidebarMinimumWidthBox");
         Assert.Equal("352", (string?)minimumWidthBox.Attribute("Value"));
-        Assert.Equal("352", (string?)minimumWidthBox.Attribute("Minimum"));
+        Assert.Equal("100", (string?)minimumWidthBox.Attribute("Minimum"));
         Assert.Equal("3840", (string?)minimumWidthBox.Attribute("Maximum"));
         Assert.Contains("SidebarWindowLayout.MinimumWidthDip", mainPageSource, StringComparison.Ordinal);
     }
@@ -369,7 +370,9 @@ public sealed class SidebarWindowLayoutTests
     [Theory]
     [InlineData(null, 352)]
     [InlineData("invalid", 352)]
-    [InlineData("120", 352)]
+    [InlineData("99", 100)]
+    [InlineData("100", 100)]
+    [InlineData("120", 120)]
     [InlineData("640", 640)]
     [InlineData("9000", 3840)]
     public void Stored_minimum_width_is_independent_and_bounded(string? stored, int expected)
