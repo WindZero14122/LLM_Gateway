@@ -774,21 +774,15 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             quotaProtectionState = new(_codexQuotaProtectionEnabled, _codexQuotaProtectionSmartEnabled);
         }
 
-        SidebarCodexConnectionQuickState connectionState;
-        try
-        {
-            connectionState = await GetCodexConnectionQuickStateAsync().ConfigureAwait(false);
-        }
-        catch
-        {
-            connectionState = new(false, false, false, "main_unavailable");
-        }
         await ApplyCodexQuotaProtectionStateToMainPageAsync(quotaProtectionState.ManualEnabled, quotaProtectionState.SmartEnabled).ConfigureAwait(false);
-        window.DispatcherQueue.TryEnqueue(() =>
+        window.DispatcherQueue.TryEnqueue(() => UiAsyncEventGuard.RunSafe(() =>
         {
-            if (ReferenceEquals(_inspirationWindow, window))
-                window.ApplyCodexQuickControlState(connectionState, quotaProtectionState.ManualEnabled, quotaProtectionState.SmartEnabled);
-        });
+            if (!ReferenceEquals(_inspirationWindow, window)) return;
+            // Both windows share this dispatcher. Read the current state when applying it.
+            var connectionState = _window?.CurrentPage?.GetCodexConnectionQuickState()
+                ?? new SidebarCodexConnectionQuickState(false, false, false, "main_not_ready");
+            window.ApplyCodexQuickControlState(connectionState, quotaProtectionState.ManualEnabled, quotaProtectionState.SmartEnabled);
+        }, "SidebarCodexConnection.RefreshState"));
     }
 
     private void ApplySidebarCodexQuotaProtectionState(bool enabled, bool smartEnabled, bool busy)
@@ -839,28 +833,6 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
             completion.TrySetResult();
         return completion.Task;
     }
-
-    private Task<SidebarCodexConnectionQuickState> GetCodexConnectionQuickStateAsync()
-    {
-        var window = _window as MainWindow;
-        if (window is null)
-            return Task.FromResult(new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
-        if (window.DispatcherQueue.HasThreadAccess)
-            return window.CurrentPage?.RefreshCodexConnectionQuickStateAsync()
-                ?? Task.FromResult(new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
-
-        var completion = new TaskCompletionSource<SidebarCodexConnectionQuickState>(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!window.DispatcherQueue.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () => {completion.TrySetResult(
-                window.CurrentPage is { } page
-                    ? await page.RefreshCodexConnectionQuickStateAsync()
-                    : new SidebarCodexConnectionQuickState(false, false, false, "主窗口尚未就绪，请稍后重试。"));
-}, "App.GetCodexConnectionQuickState",
-            exception => { completion.TrySetException(exception); },
-            exception => { completion.TrySetCanceled(exception.CancellationToken); })))
-            completion.TrySetResult(new(false, false, false, "主窗口暂时不可用，请稍后重试。"));
-        return completion.Task;
-    }
-
 
     internal static IntPtr ExtractAppIcon()
     {

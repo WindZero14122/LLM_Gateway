@@ -1748,6 +1748,8 @@ private void UpdateGatewayStatus()
     {
         if (!_codexConnectionControlsInitialized)
         {
+            // A sidebar action needs the controls without navigating to Connections.
+            ConnectionsSectionState.EnsureLoaded();
             InitializeCodexConnectionControls();
             _codexQuotaProtectionSaveTimer.Tick += CodexQuotaProtectionSaveTimer_Tick;
             _codexConnectionControlsInitialized = true;

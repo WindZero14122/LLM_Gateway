@@ -404,18 +404,8 @@ public sealed partial class MainPage
     {
         var status = _codexIntegrationManager.GetStatus();
         var isBusy = CodexSyncState.IsBlocked();
-        var isReady = _isLoaded && _sectionsReady && _codexConnectionControlsInitialized && _codexSubagentSettingsInitialized;
+        var isReady = _isLoaded && _sectionsReady;
         return SidebarCodexQuickControlRules.CreateConnectionState(status.ConfigStatus, isReady, isBusy);
-    }
-
-    internal async Task<SidebarCodexConnectionQuickState> RefreshCodexConnectionQuickStateAsync()
-    {
-        if (!_isLoaded || !_sectionsReady)
-            return GetCodexConnectionQuickState();
-
-        await EnsureCodexConnectionControlsInitializedAsync();
-        RefreshCodexIntegrationStatus();
-        return GetCodexConnectionQuickState();
     }
 
     internal async Task<CodexConnectionOperationResult> SetCodexConnectionAsync(bool connect, bool interactiveDialogs)

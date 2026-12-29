@@ -37,13 +37,15 @@ public sealed class DeferredSectionState : INotifyPropertyChanged
     {
         if (visible)
         {
-            IsLoaded = true;
+            EnsureLoaded();
             SectionVisibility = Visibility.Visible;
             return;
         }
 
         SectionVisibility = Visibility.Collapsed;
     }
+
+    internal void EnsureLoaded() => IsLoaded = true;
 
     private void OnPropertyChanged([CallerMemberName] string? propertyName = null)
         => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

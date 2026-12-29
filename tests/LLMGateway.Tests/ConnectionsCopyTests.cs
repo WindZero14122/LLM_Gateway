@@ -192,6 +192,43 @@ public sealed class ConnectionsCopyTests
         Assert.DoesNotContain("\u4e0a\u4e0b\u6587\u9884\u7b97\u5c1a\u672a\u9a8c\u8bc1", codexContextCode, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Sidebar_reads_connection_state_before_the_connections_section_is_loaded()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var integration = File.ReadAllText(Path.Combine(app, "MainPage.CodexIntegration.cs"));
+        var state = integration[integration.IndexOf("internal SidebarCodexConnectionQuickState GetCodexConnectionQuickState()", StringComparison.Ordinal)
+            ..integration.IndexOf("internal async Task<CodexConnectionOperationResult> SetCodexConnectionAsync", StringComparison.Ordinal)];
+        Assert.Contains("_codexIntegrationManager.GetStatus()", state, StringComparison.Ordinal);
+        Assert.DoesNotContain("_codexConnectionControlsInitialized", state, StringComparison.Ordinal);
+        Assert.DoesNotContain("_codexSubagentSettingsInitialized", state, StringComparison.Ordinal);
+        Assert.DoesNotContain("EnsureCodexConnectionControlsInitializedAsync", state, StringComparison.Ordinal);
+
+        var host = File.ReadAllText(Path.Combine(app, "App.xaml.cs"));
+        var refresh = host[host.IndexOf("internal async Task RefreshSidebarCodexQuickControlsAsync()", StringComparison.Ordinal)
+            ..host.IndexOf("private void ApplySidebarCodexQuotaProtectionState", StringComparison.Ordinal)];
+        Assert.Contains("CurrentPage?.GetCodexConnectionQuickState()", refresh, StringComparison.Ordinal);
+        Assert.DoesNotContain("RefreshCodexConnectionQuickStateAsync", refresh, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sidebar_action_initializes_deferred_controls_without_showing_the_connections_section()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var main = File.ReadAllText(Path.Combine(app, "MainPage.xaml.cs"));
+        var initialization = main[main.IndexOf("private async Task InitializeCodexConnectionControlsAsync()", StringComparison.Ordinal)
+            ..main.IndexOf("private async Task LoadSettingsControlsAsync()", StringComparison.Ordinal)];
+        var load = initialization.IndexOf("ConnectionsSectionState.EnsureLoaded()", StringComparison.Ordinal);
+        Assert.InRange(load, 0, initialization.IndexOf("InitializeCodexConnectionControls();", StringComparison.Ordinal) - 1);
+        Assert.DoesNotContain("SetVisible", initialization, StringComparison.Ordinal);
+
+        var integration = File.ReadAllText(Path.Combine(app, "MainPage.CodexIntegration.cs"));
+        var operationStart = integration.IndexOf("internal async Task<CodexConnectionOperationResult> SetCodexConnectionAsync", StringComparison.Ordinal);
+        var operation = integration[operationStart..];
+        var awaitInitialization = operation.IndexOf("await EnsureCodexConnectionControlsInitializedAsync()", StringComparison.Ordinal);
+        Assert.InRange(awaitInitialization, 0, operation.IndexOf("if (connect)", StringComparison.Ordinal) - 1);
+    }
+
     private static string FindRepositoryRoot()
     {
         for (var current = AppContext.BaseDirectory; !string.IsNullOrEmpty(current); current = Directory.GetParent(current)?.FullName)
