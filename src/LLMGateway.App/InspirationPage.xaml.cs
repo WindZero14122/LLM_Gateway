@@ -207,7 +207,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     public InspirationPage()
     {
         InitializeComponent();
-        ContentBox.TextChanged += (_, _) => UpdateContentBoxHeight();
+        ContentBox.TextChanged += (_, _) =>
+        {
+            CreateVoiceError.Visibility = Visibility.Collapsed;
+            UpdateContentBoxHeight();
+        };
         ContentBox.SizeChanged += (_, args) =>
         {
             if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
@@ -215,6 +219,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         };
         EditContentBox.TextChanged += (_, _) =>
         {
+            EditVoiceError.Visibility = Visibility.Collapsed;
             UpdateEditContentBoxHeight();
             UpdateEditSaveStateIndicator();
         };
@@ -810,6 +815,30 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
         while (target.Count > desired.Length)
             target.RemoveAt(target.Count - 1);
+    }
+
+    internal nint OwnerHandle { get; set; }
+
+    private void VoiceInput_Click(object sender, RoutedEventArgs e)
+    {
+        var edit = ReferenceEquals(sender, EditVoiceButton);
+        var box = edit ? EditContentBox : ContentBox;
+        var error = edit ? EditVoiceError : CreateVoiceError;
+        error.Visibility = Visibility.Collapsed;
+        if (_shutDown || !_pageLoaded || box.XamlRoot is null || box.IsReadOnly || !box.IsEnabled)
+            return;
+
+        var start = box.SelectionStart;
+        var length = box.SelectionLength;
+        if (box.Focus(FocusState.Programmatic) && ReferenceEquals(FocusManager.GetFocusedElement(box.XamlRoot), box))
+        {
+            box.Select(start, length);
+            if (WindowsVoiceTyping.TryInvoke(OwnerHandle))
+                return;
+        }
+
+        error.Text = "未能唤起语音输入。请松开组合键，点击正文框后按 Win+H。";
+        error.Visibility = Visibility.Visible;
     }
 
     private void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>

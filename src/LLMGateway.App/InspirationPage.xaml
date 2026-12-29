@@ -98,13 +98,21 @@
           VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
         <Grid x:Name="MainView" RowDefinitions="Auto,Auto,*,Auto" RowSpacing="9"
               VerticalAlignment="Stretch" HorizontalAlignment="Stretch">
-            <Grid Grid.Row="0">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto">
                 <TextBox x:Name="ContentBox"
                          PlaceholderText="第一行作为标题，后续行作为正文；&#10;Ctrl+V 粘贴图片；Ctrl+S 保存"
                          AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top"
                          MinHeight="0" MaxHeight="220" MaxLength="20513"
                          ScrollViewer.VerticalScrollBarVisibility="Auto"
                          KeyDown="ContentBox_KeyDown" />
+                <Button x:Name="CreateVoiceButton" Grid.Column="1" VerticalAlignment="Top"
+                        Width="32" Height="32" Padding="0" Style="{StaticResource SubtleButtonStyle}"
+                        AutomationProperties.Name="新建灵感语音输入" ToolTipService.ToolTip="Windows 语音输入（Win+H，在线识别）"
+                        Click="VoiceInput_Click">
+                    <FontIcon Glyph="&#xE720;" FontSize="16" />
+                </Button>
+                <TextBlock x:Name="CreateVoiceError" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                           TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                 <Border Height="3" VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
                         Margin="2,0,2,1" CornerRadius="0,0,3,3"
                         Background="{StaticResource InspirationSaveStateSavedBrush}"
@@ -159,11 +167,19 @@
             <ScrollViewer Grid.Row="0" Margin="0,0,-12,0"
                           VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                 <StackPanel Margin="0,0,16,0" Spacing="10">
-                    <Grid>
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="4" RowDefinitions="Auto,Auto">
                         <TextBox x:Name="EditContentBox" AcceptsReturn="True" TextWrapping="Wrap"
                                  MinHeight="0" MaxHeight="420" MaxLength="20513" VerticalContentAlignment="Top"
                                  PlaceholderText="Ctrl+V 粘贴图片作为附件"
                                  ScrollViewer.VerticalScrollBarVisibility="Auto" KeyDown="ContentBox_KeyDown" />
+                        <Button x:Name="EditVoiceButton" Grid.Column="1" VerticalAlignment="Top"
+                                Width="32" Height="32" Padding="0" Style="{StaticResource SubtleButtonStyle}"
+                                AutomationProperties.Name="编辑灵感语音输入" ToolTipService.ToolTip="Windows 语音输入（Win+H，在线识别）"
+                                Click="VoiceInput_Click">
+                            <FontIcon Glyph="&#xE720;" FontSize="16" />
+                        </Button>
+                        <TextBlock x:Name="EditVoiceError" Grid.Row="1" Grid.ColumnSpan="2" Visibility="Collapsed"
+                                   TextWrapping="Wrap" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                         <Border x:Name="EditContentStatusBar" Height="3"
                                 VerticalAlignment="Bottom" HorizontalAlignment="Stretch"
                                 Margin="2,0,2,1" CornerRadius="0,0,3,3"
