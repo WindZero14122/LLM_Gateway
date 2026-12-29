@@ -253,6 +253,10 @@ public sealed partial class MainPage : Page
         _dataDirectories = dataDirectories;
         _startGatewayOnLoad = startGatewayOnLoad;
         _repository = new SqliteGatewayConfigurationRepository(_dataDirectories);
+        // SQLite may wait synchronously for a lock even through its async APIs.
+        LanguagePreference = new(
+            () => Task.Run(() => _repository.GetAppSettingAsync(InterfaceLanguage.SettingKey)),
+            id => Task.Run(() => _repository.SetAppSettingAsync(InterfaceLanguage.SettingKey, id)));
         _commandCodeConnectionProbe = new CommandCodeConnectionProbe(_providerHttpClientResolver);
         _racePoolMutations = new RacePoolMutationCoordinator(_repository);
         _oauthRepository = new SqliteOAuthCredentialRepository(_dataDirectories);
@@ -683,6 +687,7 @@ public sealed partial class MainPage : Page
         {
             ApplyWindowAppearanceState(pendingAppearanceState, _lensSource);
         }
+        await LoadInterfaceLanguageAsync();
         if (!_startGatewayOnLoad)
         {
             await ReloadAsync();
@@ -2032,13 +2037,15 @@ private void UpdateGatewayStatus()
             if (!item.CanDrag || item.ContextFlyout is not null) continue;
             var moveUp = new MenuFlyoutItem { Text = "上移" };
             var moveDown = new MenuFlyoutItem { Text = "下移" };
-            AutomationProperties.SetName(moveUp, $"上移{item.Content}");
-            AutomationProperties.SetName(moveDown, $"下移{item.Content}");
             var menu = new MenuFlyout();
             menu.Items.Add(moveUp);
             menu.Items.Add(moveDown);
             menu.Opening += (_, _) =>
             {
+                moveUp.Text = LanguagePreference.Text.Up;
+                moveDown.Text = LanguagePreference.Text.Down;
+                AutomationProperties.SetName(moveUp, $"{moveUp.Text} {item.Content}");
+                AutomationProperties.SetName(moveDown, $"{moveDown.Text} {item.Content}");
                 var index = RootNavView.MenuItems.IndexOf(item);
                 moveUp.IsEnabled = index > 0;
                 moveDown.IsEnabled = index >= 0 && index < RootNavView.MenuItems.Count - 1;

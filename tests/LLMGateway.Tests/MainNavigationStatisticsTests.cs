@@ -185,7 +185,8 @@ public sealed class MainNavigationStatisticsTests
         var menu = Assert.Single(markup.Descendants(ui + "NavigationView.MenuItems"));
         var items = menu.Elements(ui + "NavigationViewItem").ToArray();
         Assert.Equal(DefaultTags, items.Select(x => Value(x, "Tag")));
-        Assert.Equal(["首页", "路由", "连接", "供应商", "项目", "技能", "搜索", "Key", "统计", "设置", "关于"],
+        Assert.Equal(new[] { "Home", "Routes", "Connections", "Providers", "Projects", "Skills", "Search", "Keys", "Usage", "Settings", "About" }
+                .Select(property => $"{{x:Bind LanguagePreference.Text.{property}, Mode=OneWay}}"),
             items.Select(x => Value(x, "Content")));
         Assert.Equal(items.Select(x => (string?)x.Attribute(Xaml + "Name")),
             items.Select(x => Value(x, "AutomationProperties.AutomationId")));
@@ -267,7 +268,7 @@ public sealed class MainNavigationStatisticsTests
         var home = Named(markup, "HomeSection");
         var emptyHint = Named(markup, "RecentRequestsEmptyHint");
         Assert.Contains(emptyHint, home.Descendants());
-        Assert.Equal("暂无最近请求", Value(emptyHint, "Text"));
+        Assert.Equal("{x:Bind LanguagePreference.Text.NoRequests, Mode=OneWay}", Value(emptyHint, "Text"));
         var list = Named(markup, "RecentRequestList");
         Assert.Equal("Collapsed", Value(list, "Visibility"));
         Assert.Null(list.Attribute("Height"));

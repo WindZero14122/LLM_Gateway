@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [string]$PublishDirectory
+    [string]$PublishDirectory,
+    [switch]$CheckInterfaceLanguageOnly
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
@@ -39,6 +40,11 @@ try {
     $start.WorkingDirectory = $publish
     $start.UseShellExecute = $false
     $start.Environment['LLMGATEWAY_GEOMETRY_SMOKE_ROOT'] = $fixture
+    if ($CheckInterfaceLanguageOnly) {
+        $start.Environment['LLMGATEWAY_GEOMETRY_LANGUAGE_ONLY'] = '1'
+    } else {
+        $start.Environment.Remove('LLMGATEWAY_GEOMETRY_LANGUAGE_ONLY') | Out-Null
+    }
     $process = [Diagnostics.Process]::Start($start)
     if (-not $process -or -not $process.WaitForExit(65000)) {
         throw 'Isolated geometry window did not finish within 65 seconds.'
@@ -52,7 +58,11 @@ try {
     if ($process.ExitCode -ne 0 -or $report.passed -ne $true) {
         throw ("Native geometry failed in '{0}': {1} {2}" -f $report.stage, $report.error, $report.detail)
     }
-    Write-Host 'Native production MainPage geometry passed at wide and narrow widths, with the sidebar expanded and collapsed, and at the bottom.'
+    if ($CheckInterfaceLanguageOnly) {
+        Write-Host 'Native production MainPage language switching passed.'
+    } else {
+        Write-Host 'Native production MainPage geometry passed at wide and narrow widths, with the sidebar expanded and collapsed, and at the bottom.'
+    }
 } finally {
     if ($process) {
         if (-not $process.HasExited) {

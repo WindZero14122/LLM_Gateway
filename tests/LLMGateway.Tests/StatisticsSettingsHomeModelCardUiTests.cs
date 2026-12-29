@@ -147,7 +147,7 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
     }
 
     [Fact]
-    public void Settings_xaml_groups_existing_cards_under_four_selector_bar_tabs_without_duplicates()
+    public void Settings_xaml_groups_existing_cards_under_five_localized_tabs_without_duplicates()
     {
         var root = FindRepositoryRoot();
         var doc = XDocument.Load(Path.Combine(root, "src", "LLMGateway.App", "MainPage.xaml"));
@@ -157,7 +157,9 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         Assert.Equal("SettingsCategorySelectorBar", (string?)selectorBar.Attribute("AutomationProperties.AutomationId"));
         var items = selectorBar.Elements(ui + "SelectorBarItem").ToArray();
         Assert.Equal(["appearance", "window", "memory-sync", "sidebar", "diagnostics"], items.Select(x => (string?)x.Attribute("Tag")));
-        Assert.Equal(["外观", "窗口与启动", "记忆与同步", "侧边栏", "诊断"], items.Select(x => (string?)x.Attribute("Text")));
+        Assert.Equal(new[] { "Appearance", "Window", "MemorySync", "Sidebar", "Diagnostics" }
+                .Select(property => $"{{x:Bind LanguagePreference.Text.{property}, Mode=OneWay}}"),
+            items.Select(x => (string?)x.Attribute("Text")));
 
         var appearanceGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsAppearancePanel");
         var windowGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsWindowPanel");
@@ -165,6 +167,8 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         var diagnosticsGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsDiagnosticsPanel");
 
         Assert.Single(appearanceGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "AppearanceSettingsCard");
+        Assert.Single(appearanceGroup.Descendants(ui + "ComboBox"),
+            x => (string?)x.Attribute("AutomationProperties.AutomationId") == "InterfaceLanguageSelector");
         Assert.Single(windowGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "CloseToTraySwitch");
         Assert.Single(windowGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "SidebarOpenAiQuotaVisibilitySwitch");
         Assert.Single(memorySyncGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "ProjectMemorySettingsCard");

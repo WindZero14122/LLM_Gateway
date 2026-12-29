@@ -89,21 +89,21 @@
                     AllowDrop="True" DragOver="NavItem_DragOver" Drop="NavItem_Drop"
                     SelectionChanged="NavigationView_SelectionChanged">
         <NavigationView.MenuItems>
-            <NavigationViewItem x:Name="NavItemHome" AutomationProperties.AutomationId="NavItemHome" Content="首页" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemRacePools" AutomationProperties.AutomationId="NavItemRacePools" Content="路由" Icon="Shuffle" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemConnections" AutomationProperties.AutomationId="NavItemConnections" Content="连接" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop">
+            <NavigationViewItem x:Name="NavItemHome" AutomationProperties.AutomationId="NavItemHome" Content="{x:Bind LanguagePreference.Text.Home, Mode=OneWay}" Icon="Home" IsSelected="True" Tag="home" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemRacePools" AutomationProperties.AutomationId="NavItemRacePools" Content="{x:Bind LanguagePreference.Text.Routes, Mode=OneWay}" Icon="Shuffle" Tag="racepools" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemConnections" AutomationProperties.AutomationId="NavItemConnections" Content="{x:Bind LanguagePreference.Text.Connections, Mode=OneWay}" Tag="connections" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop">
                 <NavigationViewItem.Icon>
                     <SymbolIcon Symbol="Link" />
                 </NavigationViewItem.Icon>
             </NavigationViewItem>
-            <NavigationViewItem x:Name="NavItemProviders" AutomationProperties.AutomationId="NavItemProviders" Content="供应商" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemProjectMemory" Content="项目" Icon="Library" Tag="project-memory" AutomationProperties.AutomationId="NavItemProjectMemory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemSkills" AutomationProperties.AutomationId="NavItemSkills" Content="技能" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemSearch" AutomationProperties.AutomationId="NavItemSearch" Content="搜索" Icon="Find" Tag="search" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemKeys" AutomationProperties.AutomationId="NavItemKeys" Content="Key" Icon="Contact" Tag="keys" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
-            <NavigationViewItem x:Name="NavItemUsage" Content="统计" Icon="View" Tag="usage" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemUsage" />
-            <NavigationViewItem x:Name="NavItemSettings" Content="设置" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemSettings" />
-            <NavigationViewItem x:Name="NavItemAbout" AutomationProperties.AutomationId="NavItemAbout" Content="关于" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProviders" AutomationProperties.AutomationId="NavItemProviders" Content="{x:Bind LanguagePreference.Text.Providers, Mode=OneWay}" Icon="Globe" Tag="providers" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemProjectMemory" Content="{x:Bind LanguagePreference.Text.Projects, Mode=OneWay}" Icon="Library" Tag="project-memory" AutomationProperties.AutomationId="NavItemProjectMemory" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemSkills" AutomationProperties.AutomationId="NavItemSkills" Content="{x:Bind LanguagePreference.Text.Skills, Mode=OneWay}" Icon="Document" Tag="skills" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemSearch" AutomationProperties.AutomationId="NavItemSearch" Content="{x:Bind LanguagePreference.Text.Search, Mode=OneWay}" Icon="Find" Tag="search" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemKeys" AutomationProperties.AutomationId="NavItemKeys" Content="{x:Bind LanguagePreference.Text.Keys, Mode=OneWay}" Icon="Contact" Tag="keys" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
+            <NavigationViewItem x:Name="NavItemUsage" Content="{x:Bind LanguagePreference.Text.Usage, Mode=OneWay}" Icon="View" Tag="usage" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemUsage" />
+            <NavigationViewItem x:Name="NavItemSettings" Content="{x:Bind LanguagePreference.Text.Settings, Mode=OneWay}" Icon="Setting" Tag="settings" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" AutomationProperties.AutomationId="NavItemSettings" />
+            <NavigationViewItem x:Name="NavItemAbout" AutomationProperties.AutomationId="NavItemAbout" Content="{x:Bind LanguagePreference.Text.About, Mode=OneWay}" Icon="Help" Tag="about" CanDrag="True" AllowDrop="True" PointerPressed="NavItem_PointerPressed" PointerMoved="NavItem_PointerMoved" DragStarting="NavItem_DragStarting" DragOver="NavItem_DragOver" Drop="NavItem_Drop" />
         </NavigationView.MenuItems>
 
         <NavigationView.Content>
@@ -122,7 +122,7 @@
                                 <TextBlock x:Name="HomeHeaderTitle" Text="LLM Gateway"
                                            Style="{StaticResource GatewayPageTitleStyle}" />
                             </Grid>
-                            <TextBlock Text="最近24小时" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                            <TextBlock Text="{x:Bind LanguagePreference.Text.LastDay, Mode=OneWay}" Style="{ThemeResource SubtitleTextBlockStyle}" />
                             <Grid ColumnSpacing="16" RowSpacing="16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -196,11 +196,11 @@
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBlock Text="最近请求" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                        <HyperlinkButton Grid.Column="1" Content="查看请求日志" Click="OpenRequestLogs_Click"
+                                        <TextBlock Text="{x:Bind LanguagePreference.Text.RecentRequests, Mode=OneWay}" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                        <HyperlinkButton Grid.Column="1" Content="{x:Bind LanguagePreference.Text.RequestLog, Mode=OneWay}" Click="OpenRequestLogs_Click"
                                                          AutomationProperties.AutomationId="HomeOpenRequestLogs" />
                                     </Grid>
-                                    <TextBlock x:Name="RecentRequestsEmptyHint" Text="暂无最近请求"
+                                    <TextBlock x:Name="RecentRequestsEmptyHint" Text="{x:Bind LanguagePreference.Text.NoRequests, Mode=OneWay}"
                                                AutomationProperties.AutomationId="HomeRecentRequestsEmpty"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     <ListView x:Name="RecentRequestList"
@@ -312,7 +312,7 @@
                     <!-- ============ 模型选择器 ============ -->
                     <StackPanel x:Name="ModelSelectorSection" Spacing="12" x:Load="{x:Bind ModelSelectorSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ModelSelectorSectionState.SectionVisibility, Mode=OneWay}">
                         <Grid ColumnDefinitions="Auto,*" ColumnSpacing="12">
-                            <TextBlock x:Name="RoutesPageTitle" Text="模型选择器" Style="{StaticResource GatewayPageTitleStyle}" />
+                            <TextBlock x:Name="RoutesPageTitle" Text="{x:Bind LanguagePreference.Text.ModelPicker, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                             <TextBlock Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" TextAlignment="Right"
                                        Text="竞争池（Auto Fast Model）与各场景默认模型" TextWrapping="Wrap" Opacity="0.68" />
                         </Grid>
@@ -653,7 +653,7 @@
                     <!-- ============ 搜索中转 ============ -->
                     <StackPanel x:Name="SearchSection" Spacing="14" x:Load="{x:Bind SearchSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SearchSectionState.SectionVisibility, Mode=OneWay}">
                         <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                            <TextBlock x:Name="SearchPageTitle" Text="搜索" Style="{StaticResource GatewayPageTitleStyle}" />
+                            <TextBlock x:Name="SearchPageTitle" Text="{x:Bind LanguagePreference.Text.Search, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                             <ToggleSwitch x:Name="SearchProxySwitch" Grid.Column="1" VerticalAlignment="Center"
                                           MinWidth="0" OnContent="已开启中转" OffContent="中转已关闭"
                                           AutomationProperties.AutomationId="SearchProxySwitch" AutomationProperties.Name="搜索中转"
@@ -787,7 +787,7 @@
                     <!-- ============ 连接 ============ -->
                     <StackPanel x:Name="ConnectionsSection" Spacing="12" x:Load="{x:Bind ConnectionsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind ConnectionsSectionState.SectionVisibility, Mode=OneWay}">
                         <StackPanel Spacing="8">
-                            <TextBlock x:Name="ConnectionsPageTitle" Text="连接" Style="{StaticResource GatewayPageTitleStyle}" />
+                            <TextBlock x:Name="ConnectionsPageTitle" Text="{x:Bind LanguagePreference.Text.Connections, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                             <SelectorBar x:Name="ConnectionsTabs"
                                          AutomationProperties.AutomationId="ConnectionsViewSelectorBar"
                                          AutomationProperties.Name="连接分组"
@@ -1131,20 +1131,36 @@
                     <!-- ============ 设置 ============ -->
                     <StackPanel x:Name="SettingsSection" Spacing="12" x:Load="{x:Bind SettingsSectionState.IsLoaded, Mode=OneWay}" Visibility="{x:Bind SettingsSectionState.SectionVisibility, Mode=OneWay}">
                         <StackPanel Spacing="8">
-                            <TextBlock x:Name="SettingsPageTitle" Text="设置" Style="{StaticResource GatewayPageTitleStyle}" />
+                            <TextBlock x:Name="SettingsPageTitle" Text="{x:Bind LanguagePreference.Text.Settings, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                             <SelectorBar x:Name="SettingsTabs"
                                          AutomationProperties.AutomationId="SettingsCategorySelectorBar"
-                                         AutomationProperties.Name="设置分类"
+                                         AutomationProperties.Name="{x:Bind LanguagePreference.Text.SettingsCategories, Mode=OneWay}"
                                          Loaded="SettingsTabs_Loaded"
                                          SelectionChanged="SettingsTabs_SelectionChanged">
-                                <SelectorBarItem Text="外观" Tag="appearance" AutomationProperties.AutomationId="SettingsAppearanceTab" />
-                                <SelectorBarItem Text="窗口与启动" Tag="window" AutomationProperties.AutomationId="SettingsWindowTab" />
-                                <SelectorBarItem Text="记忆与同步" Tag="memory-sync" AutomationProperties.AutomationId="SettingsMemorySyncTab" />
-                                <SelectorBarItem Text="侧边栏" Tag="sidebar" AutomationProperties.AutomationId="SettingsSidebarTab" />
-                                <SelectorBarItem Text="诊断" Tag="diagnostics" AutomationProperties.AutomationId="SettingsDiagnosticsTab" />
+                                <SelectorBarItem Text="{x:Bind LanguagePreference.Text.Appearance, Mode=OneWay}" Tag="appearance" AutomationProperties.AutomationId="SettingsAppearanceTab" />
+                                <SelectorBarItem Text="{x:Bind LanguagePreference.Text.Window, Mode=OneWay}" Tag="window" AutomationProperties.AutomationId="SettingsWindowTab" />
+                                <SelectorBarItem Text="{x:Bind LanguagePreference.Text.MemorySync, Mode=OneWay}" Tag="memory-sync" AutomationProperties.AutomationId="SettingsMemorySyncTab" />
+                                <SelectorBarItem Text="{x:Bind LanguagePreference.Text.Sidebar, Mode=OneWay}" Tag="sidebar" AutomationProperties.AutomationId="SettingsSidebarTab" />
+                                <SelectorBarItem Text="{x:Bind LanguagePreference.Text.Diagnostics, Mode=OneWay}" Tag="diagnostics" AutomationProperties.AutomationId="SettingsDiagnosticsTab" />
                             </SelectorBar>
                         </StackPanel>
                         <StackPanel x:Name="SettingsAppearancePanel" Spacing="12" Visibility="Visible">
+                            <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                                <StackPanel Spacing="8">
+                                    <ComboBox x:Name="InterfaceLanguageSelector"
+                                              AutomationProperties.AutomationId="InterfaceLanguageSelector"
+                                              Header="{x:Bind LanguagePreference.Text.Language, Mode=OneWay}"
+                                              MaxWidth="280" HorizontalAlignment="Stretch" IsEnabled="False"
+                                              Loaded="InterfaceLanguageSelector_Loaded"
+                                              SelectionChanged="InterfaceLanguageSelector_SelectionChanged" />
+                                    <TextBlock x:Name="InterfaceLanguageError" Visibility="Collapsed" TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite"
+                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                    <Button x:Name="InterfaceLanguageRetry" Content="重试" Visibility="Collapsed"
+                                            Click="InterfaceLanguageRetry_Click" />
+                                </StackPanel>
+                            </Border>
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="AppearanceSettingsCard">
                                 <controls:AppearanceSettingsControl x:Name="AppearanceSettingsPanel" Loaded="AppearanceSettingsControl_Loaded" />
                             </Border>
@@ -1298,7 +1314,7 @@
                                 AutomationProperties.AutomationId="AboutSection"
                                 x:Load="{x:Bind AboutSectionState.IsLoaded, Mode=OneWay}"
                                 Visibility="{x:Bind AboutSectionState.SectionVisibility, Mode=OneWay}">
-                        <TextBlock x:Name="AboutPageTitle" Text="关于" Style="{StaticResource GatewayPageTitleStyle}" />
+                        <TextBlock x:Name="AboutPageTitle" Text="{x:Bind LanguagePreference.Text.About, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                         <Border Padding="20" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                             <StackPanel Spacing="8">
                                 <TextBlock Text="LLM Gateway" Style="{ThemeResource SubtitleTextBlockStyle}" />
@@ -1389,7 +1405,7 @@
                                       MinHeight="120">
                                 <ListView.Header>
                                     <Grid Margin="0,0,0,12" ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                                        <TextBlock x:Name="ProvidersPageTitle" Text="供应商" Style="{StaticResource GatewayPageTitleStyle}" />
+                                        <TextBlock x:Name="ProvidersPageTitle" Text="{x:Bind LanguagePreference.Text.Providers, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                                         <Button x:Name="AddProviderButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="AddProviderButton" Content="添加供应商" Style="{StaticResource AccentButtonStyle}" Click="AddProviderButton_Click" />
                                     </Grid>
                                 </ListView.Header>
@@ -1435,7 +1451,7 @@
                                         HorizontalScrollBarVisibility="Disabled" HorizontalScrollMode="Disabled">
                            <StackPanel x:Name="ProviderDetailContent" GotFocus="ProviderDetailContent_GotFocus" Margin="28,28,28,12" Spacing="12">
                             <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
-                                <TextBlock x:Name="ProviderDetailPageTitle" Text="供应商" Style="{StaticResource GatewayPageTitleStyle}" />
+                                <TextBlock x:Name="ProviderDetailPageTitle" Text="{x:Bind LanguagePreference.Text.Providers, Mode=OneWay}" Style="{StaticResource GatewayPageTitleStyle}" />
                                 <Button x:Name="ProviderDetailBackTopButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" AutomationProperties.AutomationId="ProviderDetailBackButton" Content="返回" Click="ProviderDetailBack_Click" Visibility="Collapsed" />
                             </Grid>
                             <Button x:Name="ConfigureAcpButton" AutomationProperties.AutomationId="ConfigureAcp" Content="ACP 本机配置" Click="ConfigureAcp_Click" Visibility="Collapsed" />

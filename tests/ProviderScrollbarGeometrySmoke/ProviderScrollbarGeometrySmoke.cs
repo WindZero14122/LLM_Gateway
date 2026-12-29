@@ -127,6 +127,12 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             await WaitFor(() => page.IsLoaded, "MainPage did not load.", token);
             var nav = Named<NavigationView>(page, "RootNavView");
             nav.IsPaneOpen = true;
+            if (Environment.GetEnvironmentVariable("LLMGATEWAY_GEOMETRY_LANGUAGE_ONLY") == "1")
+            {
+                await CheckInterfaceLanguageAsync(window, page, nav, repository, token);
+                Finish(null);
+                return;
+            }
             nav.SelectedItem = nav.MenuItems
                 .OfType<NavigationViewItem>().Single(item => AutomationProperties.GetAutomationId(item) == "NavItemProviders");
 
@@ -156,6 +162,7 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             await CheckHeadingAndKeyRowAsync("narrow expanded", page, nav, 16, 20, ElementTheme.Light, token);
             await CheckGeometryAsync("narrow collapsed", window, page, nav, list, 720, narrowHeight, false, 16, 20, ElementTheme.Dark, token);
             await CheckGeometryAsync("restored wide expanded", window, page, nav, list, wide, height, true, 28, 28, ElementTheme.Light, token);
+            await CheckInterfaceLanguageAsync(window, page, nav, repository, token);
             await CheckSidebarTaskCardReadabilityAsync(window, token);
             Finish(null);
         }
@@ -163,6 +170,59 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
         {
             Finish(error);
         }
+    }
+
+    private async Task CheckInterfaceLanguageAsync(
+        Window window, MainPage page, NavigationView nav, SqliteGatewayConfigurationRepository repository,
+        CancellationToken token)
+    {
+        _stage = "interface language in native Settings";
+        NavigationViewItem NavItem(string id) => nav.MenuItems.OfType<NavigationViewItem>()
+            .Single(item => AutomationProperties.GetAutomationId(item) == id);
+        var settings = NavItem("NavItemSettings");
+        var home = NavItem("NavItemHome");
+        var scale = page.XamlRoot.RasterizationScale;
+        window.AppWindow.ResizeClient(new SizeInt32((int)Math.Round(720 * scale), (int)Math.Round(560 * scale)));
+        nav.SelectedItem = settings;
+        await WaitFor(() => Find<SelectorBar>(page, "SettingsTabs") is { IsLoaded: true },
+            "The native Settings categories did not load.", token);
+        var tabs = Named<SelectorBar>(page, "SettingsTabs");
+        tabs.SelectedItem = tabs.Items.Single(item => item.Tag is "appearance");
+        await WaitFor(() => Near(page.ActualWidth, 720, 2) &&
+            Find<ComboBox>(page, "InterfaceLanguageSelector") is { IsEnabled: true, ActualWidth: > 0 },
+            "The language selector was not available in narrow Settings.", token);
+        var selector = Named<ComboBox>(page, "InterfaceLanguageSelector");
+        Require(selector.SelectedItem is ComboBoxItem { Tag: "zh-CN" }, "The language selector did not default to Chinese.");
+        Require(selector.Focus(FocusState.Keyboard), "The language selector could not receive keyboard focus.");
+
+        foreach (var (id, title, homeLabel, emptyLabel) in new[]
+        {
+            ("classical-chinese", "设定", "首卷", "近来无请"),
+            ("gpt-defensive-dragon", "护巢设定", "龙巢", "龙巢安静，暂无来讯"),
+            ("zh-CN", "设置", "首页", "暂无最近请求")
+        })
+        {
+            selector.IsDropDownOpen = true;
+            await WaitFor(() => selector.IsDropDownOpen, "The native language drop-down did not open.", token);
+            selector.SelectedItem = selector.Items.OfType<ComboBoxItem>().Single(item => item.Tag is string key && key == id);
+            selector.IsDropDownOpen = false;
+            await WaitFor(() => selector.IsEnabled && Equals(settings.Content, title) && Equals(home.Content, homeLabel) &&
+                Named<TextBlock>(page, "SettingsPageTitle").Text == title &&
+                Named<TextBlock>(page, "RecentRequestsEmptyHint").Text == emptyLabel,
+                $"The visible language did not change to {id}.", token);
+            Require(await repository.GetAppSettingAsync(InterfaceLanguage.SettingKey, token) == id,
+                "The visible language did not match the saved preference.");
+            var panel = Named<StackPanel>(page, "SettingsAppearancePanel");
+            var bounds = Bounds(selector, panel);
+            Require(selector.ActualWidth >= selector.DesiredSize.Width - 2 &&
+                bounds.Left >= -1 && bounds.Right <= panel.ActualWidth + 1,
+                "The language selector exceeded the available settings width.");
+        }
+
+        nav.SelectedItem = home;
+        await WaitFor(() => Named<Grid>(page, "HomeSection").Visibility == Visibility.Visible,
+            "The home view did not return after switching language.", token);
+        _measurements.Add("Interface language: three options, live navigation/Settings/Home text, SQLite persistence and keyboard focus at 720 DIP.");
     }
 
     private async Task CheckGeometryAsync(

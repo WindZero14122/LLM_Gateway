@@ -1,0 +1,102 @@
+using System.ComponentModel;
+
+namespace LLMGateway.App;
+
+internal sealed record InterfaceLanguage(string Id, string Name, InterfaceText Text)
+{
+    internal const string SettingKey = "Ui.Language";
+
+    internal static readonly InterfaceLanguage Chinese = new("zh-CN", "简体中文", new());
+    internal static readonly InterfaceLanguage Classical = new("classical-chinese", "文言文", Chinese.Text with
+    {
+        Home = "首卷", Routes = "择模", Connections = "通联", Providers = "供商", Projects = "诸项", Skills = "诸技",
+        Search = "搜寻", Keys = "密钥", Usage = "计录", Settings = "设定", About = "本器志",
+        Appearance = "仪容", Window = "窗与启", MemorySync = "记与同", Sidebar = "侧栏", Diagnostics = "察故",
+        Language = "界面用语", SettingsCategories = "设定诸类", ModelPicker = "择模型",
+        LastDay = "近一日", RecentRequests = "近来之请", NoRequests = "近来无请", RequestLog = "阅请录",
+        Up = "移上", Down = "移下"
+    });
+    internal static readonly InterfaceLanguage Dragon = new("gpt-defensive-dragon", "GPT正宗防御性龙语", Chinese.Text with
+    {
+        Home = "龙巢", Routes = "巡空航路", Connections = "盟友连线", Providers = "补给商", Projects = "龙巢工程", Skills = "护巢术",
+        Search = "龙眼搜寻", Keys = "守门符钥", Usage = "巡守账簿", Settings = "护巢设定", About = "龙族铭文",
+        Appearance = "龙鳞外观", Window = "巢窗与苏醒", MemorySync = "龙忆与同步", Sidebar = "翼侧栏", Diagnostics = "鳞甲检视",
+        Language = "龙巢界面语言", SettingsCategories = "护巢设定分类", ModelPicker = "挑选模型盟友",
+        LastDay = "过去一轮昼夜", RecentRequests = "近来来讯", NoRequests = "龙巢安静，暂无来讯", RequestLog = "翻阅来讯日志",
+        Up = "升一位", Down = "降一位"
+    });
+
+    internal static IReadOnlyList<InterfaceLanguage> Options { get; } = Array.AsReadOnly(new[] { Chinese, Classical, Dragon });
+    internal static InterfaceLanguage Resolve(string? id) => Options.FirstOrDefault(option => option.Id == id) ?? Chinese;
+}
+
+internal sealed record InterfaceText
+{
+    public string Home { get; init; } = "首页";
+    public string Routes { get; init; } = "路由";
+    public string Connections { get; init; } = "连接";
+    public string Providers { get; init; } = "供应商";
+    public string Projects { get; init; } = "项目";
+    public string Skills { get; init; } = "技能";
+    public string Search { get; init; } = "搜索";
+    public string Keys { get; init; } = "Key";
+    public string Usage { get; init; } = "统计";
+    public string Settings { get; init; } = "设置";
+    public string About { get; init; } = "关于";
+    public string Appearance { get; init; } = "外观";
+    public string Window { get; init; } = "窗口与启动";
+    public string MemorySync { get; init; } = "记忆与同步";
+    public string Sidebar { get; init; } = "侧边栏";
+    public string Diagnostics { get; init; } = "诊断";
+    public string Language { get; init; } = "界面语言";
+    public string SettingsCategories { get; init; } = "设置分类";
+    public string ModelPicker { get; init; } = "模型选择器";
+    public string LastDay { get; init; } = "最近24小时";
+    public string RecentRequests { get; init; } = "最近请求";
+    public string NoRequests { get; init; } = "暂无最近请求";
+    public string RequestLog { get; init; } = "查看请求日志";
+    public string Up { get; init; } = "上移";
+    public string Down { get; init; } = "下移";
+}
+
+internal sealed class InterfaceLanguagePreference(Func<Task<string?>> read, Func<string, Task> write) : INotifyPropertyChanged
+{
+    internal InterfaceLanguage Current { get; private set; } = InterfaceLanguage.Chinese;
+    internal bool IsLoaded { get; private set; }
+    internal bool IsBusy { get; private set; }
+    public InterfaceText Text => Current.Text;
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    internal async Task LoadAsync()
+    {
+        if (IsLoaded || IsBusy) return;
+        IsBusy = true;
+        try
+        {
+            var language = InterfaceLanguage.Resolve(await read());
+            IsLoaded = true;
+            Apply(language);
+        }
+        finally { IsBusy = false; }
+    }
+
+    internal async Task SaveAsync(string id)
+    {
+        var language = InterfaceLanguage.Resolve(id);
+        if (!IsLoaded || IsBusy || language.Id != id || language == Current) return;
+        IsBusy = true;
+        try
+        {
+            await write(language.Id);
+            Apply(language);
+        }
+        finally { IsBusy = false; }
+    }
+
+    private void Apply(InterfaceLanguage language)
+    {
+        if (language == Current) return;
+        Current = language;
+        PropertyChanged?.Invoke(this, new(nameof(Text)));
+    }
+}
