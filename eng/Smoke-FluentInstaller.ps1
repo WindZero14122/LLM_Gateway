@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Installer)
+﻿param([Parameter(Mandatory)][string]$Installer, [switch]$TestExitEvent)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -38,6 +38,57 @@ try {
     $toggle.Toggle()
     Start-Sleep -Milliseconds 250
     if ($original -eq $toggle.Current.ToggleState) { throw 'Shortcut toggle did not change.' }
+
+    $install = Find-Control 'Install'
+    if (!$install -or !$install.Current.IsEnabled) { throw 'Install confirmation is unavailable.' }
+    $exitEventName = 'Local\LLMGateway.SingleInstance.InstallerExit'
+    $existing = $null
+    $gatewayRunning = [Threading.EventWaitHandle]::TryOpenExisting($exitEventName, [ref]$existing)
+    if ($existing) { $existing.Dispose() }
+    if ($TestExitEvent -and $gatewayRunning) { throw 'The exit event fixture requires a disposable session without a running Gateway.' }
+    $fixturePath = Join-Path ([IO.Path]::GetTempPath().TrimEnd('\')) ('Gateway-confirm-' + [guid]::NewGuid().ToString('N'))
+    $location.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($fixturePath)
+    function Assert-InstallConfirmation([bool]$ExpectWarning) {
+        $install.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $back = $null
+        try {
+            $byName = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '返回')
+            $byButton = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Button)
+            $backSelector = [Windows.Automation.AndCondition]::new($byName, $byButton)
+            $deadline = [DateTime]::UtcNow.AddSeconds(10)
+            do {
+                $back = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $backSelector)
+                if ($back) { break }
+                Start-Sleep -Milliseconds 100
+            } while ([DateTime]::UtcNow -lt $deadline)
+            if (!$back) { throw 'Install confirmation did not open.' }
+            $byText = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty, [Windows.Automation.ControlType]::Text)
+            $text = $root.FindAll([Windows.Automation.TreeScope]::Descendants, $byText) | ForEach-Object { $_.Current.Name }
+            if (!(($text -join "`n").Contains($fixturePath))) { throw 'Confirmation did not show the selected path.' }
+            if (($text -join "`n").Contains('当前连接可能中断') -ne $ExpectWarning) {
+                throw "Unexpected connection warning (expected: $ExpectWarning)."
+            }
+        } finally {
+            if ($back) { $back.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(5)
+        while (!$install.Current.IsEnabled -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+        if (!$install.Current.IsEnabled -or (Test-Path -LiteralPath $fixturePath)) {
+            throw 'Returning from confirmation did not leave setup idle.'
+        }
+        Write-Host "Install confirmation warning expected=${ExpectWarning}: passed without installing."
+    }
+    Assert-InstallConfirmation $gatewayRunning
+    if ($TestExitEvent) {
+        # Only use this fixture in a disposable Windows session; it shares the product event name.
+        $createdNew = $false
+        $exitEvent = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, $exitEventName, [ref]$createdNew)
+        try {
+            if (!$createdNew) { throw 'The exit event fixture must not share a live Gateway event.' }
+            Assert-InstallConfirmation $true
+            if ($exitEvent.WaitOne(0)) { throw 'Confirmation must not signal the exit event.' }
+        } finally { $exitEvent.Dispose() }
+    }
     $cancel.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     if (!$bootstrap.WaitForExit(15000) -or $bootstrap.ExitCode -ne 0 -or (Test-Path -LiteralPath $tempRoot)) {
         throw 'Fluent setup did not close and clean up normally.'

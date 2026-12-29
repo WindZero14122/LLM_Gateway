@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Windows.Storage.Pickers;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace FluentSetup;
 
@@ -24,6 +25,15 @@ public partial class App : Application
 public sealed partial class MainWindow : Window
 {
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(nint h);
+    [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern SafeWaitHandle OpenEventW(uint desiredAccess, int inheritHandle, string name);
+
+    private static bool CanRequestGatewayExit()
+    {
+        // Match the engine's exit event and EVENT_MODIFY_STATE access, without signaling it.
+        using var handle = OpenEventW(0x0002, 0, @"Local\LLMGateway.SingleInstance.InstallerExit");
+        return !handle.IsInvalid;
+    }
     private readonly string arch = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "ARM64" : "x64";
     private readonly Version product = typeof(App).Assembly.GetName().Version ?? throw new InvalidOperationException();
     private readonly nint hwnd;
@@ -134,8 +144,11 @@ public sealed partial class MainWindow : Window
             { Error("请输入有效的本地安装目录，例如 D:\\LLMGateway。"); return; }
             if (Directory.Exists(path) && !File.Exists(Path.Combine(path,"LLMGateway.exe")) && Directory.EnumerateFileSystemEntries(path).Any())
             { Error("该文件夹已有其他文件，请选择空文件夹或原安装目录。"); return; }
+            var confirmation = $"安装位置：{path}";
+            if (CanRequestGatewayExit())
+                confirmation += "\n\n安装程序将请求退出正在运行的网关，当前连接可能中断。";
             var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "确认安装 LLM Gateway？",
-                Content = $"安装位置：{path}\n\n安装程序将请求退出正在运行的网关，当前连接可能中断。",
+                Content = confirmation,
                 PrimaryButtonText = "继续安装", CloseButtonText = "返回", DefaultButton = ContentDialogButton.Close };
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             Cancel.IsEnabled = Location.IsEnabled = Browse.IsEnabled = Desktop.IsEnabled = false;

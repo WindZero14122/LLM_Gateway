@@ -378,7 +378,7 @@ jobs:
         shell: powershell
         env:
           CANDIDATE_PATH: ${{ steps.candidate.outputs.installer }}
-        run: ./eng/Smoke-FluentInstaller.ps1 -Installer $env:CANDIDATE_PATH
+        run: ./eng/Smoke-FluentInstaller.ps1 -Installer $env:CANDIDATE_PATH -TestExitEvent
 
       - name: Check old-client silent argument and process-identity compatibility
         if: matrix.architecture == 'x64' && matrix.smoke == 'clean'
