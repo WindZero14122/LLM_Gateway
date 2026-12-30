@@ -192,14 +192,18 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             Find<ComboBox>(page, "InterfaceLanguageSelector") is { IsEnabled: true, ActualWidth: > 0 },
             "The language selector was not available in narrow Settings.", token);
         var selector = Named<ComboBox>(page, "InterfaceLanguageSelector");
+        var languageCard = Named<Border>(page, "InterfaceLanguageCard");
+        var languageTitle = Named<TextBlock>(page, "InterfaceLanguageTitle");
+        Require(AutomationProperties.GetLabeledBy(selector) == languageTitle,
+            "The menu is not associated with its visible title.");
         Require(selector.SelectedItem is ComboBoxItem { Tag: "zh-CN" }, "The language selector did not default to Chinese.");
         Require(selector.Focus(FocusState.Keyboard), "The language selector could not receive keyboard focus.");
 
-        foreach (var (id, title, homeLabel, emptyLabel) in new[]
+        foreach (var (id, title, homeLabel, emptyLabel, languageLabel) in new[]
         {
-            ("classical-chinese", "设定", "首卷", "近来无请"),
-            ("gpt-defensive-dragon", "护巢设定", "龙巢", "龙巢安静，暂无来讯"),
-            ("zh-CN", "设置", "首页", "暂无最近请求")
+            ("classical-chinese", "设定", "首卷", "近来无请", "界面用语"),
+            ("gpt-defensive-dragon", "设置（分范围）", "首页（仅概览）", "暂无最近请求，不等于没有历史记录。", "界面语言（不改模型回复）"),
+            ("zh-CN", "设置", "首页", "暂无最近请求", "界面语言")
         })
         {
             selector.IsDropDownOpen = true;
@@ -207,16 +211,20 @@ internal sealed class ProviderScrollbarGeometrySmoke : App
             selector.SelectedItem = selector.Items.OfType<ComboBoxItem>().Single(item => item.Tag is string key && key == id);
             selector.IsDropDownOpen = false;
             await WaitFor(() => selector.IsEnabled && Equals(settings.Content, title) && Equals(home.Content, homeLabel) &&
+                languageTitle.Text == languageLabel &&
                 Named<TextBlock>(page, "SettingsPageTitle").Text == title &&
                 Named<TextBlock>(page, "RecentRequestsEmptyHint").Text == emptyLabel,
                 $"The visible language did not change to {id}.", token);
             Require(await repository.GetAppSettingAsync(InterfaceLanguage.SettingKey, token) == id,
                 "The visible language did not match the saved preference.");
-            var panel = Named<StackPanel>(page, "SettingsAppearancePanel");
-            var bounds = Bounds(selector, panel);
+            var bounds = Bounds(selector, languageCard);
+            var titleBounds = Bounds(languageTitle, languageCard);
             Require(selector.ActualWidth >= selector.DesiredSize.Width - 2 &&
-                bounds.Left >= -1 && bounds.Right <= panel.ActualWidth + 1,
-                "The language selector exceeded the available settings width.");
+                titleBounds.Width > 0 && Near(titleBounds.Left, languageCard.Padding.Left, 1) &&
+                Near(bounds.Right, languageCard.ActualWidth - languageCard.Padding.Right, 1) &&
+                titleBounds.Right <= bounds.Left &&
+                Near(titleBounds.Top + titleBounds.Height / 2, bounds.Top + bounds.Height / 2, 1),
+                "The language title and menu did not fit on one row at opposite card edges.");
         }
 
         nav.SelectedItem = home;

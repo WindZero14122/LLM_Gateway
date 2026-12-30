@@ -76,6 +76,6 @@ public sealed class InterfaceLanguageTests
         Assert.False(preference.IsLoaded);
         Assert.False(preference.IsBusy);
         await preference.LoadAsync();
-        Assert.Equal("龙巢", preference.Text.Home);
+        Assert.Equal("首页（仅概览）", preference.Text.Home);
     }
 }

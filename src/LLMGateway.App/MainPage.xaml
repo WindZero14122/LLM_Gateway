@@ -1145,15 +1145,25 @@
                             </SelectorBar>
                         </StackPanel>
                         <StackPanel x:Name="SettingsAppearancePanel" Spacing="12" Visibility="Visible">
-                            <Border Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                            <Border x:Name="InterfaceLanguageCard" Padding="16" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                     Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                                 <StackPanel Spacing="8">
-                                    <ComboBox x:Name="InterfaceLanguageSelector"
-                                              AutomationProperties.AutomationId="InterfaceLanguageSelector"
-                                              Header="{x:Bind LanguagePreference.Text.Language, Mode=OneWay}"
-                                              MaxWidth="280" HorizontalAlignment="Stretch" IsEnabled="False"
-                                              Loaded="InterfaceLanguageSelector_Loaded"
-                                              SelectionChanged="InterfaceLanguageSelector_SelectionChanged" />
+                                    <Grid ColumnSpacing="12">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="InterfaceLanguageTitle"
+                                                   Text="{x:Bind LanguagePreference.Text.Language, Mode=OneWay}"
+                                                   Style="{ThemeResource BodyStrongTextBlockStyle}"
+                                                   HorizontalAlignment="Left" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                        <ComboBox x:Name="InterfaceLanguageSelector" Grid.Column="1"
+                                                  AutomationProperties.AutomationId="InterfaceLanguageSelector"
+                                                  AutomationProperties.LabeledBy="{Binding ElementName=InterfaceLanguageTitle}"
+                                                  Width="220" HorizontalAlignment="Right" VerticalAlignment="Center" IsEnabled="False"
+                                                  Loaded="InterfaceLanguageSelector_Loaded"
+                                                  SelectionChanged="InterfaceLanguageSelector_SelectionChanged" />
+                                    </Grid>
                                     <TextBlock x:Name="InterfaceLanguageError" Visibility="Collapsed" TextWrapping="Wrap"
                                                AutomationProperties.LiveSetting="Polite"
                                                Foreground="{ThemeResource SystemFillColorCriticalBrush}" />

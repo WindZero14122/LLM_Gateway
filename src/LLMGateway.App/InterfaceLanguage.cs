@@ -18,12 +18,16 @@ internal sealed record InterfaceLanguage(string Id, string Name, InterfaceText T
     });
     internal static readonly InterfaceLanguage Dragon = new("gpt-defensive-dragon", "GPT正宗防御性龙语", Chinese.Text with
     {
-        Home = "龙巢", Routes = "巡空航路", Connections = "盟友连线", Providers = "补给商", Projects = "龙巢工程", Skills = "护巢术",
-        Search = "龙眼搜寻", Keys = "守门符钥", Usage = "巡守账簿", Settings = "护巢设定", About = "龙族铭文",
-        Appearance = "龙鳞外观", Window = "巢窗与苏醒", MemorySync = "龙忆与同步", Sidebar = "翼侧栏", Diagnostics = "鳞甲检视",
-        Language = "龙巢界面语言", SettingsCategories = "护巢设定分类", ModelPicker = "挑选模型盟友",
-        LastDay = "过去一轮昼夜", RecentRequests = "近来来讯", NoRequests = "龙巢安静，暂无来讯", RequestLog = "翻阅来讯日志",
-        Up = "升一位", Down = "降一位"
+        Home = "首页（仅概览）", Routes = "路由（非直连）", Connections = "连接（非连通）",
+        Providers = "供应商（来源）", Projects = "项目（按范围）", Skills = "技能（非执行）",
+        Search = "搜索（仅检索）", Keys = "Key（非授权）", Usage = "统计（按记录）",
+        Settings = "设置（分范围）", About = "关于（仅供参考）",
+        Appearance = "外观（仅界面）", Window = "窗口与启动", MemorySync = "记忆与同步",
+        Sidebar = "侧栏（仅导航）", Diagnostics = "诊断（非修复）",
+        Language = "界面语言（不改模型回复）", SettingsCategories = "先区分设置范围", ModelPicker = "选模型（不代表可用）",
+        LastDay = "最近24小时（非自然日）", RecentRequests = "最近请求（非全部）",
+        NoRequests = "暂无最近请求，不等于没有历史记录。", RequestLog = "查看日志（仅已有记录）",
+        Up = "上移（仅顺序）", Down = "下移（仅顺序）"
     });
 
     internal static IReadOnlyList<InterfaceLanguage> Options { get; } = Array.AsReadOnly(new[] { Chinese, Classical, Dragon });
