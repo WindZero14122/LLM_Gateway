@@ -2,7 +2,7 @@
 
 > 记录当前在 `E:\Project\LLM Gateway` 工作区中可直接执行的能力、运行边界与限制，并列出最适合在本项目中补充的工具形态与设计规范，便于持续扩展开发协作能力。
 
-> 下方第一至第四节保留原能力调查。它们描述当时的会话；当前接入方式和已完成项以第五节为准。Gemini 模型本身不提供本机权限，工具能否发现和使用取决于实际客户端。
+> 第一至第四节保留原能力调查和网关项目示例，不定义通用工具的范围。当前接入方式以第五节为准。Gemini 模型本身不提供本机权限，工具能否发现和使用取决于实际客户端。
 
 ---
 
@@ -95,40 +95,42 @@
 
 ---
 
-## 五、已提供给 Gemini 的项目开发工具
+## 五、已提供给 Gemini 的通用开发工具
 
-本地 stdio MCP 与 CLI 共用一个入口：[`tools/gemini-dev/gateway_dev_mcp.py`](../../tools/gemini-dev/gateway_dev_mcp.py)。它跟随源码工作区，不在产品安装器里，也不通过网关的 HTTP `/mcp` 暴露。仅在信任该 checkout 的前提下注册；工具会以运行 Antigravity CLI 的用户权限执行此 checkout 的脚本及已构建测试。
+[`gateway_dev_mcp.py`](../../tools/gemini-dev/gateway_dev_mcp.py) 是本地 stdio MCP 入口。网关仓库维护它，但它操作的位置由启动时的 `--root` 决定，不要求目标有 Git、.NET 或网关源码。它不在产品安装器里，也不通过网关的 HTTP `/mcp` 暴露。
 
 | 工具 | 输入 | 实际执行 |
 | :--- | :--- | :--- |
-| `gateway_project_gate` | `{}` | 运行 `eng/Validate-Project.ps1`；校验源码版本与项目元数据，不构建、不安装。 |
-| `gateway_protocol_smoke` | `{"suite":"mcp"}` | 对隔离网关测试宿主验证 MCP 鉴权与握手。 |
-| `gateway_protocol_smoke` | `{"suite":"gemini"}` | 运行 Gemini 文本与 Antigravity 协议适配器测试；不调用真实供应商。 |
-| `gateway_protocol_smoke` | `{"suite":"compatibility"}` | 在隔离宿主中运行 OpenAI Responses 与 Anthropic Messages 端点测试。 |
+| `dev_list` | `{"directory":"."}` | 列出一层目录，标明截断。 |
+| `dev_read` | `{"path":"src/main.py","start":1,"count":40}` | 分段读取 UTF-8 源文件，返回行号和截断信息。 |
+| `dev_search` | `{"query":"TODO","directory":"src"}` | 搜索字面文本，返回相对路径、行列和有限摘录。 |
+| `dev_run` | `{"task":"test"}` | 运行操作者注册的固定任务。仅在传入 `--tasks` 时启用；模型不能追加命令或参数。 |
 
 ### 本机接入
 
-需要已安装的 Python 3.10+、PowerShell 7 和仓库指定的 .NET SDK。切到**包含本工具**的 checkout 后执行：
+需要 Python 3.10+。下面从**存放 MCP 入口**的 checkout 注册，但允许读取的是另一个工作区：
 
 ```powershell
 $entry = (Resolve-Path 'tools/gemini-dev/gateway_dev_mcp.py').Path
 $python = (Get-Command python.exe -CommandType Application).Source
-agy mcp add --type stdio llmgateway-dev $python -B $entry
+$root = (Resolve-Path 'D:/projects/my-app').Path
+agy mcp add --type stdio my-app-dev $python -B $entry --root $root
 ```
 
-上述命令会持久修改 Antigravity CLI 的 MCP 配置；只在确实要接入的客户端执行。工作区移走或分支不再包含入口时，先移除旧配置（`agy mcp remove llmgateway-dev`）。重新开会话，先验证能发现工具，再要求调用 `gateway_project_gate`；只介绍工具或自行运行终端命令不算 MCP 验收。其他 Gemini 客户端如果支持本地 stdio，使用同一绝对命令和参数，不假设它们共用 `agy` 配置。云端客户端本身不能启动这个本地进程。
+这会持久修改 Antigravity CLI 的 MCP 配置；每个项目可使用不同注册名。重新开会话，验证 `dev_list`、`dev_search`、`dev_read` 实际返回授权目录内容；只介绍工具或自行运行终端命令不算 MCP 验收。移除配置用 `agy mcp remove my-app-dev`。其他客户端如果支持本地 stdio，使用同一绝对命令和参数。纯云端客户端不能启动这个本地进程。
 
-也可以不改客户端配置，在同一 checkout 直接验证：
+### 可选构建、测试与检查任务
 
-```powershell
-python -B -m unittest discover -s tools/gemini-dev -v
-python -B tools/gemini-dev/gateway_dev_mcp.py --run gate
-dotnet build tests/LLMGateway.Tests/LLMGateway.Tests.csproj -c Release
-python -B tools/gemini-dev/gateway_dev_mcp.py --run gemini
-python -B tools/gemini-dev/gateway_dev_mcp.py --run mcp
+在 Windows 上，操作者可另备可信 JSON，并在上面命令末尾追加 `--tasks <文件绝对路径>`。每项是可执行文件绝对路径及固定参数，例如：
+
+```json
+{
+  "test": ["D:/Tools/Python/python.exe", "-m", "unittest", "discover", "-s", "tests"],
+  "build": ["C:/Program Files/dotnet/dotnet.exe", "build", "-c", "Release"]
+}
 ```
 
-冒烟只运行同一 checkout 已构建的 Release 测试 DLL。改源码后先重建；工具不保证 DLL 是最新的，也不自动还原或构建。工具不会接收命令、路径、凭据、测试过滤器或在线端口；返回项目门禁状态或测试计数，不返回原始日志、请求正文、数据库内容。失败详情通过人工直接运行对应项目脚本或测试查看。客户端若报告超时，以实际返回为准；测试进程有独立的 180 秒上限。
+示例中的路径按机器调整。任务文件不要放在模型可写目录，也不要在参数中放凭据。任务以当前用户权限运行，可能写文件、访问网络、运行仓库构建脚本；工作目录不是沙箱，只允许可信 checkout 和任务。结果只返回退出状态，不发送原始进程输出；退出 0 不代表一定有测试被发现。工作区浏览默认排除常见凭据文件、VCS 元数据、链接和生成目录，但不是内容脱敏，别授权用户主目录或秘密目录。应用不提供任意 shell 或写入工具。无需改客户端配置即可运行 `python -B -m unittest discover -s tools/gemini-dev -v`，其中包含对独立工作区的 stdio 集成验证。
 
 ### 与 DeepSeek-Harness 的验收口径
 
@@ -136,9 +138,9 @@ python -B tools/gemini-dev/gateway_dev_mcp.py --run mcp
 
 | 代表工作流 | 当前覆盖 | 仍需验证或补齐 |
 | :--- | :--- | :--- |
-| 检索、读取、编改与终端 | 由客户端自带能力承担；网关不二次提供通用 shell | 同一任务验证读写权限、命令审批、取消与回退 |
-| 版本门禁、协议验证 | `gateway_project_gate`、`gateway_protocol_smoke` | Gemini 会话实际调用；补充有界构建和具体失败摘要 |
-| 真实 WinUI 操作与视觉验收 | 仓库已有隔离 UI 冒烟脚本，未接入本 MCP | 独立宿主、截图与 UIA；验证主题、键盘和窄窗口 |
+| 检索、读取、编改与终端 | MCP 提供工作区目录、分段读取和字面搜索；编改与交互终端由客户端承担 | 同一任务验证审批、取消与回退 |
+| 构建、测试和仓库检查 | 可选的 `dev_run` 运行操作者批准的任务；未绑定构建系统或仓库 | Gemini 会话实际调用；补充结构化失败摘要 |
+| 真实桌面/浏览器验收 | 未接入本 MCP | 客户端或带权限的独立工具接管 UI、截图和无障碍树 |
 | 只读诊断 | 暂不提供数据库或原始日志访问 | 针对隔离夹具的固定统计和脱敏输出 |
 | 项目记忆、联网、专业多模态、并行协作 | 分别由现有网关 MCP 或客户端承担，未自动配置 | 验证各客户端能力、凭据权限及项目隔离 |
 
