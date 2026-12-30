@@ -95,9 +95,11 @@
 
 ---
 
-## 五、已提供给 Gemini 的通用开发工具
+## 五、通用本地 MCP 与 Gemini 应用接入边界
 
-[`gateway_dev_mcp.py`](../../tools/gemini-dev/gateway_dev_mcp.py) 是本地 stdio MCP 入口。网关仓库维护它，但它操作的位置由启动时的 `--root` 决定，不要求目标有 Git、.NET 或网关源码。它不在产品安装器里，也不通过网关的 HTTP `/mcp` 暴露。
+[`gateway_dev_mcp.py`](../../tools/gemini-dev/gateway_dev_mcp.py) 是通用本地 stdio MCP 入口。网关仓库维护它，但它操作的位置由启动时的 `--root` 决定，不要求目标有 Git、.NET 或网关源码。它不在产品安装器里，也不通过网关的 HTTP `/mcp` 暴露。它只能由支持启动本机 stdio 进程的 MCP 客户端使用，**不能连接 Gemini Windows 桌面 App**。
+
+Google 当前的 Gemini Apps 帮助文档只列出 Gemini 网页版和手机 App 的自定义 Connected Apps；开发模式要求 MCP 服务提供公网 HTTPS Streamable HTTP 地址。Gemini Windows 桌面 App 未列为支持目标。当前本地 stdio 工具既无公网 HTTP 端点，也不能被桌面 App 启动，因此本节工具尚未向 Gemini Windows App 提供能力。[Gemini 自定义应用支持范围](https://support.google.com/gemini/answer/17209137?hl=en) · [Connected Apps MCP 公网端点要求](https://developers.google.com/connected-apps/gpc/prerequisites)
 
 | 工具 | 输入 | 实际执行 |
 | :--- | :--- | :--- |
@@ -106,22 +108,9 @@
 | `dev_search` | `{"query":"TODO","directory":"src"}` | 搜索字面文本，返回相对路径、行列和有限摘录。 |
 | `dev_run` | `{"task":"test"}` | 运行操作者注册的固定任务。仅在传入 `--tasks` 时启用；模型不能追加命令或参数。 |
 
-### 本机接入
-
-需要 Python 3.10+。下面从**存放 MCP 入口**的 checkout 注册，但允许读取的是另一个工作区：
-
-```powershell
-$entry = (Resolve-Path 'tools/gemini-dev/gateway_dev_mcp.py').Path
-$python = (Get-Command python.exe -CommandType Application).Source
-$root = (Resolve-Path 'D:/projects/my-app').Path
-agy mcp add --type stdio my-app-dev $python -B $entry --root $root
-```
-
-这会持久修改 Antigravity CLI 的 MCP 配置；每个项目可使用不同注册名。重新开会话，验证 `dev_list`、`dev_search`、`dev_read` 实际返回授权目录内容；只介绍工具或自行运行终端命令不算 MCP 验收。移除配置用 `agy mcp remove my-app-dev`。其他客户端如果支持本地 stdio，使用同一绝对命令和参数。纯云端客户端不能启动这个本地进程。
-
 ### 可选构建、测试与检查任务
 
-在 Windows 上，操作者可另备可信 JSON，并在上面命令末尾追加 `--tasks <文件绝对路径>`。每项是可执行文件绝对路径及固定参数，例如：
+在 Windows 上，支持本地 stdio 的客户端可用 Python 3.10+ 启动 MCP 入口，并传入目标工作区 `--root`。操作者可再传入可信 JSON `--tasks <文件绝对路径>` 开放固定任务。每项是可执行文件绝对路径及固定参数，例如：
 
 ```json
 {
@@ -134,7 +123,7 @@ agy mcp add --type stdio my-app-dev $python -B $entry --root $root
 
 ### 与 DeepSeek-Harness 的验收口径
 
-对比对象是 **Gemini 客户端自带工具 + 下列网关扩展**，不按 MCP 工具数量打分。先在双方同一受控 checkout 实做相同任务，再判定是否达到；不把某个客户端的工具写进清单就视为可用。
+对比对象应是 **Gemini Windows App 实际可调用的工具 + 网关扩展**，不按 MCP 工具数量打分。现有 stdio MCP 还不能被该 App 调用，因此不计入能力对比，也不宣称已达到 DeepSeek-Harness。
 
 | 代表工作流 | 当前覆盖 | 仍需验证或补齐 |
 | :--- | :--- | :--- |
