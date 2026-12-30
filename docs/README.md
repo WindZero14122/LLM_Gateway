@@ -20,6 +20,7 @@
 | 文档 | 说明 |
 | --- | --- |
 | [project-context-spec.md](project-context-spec.md) | **跨 Harness 项目记忆（Project Context）规范**：数据模型、MCP 工具、CLI 与各客户端接入模板 |
+| [gemini-capabilities.md](ai/gemini-capabilities.md) | **Gemini 本地开发工具**：stdio MCP 接入、项目门禁、隔离协议冒烟及 DeepSeek-Harness 对齐清单 |
 | [acp-api-0720.md](acp-api-0720.md) | **ACP 接入说明**：Antigravity ACP 纯文本配置、CLI 自动发现与工具边界 |
 | [codex-computer-use.md](codex-computer-use.md) | **Codex Computer Use 说明**：协议支持与参数透传细节 |
 | [race-pool-upgrade-20261002.md](race-pool-upgrade-20261002.md) | **竞争池升级说明**：竞争组与保底组调度规则 |
