@@ -55,6 +55,7 @@ public static class CodexModelCatalogEndpoint
                 // Labels can change independently of the ASCII routing slug.
                 display_name = ResolveDisplayName(model),
                 gateway_display_name = model.ProviderDisplayName,
+                gateway_provider_name = model.ProviderName,
                 description = model.Description,
                 base_instructions = model.BaseInstructions,
                 default_reasoning_level = ResolveDefaultReasoningLevel(model),
@@ -253,7 +254,8 @@ public static class CodexModelCatalogEndpoint
             exposedModel.StableId,
             SupportsFastTier: provider.Kind == ProviderKind.CodexOAuth ||
                               (provider.Kind == ProviderKind.AntigravityOAuth && providerModel.UseFastMode),
-            ProviderDisplayName: providerModel.DisplayName);
+            ProviderDisplayName: providerModel.DisplayName,
+            ProviderName: provider.Name);
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch
@@ -306,5 +308,6 @@ public static class CodexModelCatalogEndpoint
         string BaseInstructions,
         string? StableId = null,
         bool SupportsFastTier = false,
-        string? ProviderDisplayName = null);
+        string? ProviderDisplayName = null,
+        string? ProviderName = null);
 }

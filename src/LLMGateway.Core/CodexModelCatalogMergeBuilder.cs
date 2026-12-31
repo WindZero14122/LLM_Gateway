@@ -12,6 +12,7 @@ namespace LLMGateway.Core;
 public static class CodexModelCatalogMergeBuilder
 {
     public const string GatewayDisplayNameProperty = "gateway_display_name";
+    public const string GatewayProviderNameProperty = "gateway_provider_name";
     private static readonly string[] RemovedTemplateFields =
     [
         "context_window",
@@ -32,6 +33,7 @@ public static class CodexModelCatalogMergeBuilder
         "slug",
         "display_name",
         GatewayDisplayNameProperty,
+        GatewayProviderNameProperty,
         "description",
         "default_reasoning_level",
         "supported_reasoning_levels",
@@ -118,6 +120,7 @@ public static class CodexModelCatalogMergeBuilder
                 if (slug == "gpt-reserve" || !exposedBySlug.TryGetValue(slug, out var gatewayModel)) continue;
                 var clonedNative = (JsonObject)native.DeepClone();
                 CopyGatewayDisplayName(clonedNative, gatewayModel);
+                CopyGatewayProviderName(clonedNative, gatewayModel);
                 if (unifiedContextCap is { } nativeCap) ApplyStatisticsUnifiedContextCap(clonedNative, nativeCap);
                 nativeModels.Add(clonedNative);
                 if (ReadString(native, "visibility") == "list") selectableCount++;
@@ -145,6 +148,7 @@ public static class CodexModelCatalogMergeBuilder
                     added["slug"] = slug;
                     added["display_name"] = ReadString(model, "display_name") ?? slug;
                     CopyGatewayDisplayName(added, model);
+                    CopyGatewayProviderName(added, model);
                     if (added.ContainsKey("public_model_id")) added["public_model_id"] = slug;
                     if (unifiedContextCap is { } aliasCap) ApplyStatisticsUnifiedContextCap(added, aliasCap);
                 }
@@ -185,6 +189,7 @@ public static class CodexModelCatalogMergeBuilder
                 var retained = (JsonObject)native.DeepClone();
                 AdoptGatewayModelCapabilities(retained, gatewayModel);
                 CopyGatewayDisplayName(retained, gatewayModel);
+                CopyGatewayProviderName(retained, gatewayModel);
                 merged.Add(retained);
                 emitted.Add(slug);
             }
@@ -221,6 +226,14 @@ public static class CodexModelCatalogMergeBuilder
             destination[GatewayDisplayNameProperty] = name;
         else
             destination.Remove(GatewayDisplayNameProperty);
+    }
+
+    private static void CopyGatewayProviderName(JsonObject destination, JsonObject gatewayModel)
+    {
+        if (ReadString(gatewayModel, GatewayProviderNameProperty) is { Length: > 0 } name)
+            destination[GatewayProviderNameProperty] = name;
+        else
+            destination.Remove(GatewayProviderNameProperty);
     }
 
     /// <summary>

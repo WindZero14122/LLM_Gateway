@@ -70,10 +70,16 @@ if ($PublishDirectory) {
     }
 
     $files = Get-ChildItem $PublishDirectory -File -Recurse
-    foreach ($name in @('gateway_dev.py', 'dev_review.py', 'dev_workspace.py', 'WORKFLOW.md')) {
-        $path = Join-Path $PublishDirectory "tools\gemini-dev\$name"
+    foreach ($relativePath in @(
+        'tools\gemini-dev\gateway_dev.py',
+        'tools\gemini-dev\dev_review.py',
+        'tools\gemini-dev\dev_workspace.py',
+        'tools\gemini-dev\WORKFLOW.md',
+        'tools\gemini-dev\fixtures\baseline.xml',
+        'tools\gemini-dev\fixtures\candidate.xml')) {
+        $path = Join-Path $PublishDirectory $relativePath
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 0) {
-            throw "Desktop installer payload lacks Gemini developer tools file $name."
+            throw "Desktop installer payload lacks Gemini developer tools file $relativePath."
         }
     }
     if ($RequireAgentProgress) {

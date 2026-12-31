@@ -1087,7 +1087,14 @@
                                                   AutomationProperties.AutomationId="GeminiDeveloperToolsSwitch"
                                                   Loaded="GeminiDeveloperToolsSwitch_Loaded" Toggled="GeminiDeveloperToolsSwitch_Toggled" />
                                     <TextBlock Text="关闭后，网关扩展工具拒绝新的调用。Gemini 自带的能力和已有目录权限不受影响。" TextWrapping="Wrap" />
-                                    <TextBlock x:Name="GeminiDeveloperToolsStatus" TextWrapping="Wrap" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" />
+                                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                        <TextBlock x:Name="GeminiDeveloperToolsStatus" TextWrapping="Wrap" Visibility="Collapsed"
+                                                   VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite" />
+                                        <Button x:Name="GeminiDeveloperToolsRetryButton" Grid.Column="1" Content="重试读取"
+                                                IsEnabled="False" Visibility="Collapsed"
+                                                AutomationProperties.AutomationId="GeminiDeveloperToolsRetryButton"
+                                                Click="GeminiDeveloperToolsRetryButton_Click" />
+                                    </Grid>
                                 </StackPanel>
                             </Border>
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded"

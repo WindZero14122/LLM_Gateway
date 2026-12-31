@@ -147,7 +147,7 @@
                                                   ToolTipService.ToolTip="拖动卡片调整顺序" />
                                         <StackPanel Grid.Column="1" Spacing="2">
                                             <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding DisplayName}" />
-                                            <TextBlock Text="{Binding DetailText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding DetailText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding DetailText}" />
                                         </StackPanel>
                                     </Grid>
                                 </Border>

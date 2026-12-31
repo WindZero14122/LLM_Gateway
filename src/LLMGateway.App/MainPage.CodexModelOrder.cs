@@ -208,7 +208,8 @@ public sealed partial class MainPage
                 var slug = model.GetProperty("slug").GetString()!;
                 var displayName = ReadModelLabel(model, CodexModelCatalogMergeBuilder.GatewayDisplayNameProperty)
                     ?? ReadModelLabel(model, "display_name") ?? slug;
-                return new CodexModelOrderItem(slug, displayName);
+                var providerName = ReadModelLabel(model, CodexModelCatalogMergeBuilder.GatewayProviderNameProperty);
+                return new CodexModelOrderItem(slug, displayName, providerName);
             })
             .ToArray();
         var bySlug = models.ToDictionary(static item => item.Slug, StringComparer.Ordinal);
@@ -222,7 +223,7 @@ public sealed partial class MainPage
         !string.IsNullOrWhiteSpace(value.GetString()) ? value.GetString() : null;
 }
 
-public sealed record CodexModelOrderItem(string Slug, string DisplayName)
+public sealed record CodexModelOrderItem(string Slug, string DisplayName, string? ProviderName = null)
 {
-    public string DetailText => Slug;
+    public string DetailText => string.IsNullOrWhiteSpace(ProviderName) ? Slug : $"{ProviderName} · {Slug}";
 }

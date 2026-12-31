@@ -564,12 +564,13 @@ public sealed class CodexModelCatalogMergeBuilderTests
     {
         const string bundled = """{"models":[{"slug":"gpt-5.5","visibility":"list","display_name":"Native label"}]}""";
         var gateway = $$"""
-            {"connection_mode":"{{mode}}","models":[{"slug":"gpt-5.5","display_name":"Gateway/ID","gateway_display_name":"Provider label"}]}
+            {"connection_mode":"{{mode}}","models":[{"slug":"gpt-5.5","display_name":"Gateway/ID","gateway_display_name":"Provider label","gateway_provider_name":"Provider A"}]}
             """;
 
         var model = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]![0]!;
 
         Assert.Equal("Provider label", model["gateway_display_name"]!.GetValue<string>());
+        Assert.Equal("Provider A", model["gateway_provider_name"]!.GetValue<string>());
         Assert.Equal("Native label", model["display_name"]!.GetValue<string>());
         Assert.Equal("gpt-5.5", model["slug"]!.GetValue<string>());
     }

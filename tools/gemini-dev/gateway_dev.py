@@ -101,7 +101,11 @@ def junit_cases(report):
             stack.append((child, iter(child), len(cases), failed))
         elif local_name(child) == "testcase" and local_name(suite) == "testsuite":
             tags = {local_name(node) for node in child}
-            state = "failed" if tags & {"failure", "error"} else "skipped" if "skipped" in tags else "passed"
+            status = child.get("status", "").casefold()
+            result = child.get("result", "").casefold()
+            state = ("failed" if tags & {"failure", "error"} else
+                     "skipped" if "skipped" in tags or status == "notrun" or result == "suppressed" else
+                     "passed")
             cases.append((child, state))
             failed += state == "failed"
     return cases, incomplete

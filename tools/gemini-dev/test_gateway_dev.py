@@ -198,6 +198,19 @@ class GatewayDevTests(unittest.TestCase):
         self.assertEqual(["Suite bad"], result["failed_tests"])
         self.assertNotIn("SECRET", json.dumps(result))
 
+    def test_gtest_disabled_test_is_not_reported_as_passed(self):
+        report = '<testsuites tests="1"><testsuite tests="1" disabled="1">' \
+            '<testcase name="disabled_case" status="notrun" result="suppressed" />' \
+            '</testsuite></testsuites>'
+        code, result = self.report("disabled.xml", report)
+        self.assertEqual((2, "inconclusive"), (code, result["status"]))
+        self.assertEqual({"passed": 0, "failed": 0, "skipped": 1, "unknown": 0}, result["counts"])
+
+        before = '<testsuite tests="1"><testcase name="disabled_case"/></testsuite>'
+        code, result = self.compare(before, report)
+        self.assertEqual((2, "inconclusive"), (code, result["status"]))
+        self.assertEqual(["disabled_case"], result["changes"]["not_retested"]["tests"])
+
     def test_trx_namespace_and_failed_run_cannot_pass(self):
         code, result = self.report("check.trx", """<TestRun xmlns="urn:trx">
             <Results><UnitTestResult outcome="Passed" testName="good"/></Results>

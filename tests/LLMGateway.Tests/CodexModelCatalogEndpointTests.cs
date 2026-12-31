@@ -259,6 +259,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         // while the slug remains safe for request headers.
         Assert.Equal("Friendly/Public ID", declared.GetProperty("display_name").GetString());
         Assert.Equal("Friendly name", declared.GetProperty("gateway_display_name").GetString());
+        Assert.Equal("Enabled Provider", declared.GetProperty("gateway_provider_name").GetString());
         Assert.Equal("low", declared.GetProperty("default_reasoning_level").GetString());
         Assert.Equal(new[] { "high", "low" }, declared.GetProperty("supported_reasoning_levels").EnumerateArray()
             .Select(static level => level.GetProperty("effort").GetString()));

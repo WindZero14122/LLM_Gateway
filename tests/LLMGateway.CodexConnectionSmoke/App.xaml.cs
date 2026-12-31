@@ -65,9 +65,9 @@ public partial class App : Application
             panel.CodexSubagentReasoningEffortComboBox.SelectedIndex = 0;
             var modelOrder = new ObservableCollection<ModelOrderFixture>
             {
-                new("alpha", "Alpha 模型"),
-                new("beta", "Beta 模型"),
-                new("gamma", "Gamma 模型")
+                new("alpha", "同名模型", "供应商 Alpha"),
+                new("beta", "同名模型", "供应商 Beta"),
+                new("gamma", "Gamma 模型", "供应商 Gamma")
             };
             panel.CodexModelOrderList.ItemsSource = modelOrder;
             _panelDragTrace = panel.ModelOrderDragTraceForTest;
@@ -145,6 +145,12 @@ public partial class App : Application
             Check(panel.ModelOrderScrollerForTest is not null, "模型卡片自动滚动复用列表内部 ScrollViewer");
             Check(modelOrder.Select(item => item.Slug).SequenceEqual(["alpha", "beta", "gamma"]), "模型卡片初始顺序");
             var firstContainer = (ListViewItem)panel.CodexModelOrderList.ContainerFromIndex(0);
+            var secondContainer = (ListViewItem)panel.CodexModelOrderList.ContainerFromIndex(1);
+            var firstTexts = GetTextBlockTexts(firstContainer);
+            var secondTexts = GetTextBlockTexts(secondContainer);
+            Check(firstTexts.Contains("同名模型") && firstTexts.Contains("供应商 Alpha · alpha") &&
+                secondTexts.Contains("同名模型") && secondTexts.Contains("供应商 Beta · beta"),
+                "同名模型卡片显示不同供应商和路由 ID");
             var firstPoint = firstContainer.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
             var listPoint = panel.CodexModelOrderList.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
             Check(firstContainer.ActualHeight >= 36 && panel.CodexModelOrderList.ActualHeight >= 120,
@@ -431,6 +437,19 @@ public partial class App : Application
         return null;
     }
 
+    private static string[] GetTextBlockTexts(DependencyObject root)
+    {
+        var texts = new List<string>();
+        for (var index = 0; index < VisualTreeHelper.GetChildrenCount(root); index++)
+        {
+            var child = VisualTreeHelper.GetChild(root, index);
+            if (child is TextBlock textBlock && !string.IsNullOrWhiteSpace(textBlock.Text))
+                texts.Add(textBlock.Text);
+            texts.AddRange(GetTextBlockTexts(child));
+        }
+        return texts.ToArray();
+    }
+
     private static bool TryGetClientScreenOrigin(IntPtr hwnd, out Windows.Graphics.PointInt32 origin)
     {
         var point = new NativePoint();
@@ -503,7 +522,7 @@ public partial class App : Application
     }
 }
 
-internal sealed record ModelOrderFixture(string Slug, string DisplayName)
+internal sealed record ModelOrderFixture(string Slug, string DisplayName, string ProviderName)
 {
-    public string DetailText => Slug;
+    public string DetailText => $"{ProviderName} · {Slug}";
 }

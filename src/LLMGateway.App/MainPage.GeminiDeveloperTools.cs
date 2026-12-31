@@ -12,28 +12,38 @@ public sealed partial class MainPage
     private bool _geminiDeveloperToolsBusy;
     private static string GeminiDeveloperToolsDirectory => Path.Combine(AppContext.BaseDirectory, "tools", "gemini-dev");
 
-    private async void GeminiDeveloperToolsSwitch_Loaded(object sender, RoutedEventArgs e)
+    private async void GeminiDeveloperToolsSwitch_Loaded(object sender, RoutedEventArgs e) =>
+        await LoadGeminiDeveloperToolsSettingAsync();
+
+    private async void GeminiDeveloperToolsRetryButton_Click(object sender, RoutedEventArgs e) =>
+        await LoadGeminiDeveloperToolsSettingAsync();
+
+    private async Task LoadGeminiDeveloperToolsSettingAsync()
     {
-        if (sender is not ToggleSwitch toggle || _geminiDeveloperToolsBusy)
+        if (_geminiDeveloperToolsBusy)
             return;
 
         _geminiDeveloperToolsBusy = true;
-        toggle.IsEnabled = false;
+        GeminiDeveloperToolsSwitch.IsEnabled = false;
+        GeminiDeveloperToolsRetryButton.IsEnabled = false;
         try
         {
             _geminiDeveloperToolsEnabled = GeminiDeveloperToolsEndpoints.IsEnabled(
                 await _repository.GetAppSettingAsync(GeminiDeveloperToolsEndpoints.SettingKey));
-            toggle.IsOn = _geminiDeveloperToolsEnabled;
+            GeminiDeveloperToolsSwitch.IsOn = _geminiDeveloperToolsEnabled;
+            GeminiDeveloperToolsSwitch.IsEnabled = true;
+            GeminiDeveloperToolsRetryButton.Visibility = Visibility.Collapsed;
             SetGeminiDeveloperToolsStatus("");
-            toggle.IsEnabled = true;
         }
         catch (Exception)
         {
-            SetGeminiDeveloperToolsStatus("无法读取开关状态，请重新打开设置页后重试。");
+            SetGeminiDeveloperToolsStatus("无法读取开关状态，请重试读取。");
+            GeminiDeveloperToolsRetryButton.Visibility = Visibility.Visible;
         }
         finally
         {
             _geminiDeveloperToolsBusy = false;
+            GeminiDeveloperToolsRetryButton.IsEnabled = GeminiDeveloperToolsRetryButton.Visibility == Visibility.Visible;
         }
     }
 
