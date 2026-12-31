@@ -1378,6 +1378,31 @@ public sealed class ResponsesConversationReplayStoreTests
     }
 
     [Fact]
+    public void Cleanup_keeps_a_touched_chain_until_its_newest_access_expires()
+    {
+        const string route = "provider/model";
+        const string partition = "key";
+        var now = DateTimeOffset.UnixEpoch;
+        var store = new ResponsesConversationReplayStore(16, 1024 * 1024, 256 * 1024, 16, TimeSpan.FromHours(1), () => now);
+        var initial = store.PreparePortableRequest("""{"model":"m","input":"hello"}""", route, partition, false);
+        Assert.True(store.TryStorePortableCompleted(initial, Response("root", "answer"), false, route, partition));
+        Assert.True(store.TryStorePortableCompleted(initial, Response("unrelated", "answer"), false, route, partition));
+
+        now = now.AddMinutes(20);
+        var followup = store.PreparePortableRequest("""{"model":"m","previous_response_id":"root","input":"next"}""", route, partition, false);
+        Assert.True(store.TryStorePortableCompleted(followup, Response("child", "second answer"), false, route, partition));
+
+        now = now.AddMinutes(10);
+        _ = store.PreparePortableRequest("""{"model":"m","previous_response_id":"root","input":"branch"}""", route, partition, false);
+        now = now.AddMinutes(30);
+        Assert.Equal(1, store.CleanupExpiredEntries());
+        now = now.AddMinutes(29);
+        Assert.Equal(0, store.CleanupExpiredEntries());
+        now = now.AddMinutes(1);
+        Assert.Equal(2, store.CleanupExpiredEntries());
+    }
+
+    [Fact]
     public void Portable_snapshots_fold_history_at_the_chain_limit_without_losing_semantic_items()
     {
         var store = new ResponsesConversationReplayStore(16, 1024 * 1024, 256 * 1024, 3, TimeSpan.FromHours(1), () => DateTimeOffset.UtcNow);

@@ -128,6 +128,34 @@ public sealed class UsagePerformanceAggregatorTests
         Assert.Equal(100d, metrics.AverageOutputTokensPerSecond!.Value, 6);
     }
 
+    [Fact]
+    public void Overall_only_accumulator_preserves_metrics_without_building_provider_or_model_groups()
+    {
+        var records = new[]
+        {
+            Record(
+                Attempt("provider-a", "model-a", 200, outputTokens: 100, ttft: 100, duration: 1_100),
+                Attempt("provider-b", "model-b", 503, outputTokens: 500, ttft: 50, duration: 1_000)),
+            Record(Attempt("provider-a", "model-a", 200, cancelled: true, outputTokens: 900, ttft: 10, duration: 500)),
+            Record(Attempt("provider-test", "model-test", 500, outputTokens: 900, ttft: 50, duration: 1_000))
+                with { RequestId = "test-diagnostic" }
+        };
+        var grouped = new UsagePerformanceAccumulator();
+        var overallOnly = new UsagePerformanceAccumulator(includeGroups: false);
+        foreach (var record in records)
+        {
+            grouped.Add(record);
+            overallOnly.Add(record);
+        }
+
+        Assert.Equal(grouped.BuildOverall(), overallOnly.BuildOverall());
+        Assert.Equal(2, overallOnly.BuildOverall()!.RequestCount);
+        Assert.Equal(1, overallOnly.BuildOverall()!.SuccessfulRequestCount);
+        var snapshot = overallOnly.Build();
+        Assert.Empty(snapshot.ByProviderId);
+        Assert.Empty(snapshot.ByProviderModelId);
+    }
+
     private static UsageRecord Record(params UsageAttempt[] attempts)
         => new("request", DateTimeOffset.UnixEpoch, "public-model", true, 200, 1_000, attempts);
 

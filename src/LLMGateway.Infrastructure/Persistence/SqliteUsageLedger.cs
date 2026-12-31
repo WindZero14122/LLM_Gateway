@@ -15,6 +15,9 @@ namespace LLMGateway.Infrastructure.Persistence;
 public sealed class SqliteUsageLedger : IUsageLedger
 {
     private const int MaximumRecords = 10_000;
+    private const int MaximumIndexedUsageYearSpan = 32;
+    private const long MaximumTimeZoneOffsetTicks = 14L * TimeSpan.TicksPerHour;
+    private static readonly long MaximumDateTimeTicksExclusive = DateTime.MaxValue.Ticks + 1L;
     private readonly DbContextOptions<GatewayDbContext> _options;
     private readonly DbContextOptions<GatewayDbContext> _writeOptions;
     private readonly Action? _recordsRead;
@@ -224,6 +227,57 @@ public sealed class SqliteUsageLedger : IUsageLedger
     {
         ArgumentNullException.ThrowIfNull(timeZone);
         await using var db = new GatewayDbContext(_options);
+        await db.Database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var connection = (SqliteConnection)db.Database.GetDbConnection();
+        using var transaction = connection.BeginTransaction(deferred: true);
+        await using var snapshot = await db.Database.UseTransactionAsync(transaction, cancellationToken).ConfigureAwait(false);
+        var requests = db.LogicalRequests.AsNoTracking();
+        var firstUtc = await requests
+            .OrderBy(static row => row.StartedAtUtc)
+            .Select(static row => (DateTime?)row.StartedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (firstUtc is null)
+        {
+            return [];
+        }
+
+        var lastUtc = await requests
+            .OrderByDescending(static row => row.StartedAtUtc)
+            .Select(static row => (DateTime?)row.StartedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (lastUtc is null)
+        {
+            return [];
+        }
+
+        var firstYear = Math.Max(1, firstUtc.Value.Year - 1);
+        var lastYear = Math.Min(DateTime.MaxValue.Year, lastUtc.Value.Year + 1);
+        if (lastYear - firstYear + 1 > MaximumIndexedUsageYearSpan)
+        {
+            // Avoid issuing thousands of seeks for unusually wide historical ranges.
+            return await ScanUsageYearsAsync(db, timeZone, cancellationToken).ConfigureAwait(false);
+        }
+
+        var years = new List<int>();
+        for (var year = firstYear; year <= lastYear; year++)
+        {
+            if (await HasUsageInLocalYearAsync(db, year, timeZone, cancellationToken).ConfigureAwait(false))
+            {
+                years.Add(year);
+            }
+        }
+
+        years.Reverse();
+        return years;
+    }
+
+    private static async Task<IReadOnlyList<int>> ScanUsageYearsAsync(
+        GatewayDbContext db,
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken)
+    {
         var years = new HashSet<int>();
         var query = db.LogicalRequests.AsNoTracking().Select(static row => row.StartedAtUtc);
         await foreach (var startedAtUtc in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
@@ -233,6 +287,91 @@ public sealed class SqliteUsageLedger : IUsageLedger
         }
 
         return years.OrderDescending().ToArray();
+    }
+
+    private static async Task<bool> HasUsageInLocalYearAsync(
+        GatewayDbContext db,
+        int year,
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken)
+    {
+        var localYearStartTicks = new DateTime(year, 1, 1).Ticks;
+        var localYearEndTicks = year == DateTime.MaxValue.Year
+            ? MaximumDateTimeTicksExclusive
+            : new DateTime(year + 1, 1, 1).Ticks;
+
+        // The interior is in this year for every valid UTC offset; only the boundary windows need conversion.
+        var guaranteedStartTicks = localYearStartTicks + MaximumTimeZoneOffsetTicks;
+        var guaranteedEndTicks = localYearEndTicks - MaximumTimeZoneOffsetTicks;
+        if (await HasStartedAtUtcInRangeAsync(
+                db, guaranteedStartTicks, guaranteedEndTicks, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        return await HasLocalYearAtBoundaryAsync(
+                   db, localYearStartTicks, year, timeZone, cancellationToken).ConfigureAwait(false)
+            || await HasLocalYearAtBoundaryAsync(
+                   db, localYearEndTicks, year, timeZone, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> HasLocalYearAtBoundaryAsync(
+        GatewayDbContext db,
+        long localBoundaryTicks,
+        int expectedYear,
+        TimeZoneInfo timeZone,
+        CancellationToken cancellationToken)
+    {
+        var fromTicks = localBoundaryTicks - MaximumTimeZoneOffsetTicks;
+        var untilTicks = localBoundaryTicks + MaximumTimeZoneOffsetTicks + 1L;
+        var query = StartedAtUtcRange(db, fromTicks, untilTicks).Select(static row => row.StartedAtUtc);
+        await foreach (var startedAtUtc in query.AsAsyncEnumerable().WithCancellation(cancellationToken).ConfigureAwait(false))
+        {
+            var utc = DateTime.SpecifyKind(startedAtUtc, DateTimeKind.Utc);
+            if (TimeZoneInfo.ConvertTimeFromUtc(utc, timeZone).Year == expectedYear)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<bool> HasStartedAtUtcInRangeAsync(
+        GatewayDbContext db,
+        long fromTicks,
+        long untilTicks,
+        CancellationToken cancellationToken)
+        => await StartedAtUtcRange(db, fromTicks, untilTicks)
+            .AnyAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+    private static IQueryable<LogicalRequestRow> StartedAtUtcRange(
+        GatewayDbContext db,
+        long fromTicks,
+        long untilTicks)
+    {
+        var query = db.LogicalRequests.AsNoTracking();
+        if (fromTicks >= untilTicks
+            || untilTicks <= DateTime.MinValue.Ticks
+            || fromTicks > DateTime.MaxValue.Ticks)
+        {
+            return query.Where(static _ => false);
+        }
+
+        if (fromTicks > DateTime.MinValue.Ticks)
+        {
+            var fromUtc = new DateTime(fromTicks, DateTimeKind.Utc);
+            query = query.Where(row => row.StartedAtUtc >= fromUtc);
+        }
+
+        if (untilTicks <= DateTime.MaxValue.Ticks)
+        {
+            var untilUtc = new DateTime(untilTicks, DateTimeKind.Utc);
+            query = query.Where(row => row.StartedAtUtc < untilUtc);
+        }
+
+        return query;
     }
 
     /// <summary>Reads recent usage attempts once and groups performance by provider and provider model.</summary>
@@ -253,7 +392,7 @@ public sealed class SqliteUsageLedger : IUsageLedger
         var until = now.ToUniversalTime();
         var from = until.AddHours(-12);
         var summaryAccumulator = new UsageSummaryAccumulator(from, strictSucceededStatus: true);
-        var performanceAccumulator = new UsagePerformanceAccumulator();
+        var performanceAccumulator = new UsagePerformanceAccumulator(includeGroups: false);
 
         await StreamRecordsAsync(from, until, record =>
         {

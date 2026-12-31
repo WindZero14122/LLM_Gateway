@@ -720,7 +720,7 @@ public sealed partial class MainPage : Page
         {
             if (HomeSection.Visibility == Visibility.Visible)
             {
-                await RefreshHomeAsync();
+                await RefreshHomeAsync(requestAfterCurrent: true);
             }
             else if (IsProviderDetailVisible())
             {
@@ -734,6 +734,8 @@ public sealed partial class MainPage : Page
 
     private void Page_Unloaded(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        _homeLoadVersion++;
+        _homeRefreshRequestedWhileRunning = false;
         _inlinePane?.UnregisterPropertyChangedCallback(SplitView.IsPaneOpenProperty, _inlinePaneToken);
         _inlinePane = null;
         _inlineMotion?.Stop();
@@ -756,7 +758,6 @@ public sealed partial class MainPage : Page
         await WaitForCodexSubagentAutoSaveAsync();
         _codexQuotaProtectionSaveTimer.Stop();
         _oauthQuotaLoadVersion++;
-        _homeRefreshRequestedWhileRunning = false;
         if (_startGatewayOnLoad)
             ((App)Application.Current).GatewayStatusChanged -= OnGatewayStatusChanged;
         _sectionsReady = false;
@@ -1316,7 +1317,7 @@ private void UpdateGatewayStatus()
             StartHomeRefreshTimerIfVisible();
             if (IsMainWindowVisible)
             {
-                _ = RefreshHomeAsync();
+                _ = RefreshHomeAsync(requestAfterCurrent: true);
             }
         }
         else if (tag == "providers")
@@ -1354,6 +1355,11 @@ private void UpdateGatewayStatus()
             selectedTag = "usage";
         }
         var sectionChanged = !string.Equals(_currentSectionTag, selectedTag, StringComparison.Ordinal);
+        if (_currentSectionTag == "home" && selectedTag != "home")
+        {
+            _homeLoadVersion++;
+            _homeRefreshRequestedWhileRunning = false;
+        }
         _currentSectionTag = selectedTag;
         var isHome = selectedTag == "home";
         var isSkills = selectedTag == "skills";
@@ -3635,14 +3641,18 @@ private void UpdateGatewayStatus()
         var version = ++_homeLoadVersion;
         try
         {
-            await _repository.InitializeAsync();
-            var snapshot = await _repository.LoadAsync();
-            var lookbackFrom = DateTimeOffset.UtcNow.AddHours(-24);
-            var homeUsage = await _usageLedger.GetHomeSnapshotAsync(lookbackFrom);
+            var (snapshot, homeUsage, recent) = await Task.Run(async () =>
+            {
+                await _repository.InitializeAsync().ConfigureAwait(false);
+                var configuration = await _repository.LoadAsync().ConfigureAwait(false);
+                var lookbackFrom = DateTimeOffset.UtcNow.AddHours(-24);
+                var usage = await _usageLedger.GetHomeSnapshotAsync(lookbackFrom).ConfigureAwait(false);
+                var requests = await _usageLedger.GetRecentAsync(20).ConfigureAwait(false);
+                return (configuration, usage, requests);
+            });
             var summary = homeUsage.Summary;
             var performance = homeUsage.Performance;
-            var recent = await _usageLedger.GetRecentAsync(20);
-            if (version != _homeLoadVersion || !IsMainWindowVisible ||
+            if (version != _homeLoadVersion || !_isLoaded || !IsMainWindowVisible ||
                 HomeSection.Visibility != Visibility.Visible)
             {
                 return;
