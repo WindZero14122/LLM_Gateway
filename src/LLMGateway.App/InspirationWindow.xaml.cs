@@ -219,6 +219,7 @@ public sealed partial class InspirationWindow : Window
         var inspirationRepository = new SqliteInspirationRepository(directories);
         _projectRepository = new SqliteInspirationProjectRepository(directories);
         _catalogSynchronizer = new ProjectCatalogSynchronizer(directories, _settingsRepository);
+        PageContent.OwnerHandle = WinRT.Interop.WindowNative.GetWindowHandle(this);
         PageContent.Initialize(inspirationRepository, _projectRepository, directories);
         FilesPageContent.Initialize(
             new LocalProjectFileSource(),

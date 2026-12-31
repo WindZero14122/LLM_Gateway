@@ -27,6 +27,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\src\LLMGateway.App\WindowsVoiceTyping.cs" Link="App\WindowsVoiceTyping.cs" />
     <Compile Include="..\..\src\LLMGateway.App\BasaltDeploymentCoordinator.cs" Link="App\BasaltDeploymentCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\UiAsyncEventGuard.cs" Link="App\UiAsyncEventGuard.cs" />
     <Compile Include="..\..\src\LLMGateway.App\InterfaceLanguage.cs" Link="App\InterfaceLanguage.cs" />
