@@ -306,9 +306,9 @@ public static class BailianSmokeInputOwner
 
     $type = Wait-B75Node 'ModelTypeSelector' -Scroll
     if (-not $type.Current.Name.Contains('向量嵌入（OpenAI Embeddings 协议）')) { throw 'Embedding model type lacks its protocol.' }
-    Set-B75Expanded (Wait-B75Node 'ModelProtocolSelector' -Scroll) $true
-    [void](Wait-B75Node '继承供应商协议（OpenAI Embeddings · 向量嵌入模型类型）' -ByName -Control ListItem)
-    Set-B75Expanded (Wait-B75Node 'ModelProtocolSelector') $false
+    Set-B75Expanded (Wait-B75Node 'ModelSpecialTextProtocolSelector' -Scroll) $true
+    [void](Wait-B75Node 'OpenAI Embeddings' -ByName -Control ListItem)
+    Set-B75Expanded (Wait-B75Node 'ModelSpecialTextProtocolSelector') $false
     Set-B75Expanded (Wait-B75Node 'ModelTypeSelector' -Scroll) $true
     Select-B75Item (Wait-B75Node 'ModelTypeOptionTextGeneration' -Control ListItem)
     Set-B75Expanded (Wait-B75Node 'ModelTypeSelector') $false
