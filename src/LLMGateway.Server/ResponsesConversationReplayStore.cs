@@ -27,6 +27,7 @@ public sealed class ResponsesConversationReplayStore
     private readonly int _maxChainLength;
     private readonly TimeSpan _ttl;
     private long _currentBytes;
+    private DateTimeOffset? _earliestPossibleGroupAccess;
 
     public ResponsesConversationReplayStore()
         : this(DefaultMaxEntries, DefaultMaxBytes, DefaultMaxEntryBytes, DefaultMaxChainLength, DefaultTtl, () => DateTimeOffset.UtcNow)
@@ -773,6 +774,7 @@ public sealed class ResponsesConversationReplayStore
                 _entries[responseKey] = entry;
                 _insertionOrder.Enqueue(responseKey);
                 _currentBytes += entryBytes;
+                IncludeAccessTime(entry.LastAccessedAt);
                 return true;
             }
         }
@@ -809,6 +811,7 @@ public sealed class ResponsesConversationReplayStore
 
             reversed.Reverse();
             var accessedAt = UtcNow();
+            IncludeAccessTime(accessedAt);
             for (var index = 0; index < reversed.Count; index++)
             {
                 var accessed = reversed[index] with { LastAccessedAt = accessedAt };
@@ -1686,10 +1689,22 @@ public sealed class ResponsesConversationReplayStore
 
     private int PruneExpired(DateTimeOffset now)
     {
-        var removed = 0;
-        foreach (var group in GetEntryGroups()
-                     .Where(group => now - group.Max(static entry => entry.LastAccessedAt) >= _ttl))
+        if (_earliestPossibleGroupAccess is not { } earliest || now - earliest < _ttl)
         {
+            return 0;
+        }
+
+        _earliestPossibleGroupAccess = null;
+        var removed = 0;
+        foreach (var group in GetEntryGroups())
+        {
+            var groupAccess = group.Max(static entry => entry.LastAccessedAt);
+            if (now - groupAccess < _ttl)
+            {
+                IncludeAccessTime(groupAccess);
+                continue;
+            }
+
             foreach (var item in group)
             {
                 if (_entries.Remove(item.CacheKey))
@@ -1710,6 +1725,15 @@ public sealed class ResponsesConversationReplayStore
         return removed;
     }
 
+    // Keep a conservative bound even if the clock moves backwards between touches.
+    private void IncludeAccessTime(DateTimeOffset accessedAt)
+    {
+        if (_earliestPossibleGroupAccess is not { } earliest || accessedAt < earliest)
+        {
+            _earliestPossibleGroupAccess = accessedAt;
+        }
+    }
+
     private void CompactInsertionOrder()
     {
         var retained = _insertionOrder.Where(id => _entries.ContainsKey(id)).Distinct(StringComparer.Ordinal).ToArray();
@@ -1719,6 +1743,11 @@ public sealed class ResponsesConversationReplayStore
 
     private bool EvictToBounds(Entry incoming)
     {
+        if (_entries.Count < _maxEntries && incoming.Bytes <= _maxBytes - _currentBytes)
+        {
+            return true;
+        }
+
         var protectedKeys = new HashSet<string>(StringComparer.Ordinal) { incoming.CacheKey };
         var parentKey = incoming.ParentCacheKey;
         while (parentKey is not null && _entries.TryGetValue(parentKey, out var parent) && protectedKeys.Add(parentKey))

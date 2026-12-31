@@ -26,9 +26,23 @@ public sealed record UsagePerformanceSnapshot(
 /// </summary>
 public sealed class UsagePerformanceAccumulator
 {
-    private readonly Dictionary<string, PerformanceMetricAccumulator> _provider = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, PerformanceMetricAccumulator> _model = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PerformanceMetricAccumulator>? _provider;
+    private readonly Dictionary<string, PerformanceMetricAccumulator>? _model;
     private readonly PerformanceMetricAccumulator _overall = new();
+
+    public UsagePerformanceAccumulator()
+        : this(includeGroups: true)
+    {
+    }
+
+    public UsagePerformanceAccumulator(bool includeGroups)
+    {
+        if (includeGroups)
+        {
+            _provider = new Dictionary<string, PerformanceMetricAccumulator>(StringComparer.OrdinalIgnoreCase);
+            _model = new Dictionary<string, PerformanceMetricAccumulator>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
 
     public void Add(UsageRecord record)
     {
@@ -46,13 +60,19 @@ public sealed class UsagePerformanceAccumulator
             }
 
             _overall.Add("overall", attempt);
-            AddGroup(_provider, attempt.ProviderId, attempt);
-            AddGroup(_model, attempt.ProviderModelId, attempt);
+            if (_provider is not null && _model is not null)
+            {
+                AddGroup(_provider, attempt.ProviderId, attempt);
+                AddGroup(_model, attempt.ProviderModelId, attempt);
+            }
         }
     }
 
     public UsagePerformanceSnapshot Build()
-        => new(ToSnapshot(_provider), ToSnapshot(_model), _overall.ToMetrics());
+        => new(
+            _provider is null ? new Dictionary<string, UsagePerformanceMetrics>(StringComparer.OrdinalIgnoreCase) : ToSnapshot(_provider),
+            _model is null ? new Dictionary<string, UsagePerformanceMetrics>(StringComparer.OrdinalIgnoreCase) : ToSnapshot(_model),
+            _overall.ToMetrics());
 
     public UsagePerformanceMetrics? BuildOverall() => _overall.ToMetrics();
 

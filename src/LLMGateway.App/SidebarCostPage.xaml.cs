@@ -194,7 +194,9 @@ public sealed partial class SidebarCostPage : Page, ISidebarPageNavigation
         _statsBusyGeneration = generation;
         try
         {
-            var snapshot = await _source!.ReadStatsAsync(_now(), token);
+            var source = _source!;
+            var now = _now();
+            var snapshot = await Task.Run(() => source.ReadStatsAsync(now, token), token);
             if (!IsCurrent(generation, token)) return;
             ApplySnapshot(snapshot);
         }

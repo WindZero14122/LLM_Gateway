@@ -446,6 +446,34 @@ public sealed class SqliteUsageLedgerTests : IDisposable
     }
 
     [Fact]
+    public async Task Get_usage_years_uses_local_years_across_utc_boundary_and_omits_gaps()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        var timeZone = TimeZoneInfo.CreateCustomTimeZone(
+            "SqliteUsageYearsUtcPlusEight", TimeSpan.FromHours(8), "UTC+08", "UTC+08");
+        await ledger.RecordAsync(CreateRecord(
+            "local-2026", new DateTimeOffset(2025, 12, 31, 16, 0, 0, TimeSpan.Zero)));
+        await ledger.RecordAsync(CreateRecord(
+            "local-2028", new DateTimeOffset(2027, 12, 31, 16, 0, 0, TimeSpan.Zero)));
+
+        var years = await ledger.GetUsageYearsAsync(timeZone);
+
+        Assert.Equal(new[] { 2028, 2026 }, years);
+    }
+
+    [Fact]
+    public async Task Get_usage_years_falls_back_to_scan_for_wide_date_ranges()
+    {
+        var ledger = await CreateLedgerAsync(_temporaryRoot);
+        await ledger.RecordAsync(CreateRecord("historical", new DateTimeOffset(1900, 6, 1, 0, 0, 0, TimeSpan.Zero)));
+        await ledger.RecordAsync(CreateRecord("recent", new DateTimeOffset(2200, 6, 1, 0, 0, 0, TimeSpan.Zero)));
+
+        var years = await ledger.GetUsageYearsAsync(TimeZoneInfo.Utc);
+
+        Assert.Equal(new[] { 2200, 1900 }, years);
+    }
+
+    [Fact]
     public async Task Groups_by_day_provider_provider_model_and_exposed_model()
     {
         var ledger = await CreateLedgerAsync(_temporaryRoot);
