@@ -1,8 +1,61 @@
-# Gemini 本地开发能力清单与项目工具扩展指南
+# Gemini Windows 桌面 App 通用开发工具
 
-> 记录当前在 `E:\Project\LLM Gateway` 工作区中可直接执行的能力、运行边界与限制，并列出最适合在本项目中补充的工具形态与设计规范，便于持续扩展开发协作能力。
+> 目标客户端是 Google 官方 Gemini Windows 桌面 App 的 Agent，不是 Gemini CLI、Antigravity，也不是 Gemini 网页版。
 
-> 第一至第四节保留原能力调查和网关项目示例，不定义通用工具的范围。当前接入方式以第五节为准。Gemini 模型本身不提供本机权限，工具能否发现和使用取决于实际客户端。
+## 桌面 App 接入
+
+[`gateway_dev.py`](../../tools/gemini-dev/gateway_dev.py) 随网关安装包提供。它由 Gemini Agent 自带的 `run_command` 在已授权的本地环境中调用；无需配置 API Key、安装 MCP 或修改 Gemini 程序。工具目录与目标项目分开，目标项目可以是任意语言，不需要包含网关源码或配置。
+
+1. 保持网关运行，在「连接 → Gemini」开启 **Gemini 桌面开发工具**（默认关闭），查看「在 Gemini 中接入」。在 Windows Gemini 的 **Agent** 新任务中启用本地网络访问，并连接指南显示的工具目录；可用「复制路径地址」直接取得该路径。需要处理项目时再连接目标项目目录；探针不需要项目文件。
+2. 确认该 Agent 的命令环境能访问已安装的 Python 3.10+。若 `python` 不在这个环境的 PATH，请使用已有 Python 解释器的绝对路径，只授权该工具所需目录，不桥接到沙箱外运行。
+3. 将网关的「复制接入指令」粘贴到 Agent 对话，请它实际运行探针并返回命令输出。下面示例里的 `<工具目录>` 替换成自己刚连接的目录，`8317` 替换成网关当前端口：
+
+   ```powershell
+   python -B '<工具目录>\gateway_dev.py' --gateway-port 8317 probe --challenge desktop-check-01
+   ```
+
+   预期输出包含 `"status": "ok"`、`"tool": "gateway-dev"` 和相同的 `"challenge"`。确认该任务确实产生本地命令工具调用；只复述示例不是通过。此工具不会自动出现在 Gemini 工具列表，也不会被新任务自动发现。
+
+每次调用都会向 `127.0.0.1` 上的网关检查设置，状态请求不含项目路径或内容。关闭时拒绝后续调用（`gemini_dev_disabled`，退出 `2`）；网关没运行、端口填错或 Agent 无法访问回环地址时也拒绝（`gemini_dev_gateway_unavailable`，退出 `2`）。不会中断已经开始的调用，也不会关闭 Gemini 的原生工具、撤销目录授权或控制旧版本脚本的手工副本。
+
+| 命令 | 用途 | 边界 |
+| --- | --- | --- |
+| `probe --challenge <标记>` | 验证 Gemini 能启动工具且网关已放行 | 不读项目，不访问公网 |
+| `workspace-list --root <项目目录> [--directory <相对目录>]` | 列出一层目录 | 只读；结果有上限 |
+| `workspace-find --root <项目目录> [--directory <相对目录>] --pattern '*.ext'` | 递归按文件名查找 | 仅匹配文件名，区分大小写，不接受路径通配；最多扫描 2500 条目录项、返回 100 个路径 |
+| `workspace-search --root <项目目录> [--directory <相对目录>] --query <文字>` | 按字面文本找行号、列号和摘录 | 区分大小写；每行返回第一处命中；结果有上限 |
+| `workspace-read --root <项目目录> --path <相对文件> [--start 1 --count 40]` | 分段读取 UTF-8 文件及行号 | 一次最多 100 行，每行最多 240 字符；分别标记行截断与剩余行 |
+| `git-status --root <项目目录>` | 返回暂存、未暂存、重命名和未跟踪条目 | 需要 Git 可被 Agent 调用；仅对可信 checkout 使用。不返回文件正文，不递归展开未跟踪目录和子模块，不执行同步或提交 |
+| `git-review --root <项目目录> [--base <本地分支或完整提交 SHA>]` | 分别列出暂存、未暂存和基线到 HEAD 的已提交变更 | 不读取差异正文，不含未跟踪条目；如需未跟踪文件另查 `git-status`。不会请求联网或索引写入 |
+| `git-diff --root <项目目录> --path <相对文件> --scope staged/unstaged/committed` | 返回指定文件的文本补丁；`committed` 另需 `--base` | 仅支持工作区当前存在且索引有普通未冲突条目的文件。不跟踪重命名，不支持已删除、冲突或二进制文件；补丁超过 16 KiB 会报错。正文不脱敏 |
+| `test-report --root <项目目录> --path <相对报告路径>` | 摘要已有的 UTF-8 JUnit XML 或 TRX | 不执行测试；报告放在项目下如 `test-results/`，不要放在 `bin`、`obj` 等排除目录。输出计数和限定数量的失败用例名称，不返回原始日志、堆栈或错误正文 |
+| `test-compare --root <报告目录> --baseline <相对路径> --candidate <相对路径>` | 对比同格式的两份报告 | 区分真实回归、已知失败、首次观测到的失败、已修复和未复测。不会把没跑到或跳过的测试当成已修复；身份冲突会明确报错 |
+| `review-check --root <项目目录> [--base <本地分支或完整提交 SHA>] --baseline <相对路径> --candidate <相对路径>` | 一次收集 Git 变更与测试基线对照 | 可用 `--reports-root` 选择另一已授权的报告目录。退出码反映测试对照或工具错误，不等于代码审查通过 |
+
+构建、测试、读写代码由 Gemini 原生工具执行。可让目标项目用现有命令输出报告，再调用 `test-report`；旧报告、全跳过、无用例与真实新鲜通过要分开判断。路径和用例名称仍会进入 Gemini 上下文，不要对含敏感标识的仓库或报告使用。这个工具不扩大客户端自身的文件、网络或命令权限。
+
+新任务可让 Gemini 读取工具目录内的 [`WORKFLOW.md`](../../tools/gemini-dev/WORKFLOW.md)，再按「检查变更 → 使用项目原有工具测试 → 对照基线」执行。用户已确认，开启本地网络访问后，安装版网关的探针从 Gemini Windows App 返回成功。`fixtures/` 是源码中的测试数据，不随安装包提供。
+
+### DSH 对照验收
+
+按单个 Agent 能完成的工作流比较。基本读写、执行、计划能力参见 [官方使用指南](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/index.md#run-a-task)；DSH 的变更与 Worktree 能力参见 [官方 Forge Bundle 文档](https://github.com/deepseek-ai/deepseek-harness/blob/a27af8b2/packages/experimental/forge-bundle/README.md)，其中 Worktree 绑定属于默认关闭的可选组件。Gemini 子代理不在本任务范围内。
+
+| 工作流 | 当前实现 | 尚待验收或补齐 |
+| --- | --- | --- |
+| 授权目录内找代码 | Gemini Windows 桌面 App 已在临时样例实测列目录、文件名匹配、字面搜索、分段读取和排除目录拒绝 | 工具排除规则不是 Gemini 操作系统权限验证 |
+| 编辑、运行项目测试、对照回归 | Gemini Windows 桌面 App 在独立计算器样例完成编辑、同选项复测、`review-check`；已核对 diff、JUnit 和未暂存状态 | 通用构建/检查任务及异常退出仍需单独验证 |
+| 审查 Git 变更 | Gemini Windows 桌面 App 已在临时样例分别读取同一文件的已提交、暂存和未暂存补丁，正确定位未暂存的行为回归；本机复核 HEAD 和索引未变 | 批量补丁、重命名及删除正文未覆盖 |
+| 任务计划与续接 | 可显式读取工作流文档，不等同于持久任务计划 | 验证原生入口；没有时再考虑可移植的状态文件 |
+| 隔离修改与回退 | 只操作当前连接目录，支持人工选择既有 Worktree | 自动创建、自动回收和原生会话绑定尚未实现；不要绕过 Gemini 审批 |
+| 跨会话恢复、任务排队/停止、交互终端、浏览器及桌面验收 | 当前扩展未提供；不推断 Gemini 内置能力等价 | 需要分别验证原生入口；不能用 CLI 摘要替代 |
+
+本机回归：`python -B -m unittest discover -s tools/gemini-dev -v`。比较器只读用户提供的报告，不能证明报告来自声称的提交或刚完成的测试，基线和候选必须来自同一套选项和测试范围。尚未完成整体 DSH 对照验收。
+
+浏览命令沿用现有工作区过滤：排除常见凭据文件、Git 元数据、依赖目录、链接或特殊文件。不做正文脱敏，也不替代 Gemini 沙盒。搜索和查找的结果若截断或存在跳过条目，不应作为全量证据。
+
+桌面导航负例返回 `status:error` 和预期错误码，但该次 PowerShell 外层显示退出 `1`，本机 Python 直接运行同一命令退出 `2`。逐文件审查的缺基线负例在桌面实测返回 `invalid_git_diff_scope` 和 `PYTHON_EXIT=2`，末尾输出诊断的那次宿主调用仍返回外层 `0`。需要区分时，在同一 PowerShell 调用中紧跟 Python 命令输出 `PYTHON_EXIT=$LASTEXITCODE`，同时保留原始 JSON 和宿主状态；不要把外层状态当成 Python 退出码。
+
+下文第一至第四节保留原能力调查和网关项目示例，仅供参考，不定义通用工具的范围，也不等于客户端当前支持这些能力。
 
 ---
 
@@ -29,10 +82,9 @@
   - **非交互限制**：运行环境为非交互式 PowerShell，不支持全屏终端界面（TUI）、方向键交互菜单或依赖人工确认提示（如 `Read-Host` / `[y/N]`）的命令。
   - **运行安全约定**：严格遵守 `AGENTS.md`，测试和冒烟仅使用隔离目录、独立端口与测试凭据，未经明确授权不停止、重启或覆盖在线网关实例。
 
-### 3. MCP（Model Context Protocol）扩展接入
+### 3. MCP（Model Context Protocol）历史调查
 
-- **原生支持 MCP 调用**：具备发现已配置的 MCP Server 并直接调用其暴露工具的能力。
-- **当前状态**：当前会话尚未挂载任何 MCP Server。如果你在本地配置并接入项目专属的 MCP Server，我可以直接以结构化方式调用其中的工具，无需全部通过命令行文本拼接。
+- 原调查提到 MCP 能力，不能据此推断 Windows App 有自定义 MCP 注册入口。桌面接入不依赖 MCP；其他客户端的兼容入口见第五节。
 
 ### 4. 联网检索与云端辅助能力
 
@@ -95,7 +147,7 @@
 
 ---
 
-## 五、通用本地 MCP 与 Gemini 应用接入边界
+## 五、旧版 MCP 兼容入口（非 Windows Gemini）
 
 [`gateway_dev_mcp.py`](../../tools/gemini-dev/gateway_dev_mcp.py) 是通用本地 stdio MCP 入口。网关仓库维护它，但它操作的位置由启动时的 `--root` 决定，不要求目标有 Git、.NET 或网关源码。它不在产品安装器里，也不通过网关的 HTTP `/mcp` 暴露。它只能由支持启动本机 stdio 进程的 MCP 客户端使用，**不能连接 Gemini Windows 桌面 App**。
 
@@ -120,17 +172,3 @@ Google 当前的 Gemini Apps 帮助文档只列出 Gemini 网页版和手机 App
 ```
 
 示例中的路径按机器调整。任务文件不要放在模型可写目录，也不要在参数中放凭据。任务以当前用户权限运行，可能写文件、访问网络、运行仓库构建脚本；工作目录不是沙箱，只允许可信 checkout 和任务。结果只返回退出状态，不发送原始进程输出；退出 0 不代表一定有测试被发现。工作区浏览默认排除常见凭据文件、VCS 元数据、链接和生成目录，但不是内容脱敏，别授权用户主目录或秘密目录。应用不提供任意 shell 或写入工具。无需改客户端配置即可运行 `python -B -m unittest discover -s tools/gemini-dev -v`，其中包含对独立工作区的 stdio 集成验证。
-
-### 与 DeepSeek-Harness 的验收口径
-
-对比对象应是 **Gemini Windows App 实际可调用的工具 + 网关扩展**，不按 MCP 工具数量打分。现有 stdio MCP 还不能被该 App 调用，因此不计入能力对比，也不宣称已达到 DeepSeek-Harness。
-
-| 代表工作流 | 当前覆盖 | 仍需验证或补齐 |
-| :--- | :--- | :--- |
-| 检索、读取、编改与终端 | MCP 提供工作区目录、分段读取和字面搜索；编改与交互终端由客户端承担 | 同一任务验证审批、取消与回退 |
-| 构建、测试和仓库检查 | 可选的 `dev_run` 运行操作者批准的任务；未绑定构建系统或仓库 | Gemini 会话实际调用；补充结构化失败摘要 |
-| 真实桌面/浏览器验收 | 未接入本 MCP | 客户端或带权限的独立工具接管 UI、截图和无障碍树 |
-| 只读诊断 | 暂不提供数据库或原始日志访问 | 针对隔离夹具的固定统计和脱敏输出 |
-| 项目记忆、联网、专业多模态、并行协作 | 分别由现有网关 MCP 或客户端承担，未自动配置 | 验证各客户端能力、凭据权限及项目隔离 |
-
-上述工作流未逐项实跑并通过前，不宣称达到 DeepSeek-Harness 同等能力。

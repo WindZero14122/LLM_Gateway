@@ -43,7 +43,6 @@
                     Visibility="Collapsed" IsEnabled="False" HorizontalAlignment="Left"
                     AutomationProperties.AutomationId="CodexRepairConfigurationButton"
                     AutomationProperties.HelpText="保留当前配置备份，只补回缺失的恢复标记。" />
-            <InfoBar x:Name="CodexApprovalDiagnosticBar" x:FieldModifier="public" IsOpen="False" IsClosable="False" Severity="Informational" Title="审批配置" AutomationProperties.AutomationId="CodexApprovalDiagnosticBar" AutomationProperties.LiveSetting="Polite" />
         </StackPanel>
 
         <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
@@ -119,6 +118,10 @@
                         <Button x:Name="CodexModelOrderRefreshButton" x:FieldModifier="public" Grid.Column="1" Content="刷新列表" VerticalAlignment="Top" AutomationProperties.AutomationId="CodexModelOrderRefreshButton" />
                     </Grid>
                     <ListView x:Name="CodexModelOrderList" x:FieldModifier="public" MaxHeight="300" SelectionMode="Single" AutomationProperties.Name="Codex 模型选择器顺序" AutomationProperties.AutomationId="CodexModelOrderList">
+                        <ListView.KeyboardAccelerators>
+                            <KeyboardAccelerator Key="Up" Modifiers="Control" ScopeOwner="{x:Bind CodexModelOrderList}" Invoked="ModelOrderMoveUp_Invoked" />
+                            <KeyboardAccelerator Key="Down" Modifiers="Control" ScopeOwner="{x:Bind CodexModelOrderList}" Invoked="ModelOrderMoveDown_Invoked" />
+                        </ListView.KeyboardAccelerators>
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
                                 <Setter Property="Padding" Value="0" />
@@ -135,7 +138,7 @@
                                         local:ContentCard.IsSurface="True" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
                                         Loaded="ModelOrderCard_Loaded" Unloaded="ModelOrderCard_Unloaded"
-                                        AutomationProperties.HelpText="拖动卡片调整顺序；也可使用下方上移和下移按钮。"
+                                        AutomationProperties.HelpText="拖动卡片，或使用 Ctrl 加上下方向键调整顺序。"
                                         AutomationProperties.Name="{Binding DisplayName}">
                                     <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
                                         <FontIcon Glyph="&#xE700;" FontSize="16" VerticalAlignment="Center"
@@ -143,7 +146,7 @@
                                                   AutomationProperties.AccessibilityView="Raw"
                                                   ToolTipService.ToolTip="拖动卡片调整顺序" />
                                         <StackPanel Grid.Column="1" Spacing="2">
-                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                            <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{Binding DisplayName}" />
                                             <TextBlock Text="{Binding DetailText}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
                                         </StackPanel>
                                     </Grid>
@@ -151,16 +154,16 @@
                             </DataTemplate>
                         </ListView.ItemTemplate>
                     </ListView>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="CodexModelOrderMoveUpButton" x:FieldModifier="public" Content="上移" AutomationProperties.AutomationId="CodexModelOrderMoveUpButton" />
-                        <Button x:Name="CodexModelOrderMoveDownButton" x:FieldModifier="public" Content="下移" AutomationProperties.AutomationId="CodexModelOrderMoveDownButton" />
-                        <Button x:Name="CodexModelOrderResetButton" x:FieldModifier="public" Content="恢复默认顺序" AutomationProperties.AutomationId="CodexModelOrderResetButton" />
+                    <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
                         <Button x:Name="CodexModelOrderSaveButton" x:FieldModifier="public" Content="保存顺序" Style="{StaticResource AccentButtonStyle}" AutomationProperties.AutomationId="CodexModelOrderSaveButton" />
-                    </StackPanel>
-                    <Button x:Name="CodexCatalogSyncButton" x:FieldModifier="public" Content="同步模型目录"
-                            Visibility="Collapsed" IsEnabled="False" HorizontalAlignment="Left"
-                            AutomationProperties.AutomationId="CodexCatalogSyncButton"
-                            ToolTipService.ToolTip="更新已连接的 Codex 模型目录，不重新连接。" />
+                        <Button x:Name="CodexCatalogSyncButton" x:FieldModifier="public" Grid.Column="1"
+                                Visibility="Collapsed" IsEnabled="False"
+                                AutomationProperties.AutomationId="CodexCatalogSyncButton" AutomationProperties.Name="同步模型目录"
+                                ToolTipService.ToolTip="更新已连接的 Codex 模型目录，不重新连接。">
+                            <TextBlock Text="同步模型目录" TextWrapping="Wrap" />
+                        </Button>
+                        <Button x:Name="CodexModelOrderResetButton" x:FieldModifier="public" Grid.Column="2" HorizontalAlignment="Right" Content="恢复默认顺序" AutomationProperties.AutomationId="CodexModelOrderResetButton" />
+                    </Grid>
                     <TextBlock x:Name="CodexModelOrderStatusText" x:FieldModifier="public" Text="读取中…" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
 
@@ -214,10 +217,11 @@
                             <Button Grid.Column="1" Content="复制提示词" Click="CopyDotsTaskReportingPrompt_Click"
                                     AutomationProperties.AutomationId="CopyDotsTaskReportingPromptButton" />
                         </Grid>
-                        <Border Background="{ThemeResource ControlFillColorSecondaryBrush}" Padding="12" CornerRadius="8">
+                        <Expander Header="查看提示词" IsExpanded="False" CornerRadius="10" HorizontalAlignment="Stretch"
+                                  HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="CodexDotsTaskReportingPromptExpander">
                             <TextBlock x:Name="CodexDotsTaskReportingPromptText" TextWrapping="Wrap" IsTextSelectionEnabled="True"
                                        AutomationProperties.AutomationId="CodexDotsTaskReportingPromptText" />
-                        </Border>
+                        </Expander>
                         <TextBlock x:Name="CodexDotsTaskReportingCopyStatus" TextWrapping="Wrap"
                                    AutomationProperties.LiveSetting="Polite" />
                     </StackPanel>

@@ -70,6 +70,12 @@ if ($PublishDirectory) {
     }
 
     $files = Get-ChildItem $PublishDirectory -File -Recurse
+    foreach ($name in @('gateway_dev.py', 'dev_review.py', 'dev_workspace.py', 'WORKFLOW.md')) {
+        $path = Join-Path $PublishDirectory "tools\gemini-dev\$name"
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 0) {
+            throw "Desktop installer payload lacks Gemini developer tools file $name."
+        }
+    }
     if ($RequireAgentProgress) {
         foreach ($name in @('lg-progress.exe', 'lg-progress.dll', 'lg-progress.deps.json', 'lg-progress.runtimeconfig.json')) {
             $path = Join-Path $PublishDirectory $name

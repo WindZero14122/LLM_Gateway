@@ -1,5 +1,6 @@
 """Bounded workspace browsing and operator-approved development tasks."""
 
+from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
@@ -91,6 +92,44 @@ class Workspace:
                 if plain(Path(entry.path), is_dir):
                     results.append({"name": entry.name, "kind": "directory" if is_dir else "file"})
         return {"entries": sorted(results, key=lambda item: item["name"].casefold()), "truncated": False}
+
+    def read_lines(self, relative, start=1, count=40):
+        if type(start) is not int or start < 1 or type(count) is not int or not 1 <= count <= 100:
+            raise ValueError("Invalid line range.")
+        lines = self.text(relative)
+        result = [{"line": number, "text": text[:240], "truncated": len(text) > 240}
+                  for number, text in enumerate(lines[start - 1:start - 1 + count], start)]
+        return {"lines": result, "total_lines": len(lines), "has_more": start - 1 + len(result) < len(lines)}
+
+    def find(self, directory, pattern):
+        if (not 1 <= len(pattern) <= 120 or any(c in '/\\:<>"|' or ord(c) < 32 for c in pattern)):
+            raise ValueError("Expected a filename glob.")
+        pending = [self.resolve(directory, directory=True)]
+        matches = []
+        visited = skipped = 0
+        truncated = False
+        while pending and not truncated:
+            try:
+                with os.scandir(pending.pop()) as entries:
+                    for entry in entries:
+                        if visited >= 2500 or len(matches) >= 100:
+                            truncated = True
+                            break
+                        visited += 1
+                        if not visible(entry.name):
+                            continue
+                        relative = Path(entry.path).relative_to(self.root).as_posix()
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                pending.append(self.resolve(relative, directory=True))
+                            elif fnmatchcase(entry.name, pattern):
+                                self.resolve(relative)
+                                matches.append(relative)
+                        except (OSError, ValueError):
+                            skipped += 1
+            except OSError:
+                skipped += 1
+        return {"paths": sorted(matches), "truncated": truncated, "skipped_entries": skipped}
 
     def search(self, directory, query):
         if not isinstance(query, str) or not 1 <= len(query) <= 120 or "\n" in query or "\r" in query:

@@ -105,7 +105,6 @@ internal static class UiTypographyPolicy
     internal const int MaxFontFamilyNameLength = 128;
 
     internal const string SectionHeader = "字体与字号";
-    internal const string SectionSubtitle = "自定义本应用的界面字体与基础字号，不会修改 Windows 系统设置；等宽代码字体与图标保持不变。";
     internal const string FontSelectorHeader = "界面字体";
     internal const string SystemFontOptionLabel = "系统默认";
     internal const string MiSansFontOptionLabel = "内置 MiSans";
@@ -115,13 +114,12 @@ internal static class UiTypographyPolicy
     internal const string InstalledFontsEmptyText = "未读取到可用的已安装字体，请稍后重试。";
     internal const string InstalledFontMissingNotice = "当前设备未找到已保存的字体“{0}”，预览与重启后将回退到系统字体，原设置不会被自动覆盖。";
     internal const string BaseFontSizeLabel = "基础字号";
-    internal const string HierarchyHint = "字号范围 12–20 px（默认 14 px），各级标题按固定阶梯同步缩放，并继续叠加 Windows 系统文本缩放。";
     internal const string PreviewHeader = "实时预览";
     internal const string RestoreDefaultsLabel = "恢复默认";
     internal const string RestartRequiredNotice = "字体与字号设置已保存，重启 LLM Gateway 后应用于界面。";
     internal const string LoadFailedNotice = "未能读取字体与字号设置，当前使用系统默认与 14 px。";
     internal const string SaveFailedNotice = "未能保存字体与字号设置，已恢复原状态，请重试。";
-    internal const string MiSansAttributionText = "内置字体声明：MiSans 字体由小米（Xiaomi）设计提供，内置随本应用分发（仅用于本应用界面，不会安装到 Windows 系统）。";
+    internal const string MiSansAttributionText = "MiSans 由小米（Xiaomi）提供，仅在应用内使用。字体与字号设置在应用重启后生效。";
 
     private static readonly HashSet<string> ExcludedSymbolFamilies = new(StringComparer.OrdinalIgnoreCase)
     {

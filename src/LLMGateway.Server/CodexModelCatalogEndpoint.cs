@@ -52,12 +52,9 @@ public static class CodexModelCatalogEndpoint
             {
                 slug = CodexModelIdAlias.ToCatalogSlug(model.PublicModelId, model.StableId),
                 public_model_id = model.PublicModelId,
-                // Codex renders display_name verbatim. Third-party Gateway IDs
-                // carry the provider namespace, so keeping the full public ID
-                // preserves the readable provider/model name. The slug is
-                // ASCII-safe when the public ID cannot be sent in Codex's
-                // x-codex-routing-hint header; GatewayCatalog maps it back.
+                // Labels can change independently of the ASCII routing slug.
                 display_name = ResolveDisplayName(model),
+                gateway_display_name = model.ProviderDisplayName,
                 description = model.Description,
                 base_instructions = model.BaseInstructions,
                 default_reasoning_level = ResolveDefaultReasoningLevel(model),
@@ -255,7 +252,8 @@ public static class CodexModelCatalogEndpoint
                 : string.Empty,
             exposedModel.StableId,
             SupportsFastTier: provider.Kind == ProviderKind.CodexOAuth ||
-                              (provider.Kind == ProviderKind.AntigravityOAuth && providerModel.UseFastMode));
+                              (provider.Kind == ProviderKind.AntigravityOAuth && providerModel.UseFastMode),
+            ProviderDisplayName: providerModel.DisplayName);
     }
 
     private static string ToWireEffort(ReasoningEffort effort) => effort switch
@@ -290,17 +288,10 @@ public static class CodexModelCatalogEndpoint
             : null;
     }
 
-    private static string ResolveDisplayName(CodexCatalogModel model)
-    {
-        if (!string.IsNullOrWhiteSpace(model.Name) &&
-            !model.PublicModelId.Contains('/') &&
-            !string.Equals(model.Name, model.PublicModelId, StringComparison.OrdinalIgnoreCase))
-        {
-            return model.Name;
-        }
-
-        return model.PublicModelId;
-    }
+    private static string ResolveDisplayName(CodexCatalogModel model) =>
+        !string.IsNullOrWhiteSpace(model.Name) && !model.PublicModelId.Contains('/') &&
+        !string.Equals(model.Name, model.PublicModelId, StringComparison.OrdinalIgnoreCase)
+            ? model.Name : model.PublicModelId;
 
     private sealed record CodexCatalogModel(
         string PublicModelId,
@@ -314,5 +305,6 @@ public static class CodexModelCatalogEndpoint
         int ContextWindowTokens,
         string BaseInstructions,
         string? StableId = null,
-        bool SupportsFastTier = false);
+        bool SupportsFastTier = false,
+        string? ProviderDisplayName = null);
 }

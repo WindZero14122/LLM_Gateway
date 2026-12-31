@@ -98,6 +98,8 @@ public sealed class CodexIntegrationManagerTests : IDisposable
 
         manager.Restore();
         Assert.Equal(original, File.ReadAllText(path));
+        Assert.Equal(new CodexUserConfigNativeContext(400_000, 360_000, false), manager.GetNativeContext());
+        Assert.Equal(new CodexUserConfigNativeContext(512_000, 360_000, false), manager.ApplyNativeContext(512_000));
     }
 
     [Fact]

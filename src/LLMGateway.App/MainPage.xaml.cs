@@ -1519,7 +1519,7 @@ private void UpdateGatewayStatus()
     {
         if (!ConnectionsSectionState.IsLoaded || ConnectionsTabs is not { } tabs ||
             ConnectionsMcpGroup is null || ConnectionsCodexGroup is null ||
-            ConnectionsDshGroup is null || ConnectionsTodoGroup is null)
+            ConnectionsDshGroup is null || ConnectionsGeminiGroup is null || ConnectionsTodoGroup is null)
         {
             return;
         }
@@ -1538,6 +1538,9 @@ private void UpdateGatewayStatus()
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             ConnectionsDshGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.DshTab)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            ConnectionsGeminiGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.GeminiTab)
                 ? Visibility.Visible
                 : Visibility.Collapsed;
             ConnectionsTodoGroup.Visibility = ConnectionsNavigationState.IsGroupVisible(sectionVisible, normalized, ConnectionsNavigationState.TodoTab)
@@ -1666,13 +1669,13 @@ private void UpdateGatewayStatus()
                 await EnsureCodexConnectionControlsInitializedAsync();
                 if (!_codexConnectionSectionSettingsInitialized)
                 {
-                    await LoadCodexNativeContextAsync();
                     await InitializeDshIntegrationAsync();
                     await LoadCodexConnectionModeSettingAsync();
                     await LoadCodexQuotaProtectionSettingAsync();
                     await LoadMicrosoftToDoSettingsAsync();
                     _codexConnectionSectionSettingsInitialized = true;
                 }
+                await LoadCodexNativeContextAsync();
                 UpdateGatewayUrls();
                 RefreshCodexIntegrationStatus();
                 RefreshDshIntegrationStatus();
@@ -1758,6 +1761,7 @@ private void UpdateGatewayStatus()
             InitializeCodexConnectionControls();
             _codexQuotaProtectionSaveTimer.Tick += CodexQuotaProtectionSaveTimer_Tick;
             _codexConnectionControlsInitialized = true;
+            await LoadCodexNativeContextAsync();
         }
 
         if (!_codexSubagentSettingsInitialized)

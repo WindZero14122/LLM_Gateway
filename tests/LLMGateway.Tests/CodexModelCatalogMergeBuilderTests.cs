@@ -557,6 +557,23 @@ public sealed class CodexModelCatalogMergeBuilderTests
         Assert.Throws<ArgumentException>(() => CodexModelCatalogMergeBuilder.Build(bundled, gateway));
     }
 
+    [Theory]
+    [InlineData("statistics")]
+    [InlineData("external")]
+    public void Display_names_for_gateway_cards_survive_matching_native_models(string mode)
+    {
+        const string bundled = """{"models":[{"slug":"gpt-5.5","visibility":"list","display_name":"Native label"}]}""";
+        var gateway = $$"""
+            {"connection_mode":"{{mode}}","models":[{"slug":"gpt-5.5","display_name":"Gateway/ID","gateway_display_name":"Provider label"}]}
+            """;
+
+        var model = JsonNode.Parse(CodexModelCatalogMergeBuilder.Build(bundled, gateway))!["models"]![0]!;
+
+        Assert.Equal("Provider label", model["gateway_display_name"]!.GetValue<string>());
+        Assert.Equal("Native label", model["display_name"]!.GetValue<string>());
+        Assert.Equal("gpt-5.5", model["slug"]!.GetValue<string>());
+    }
+
     [Fact]
     public void Build_does_not_require_a_clone_template_when_every_exposed_slug_is_native()
     {

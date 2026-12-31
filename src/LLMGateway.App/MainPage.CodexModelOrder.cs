@@ -65,7 +65,7 @@ public sealed partial class MainPage
         }
         CodexModelOrderStatusText.Text = items.Count == 0
             ? "当前没有可排序的 Codex 模型。"
-            : $"共 {items.Count} 个模型。拖动或使用“上移/下移”调整，保存后需重启 Codex。";
+            : $"共 {items.Count} 个模型。保存顺序后需重启 Codex。";
         if (items.Count > 0)
         {
             CodexModelOrderList.SelectedIndex = 0;
@@ -85,12 +85,6 @@ public sealed partial class MainPage
     private void CodexModelOrderList_SelectionChanged(object sender, SelectionChangedEventArgs args)
         => UpdateCodexModelOrderButtons();
 
-    private void CodexModelOrderMoveUpButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
-        => MoveSelectedCodexModel(-1);
-
-    private void CodexModelOrderMoveDownButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
-        => MoveSelectedCodexModel(1);
-
     private void CodexModelOrderResetButton_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if (_savingCodexModelOrder) return;
@@ -105,24 +99,11 @@ public sealed partial class MainPage
         await SaveCodexModelOrderAsync(serialized).ConfigureAwait(true);
     }, nameof(CodexModelOrderSaveButton_Click), ShowAsyncEventFailure);
 
-    private void MoveSelectedCodexModel(int delta)
-    {
-        var index = CodexModelOrderList.SelectedIndex;
-        var target = index + delta;
-        if (CodexSyncState.IsBlocked() || index < 0 || target < 0 || target >= _codexModelOrderItems.Count) return;
-        _codexModelOrderItems.Move(index, target);
-        CodexModelOrderList.SelectedIndex = target;
-        UpdateCodexModelOrderButtons();
-    }
-
     private void UpdateCodexModelOrderButtons()
     {
-        var index = CodexModelOrderList.SelectedIndex;
         var enabled = !CodexSyncState.IsBlocked() && !_updatingCodexModelOrder;
         CodexModelOrderList.IsEnabled = enabled;
         CodexModelOrderRefreshButton.IsEnabled = enabled;
-        CodexModelOrderMoveUpButton.IsEnabled = enabled && index > 0;
-        CodexModelOrderMoveDownButton.IsEnabled = enabled && index >= 0 && index < _codexModelOrderItems.Count - 1;
         CodexModelOrderSaveButton.IsEnabled = enabled && _codexModelOrderItems.Count > 0;
         CodexModelOrderResetButton.IsEnabled = enabled && !string.IsNullOrWhiteSpace(_savedCodexModelOrder);
     }
@@ -225,11 +206,8 @@ public sealed partial class MainPage
             .Select(static model =>
             {
                 var slug = model.GetProperty("slug").GetString()!;
-                var displayName = model.TryGetProperty("display_name", out var name) &&
-                    name.ValueKind == System.Text.Json.JsonValueKind.String &&
-                    !string.IsNullOrWhiteSpace(name.GetString())
-                        ? name.GetString()!
-                        : slug;
+                var displayName = ReadModelLabel(model, CodexModelCatalogMergeBuilder.GatewayDisplayNameProperty)
+                    ?? ReadModelLabel(model, "display_name") ?? slug;
                 return new CodexModelOrderItem(slug, displayName);
             })
             .ToArray();
@@ -238,6 +216,10 @@ public sealed partial class MainPage
             .Select(slug => bySlug[slug])
             .ToArray();
     }
+
+    private static string? ReadModelLabel(System.Text.Json.JsonElement model, string property) =>
+        model.TryGetProperty(property, out var value) && value.ValueKind == System.Text.Json.JsonValueKind.String &&
+        !string.IsNullOrWhiteSpace(value.GetString()) ? value.GetString() : null;
 }
 
 public sealed record CodexModelOrderItem(string Slug, string DisplayName)

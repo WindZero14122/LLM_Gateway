@@ -12,6 +12,7 @@ public sealed class ConnectionsCopyTests
         Assert.Equal(ConnectionsNavigationState.McpTab, ConnectionsNavigationState.NormalizeTab("unknown"));
         Assert.Equal(ConnectionsNavigationState.CodexTab, ConnectionsNavigationState.NormalizeTab("Codex"));
         Assert.Equal(ConnectionsNavigationState.DshTab, ConnectionsNavigationState.NormalizeTab("dsh"));
+        Assert.Equal(ConnectionsNavigationState.GeminiTab, ConnectionsNavigationState.NormalizeTab(" Gemini "));
         Assert.Equal(ConnectionsNavigationState.TodoTab, ConnectionsNavigationState.NormalizeTab("todo"));
 
         Assert.True(ConnectionsNavigationState.IsGroupVisible(true, "codex", ConnectionsNavigationState.CodexTab));
@@ -46,6 +47,7 @@ public sealed class ConnectionsCopyTests
             "ConnectionsMcpGroup",
             "ConnectionsCodexGroup",
             "ConnectionsDshGroup",
+            "ConnectionsGeminiGroup",
             "ConnectionsTodoGroup"
         })
         {
@@ -84,6 +86,27 @@ public sealed class ConnectionsCopyTests
         Assert.Contains("CopyApiBaseUrlButton", mainPageXaml, StringComparison.Ordinal);
         Assert.Contains("ConnectionsTabs_SelectionChanged", mainPageCode, StringComparison.Ordinal);
         Assert.Contains("SelectConnectionsSubview(ConnectionsNavigationState.McpTab);", mcpCode, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Gemini_controls_are_grouped_under_their_own_connection_tab()
+    {
+        var app = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
+        var page = XDocument.Load(Path.Combine(app, "MainPage.xaml"));
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XElement Named(string name) => Assert.Single(page.Descendants(), e => (string?)e.Attribute(x + "Name") == name);
+        var group = Named("ConnectionsGeminiGroup");
+        Assert.Same(Named("ConnectionsSection"), group.Parent);
+        Assert.Contains(group, Named("GeminiDeveloperToolsSwitch").Ancestors());
+        XElement Accessible(string id) => Assert.Single(group.Descendants(), e => (string?)e.Attribute("AutomationProperties.AutomationId") == id);
+        var guide = Accessible("GeminiDeveloperToolsGuide");
+        Assert.Equal("Border", guide.Name.LocalName);
+        Assert.DoesNotContain(guide.Descendants(), e => e.Name.LocalName == "Expander");
+        Assert.Equal("10", (string?)guide.Attribute("CornerRadius"));
+        var copyPrompt = Accessible("GeminiDeveloperToolsCopyPrompt");
+        var copyPath = Accessible("GeminiDeveloperToolsCopyPath");
+        Assert.Same(copyPrompt.Parent, copyPath.Parent);
+        Assert.Equal("1", (string?)copyPath.Attribute("Grid.Column"));
     }
 
     [Fact]

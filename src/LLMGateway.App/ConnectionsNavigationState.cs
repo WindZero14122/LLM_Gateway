@@ -5,6 +5,7 @@ internal static class ConnectionsNavigationState
     internal const string McpTab = "mcp";
     internal const string CodexTab = "codex";
     internal const string DshTab = "dsh";
+    internal const string GeminiTab = "gemini";
     internal const string TodoTab = "todo";
 
     internal static readonly IReadOnlyList<string> OrderedTabTags =
@@ -12,6 +13,7 @@ internal static class ConnectionsNavigationState
         McpTab,
         CodexTab,
         DshTab,
+        GeminiTab,
         TodoTab
     ];
 
@@ -24,6 +26,7 @@ internal static class ConnectionsNavigationState
         {
             CodexTab => CodexTab,
             DshTab => DshTab,
+            GeminiTab => GeminiTab,
             TodoTab => TodoTab,
             _ => McpTab
         };

@@ -8,32 +8,43 @@ public sealed partial class MainPage
 {
     private bool _loadingCodexNativeContext;
     private bool _savingCodexNativeContext;
+    private CodexUserConfigNativeContext? _codexNativeContext;
 
-    private async Task LoadCodexNativeContextAsync()
+    private Task LoadCodexNativeContextAsync()
     {
-        if (_savingCodexNativeContext || _loadingCodexNativeContext) return;
+        if (_loadingCodexNativeContext) return Task.CompletedTask;
         _loadingCodexNativeContext = true;
         try
         {
             var values = _codexIntegrationManager.GetNativeContext();
+            _codexNativeContext = values;
             ApplyCodexNativeContextSelection(values.ModelContextWindow);
             CodexNativeContextStatusText.Text = values.IsManaged
-                ? values.ModelContextWindow is not null || values.AutoCompactTokenLimit is not null
-                    ? "检测到旧版上下文设置；请同步模型目录并重启 Codex，恢复原配置后会自动还原。"
-                    : "已由网关统一管理上下文；点击「恢复」后可单独修改此项。"
+                ? "Codex 配置仍由网关接管。停止网关不会解除接管；点击本页顶部的「恢复」后即可编辑。"
                 : values.ModelContextWindow is null
                     ? "未单独设置，使用 Codex 模型默认上下文。"
                     : "已写入自定义上下文长度（受模型自身上限约束），重启 Codex 生效。";
-            CodexNativeContextRemoveButton.IsEnabled = !values.IsManaged && values.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException)
         {
+            _codexNativeContext = null;
             CodexNativeContextStatusText.Text = "无法读取 config.toml 中的上下文设置，请检查文件是否正常。";
             CodexNativeContextComboBox.SelectedIndex = 0;
-            CodexNativeContextApplyButton.IsEnabled = false;
-            CodexNativeContextRemoveButton.IsEnabled = false;
         }
-        finally { _loadingCodexNativeContext = false; }
+        finally
+        {
+            _loadingCodexNativeContext = false;
+            UpdateCodexNativeContextControls();
+        }
+        return Task.CompletedTask;
+    }
+
+    private void UpdateCodexNativeContextControls()
+    {
+        var editable = !CodexSyncState.IsBlocked() && _codexNativeContext is { IsManaged: false };
+        CodexNativeContextComboBox.IsEnabled = editable;
+        CodexNativeContextApplyButton.IsEnabled = editable;
+        CodexNativeContextRemoveButton.IsEnabled = editable && _codexNativeContext?.ModelContextWindow is not null;
     }
 
     private void ApplyCodexNativeContextSelection(int? modelContextWindow)
@@ -96,7 +107,7 @@ public sealed partial class MainPage
 
     private async Task SaveCodexNativeContextAsync(bool remove, int? contextWindow = null)
     {
-        if (CodexSyncState.IsBlocked()) return;
+        if (CodexSyncState.IsBlocked() || _codexNativeContext is not { IsManaged: false }) return;
         if (!remove && contextWindow is null)
         {
             var selectedItem = CodexNativeContextComboBox.SelectedItem as ComboBoxItem;
@@ -109,6 +120,7 @@ public sealed partial class MainPage
         try
         {
             var result = _codexIntegrationManager.ApplyNativeContext(contextWindow);
+            _codexNativeContext = result;
             _loadingCodexNativeContext = true;
             try
             {
@@ -121,7 +133,6 @@ public sealed partial class MainPage
             CodexNativeContextStatusText.Text = remove
                 ? "已移除自定义上下文长度，重启 Codex 后生效。"
                 : "已写入自定义上下文长度（不超过模型上限），重启 Codex 后生效。";
-            CodexNativeContextRemoveButton.IsEnabled = result.ModelContextWindow is not null;
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
         {

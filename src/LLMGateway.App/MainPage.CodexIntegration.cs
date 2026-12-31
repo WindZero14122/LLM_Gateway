@@ -343,7 +343,6 @@ public sealed partial class MainPage
             CodexUserConfigStatus.Applied => "config.toml 仍保留网关配置，但部分支持文件缺失或被改动，请恢复原配置后重新连接。",
             _ => "未连接：连接时将备份原 config.toml，并写入网关供应商和模型目录配置。"
         };
-        ApplyApprovalDiagnostic(status.ApprovalConfiguration);
         SetCodexIntegrationBusy(_codexIntegrationBusy);
         ((App)Application.Current).PublishCodexConnectionState(this);
     }
@@ -364,6 +363,7 @@ public sealed partial class MainPage
         }
         finally
         {
+            await LoadCodexNativeContextAsync();
             SetCodexIntegrationBusy(false);
             RefreshCodexIntegrationStatus();
         }
@@ -498,35 +498,6 @@ public sealed partial class MainPage
             CodexCatalogSyncOutcome.CredentialsUnavailable => "没有有效的 Local API Key，请在主窗口创建并启用密钥。",
             _ => "连接或同步 Codex 模型目录失败，请检查配置后重试。"
         };
-
-    private void ApplyApprovalDiagnostic(CodexApprovalConfigurationDiagnostic diagnostic)
-    {
-        if (!diagnostic.InspectionSucceeded)
-        {
-            CodexApprovalDiagnosticBar.Severity = InfoBarSeverity.Error;
-            CodexApprovalDiagnosticBar.Message = "无法读取本机 config.toml，无法查看审批设置。请检查文件格式。";
-            CodexApprovalDiagnosticBar.IsOpen = true;
-            return;
-        }
-
-        var values = new List<string>();
-        if (!string.IsNullOrWhiteSpace(diagnostic.ApprovalPolicy))
-            values.Add("审批策略=" + diagnostic.ApprovalPolicy);
-        if (!string.IsNullOrWhiteSpace(diagnostic.Reviewer))
-            values.Add("审核方=" + diagnostic.Reviewer);
-        if (!string.IsNullOrWhiteSpace(diagnostic.SandboxMode))
-            values.Add("沙箱=" + diagnostic.SandboxMode);
-        if (diagnostic.GuardianExplicitlyDisabled)
-            values.Add("已关闭 Guardian");
-        if (diagnostic.HasProfileOverrides)
-            values.Add("存在 profile 覆盖，项目实际配置可能不同");
-
-        CodexApprovalDiagnosticBar.Severity = InfoBarSeverity.Informational;
-        CodexApprovalDiagnosticBar.Message = values.Count == 0
-            ? "config.toml 未设置审批相关项。"
-            : string.Join("；", values) + "（仅反映 config.toml 中的全局设置）。";
-        CodexApprovalDiagnosticBar.IsOpen = true;
-    }
 
     private void CodexIntegrationApplyButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {

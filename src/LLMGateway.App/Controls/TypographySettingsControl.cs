@@ -21,11 +21,6 @@ public sealed class TypographySettingsControl : UserControl
         Text = UiTypographyPolicy.SectionHeader,
         TextWrapping = TextWrapping.Wrap
     };
-    private readonly TextBlock _subtitleText = new()
-    {
-        Text = UiTypographyPolicy.SectionSubtitle,
-        TextWrapping = TextWrapping.Wrap
-    };
 
     private readonly RadioButtons _fontModeSelector = new()
     {
@@ -74,7 +69,8 @@ public sealed class TypographySettingsControl : UserControl
     {
         VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly Grid _sizeControlGrid = new() { ColumnSpacing = 8 };
+    private readonly Grid _sizeActionsGrid = new() { ColumnSpacing = 12, RowSpacing = 6 };
+    private readonly Grid _sizeControlGrid = new() { ColumnSpacing = 8, MaxWidth = 280, HorizontalAlignment = HorizontalAlignment.Left };
     private readonly Button _decreaseSizeButton = new()
     {
         Content = "−",
@@ -97,16 +93,12 @@ public sealed class TypographySettingsControl : UserControl
         MinWidth = 36,
         VerticalAlignment = VerticalAlignment.Center
     };
-    private readonly TextBlock _hierarchyHintText = new()
-    {
-        Text = UiTypographyPolicy.HierarchyHint,
-        TextWrapping = TextWrapping.Wrap
-    };
 
     private readonly Button _restoreDefaultsButton = new()
     {
         Content = UiTypographyPolicy.RestoreDefaultsLabel,
-        HorizontalAlignment = HorizontalAlignment.Left
+        HorizontalAlignment = HorizontalAlignment.Right,
+        VerticalAlignment = VerticalAlignment.Center
     };
 
     private readonly Border _previewBorder = new()
@@ -272,21 +264,16 @@ public sealed class TypographySettingsControl : UserControl
     {
         var root = new StackPanel { Spacing = 12 };
 
-        var headerPanel = new StackPanel { Spacing = 2 };
         if (TryGetResource<Style>("BodyStrongTextBlockStyle", out var bodyStrong))
             _headerText.Style = bodyStrong;
         if (TryGetResource<Style>("CaptionTextBlockStyle", out var caption))
         {
-            _subtitleText.Style = caption;
             _installedFontHintText.Style = caption;
-            _hierarchyHintText.Style = caption;
             _previewHeaderText.Style = caption;
             _previewBadgeText.Style = caption;
             _attributionText.Style = caption;
         }
-        headerPanel.Children.Add(_headerText);
-        headerPanel.Children.Add(_subtitleText);
-        root.Children.Add(headerPanel);
+        root.Children.Add(_headerText);
 
         var options = new StackPanel { Spacing = 12 };
         options.Children.Add(_fontModeSelector);
@@ -311,10 +298,15 @@ public sealed class TypographySettingsControl : UserControl
         _sizeControlGrid.Children.Add(_sizeSlider);
         Grid.SetColumn(_increaseSizeButton, 2);
         _sizeControlGrid.Children.Add(_increaseSizeButton);
-        sizePanel.Children.Add(_sizeControlGrid);
-        sizePanel.Children.Add(_hierarchyHintText);
+        _sizeActionsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _sizeActionsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _sizeActionsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _sizeActionsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _sizeActionsGrid.Children.Add(_sizeControlGrid);
+        Grid.SetColumn(_restoreDefaultsButton, 1);
+        _sizeActionsGrid.Children.Add(_restoreDefaultsButton);
+        sizePanel.Children.Add(_sizeActionsGrid);
         options.Children.Add(sizePanel);
-        options.Children.Add(_restoreDefaultsButton);
 
         _previewBorder.Child = BuildPreviewContent();
 
@@ -404,6 +396,12 @@ public sealed class TypographySettingsControl : UserControl
         _previewBorder.Width = sideBySide ? previewWidth : double.NaN;
         _previewBorder.Margin = sideBySide ? new Thickness(gap, 0, 0, 0) : new Thickness(0, 4, 0, 0);
 
+        var inlineSizeActions = width - (sideBySide ? previewWidth + gap : 0) >= 340;
+        Grid.SetColumnSpan(_sizeControlGrid, inlineSizeActions ? 1 : 2);
+        Grid.SetColumn(_restoreDefaultsButton, inlineSizeActions ? 1 : 0);
+        Grid.SetColumnSpan(_restoreDefaultsButton, inlineSizeActions ? 1 : 2);
+        Grid.SetRow(_restoreDefaultsButton, inlineSizeActions ? 0 : 1);
+
         var columns = width >= 440 ? 3 : width >= 280 ? 2 : 1;
         if (_fontModeSelector.MaxColumns != columns)
             _fontModeSelector.MaxColumns = columns;
@@ -452,9 +450,7 @@ public sealed class TypographySettingsControl : UserControl
 
         if (TryGetResource<Brush>("TextFillColorSecondaryBrush", out var secondaryBrush))
         {
-            _subtitleText.Foreground = secondaryBrush;
             _installedFontHintText.Foreground = secondaryBrush;
-            _hierarchyHintText.Foreground = secondaryBrush;
             _previewHeaderText.Foreground = secondaryBrush;
             _previewBadgeText.Foreground = secondaryBrush;
             _previewCaptionSample.Foreground = secondaryBrush;

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Example calculator" tests="4" failures="2">
+  <testcase classname="Calculator" name="add"><failure>fixture private diagnostic</failure></testcase>
+  <testcase classname="Calculator" name="round"><failure/></testcase>
+  <testcase classname="Calculator" name="subtract"/>
+  <testcase classname="Calculator" name="divide"/>
+</testsuite>

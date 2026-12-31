@@ -398,6 +398,7 @@ public static class GatewayHost
         app.MapWorkBuddyOAuthEndpoints();
         app.MapAntigravityQuotaEndpoints();
         app.MapMcpEndpoint();
+        app.MapGeminiDeveloperToolsEndpoints();
         app.MapAcpToolCallbackEndpoint();
         return app;
     }

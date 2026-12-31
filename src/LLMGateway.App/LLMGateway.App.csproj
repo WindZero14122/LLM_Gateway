@@ -98,6 +98,11 @@
       <Link>tools\Migrate-DataDirectory.ps1</Link>
       <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </Content>
+    <Content Include="..\..\tools\gemini-dev\gateway_dev.py;..\..\tools\gemini-dev\dev_review.py;..\..\tools\gemini-dev\dev_workspace.py;..\..\tools\gemini-dev\WORKFLOW.md">
+      <Link>tools\gemini-dev\%(Filename)%(Extension)</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+    </Content>
   </ItemGroup>
 
   <ItemGroup>

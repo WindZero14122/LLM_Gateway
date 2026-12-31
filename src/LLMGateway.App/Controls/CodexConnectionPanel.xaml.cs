@@ -16,7 +16,27 @@ public sealed record CodexModelOrderChangedEventArgs(int SourceIndex, int Target
 public sealed partial class CodexConnectionPanel : UserControl
 {
     private const string ModelOrderDragHelpText = "正在拖动，松开鼠标即可放置。";
-    private const string ModelOrderIdleHelpText = "拖动卡片调整顺序；也可使用下方上移和下移按钮。";
+    private const string ModelOrderIdleHelpText = "拖动卡片，或使用 Ctrl 加上下方向键调整顺序。";
+
+    private void ModelOrderMoveUp_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+        args.Handled = TryMoveSelectedModel(-1);
+
+    private void ModelOrderMoveDown_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args) =>
+        args.Handled = TryMoveSelectedModel(1);
+
+    private bool TryMoveSelectedModel(int delta)
+    {
+        var index = CodexModelOrderList.SelectedIndex;
+        var target = index + delta;
+        if (!CodexModelOrderList.IsEnabled || index < 0 || target < 0 ||
+            CodexModelOrderList.ItemsSource is not { } items || target >= CodexModelOrderList.Items.Count)
+            return false;
+
+        MoveModelOrderItem(items, index, target);
+        CodexModelOrderList.SelectedIndex = target;
+        ModelOrderChanged?.Invoke(this, new CodexModelOrderChangedEventArgs(index, target));
+        return true;
+    }
 
     public CodexConnectionPanel()
     {

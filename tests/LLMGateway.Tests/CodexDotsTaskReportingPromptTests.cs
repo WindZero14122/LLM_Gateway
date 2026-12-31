@@ -68,6 +68,8 @@ public sealed class CodexDotsTaskReportingPromptTests
         Assert.Contains(card.Descendants(w + "TextBlock"), e => (string?)e.Attribute("Text") == "发给 Dots 的提示词");
         var prompt = Named("CodexDotsTaskReportingPromptText");
         Assert.Contains(card, prompt.Ancestors());
+        var expander = Assert.Single(prompt.Ancestors(w + "Expander"));
+        Assert.Equal("False", (string?)expander.Attribute("IsExpanded"));
         Assert.Equal("Wrap", (string?)prompt.Attribute("TextWrapping"));
         Assert.Equal("True", (string?)prompt.Attribute("IsTextSelectionEnabled"));
         Assert.Single(card.Descendants(w + "Button"), e => (string?)e.Attribute("Content") == "复制提示词");

@@ -198,6 +198,13 @@ public partial class App : Application
                         $"{theme}/{width}真实布局{(narrow ? "纵向" : "双栏")}");
                     Check(model.ActualWidth > 100 && effort.ActualWidth > 100 &&
                         effortPoint.X + effort.ActualWidth <= panel.ActualWidth + 1, $"{theme}/{width}选择器有界且未越出组件");
+                    var saveOrder = panel.CodexModelOrderSaveButton;
+                    var resetOrder = panel.CodexModelOrderResetButton;
+                    var savePoint = saveOrder.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+                    var resetPoint = resetOrder.TransformToVisual(panel).TransformPoint(new Windows.Foundation.Point());
+                    Check(resetOrder.ActualWidth > 0 && Math.Abs(resetPoint.Y - savePoint.Y) < 1 &&
+                        resetPoint.X >= savePoint.X + saveOrder.ActualWidth && resetPoint.X + resetOrder.ActualWidth <= panel.ActualWidth,
+                        $"{theme}/{width}恢复默认顺序位于同行右侧且不越界");
                     _layouts.Add(new { Theme = theme.ToString(), WindowWidth = width, PanelWidth = panel.ActualWidth,
                         ModelX = modelPoint.X, ModelY = modelPoint.Y, ModelWidth = model.ActualWidth,
                         EffortX = effortPoint.X, EffortY = effortPoint.Y, EffortWidth = effort.ActualWidth });

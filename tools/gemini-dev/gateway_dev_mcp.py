@@ -72,11 +72,7 @@ def invoke(workspace, name, args):
         if name == "dev_read" and "path" in args and set(args) <= {"path", "start", "count"}:
             start, count = args.get("start", 1), args.get("count", 40)
             if type(start) is int and start >= 1 and type(count) is int and 1 <= count <= 100:
-                lines = workspace.text(args["path"])
-                result = []
-                for index, text in enumerate(lines[start - 1:start - 1 + count], start):
-                    result.append({"line": index, "text": text[:240], "truncated": len(text) > 240})
-                return {"lines": result, "total_lines": len(lines), "has_more": start - 1 + len(result) < len(lines)}
+                return workspace.read_lines(args["path"], start, count)
         if name == "dev_run" and set(args) == {"task"}:
             task = args["task"]
             if isinstance(task, str) and task in workspace.tasks:
