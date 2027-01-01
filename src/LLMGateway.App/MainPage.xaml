@@ -1897,12 +1897,38 @@
                                                     <Button x:Name="QuotaRefreshButton" Grid.Column="1" Content="刷新用量" Click="QuotaRefresh_Click" Padding="12,6" VerticalAlignment="Center" />
                                                 </Grid>
                                                 <Border x:Name="CodexModelUsagePanel" Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" Visibility="Collapsed">
-                                                    <StackPanel Spacing="8">
-                                                        <TextBlock Text="按模型查看用量" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
-                                                        <TextBlock Text="仅统计最近 7 天此账号经过网关的请求，不代表套餐额度扣减。" TextWrapping="Wrap" Opacity="0.72" />
-                                                        <Button x:Name="CodexModelUsageReadButton" Content="读取本机记录" Click="CodexModelUsageRead_Click" />
-                                                        <TextBlock x:Name="CodexModelUsageStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap" />
-                                                        <StackPanel x:Name="CodexModelUsageRows" Spacing="8" />
+                                                    <StackPanel Spacing="10">
+                                                        <Grid ColumnSpacing="8">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                                <TextBlock Text="按模型用量" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                                                                <TextBlock Text="近 7 天网关记录" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                                                            </StackPanel>
+                                                            <Button x:Name="CodexModelUsageReadButton" Grid.Column="1" Content="读取记录" Click="CodexModelUsageRead_Click" Padding="12,5" VerticalAlignment="Center" />
+                                                        </Grid>
+                                                        <Grid x:Name="CodexModelUsageSummaryGrid" ColumnSpacing="12" Visibility="Collapsed">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                                <ColumnDefinition Width="*" MinWidth="0" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <Border Padding="10,8" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                                                <StackPanel Spacing="2">
+                                                                    <TextBlock Text="总 Token" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                                    <TextBlock x:Name="CodexModelUsageTotalTokensText" Text="—" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                            <Border Grid.Column="1" Padding="10,8" CornerRadius="6" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                                                <StackPanel Spacing="2">
+                                                                    <TextBlock Text="等效 API 金额" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                                                    <TextBlock x:Name="CodexModelUsageTotalCostText" Text="—" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                                                                </StackPanel>
+                                                            </Border>
+                                                        </Grid>
+                                                        <TextBlock x:Name="CodexModelUsageStatus" AutomationProperties.LiveSetting="Polite" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" Visibility="Collapsed" />
+                                                        <StackPanel x:Name="CodexModelUsageRows" Spacing="6" />
                                                     </StackPanel>
                                                 </Border>
                                                 <TextBlock x:Name="QuotaUpdatedText" Opacity="0.68" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />

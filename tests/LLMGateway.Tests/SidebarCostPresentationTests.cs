@@ -155,6 +155,31 @@ public sealed class SidebarCostPresentationTests
     }
 
     [Fact]
+    public void Codex_quota_pace_formats_eta_delta_and_cold_start_status()
+    {
+        var snapshot = SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(
+            """
+            {"fetchedAtUtc":"2026-10-01T03:00:00Z","planType":"plus",
+              "primary":{"usedPercent":78,"windowMinutes":300,"resetsAtUtc":"2026-10-01T05:24:00Z",
+                "paceStatus":"LikelyExhaustedEarly","projectedEarlyBySeconds":6000,
+                "expectedUsedPercent":52.0,"paceDeltaPercent":26.0,"estimatedTimeToExhaustionSeconds":2640},
+              "secondary":{"usedPercent":5,"windowMinutes":10080,"resetsAtUtc":"2026-10-08T01:00:00Z",
+                "paceStatus":"InsufficientData","expectedUsedPercent":1.2,"paceDeltaPercent":3.8}}
+            """));
+        var fetched = snapshot.FetchedAtUtc;
+        Assert.Equal("预计 44分钟后用完（超前 +26%）",
+            OAuthQuotaReferencePresentation.FormatCodexPace(snapshot.Primary!.DisplayPace, fetched, snapshot.Primary.ResetsAtUtc, fetched, false));
+        Assert.Equal("新周期统计中",
+            OAuthQuotaReferencePresentation.FormatCodexPace(snapshot.Secondary!.DisplayPace, fetched, snapshot.Secondary.ResetsAtUtc, fetched, false));
+        Assert.Equal("预计够用（富余 18.5%）",
+            OAuthQuotaReferencePresentation.FormatCodexPace(new OAuthQuotaPace(OAuthQuotaPaceStatus.OnTrack, null, 50m, -18.5m, null), fetched, snapshot.Primary.ResetsAtUtc, fetched, false));
+        Assert.Equal("接近上限节奏（+2.5%）",
+            OAuthQuotaReferencePresentation.FormatCodexPace(new OAuthQuotaPace(OAuthQuotaPaceStatus.NearLimit, null, 50m, 2.5m, null), fetched, snapshot.Primary.ResetsAtUtc, fetched, false));
+        Assert.Equal("暂无法预测",
+            OAuthQuotaReferencePresentation.FormatCodexPace(snapshot.Secondary.DisplayPace, fetched, snapshot.Secondary.ResetsAtUtc, fetched.AddMinutes(16), false));
+    }
+
+    [Fact]
     public void Quota_payload_preserves_real_timestamp_and_partial_window_information()
     {
         var snapshot = SidebarCostDataSource.ParseQuota(Encoding.UTF8.GetBytes(

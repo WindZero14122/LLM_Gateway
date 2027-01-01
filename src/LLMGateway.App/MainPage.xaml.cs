@@ -5314,6 +5314,12 @@ private void UpdateGatewayStatus()
         }
 
         await RefreshVisibleProviderQuotaAsync(restoreCachedOAuth: true);
+        if (provider.Kind == ProviderKind.CodexOAuth &&
+            _currentProvider?.Id == provider.Id &&
+            IsProviderDetailVisible())
+        {
+            await LoadCodexModelUsageAsync(provider);
+        }
     }
 
     private bool IsProviderDetailVisible()
@@ -8223,14 +8229,32 @@ private void UpdateGatewayStatus()
         _codexModelUsageVersion++;
         // Hiding the window or changing sections can stop polling before Providers is loaded.
         if (CodexModelUsageRows is { } rows) rows.Children.Clear();
-        if (CodexModelUsageStatus is { } status) status.Text = string.Empty;
-        if (CodexModelUsageReadButton is { } button) button.IsEnabled = true;
+        if (CodexModelUsageSummaryGrid is { } summary) summary.Visibility = Visibility.Collapsed;
+        if (CodexModelUsageTotalTokensText is { } totalTokens) totalTokens.Text = "—";
+        if (CodexModelUsageTotalCostText is { } totalCost) totalCost.Text = "—";
+        if (CodexModelUsageStatus is { } status)
+        {
+            status.Text = string.Empty;
+            status.Visibility = Visibility.Collapsed;
+        }
+        if (CodexModelUsageReadButton is { } button)
+        {
+            button.Content = "读取记录";
+            button.IsEnabled = true;
+        }
     }
 
-    private async void CodexModelUsageRead_Click(object sender, RoutedEventArgs e)
+    private void CodexModelUsageRead_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentProvider is not { Kind: ProviderKind.CodexOAuth } provider ||
-            _quotaLifetime is not { } lifetime)
+        if (_currentProvider is not { Kind: ProviderKind.CodexOAuth } provider)
+            return;
+
+        _ = LoadCodexModelUsageAsync(provider);
+    }
+
+    private async Task LoadCodexModelUsageAsync(StoredProvider provider)
+    {
+        if (provider.Kind != ProviderKind.CodexOAuth || _quotaLifetime is not { } lifetime)
             return;
 
         ClearCodexModelUsage();
@@ -8241,14 +8265,14 @@ private void UpdateGatewayStatus()
             _currentProvider.Kind == ProviderKind.CodexOAuth && IsProviderDetailVisible();
 
         CodexModelUsageReadButton.IsEnabled = false;
-        CodexModelUsageStatus.Text = "正在读取…";
+        SetCodexModelUsageStatus("正在读取…");
         try
         {
             var app = (App)Application.Current;
             var key = ResolveLocalApiKeyForDisplay();
             if (!app.GatewayRunning || string.IsNullOrWhiteSpace(key))
             {
-                CodexModelUsageStatus.Text = "启动网关并启用本机 API Key 后再试。";
+                SetCodexModelUsageStatus("启动网关并启用本机 API Key 后再试。");
                 return;
             }
 
@@ -8256,7 +8280,7 @@ private void UpdateGatewayStatus()
             if (!Current()) return;
             if (string.IsNullOrEmpty(initial.AccountScopeKey))
             {
-                CodexModelUsageStatus.Text = "登录 OpenAI 账号后再试。";
+                SetCodexModelUsageStatus("登录 OpenAI 账号后再试。");
                 return;
             }
 
@@ -8275,64 +8299,112 @@ private void UpdateGatewayStatus()
             if (!Current()) return;
             if (confirmed.Key != initial.Key || confirmed.AccountScopeKey != initial.AccountScopeKey)
             {
-                CodexModelUsageStatus.Text = "账号已切换，请重新读取。";
+                SetCodexModelUsageStatus("账号已切换，请重新读取。");
                 return;
             }
 
-            if (body?.Observations?.Models is not { } rows || body.ProviderId != provider.Id)
+            if (body?.Observations is not { } observations || body.ProviderId != provider.Id)
             {
-                CodexModelUsageStatus.Text = "暂时无法读取本机记录，请稍后重试。";
+                SetCodexModelUsageStatus("暂时无法读取本机记录，请稍后重试。");
                 return;
             }
 
-            CodexModelUsageStatus.Text = rows.Count == 0 ? "最近 7 天没有此账号的网关记录。"
-                : body.Observations.IsTruncated ? "仅显示请求尝试最多的 64 个模型；历史记录未区分标准与 Fast。"
-                : "历史记录未区分标准与 Fast。";
+            var view = CodexModelUsagePresentation.Build(observations);
+            CodexModelUsageReadButton.Content = "刷新";
+            SetCodexModelUsageStatus(view.StatusText);
 
-            foreach (var row in rows.Take(64))
+            if (view.Rows.Count == 0)
             {
-                var summary = new StackPanel { Spacing = 2 };
-                summary.Children.Add(new TextBlock { Text = row.UpstreamModelId,
-                    TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-                summary.Children.Add(new TextBlock
+                CodexModelUsageSummaryGrid.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            CodexModelUsageTotalTokensText.Text = view.TotalTokensText;
+            CodexModelUsageTotalCostText.Text = view.TotalCostText;
+            CodexModelUsageSummaryGrid.Visibility = Visibility.Visible;
+
+            var cardBackground = (Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"];
+            var secondaryForeground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"];
+
+            foreach (var row in view.Rows)
+            {
+                var header = new Grid { ColumnSpacing = 12 };
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 0 });
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var modelText = new TextBlock
                 {
-                    Text = $"{row.RequestCount:N0} 个请求 · {row.AttemptCount:N0} 次尝试",
+                    Text = row.ModelId,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                header.Children.Add(modelText);
+
+                var metrics = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 12,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                metrics.Children.Add(new TextBlock
+                {
+                    Text = row.TotalTokensText,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                });
+                metrics.Children.Add(new TextBlock
+                {
+                    Text = row.CostText,
+                    FontWeight = Microsoft.UI.Text.FontWeights.SemiBold
+                });
+                Grid.SetColumn(metrics, 1);
+                header.Children.Add(metrics);
+
+                var content = new StackPanel { Spacing = 3 };
+                content.Children.Add(header);
+                content.Children.Add(new TextBlock
+                {
+                    Text = row.BreakdownText,
+                    FontSize = 12,
+                    Foreground = secondaryForeground,
                     TextWrapping = TextWrapping.Wrap
                 });
-                summary.Children.Add(new TextBlock
+
+                var card = new Border
                 {
-                    Text = $"未缓存输入 {Metric(row.UncachedInputTokens, row.UncachedInputMeasuredAttempts, row.AttemptCount)} · " +
-                        $"缓存输入 {Metric(row.CachedInputTokens, row.CacheMeasuredAttempts, row.AttemptCount)} · " +
-                        $"输出 {Metric(row.OutputTokens, row.OutputMeasuredAttempts, row.AttemptCount)}",
-                    TextWrapping = TextWrapping.Wrap, Opacity = 0.76
-                });
-                var reference = row.ApiShortStandardReference;
-                summary.Children.Add(new TextBlock
-                {
-                    Text = reference is null
-                        ? "短上下文 Standard API 参考：暂无可核算记录"
-                        : $"短上下文 Standard API 参考：{reference.TokenSubtotalUsd:0.########} USD · 覆盖 {reference.CoveredAttemptCount:N0}/{row.AttemptCount:N0} 次尝试（仅 Token，不是套餐扣费）",
-                    TextWrapping = TextWrapping.Wrap, Opacity = 0.76
-                });
-                CodexModelUsageRows.Children.Add(summary);
+                    Padding = new Thickness(10, 8, 10, 8),
+                    CornerRadius = new CornerRadius(6),
+                    Background = cardBackground,
+                    Child = content
+                };
+                ToolTipService.SetToolTip(card, row.ToolTipText);
+                CodexModelUsageRows.Children.Add(card);
             }
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException or OperationCanceledException
             or InvalidOperationException or Microsoft.Data.Sqlite.SqliteException)
         {
-            if (Current()) CodexModelUsageStatus.Text = "暂时无法读取本机记录，请稍后重试。";
+            if (Current()) SetCodexModelUsageStatus("暂时无法读取本机记录，请稍后重试。");
         }
         finally
         {
             if (Current())
             {
                 CodexModelUsageReadButton.IsEnabled = true;
-                RaiseLiveRegionChanged(CodexModelUsageStatus);
+                if (CodexModelUsageStatus.Visibility == Visibility.Visible)
+                {
+                    RaiseLiveRegionChanged(CodexModelUsageStatus);
+                }
             }
         }
+    }
 
-        static string Metric(long? value, int observed, int attempts) => value is null
-            ? "未知" : observed < attempts ? $"{value:N0}（{observed}/{attempts} 次有记录）" : $"{value:N0}";
+    private void SetCodexModelUsageStatus(string? message)
+    {
+        CodexModelUsageStatus.Text = message ?? string.Empty;
+        CodexModelUsageStatus.Visibility = string.IsNullOrWhiteSpace(message)
+            ? Visibility.Collapsed
+            : Visibility.Visible;
     }
 
     private async Task RefreshCodexOAuthQuotaEstimateAsync(StoredProvider? provider)
@@ -8515,6 +8587,7 @@ private void UpdateGatewayStatus()
                 $"已累计变化 {delta:N2} 个百分点，继续使用后自动计算。",
             "awaiting_usage_change" => "等待额度变化，继续使用后自动计算。",
             "unpriced_gateway_usage" => "部分用量缺少价格，暂不估算。",
+            "inconsistent_window_estimate" => "周限额推算低于 5 小时限额，样本可能受外部使用影响，暂不显示。",
             "no_gateway_cost" => "该时段暂无可统计的网关用量。",
             "no_observations" => "尚无额度历史，请先刷新账号额度。",
             "quota_window_not_reported" => "当前套餐未返回该额度窗口。",
@@ -8677,9 +8750,10 @@ private void UpdateGatewayStatus()
         var remaining = ReadOAuthQuotaDecimal(element, "remainingPercent");
         var minutes = ReadOAuthQuotaInt(element, "windowMinutes");
         var reset = ReadOAuthQuotaDateTime(element, "resetsAtUtc");
+        var pace = OAuthQuotaReferencePresentation.ParseCodexPace(element);
         return used is null && remaining is null && minutes is null && reset is null
             ? null
-            : new OAuthQuotaWindowView(used, remaining, minutes, reset);
+            : new OAuthQuotaWindowView(used, remaining, minutes, reset, pace);
     }
 
     private static OAuthQuotaCreditsView? ParseOAuthQuotaCredits(JsonElement root)

@@ -539,14 +539,17 @@ public sealed class SidebarWindowLayoutTests
         var appRoot = Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App");
         var source = File.ReadAllText(Path.Combine(appRoot, "MainPage.xaml.cs"));
         var clearStart = source.IndexOf("private void ClearCodexModelUsage()", StringComparison.Ordinal);
-        var clearEnd = source.IndexOf("private async void CodexModelUsageRead_Click", StringComparison.Ordinal);
+        var clearEnd = source.IndexOf("private void CodexModelUsageRead_Click", StringComparison.Ordinal);
         Assert.True(clearStart >= 0 && clearEnd > clearStart);
         var clear = source[clearStart..clearEnd];
         var invalidate = clear.IndexOf("_codexModelUsageVersion++;", StringComparison.Ordinal);
         Assert.True(invalidate >= 0 && invalidate < clear.IndexOf("if (CodexModelUsageRows", StringComparison.Ordinal));
         Assert.Contains("if (CodexModelUsageRows is { } rows) rows.Children.Clear();", clear, StringComparison.Ordinal);
-        Assert.Contains("if (CodexModelUsageStatus is { } status) status.Text = string.Empty;", clear, StringComparison.Ordinal);
-        Assert.Contains("if (CodexModelUsageReadButton is { } button) button.IsEnabled = true;", clear, StringComparison.Ordinal);
+        Assert.Contains("if (CodexModelUsageSummaryGrid is { } summary) summary.Visibility = Visibility.Collapsed;", clear, StringComparison.Ordinal);
+        Assert.Contains("if (CodexModelUsageStatus is { } status)", clear, StringComparison.Ordinal);
+        Assert.Contains("status.Text = string.Empty;", clear, StringComparison.Ordinal);
+        Assert.Contains("if (CodexModelUsageReadButton is { } button)", clear, StringComparison.Ordinal);
+        Assert.Contains("button.IsEnabled = true;", clear, StringComparison.Ordinal);
         Assert.DoesNotContain("FindName(", clear, StringComparison.Ordinal);
     }
 

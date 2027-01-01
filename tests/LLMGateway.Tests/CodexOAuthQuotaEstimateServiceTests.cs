@@ -224,7 +224,9 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
         Assert.Equal(10m, result.Primary?.EstimatedCycleLimitCny);
         Assert.True(result.PrimaryDiagnostic.IsHistorical);
         Assert.Equal("available", result.PrimaryDiagnostic.ReasonCode);
-        Assert.Equal(16.67m, result.Secondary?.EstimatedCycleLimitCny);
+        // Robust slicing isolates the clean [from, middle] 5% interval (1 CNY / 5% = 20 CNY)
+        // instead of diluting it with the trailing 1% zero-cost tail.
+        Assert.Equal(20m, result.Secondary?.EstimatedCycleLimitCny);
         Assert.False(result.SecondaryDiagnostic.IsHistorical);
     }
 
@@ -434,9 +436,9 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
         var slice = await reader.ReadCodexModelUsageAsync("provider", AccountScopeKey, time, time.AddMinutes(1));
         Assert.False(slice.IsTruncated);
         Assert.Collection(slice.Models,
-            row => Assert.Equal(new CodexModelUsageObservation("real-a", 1, 2, 100, 1, 25, 1, 10, 1, 75, 1), row),
-            row => Assert.Equal(new CodexModelUsageObservation("real-b", 1, 2, 10, 2, null, 0, 0, 1, null, 0), row),
-            row => Assert.Equal(new CodexModelUsageObservation("real-c", 1, 1, 8, 1, 8, 1, null, 0, 0, 1), row));
+            row => Assert.Equal(new CodexModelUsageObservation("real-a", 1, 2, 100, 1, 25, 1, 10, 1, 75, 1, TotalTokens: 110), row),
+            row => Assert.Equal(new CodexModelUsageObservation("real-b", 1, 2, 10, 2, null, 0, 0, 1, null, 0, TotalTokens: 10), row),
+            row => Assert.Equal(new CodexModelUsageObservation("real-c", 1, 1, 8, 1, 8, 1, null, 0, 0, 1, TotalTokens: 8), row));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
             reader.ReadCodexModelUsageAsync("provider", AccountScopeKey, time, time.AddDays(8)));
     }
@@ -471,6 +473,124 @@ public sealed class CodexOAuthQuotaEstimateServiceTests : IDisposable
             Assert.Single(result.Models, row => row.UpstreamModelId == "gpt-6-luna").ApiShortStandardReference);
         Assert.All(result.Models.Where(row => row.UpstreamModelId is "codex-auto-review" or "gpt-6.3-astra-alias"),
             row => Assert.Null(row.ApiShortStandardReference));
+    }
+
+    [Fact]
+    public async Task Codex_null_cache_write_with_no_cache_write_price_is_fully_priced()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
+        var usage = new SqliteUsageLedger(directories);
+        var from = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var to = from.AddMinutes(1);
+        var fiveHourReset = from.AddHours(4);
+        var weeklyReset = from.AddDays(6);
+        await history.RecordAsync("provider", "account", AccountScopeKey, Snapshot(from, 10m, 5m, fiveHourReset, weeklyReset));
+        await history.RecordAsync("provider", "account", AccountScopeKey, Snapshot(to, 20m, 10m, fiveHourReset, weeklyReset));
+        await usage.RecordAsync(Record("codex-full", from.AddSeconds(10),
+            new UsageAttempt("provider", "model", "gpt-6.2-sol", 200, true, false,
+                new UsageTokens(1_000_000, 500_000, null, 100_000, null, 1_100_000), 100, 700,
+                OAuthAccountScopeKey: AccountScopeKey)));
+        await SetFinishedAtAsync("codex-full", from.AddSeconds(20));
+
+        var service = new CodexOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EstimateAsync(
+            "provider", "account", AccountScopeKey, from.AddDays(-1), to.AddSeconds(30),
+            new Dictionary<string, ProviderModelPricing>
+            {
+                ["model"] = new ProviderModelPricing(2m, 0.10m, null, 10m, "USD")
+            });
+
+        Assert.NotNull(result.Primary);
+        Assert.Equal(QuotaEstimateQuality.Complete, result.Primary.Metadata?.Quality);
+        Assert.Equal(1, result.Primary.Metadata?.FullyPricedAttemptCount);
+        Assert.Equal(0, result.Primary.Metadata?.PartiallyPricedAttemptCount);
+        Assert.Equal("高", result.Primary.Confidence);
+    }
+
+    [Fact]
+    public async Task Rejects_weekly_estimate_when_it_falls_below_five_hour_estimate()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var history = new SqliteCodexOAuthQuotaHistoryStore(directories);
+        var usage = new SqliteUsageLedger(directories);
+        var from = DateTimeOffset.UtcNow.AddMinutes(-3);
+        var to = from.AddMinutes(2);
+        var fiveHourReset = from.AddHours(4);
+        var weeklyReset = from.AddDays(6);
+        await history.RecordAsync("provider", "account", AccountScopeKey, Snapshot(from, 10m, 5m, fiveHourReset, weeklyReset));
+        await history.RecordAsync("provider", "account", AccountScopeKey, Snapshot(to, 20m, 25m, fiveHourReset, weeklyReset));
+        await usage.RecordAsync(Record("inconsistent", from.AddSeconds(10),
+            new UsageAttempt("provider", "model", "gpt-6.2-sol", 200, true, false,
+                new UsageTokens(1_000_000, 0, null, 0, null, 1_000_000), 100, 700,
+                OAuthAccountScopeKey: AccountScopeKey)));
+        await SetFinishedAtAsync("inconsistent", from.AddSeconds(20));
+
+        var service = new CodexOAuthQuotaEstimateService(history, new SqliteProviderQuotaUsageReader(directories));
+        var result = await service.EstimateAsync(
+            "provider", "account", AccountScopeKey, from.AddDays(-1), to.AddSeconds(30),
+            new Dictionary<string, ProviderModelPricing>
+            {
+                ["model"] = new ProviderModelPricing(1m, 0m, null, 1m, "CNY")
+            });
+
+        Assert.Equal(10m, result.Primary?.EstimatedCycleLimitCny);
+        Assert.Null(result.Secondary);
+        Assert.Equal("inconsistent_window_estimate", result.SecondaryDiagnostic.ReasonCode);
+    }
+
+    [Fact]
+    public async Task Model_usage_includes_long_context_cny_cost_tiers_and_sorts_by_cost()
+    {
+        var directories = await CreateDataDirectoryAsync();
+        var ledger = new SqliteUsageLedger(directories);
+        var time = DateTimeOffset.UtcNow.AddHours(-1);
+        await ledger.RecordAsync(Record("models", time,
+            // Long context (>272k) gpt-6.2-sol with preset pricing fallback.
+            new UsageAttempt("provider", "m-sol", "gpt-6.2-sol", 200, true, false,
+                new UsageTokens(1_000_000, 900_000, null, 10_000, null, 1_010_000), 20, 100,
+                OAuthAccountScopeKey: AccountScopeKey, ReportedServiceTier: "priority"),
+            // Higher attempt count but much cheaper model.
+            new UsageAttempt("provider", "m-luna", "gpt-6-luna", 200, true, false,
+                new UsageTokens(100_000, 0, null, 1_000, null, 101_000), 20, 100,
+                OAuthAccountScopeKey: AccountScopeKey),
+            new UsageAttempt("provider", "m-luna", "gpt-6-luna", 200, true, false,
+                new UsageTokens(100_000, 0, null, 1_000, null, 101_000), 20, 100,
+                OAuthAccountScopeKey: AccountScopeKey),
+            // Unpriced custom model.
+            new UsageAttempt("provider", "m-custom", "unknown-model", 200, true, false,
+                new UsageTokens(50_000, 0, null, 500, null, 50_500), 20, 100,
+                OAuthAccountScopeKey: AccountScopeKey)));
+
+        var slice = await new SqliteProviderQuotaUsageReader(directories)
+            .ReadCodexModelUsageAsync("provider", AccountScopeKey, time.AddMinutes(-1), time.AddMinutes(5));
+
+        Assert.Collection(slice.Models,
+            row =>
+            {
+                Assert.Equal("gpt-6.2-sol", row.UpstreamModelId);
+                Assert.Equal(1_010_000L, row.TotalTokens);
+                // 0.1M * 2 + 0.9M * 0.1 + 0.01M * 10 = 0.39 USD * 6.8 = 2.652 CNY
+                Assert.Equal(2.652m, row.EstimatedApiCostCny);
+                Assert.Equal(1, row.PricedAttemptCount);
+                Assert.Equal(1, row.LongContextAttemptCount);
+                Assert.Equal(1, row.FastTierAttemptCount);
+            },
+            row =>
+            {
+                Assert.Equal("gpt-6-luna", row.UpstreamModelId);
+                Assert.Equal(202_000L, row.TotalTokens);
+                Assert.True(row.EstimatedApiCostCny > 0m);
+                Assert.Equal(2, row.PricedAttemptCount);
+                Assert.Equal(0, row.LongContextAttemptCount);
+            },
+            row =>
+            {
+                Assert.Equal("unknown-model", row.UpstreamModelId);
+                Assert.Equal(50_500L, row.TotalTokens);
+                Assert.Null(row.EstimatedApiCostCny);
+                Assert.Equal(0, row.PricedAttemptCount);
+            });
     }
 
     private async Task<LocalAppDataDirectoryProvider> CreateDataDirectoryAsync()

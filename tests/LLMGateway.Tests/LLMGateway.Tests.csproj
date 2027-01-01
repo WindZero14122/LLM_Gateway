@@ -92,6 +92,7 @@
     <Compile Include="..\..\src\LLMGateway.App\ProjectMemorySearchDebouncer.cs" Link="ProjectContext\ProjectMemorySearchDebouncer.cs" />
     <Compile Include="..\..\src\LLMGateway.App\QuotaReferenceAutoSave.cs" Link="Providers\QuotaReferenceAutoSave.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaReferencePresentation.cs" Link="Sidebar\OAuthQuotaReferencePresentation.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\CodexModelUsagePresentation.cs" Link="Sidebar\CodexModelUsagePresentation.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaPresentationPolicy.cs" Link="Sidebar\OAuthQuotaPresentationPolicy.cs" />
     <Compile Include="..\..\src\LLMGateway.App\OAuthQuotaEstimateResponseParser.cs" Link="Sidebar\OAuthQuotaEstimateResponseParser.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarCostPresentation.cs" Link="Sidebar\SidebarCostPresentation.cs" />

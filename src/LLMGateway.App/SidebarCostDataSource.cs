@@ -308,13 +308,7 @@ internal sealed class SidebarCostDataSource : ISidebarCostDataSource, IDisposabl
             ? value : null;
         var reset = ReadDate(window, "resetsAtUtc");
         if (used is null && minutes is null && reset is null) return null;
-        var pace = ReadString(window, "paceStatus") switch
-        {
-            nameof(OAuthQuotaPaceStatus.OnTrack) => new OAuthQuotaPace(OAuthQuotaPaceStatus.OnTrack),
-            nameof(OAuthQuotaPaceStatus.NearLimit) => new OAuthQuotaPace(OAuthQuotaPaceStatus.NearLimit),
-            nameof(OAuthQuotaPaceStatus.LikelyExhaustedEarly) => new OAuthQuotaPace(OAuthQuotaPaceStatus.LikelyExhaustedEarly),
-            _ => (OAuthQuotaPace?)null
-        };
+        var pace = OAuthQuotaReferencePresentation.ParseCodexPace(window);
         return new(used, minutes, reset) { DisplayPace = pace };
     }
 

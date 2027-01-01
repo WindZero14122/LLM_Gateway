@@ -137,7 +137,13 @@ public sealed class CodexOAuthEndpointTests : IAsyncLifetime
         Assert.Equal(40m, primary.GetProperty("remainingPercent").GetDecimal());
         Assert.Equal("LikelyExhaustedEarly", primary.GetProperty("paceStatus").GetString());
         Assert.True(primary.GetProperty("projectedEarlyBySeconds").GetDouble() > 0);
-        Assert.Equal("InsufficientData", json.RootElement.GetProperty("secondary").GetProperty("paceStatus").GetString());
+        Assert.True(primary.GetProperty("expectedUsedPercent").GetDecimal() > 0m);
+        Assert.Equal(primary.GetProperty("usedPercent").GetDecimal() - primary.GetProperty("expectedUsedPercent").GetDecimal(),
+            primary.GetProperty("paceDeltaPercent").GetDecimal());
+        Assert.True(primary.GetProperty("estimatedTimeToExhaustionSeconds").GetDouble() > 0);
+        var secondary = json.RootElement.GetProperty("secondary");
+        Assert.Equal("OnTrack", secondary.GetProperty("paceStatus").GetString());
+        Assert.True(secondary.GetProperty("paceDeltaPercent").GetDecimal() < 0m);
         Assert.Equal(rejectFirst ? 2 : 1, calls);
         Assert.Equal(rejectFirst ? 1 : 0, _paceTokens.Invalidations);
     }

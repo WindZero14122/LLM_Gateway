@@ -178,4 +178,44 @@ public sealed class CodexOAuthQuotaEstimatorTests
         Assert.Equal(estimate.Confidence, estimate.Metadata?.Confidence);
         Assert.Equal(QuotaEstimateQuality.Conservative, estimate.Metadata?.Quality);
     }
+
+    [Fact]
+    public void Combine_interval_estimates_filters_external_usage_outliers_and_applies_floor()
+    {
+        var start = new DateTimeOffset(2026, 12, 16, 0, 0, 0, TimeSpan.Zero);
+        var reset = start.AddDays(5);
+        QuotaIntervalObservation Obs(int hour, decimal delta, decimal cost) => new(
+            start.AddHours(hour),
+            start.AddHours(hour + 1),
+            delta,
+            cost,
+            FullyPricedAttemptCount: 5,
+            PartiallyPricedAttemptCount: 0,
+            UnpricedAttemptCount: 0,
+            UnattributedAttemptCount: 0,
+            BoundaryExcludedAttemptCount: 0,
+            MissingFinishedAtAttemptCount: 0,
+            SampleCount: 3,
+            IsHistorical: false,
+            WindowMinutes: 10_080,
+            ResetsAtUtc: reset,
+            Warnings: []);
+
+        // Implied limits: 300 (diluted outlier from external usage), 900, 1000, 1100.
+        var combined = CodexOAuthQuotaEstimator.CombineIntervalEstimates(
+            [Obs(0, 10m, 30m), Obs(1, 10m, 90m), Obs(2, 10m, 100m), Obs(3, 10m, 110m)]);
+        Assert.NotNull(combined);
+        Assert.Equal(1000m, combined.EstimatedCycleLimitCny);
+        Assert.Equal(QuotaEstimateQuality.Complete, combined.Metadata?.Quality);
+        Assert.Equal("高", combined.Confidence);
+        Assert.Contains("outlier_intervals_filtered", combined.Metadata?.Warnings ?? []);
+
+        // Floor lifts an estimate that is below actual current-cycle spend floor.
+        var floored = CodexOAuthQuotaEstimator.CombineIntervalEstimates(
+            [Obs(0, 10m, 30m)],
+            currentCycleFloorCny: 620.5m);
+        Assert.NotNull(floored);
+        Assert.Equal(620.5m, floored.EstimatedCycleLimitCny);
+        Assert.Contains("floor_adjusted_by_current_cycle_spend", floored.Metadata?.Warnings ?? []);
+    }
 }

@@ -29,7 +29,7 @@ public sealed class AntigravityOAuthQuotaEstimateServiceTests : IDisposable
 
         Assert.Equal(23m, bucket.EstimatedAmountCny);
         Assert.Equal("available", bucket.EstimateStatus);
-        Assert.Equal("低置信度参考", bucket.EstimateReference);
+        Assert.Null(bucket.EstimateReference);
     }
 
     [Fact]

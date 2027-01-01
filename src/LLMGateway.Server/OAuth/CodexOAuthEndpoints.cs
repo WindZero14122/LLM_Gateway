@@ -443,7 +443,14 @@ public static class CodexOAuthEndpoints
         var text = context.Request.Query["lookbackDays"].ToString();
         var days = int.TryParse(text, out var parsed) ? Math.Clamp(parsed, 1, 7) : 7;
         var now = DateTimeOffset.UtcNow;
-        var result = await reader.ReadCodexModelUsageAsync(provider.Id, scope, now.AddDays(-days), now, cancellationToken)
+        var pricing = BuildCurrentPricing(snapshot.ProviderModels, provider.Id);
+        var result = await reader.ReadCodexModelUsageAsync(
+                provider.Id,
+                scope,
+                now.AddDays(-days),
+                now,
+                cancellationToken,
+                pricing)
             .ConfigureAwait(false);
         var current = await credentials.FindAccountAsync(provider.Id, cancellationToken).ConfigureAwait(false);
         if (current is not { Kind: OAuthProviderKind.Codex, Enabled: true } ||
@@ -718,7 +725,10 @@ public static class CodexOAuthEndpoints
                 windowMinutes = window.WindowMinutes,
                 resetsAtUtc = window.ResetsAtUtc,
                 paceStatus = pace?.Status.ToString(),
-                projectedEarlyBySeconds = pace?.ProjectedEarlyBy?.TotalSeconds
+                projectedEarlyBySeconds = pace?.ProjectedEarlyBy?.TotalSeconds,
+                expectedUsedPercent = pace?.ExpectedUsedPercent,
+                paceDeltaPercent = pace?.PaceDeltaPercent,
+                estimatedTimeToExhaustionSeconds = pace?.EstimatedTimeToExhaustion?.TotalSeconds
             };
 
     private static async Task<IResult> TestModelAsync(

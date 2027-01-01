@@ -22,13 +22,14 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
     }
 
     // Counts retained ledger observations, not subscription quota deductions.
-    // Historical rows do not record independently verified response speed tiers.
+    // Includes API-equivalent CNY totals across all priced/preset models and long-context attempts.
     public async Task<CodexModelUsageSlice> ReadCodexModelUsageAsync(
         string providerId,
         string oauthAccountScopeKey,
         DateTimeOffset fromUtc,
         DateTimeOffset toUtc,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyDictionary<string, ProviderModelPricing>? pricingByProviderModelId = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentException.ThrowIfNullOrWhiteSpace(oauthAccountScopeKey);
@@ -38,58 +39,188 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         const int maxModels = 64;
         const int codexApiShortInputLimit = 272_000;
         await using var db = new GatewayDbContext(_options);
-        var rows = await db.UpstreamAttempts.AsNoTracking()
+        var rawAttempts = await db.UpstreamAttempts.AsNoTracking()
             .Where(a => a.ProviderId == providerId && a.OAuthAccountScopeKey == oauthAccountScopeKey
                 && a.UpstreamModelId != "")
             .Join(db.LogicalRequests.AsNoTracking(), a => a.LogicalRequestId, r => r.Id,
-                (a, r) => new { Attempt = a, r.StartedAtUtc })
+                (a, r) => new
+                {
+                    a.LogicalRequestId,
+                    a.ProviderModelId,
+                    a.UpstreamModelId,
+                    a.InputTokens,
+                    a.CachedReadTokens,
+                    a.CacheWriteTokens,
+                    a.OutputTokens,
+                    a.ReasoningTokens,
+                    a.TotalTokens,
+                    a.ReportedServiceTier,
+                    r.StartedAtUtc
+                })
             .Where(row => row.StartedAtUtc >= fromUtc.UtcDateTime && row.StartedAtUtc < toUtc.UtcDateTime)
-            .Select(row => new
-            {
-                row.Attempt,
-                ReferenceEligible = row.Attempt.InputTokens >= 0 && row.Attempt.InputTokens <= codexApiShortInputLimit
-                    && row.Attempt.CachedReadTokens >= 0 && row.Attempt.CachedReadTokens <= row.Attempt.InputTokens
-                    && row.Attempt.OutputTokens >= 0 && (row.Attempt.CacheWriteTokens == null || row.Attempt.CacheWriteTokens == 0)
-            })
-            .GroupBy(row => row.Attempt.UpstreamModelId)
-            .Select(group => new
-            {
-                Model = group.Key,
-                Requests = group.Select(row => row.Attempt.LogicalRequestId).Distinct().Count(),
-                Attempts = group.Count(),
-                InputCount = group.Count(r => r.Attempt.InputTokens >= 0),
-                Input = group.Sum(r => r.Attempt.InputTokens >= 0 ? r.Attempt.InputTokens : null),
-                CacheCount = group.Count(r => r.Attempt.CachedReadTokens >= 0 &&
-                    (r.Attempt.InputTokens == null || r.Attempt.CachedReadTokens <= r.Attempt.InputTokens)),
-                Cached = group.Sum(r => r.Attempt.CachedReadTokens >= 0 &&
-                    (r.Attempt.InputTokens == null || r.Attempt.CachedReadTokens <= r.Attempt.InputTokens)
-                    ? r.Attempt.CachedReadTokens : null),
-                PairedCount = group.Count(r => r.Attempt.InputTokens >= 0 && r.Attempt.CachedReadTokens >= 0
-                    && r.Attempt.CachedReadTokens <= r.Attempt.InputTokens),
-                Uncached = group.Sum(r => r.Attempt.InputTokens >= 0 && r.Attempt.CachedReadTokens >= 0
-                    && r.Attempt.CachedReadTokens <= r.Attempt.InputTokens
-                    ? r.Attempt.InputTokens - r.Attempt.CachedReadTokens : null),
-                ReferenceCount = group.Count(r => r.ReferenceEligible),
-                ReferenceUncached = group.Sum(r => r.ReferenceEligible ? r.Attempt.InputTokens - r.Attempt.CachedReadTokens : null),
-                ReferenceCached = group.Sum(r => r.ReferenceEligible ? r.Attempt.CachedReadTokens : null),
-                ReferenceOutput = group.Sum(r => r.ReferenceEligible ? r.Attempt.OutputTokens : null),
-                OutputCount = group.Count(r => r.Attempt.OutputTokens >= 0),
-                Output = group.Sum(r => r.Attempt.OutputTokens >= 0 ? r.Attempt.OutputTokens : null),
-            })
-            .OrderByDescending(row => row.Attempts).ThenBy(row => row.Model)
-            .Take(maxModels + 1)
             .ToListAsync(cancellationToken).ConfigureAwait(false);
 
-        return new(fromUtc, toUtc, rows.Count > maxModels, rows.Take(maxModels)
-            .Select(row => new CodexModelUsageObservation(row.Model, row.Requests, row.Attempts,
-                row.InputCount == 0 ? null : row.Input, row.InputCount,
-                row.CacheCount == 0 ? null : row.Cached, row.CacheCount,
-                row.OutputCount == 0 ? null : row.Output, row.OutputCount,
-                row.PairedCount == 0 ? null : row.Uncached, row.PairedCount,
-                CalculateCodexApiShortStandardReference(row.Model, row.ReferenceCount,
-                    row.ReferenceUncached ?? 0, row.ReferenceCached ?? 0, row.ReferenceOutput ?? 0)))
-            .ToArray());
+        var grouped = new List<CodexModelUsageObservation>();
+        foreach (var group in rawAttempts.GroupBy(row => row.UpstreamModelId, StringComparer.Ordinal))
+        {
+            var requestIds = new HashSet<string>(StringComparer.Ordinal);
+            var attempts = 0;
+            var inputCount = 0;
+            long inputSum = 0;
+            var cacheCount = 0;
+            long cacheSum = 0;
+            var pairedCount = 0;
+            long uncachedSum = 0;
+            var outputCount = 0;
+            long outputSum = 0;
+            var totalMeasuredCount = 0;
+            long totalSum = 0;
+            var refCount = 0;
+            long refUncached = 0;
+            long refCached = 0;
+            long refOutput = 0;
+            var pricedAttemptCount = 0;
+            decimal? estimatedCostCny = null;
+            var longContextCount = 0;
+            var fastTierCount = 0;
+
+            foreach (var row in group)
+            {
+                attempts++;
+                requestIds.Add(row.LogicalRequestId);
+
+                var validInput = row.InputTokens is >= 0 ? row.InputTokens.Value : (long?)null;
+                var validOutput = row.OutputTokens is >= 0 ? row.OutputTokens.Value : (long?)null;
+                var validTotal = row.TotalTokens is >= 0 ? row.TotalTokens.Value : (long?)null;
+                var validCacheRead = row.CachedReadTokens is >= 0 &&
+                    (row.InputTokens is null || row.CachedReadTokens <= row.InputTokens)
+                    ? row.CachedReadTokens.Value : (long?)null;
+
+                if (validInput is { } inp)
+                {
+                    inputCount++;
+                    inputSum += inp;
+                    if (inp > codexApiShortInputLimit)
+                    {
+                        longContextCount++;
+                    }
+                }
+
+                if (validCacheRead is { } cached)
+                {
+                    cacheCount++;
+                    cacheSum += cached;
+                }
+
+                if (validInput is { } pairedIn && validCacheRead is { } pairedCache)
+                {
+                    pairedCount++;
+                    uncachedSum += pairedIn - pairedCache;
+                }
+
+                if (validOutput is { } outTok)
+                {
+                    outputCount++;
+                    outputSum += outTok;
+                }
+
+                long? attemptTotal = (validInput, validOutput) switch
+                {
+                    (long i, long o) => i + o,
+                    _ => validTotal ?? validInput ?? validOutput
+                };
+                if (attemptTotal is { } tok)
+                {
+                    totalMeasuredCount++;
+                    totalSum += tok;
+                }
+
+                if (validInput is <= codexApiShortInputLimit &&
+                    validCacheRead is not null &&
+                    validOutput is not null &&
+                    (row.CacheWriteTokens is null || row.CacheWriteTokens == 0))
+                {
+                    refCount++;
+                    refUncached += validInput.Value - validCacheRead.Value;
+                    refCached += validCacheRead.Value;
+                    refOutput += validOutput.Value;
+                }
+
+                if (row.ReportedServiceTier is "fast" or "priority")
+                {
+                    fastTierCount++;
+                }
+
+                ProviderModelPricing? pricing = null;
+                if (pricingByProviderModelId is not null &&
+                    pricingByProviderModelId.TryGetValue(row.ProviderModelId, out var configured))
+                {
+                    pricing = configured;
+                }
+                else
+                {
+                    pricing = ModelPricePresets.TryGet(row.UpstreamModelId, ProviderKind.CodexOAuth);
+                }
+
+                if (pricing is not null && HasAnyUsableRate(pricing))
+                {
+                    var tokens = new UsageTokens(
+                        row.InputTokens,
+                        row.CachedReadTokens,
+                        row.CacheWriteTokens,
+                        row.OutputTokens,
+                        row.ReasoningTokens,
+                        row.TotalTokens);
+                    var (costCny, isFull, isPartial) = CalculateSubItemCostInCny(tokens, pricing, treatMissingOutputAsPartial: true);
+                    if (isFull || isPartial)
+                    {
+                        pricedAttemptCount++;
+                        estimatedCostCny = (estimatedCostCny ?? 0m) + costCny;
+                    }
+                }
+            }
+
+            grouped.Add(new CodexModelUsageObservation(
+                group.Key,
+                requestIds.Count,
+                attempts,
+                inputCount == 0 ? null : inputSum,
+                inputCount,
+                cacheCount == 0 ? null : cacheSum,
+                cacheCount,
+                outputCount == 0 ? null : outputSum,
+                outputCount,
+                pairedCount == 0 ? null : uncachedSum,
+                pairedCount,
+                CalculateCodexApiShortStandardReference(group.Key, refCount, refUncached, refCached, refOutput),
+                totalMeasuredCount == 0 ? null : totalSum,
+                estimatedCostCny is { } totalCostCny
+                    ? decimal.Round(totalCostCny, 6, MidpointRounding.AwayFromZero)
+                    : null,
+                pricedAttemptCount,
+                longContextCount,
+                fastTierCount));
+        }
+
+        var ordered = grouped
+            .OrderByDescending(row => row.EstimatedApiCostCny ?? -1m)
+            .ThenByDescending(row => row.TotalTokens ?? -1L)
+            .ThenByDescending(row => row.AttemptCount)
+            .ThenBy(row => row.UpstreamModelId, StringComparer.Ordinal)
+            .ToArray();
+
+        return new(
+            fromUtc,
+            toUtc,
+            ordered.Length > maxModels,
+            ordered.Take(maxModels).ToArray());
     }
+
+    private static bool HasAnyUsableRate(ProviderModelPricing pricing)
+        => pricing.InputPerMillionTokens is not null ||
+           pricing.CachedReadPerMillionTokens is not null ||
+           pricing.CacheWritePerMillionTokens is not null ||
+           pricing.OutputPerMillionTokens is not null;
 
     // Exact IDs verified in the OpenAI Pricing Standard / Short table (2026-12-16):
     // https://developers.openai.com/api/docs/pricing. This is a counterfactual token
@@ -422,7 +553,8 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         string? oauthAccountScopeKey = null,
         IReadOnlyCollection<string>? recognizedProviderModelIds = null,
         CancellationToken cancellationToken = default,
-        bool treatMissingOutputAsPartial = true)
+        bool treatMissingOutputAsPartial = true,
+        ProviderKind? fallbackPresetProviderKind = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(providerId);
         ArgumentNullException.ThrowIfNull(pricingByProviderModelId);
@@ -447,6 +579,7 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
                     request.StartedAtUtc,
                     request.FinishedAtUtc,
                     attempt.ProviderModelId,
+                    attempt.UpstreamModelId,
                     attempt.OAuthAccountScopeKey,
                     attempt.InputTokens,
                     attempt.CachedReadTokens,
@@ -521,9 +654,15 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
 
             if (!pricingByProviderModelId.TryGetValue(row.ProviderModelId, out var pricing))
             {
-                unpriced++;
-                warnings.Add("model_pricing_missing");
-                continue;
+                pricing = fallbackPresetProviderKind is { } presetKind
+                    ? ModelPricePresets.TryGet(row.UpstreamModelId, presetKind)
+                    : null;
+                if (pricing is null || !HasAnyUsableRate(pricing))
+                {
+                    unpriced++;
+                    warnings.Add("model_pricing_missing");
+                    continue;
+                }
             }
 
             var tokens = new UsageTokens(
@@ -590,7 +729,9 @@ public sealed class SqliteProviderQuotaUsageReader : IProviderQuotaUsageReader
         // 不能当作 0 把整份输入按普通输入价计费。
         if (tokens.InputTokens is { } inputTokens)
         {
-            var cacheSubsetUnknown = tokens.CachedReadTokens is null || tokens.CacheWriteTokens is null;
+            var cacheReadUnknown = pricing.CachedReadPerMillionTokens is not null && tokens.CachedReadTokens is null;
+            var cacheWriteUnknown = pricing.CacheWritePerMillionTokens is not null && tokens.CacheWriteTokens is null;
+            var cacheSubsetUnknown = cacheReadUnknown || cacheWriteUnknown;
             var knownCacheTokens = (tokens.CachedReadTokens ?? 0L) + (tokens.CacheWriteTokens ?? 0L);
             var nonCachedInputTokens = Math.Max(0L, inputTokens - knownCacheTokens);
 
@@ -720,6 +861,11 @@ public sealed record CodexModelUsageObservation(
     string UpstreamModelId, int RequestCount, int AttemptCount, long? InputTokens, int InputMeasuredAttempts,
     long? CachedInputTokens, int CacheMeasuredAttempts, long? OutputTokens, int OutputMeasuredAttempts,
     long? UncachedInputTokens, int UncachedInputMeasuredAttempts,
-    CodexApiShortStandardReference? ApiShortStandardReference = null);
+    CodexApiShortStandardReference? ApiShortStandardReference = null,
+    long? TotalTokens = null,
+    decimal? EstimatedApiCostCny = null,
+    int PricedAttemptCount = 0,
+    int LongContextAttemptCount = 0,
+    int FastTierAttemptCount = 0);
 
 public sealed record CodexApiShortStandardReference(decimal TokenSubtotalUsd, int CoveredAttemptCount);
