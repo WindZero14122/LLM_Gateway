@@ -14,7 +14,7 @@
             <TextBlock x:Name="StatusText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <TextBlock Text="远端历史未经验证，可能是旧版本。结果未知时不会自动重发，请先只读核对。" TextWrapping="Wrap" Opacity="0.85" />
             <StackPanel x:Name="PreparePanel" Spacing="6">
-                <NumberBox x:Name="OrderBox" Header="建议排序序号" Minimum="0" Maximum="65535" SpinButtonPlacementMode="Compact" Value="1" />
+                <NumberBox x:Name="OrderBox" Header="建议排序序号" Minimum="0" Maximum="65535" SpinButtonPlacementMode="Hidden" Value="1" />
                 <Button x:Name="PrepareButton" Content="生成发布预览" />
                 <Button x:Name="PrepareRevokeButton" Content="准备撤销接收端" />
             </StackPanel>

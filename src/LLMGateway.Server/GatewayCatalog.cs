@@ -11,7 +11,11 @@ namespace LLMGateway.Server;
 /// </summary>
 internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderModelRegistry
 {
-    private sealed record ImplicitModelCandidate(ProviderModel Model, string PublicModelId, int Order);
+    private sealed record ImplicitModelCandidate(
+        ProviderModel Model,
+        string PublicModelId,
+        string LegacyPublicModelId,
+        int Order);
 
     private readonly object _sync = new();
     private readonly ImmutableDictionary<string, Provider> _providers;
@@ -260,7 +264,8 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
         if (_implicitModelSnapshot is null)
         {
             var generated = BuildImplicitModelsLocked(BuildUsedIdsLocked())
-                .Select(static (item, order) => new ImplicitModelCandidate(item.Model, item.PublicModelId, order))
+                .Select(static (item, order) => new ImplicitModelCandidate(
+                    item.Model, item.PublicModelId, item.LegacyPublicModelId, order))
                 .ToArray();
             _implicitModelSnapshot = Array.AsReadOnly(generated);
             _implicitByPublicId = new Dictionary<string, ImplicitModelCandidate>(StringComparer.OrdinalIgnoreCase);
@@ -270,12 +275,14 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
             foreach (var item in generated)
             {
                 _implicitByPublicId.TryAdd(item.PublicModelId, item);
+                _implicitByPublicId.TryAdd(item.LegacyPublicModelId, item);
                 _implicitByProviderModelId.TryAdd(item.Model.Id, item);
                 var legacyId = string.IsNullOrWhiteSpace(item.Model.PublicModelId)
                     ? item.Model.ModelId
                     : item.Model.PublicModelId;
                 _implicitByLegacyId.TryAdd(legacyId, item);
                 _implicitBySlug.TryAdd(CodexModelIdAlias.ToSlug(item.PublicModelId), item);
+                _implicitBySlug.TryAdd(CodexModelIdAlias.ToSlug(item.LegacyPublicModelId), item);
             }
         }
 
@@ -312,8 +319,10 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
         }
     }
 
-    private IEnumerable<(ProviderModel Model, string PublicModelId)> BuildImplicitModelsLocked(HashSet<string> usedIds)
+    private IEnumerable<(ProviderModel Model, string PublicModelId, string LegacyPublicModelId)> BuildImplicitModelsLocked(
+        HashSet<string> usedIds)
     {
+        var legacyUsedIds = new HashSet<string>(usedIds, StringComparer.OrdinalIgnoreCase);
         foreach (var model in _providerModelOrder
                      .OrderBy(static model => model.CatalogOwnerId ?? model.ProviderId, StringComparer.OrdinalIgnoreCase)
                      .ThenBy(static model => model.Id, StringComparer.OrdinalIgnoreCase))
@@ -323,8 +332,12 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
                 continue;
             }
 
-            yield return (model, ImplicitModelPublicId.Allocate(
-                usedIds, model.CatalogOwnerId ?? provider.Id, provider.Name, model.Id, model.DisplayName));
+            var catalogOwnerId = model.CatalogOwnerId ?? provider.Id;
+            var legacyPublicModelId = ImplicitModelPublicId.Allocate(
+                legacyUsedIds, catalogOwnerId, provider.Name, model.Id, model.DisplayName, applySmartFormatting: false);
+            var publicModelId = ImplicitModelPublicId.Allocate(
+                usedIds, catalogOwnerId, provider.Name, model.Id, model.DisplayName);
+            yield return (model, publicModelId, legacyPublicModelId);
         }
     }
 
@@ -333,7 +346,7 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
     {
         return ExposedModel.Direct(
             publicModelId,
-            model.DisplayName,
+            ModelNameFormatter.Format(model.DisplayName) ?? model.DisplayName,
             new DirectModelMapping(model.Id, isEnabled: true, upstreamModelId: model.ModelId));
     }
 

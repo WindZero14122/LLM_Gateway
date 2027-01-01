@@ -46,7 +46,7 @@ public sealed class CompatibleVideoEndpointsTests
         using var submittedJson = JsonDocument.Parse(await submitted.Content.ReadAsByteArrayAsync());
         var localId = submittedJson.RootElement.GetProperty("id").GetString()!;
         Assert.NotEqual("video_upstream_fixture", localId);
-        Assert.Equal(PublicModel, submittedJson.RootElement.GetProperty("model").GetString());
+        Assert.Equal("Video Provider/Video Model", submittedJson.RootElement.GetProperty("model").GetString());
 
         using var other = await SendAsync(HttpMethod.Get, $"/v1/videos/{localId}", Other);
         Assert.Equal(HttpStatusCode.NotFound, other.StatusCode);

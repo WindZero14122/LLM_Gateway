@@ -240,8 +240,8 @@
                         <ToggleSwitch x:Name="CodexQuotaProtectionSmartSwitch" x:FieldModifier="public" Grid.Column="1" Header="智能额度保护" MinWidth="0" OnContent="" OffContent="" IsEnabled="False" AutomationProperties.AutomationId="CodexQuotaProtectionSmartSwitch" />
                     </Grid>
                     <TextBlock x:Name="CodexQuotaProtectionModeText" x:FieldModifier="public" Text="智能模式已开启：任一周期重置时间小于 10 分钟时自动关闭额度保护，其他时间自动开启。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
-                    <NumberBox x:Name="CodexQuotaProtectionFiveHourThresholdBox" x:FieldModifier="public" Header="5 小时剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionFiveHourThresholdBox" />
-                    <NumberBox x:Name="CodexQuotaProtectionWeeklyThresholdBox" x:FieldModifier="public" Header="周剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionWeeklyThresholdBox" />
+                    <NumberBox x:Name="CodexQuotaProtectionFiveHourThresholdBox" x:FieldModifier="public" Header="5 小时剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Hidden" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionFiveHourThresholdBox" />
+                    <NumberBox x:Name="CodexQuotaProtectionWeeklyThresholdBox" x:FieldModifier="public" Header="周剩余额度阈值（%）" Minimum="0" Maximum="100" SmallChange="0.5" SpinButtonPlacementMode="Hidden" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="CodexQuotaProtectionWeeklyThresholdBox" />
                     <TextBlock Text="任一周期的剩余额度低于阈值时拦截请求（等于时不拦截）；设为 0 表示关闭。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource CaptionTextBlockStyle}" />
                 </StackPanel>
             </Border>

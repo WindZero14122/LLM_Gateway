@@ -45,8 +45,8 @@ public sealed class InternalModelPickerCatalogTests
         var ids = catalog.GetInternalModels()
             .Where(model => InternalModelPickerCatalog.CanSelectForVision(model, catalog))
             .Select(model => model.PublicModelId).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(["API/known", "Codex/imported", "visible"], ids);
-        Assert.Equal("Codex/imported", catalog.FindEnabledByPublicModelId("legacy")!.PublicModelId);
+        Assert.Equal(["API/Known", "Codex/Imported", "visible"], ids);
+        Assert.Equal("Codex/Imported", catalog.FindEnabledByPublicModelId("legacy")!.PublicModelId);
     }
 
     [Theory]

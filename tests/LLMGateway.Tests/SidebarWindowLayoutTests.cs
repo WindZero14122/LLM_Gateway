@@ -167,7 +167,10 @@ public sealed class SidebarWindowLayoutTests
             .Select(button => (string?)button.Attribute("Content"))
             .OfType<string>()
             .ToList();
-        Assert.Contains("未绑定事项", allButtonCopy);
+        var unboundButton = picker.Descendants(ns + "Button")
+            .Single(button => (string?)button.Attribute(xaml + "Name") == "UnboundProjectButton");
+        Assert.Contains(unboundButton.Descendants(ns + "TextBlock"), text => (string?)text.Attribute("Text") == "未绑定事项");
+        Assert.Equal(3, unboundButton.Descendants(ns + "Ellipse").Count());
         Assert.DoesNotContain("添加项目", allButtonCopy);
         Assert.DoesNotContain("更换", allButtonCopy);
         Assert.DoesNotContain("绑定", allButtonCopy);

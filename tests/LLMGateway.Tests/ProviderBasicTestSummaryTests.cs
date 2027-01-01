@@ -84,6 +84,7 @@ public sealed class ProviderBasicTestSummaryTests
             (TestCapabilityKeys.Vision, TestStatus.Untested));
 
         Assert.Equal("基础测试：未测试", ProviderBasicTestSummary.Format(results));
+        Assert.Empty(ProviderBasicTestSummary.Format(results, hideUntested: true));
     }
 
     [Fact]

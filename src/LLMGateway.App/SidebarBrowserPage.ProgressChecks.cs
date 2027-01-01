@@ -217,7 +217,7 @@ public sealed partial class SidebarBrowserPage : ISidebarBrowserProgressHost
                 Maximum = SidebarProgressCheckRoutePolicy.MaximumIntervalMinutes,
                 SmallChange = 1,
                 LargeChange = 5,
-                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden,
                 IsEnabled = preflight.CanArm && status.State == SidebarProgressCheckState.Stopped
             };
 

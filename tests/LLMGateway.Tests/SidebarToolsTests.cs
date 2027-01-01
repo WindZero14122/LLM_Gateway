@@ -37,6 +37,42 @@ public sealed class WindowsTerminalProcessCollection
 public sealed class SidebarPowerShellProcessTests
 {
     [Fact]
+    public async Task Project_shells_keep_state_and_report_new_success_and_failure_independently()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var first = SidebarPowerShellSession.Start(Path.GetTempPath());
+        using var second = SidebarPowerShellSession.Start(Path.GetTempPath());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        async Task<(bool Succeeded, string Text)> Run(SidebarPowerShellSession shell, string command)
+        {
+            await shell.SendAsync(command);
+            var text = new System.Text.StringBuilder();
+            while (true)
+            {
+                var output = shell.TakeOutput();
+                text.Append(output.Text);
+                if (output.CommandCompleted) return (output.CommandSucceeded, text.ToString());
+                await Task.Delay(25, timeout.Token);
+            }
+        }
+
+        var running = Run(first, "Start-Sleep -Milliseconds 250; $isolatedValue = 'project-a'; Write-Warning 'warn-a'");
+        var other = await Run(second, "'project-b'; $isolatedValue");
+        Assert.True(other.Succeeded);
+        Assert.DoesNotContain("project-a", other.Text);
+        var completed = await running;
+        Assert.True(completed.Succeeded);
+        Assert.Contains("warn-a", completed.Text);
+        Assert.False((await Run(first, "throw 'first-failed'")).Succeeded);
+        Assert.False((await Run(first, "Write-Error 'nonterminating' ")).Succeeded);
+        Assert.False((await Run(first, "cmd.exe /d /c exit 7")).Succeeded);
+        var retry = await Run(first, "$isolatedValue");
+        Assert.True(retry.Succeeded);
+        Assert.Contains("project-a", retry.Text);
+    }
+
+    [Fact]
     public async Task Terminal_runs_commands_in_one_session_and_bounds_pending_output()
     {
         if (!OperatingSystem.IsWindows()) return;

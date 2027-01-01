@@ -48,12 +48,12 @@ public sealed class UiTypographyTests
         settings.ApplyStartupSnapshot(store);
 
         Assert.True(await settings.SetFontAsync(UiFontSelection.BundledMiSans));
-        Assert.True(await settings.SetBaseFontSizeAsync(20));
+        Assert.True(await settings.SetBaseTypographyAsync(20, 525));
         Assert.True(settings.RequiresRestartForGlobalEffect);
 
         var reloaded = CreateSettings(store);
         reloaded.ApplyStartupSnapshot(store);
-        Assert.Equal(new UiTypographyPreference(UiFontSelection.BundledMiSans, 20), reloaded.Current);
+        Assert.Equal(new UiTypographyPreference(UiFontSelection.BundledMiSans, 20, 550), reloaded.Current);
         Assert.False(reloaded.RequiresRestartForGlobalEffect);
 
         Assert.True(await reloaded.RestoreDefaultsAsync());
@@ -61,6 +61,16 @@ public sealed class UiTypographyTests
         Assert.True(reloaded.RequiresRestartForGlobalEffect);
         Assert.Equal("system", store[UiTypographyPolicy.FontFamilySettingKey]);
         Assert.Equal("14", store[UiTypographyPolicy.FontSizeSettingKey]);
+        Assert.Equal("400", store[UiTypographyPolicy.FontWeightSettingKey]);
+    }
+
+    [Fact]
+    public void Missing_weight_uses_regular_and_custom_weight_preserves_the_title_hierarchy()
+    {
+        Assert.Equal(400, UiTypographyPolicy.ParseBaseFontWeight(null));
+        Assert.Equal(500, UiTypographyPolicy.ResolveFontWeight(400, 500));
+        Assert.Equal(700, UiTypographyPolicy.ResolveFontWeight(600, 500));
+        Assert.Equal(900, UiTypographyPolicy.ResolveFontWeight(800, 600));
     }
 
     [Fact]

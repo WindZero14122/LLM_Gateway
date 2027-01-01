@@ -11,7 +11,7 @@ public static class ProviderBasicTestSummary
     ];
 
     /// <summary>Returns a concise Chinese summary for the three basic test capabilities.</summary>
-    public static string Format(IReadOnlyDictionary<string, ModelTestResult> results)
+    public static string Format(IReadOnlyDictionary<string, ModelTestResult> results, bool hideUntested = false)
     {
         ArgumentNullException.ThrowIfNull(results);
 
@@ -23,7 +23,7 @@ public static class ProviderBasicTestSummary
 
         if (statuses.Length == 0)
         {
-            return "基础测试：未测试";
+            return hideUntested ? string.Empty : "基础测试：未测试";
         }
 
         if (statuses.Length == BasicCapabilityKeys.Length && statuses.All(status => status == TestStatus.Passed))

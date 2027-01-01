@@ -206,7 +206,7 @@ public sealed class SidebarCostPresentationTests
     [Fact]
     public void Unknown_calendar_never_invents_pricing_state_or_countdown()
     {
-        var now = new DateTimeOffset(2027, 1, 4, 10, 0, 0, TimeSpan.Zero);
+        var now = new DateTimeOffset(2028, 1, 4, 10, 0, 0, TimeSpan.Zero);
         var value = SidebarCostPresentation.FormatPricing(DeepSeekPricingClock.GetStatus(now), now);
         Assert.Null(value.IsPeak);
         Assert.Equal("时段未知", value.State);

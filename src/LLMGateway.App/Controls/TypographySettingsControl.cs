@@ -70,7 +70,7 @@ public sealed class TypographySettingsControl : UserControl
         VerticalAlignment = VerticalAlignment.Center
     };
     private readonly Grid _sizeActionsGrid = new() { ColumnSpacing = 12, RowSpacing = 6 };
-    private readonly Grid _sizeControlGrid = new() { ColumnSpacing = 8, MaxWidth = 280, HorizontalAlignment = HorizontalAlignment.Left };
+    private readonly Grid _sizeControlGrid = new() { ColumnSpacing = 8 };
     private readonly Button _decreaseSizeButton = new()
     {
         Content = "−",
@@ -92,6 +92,18 @@ public sealed class TypographySettingsControl : UserControl
         Content = "+",
         MinWidth = 36,
         VerticalAlignment = VerticalAlignment.Center
+    };
+
+    private readonly TextBlock _weightValueText = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly Slider _weightSlider = new()
+    {
+        Minimum = UiTypographyPolicy.MinBaseFontWeight,
+        Maximum = UiTypographyPolicy.MaxBaseFontWeight,
+        StepFrequency = UiTypographyPolicy.BaseFontWeightStep,
+        SmallChange = UiTypographyPolicy.BaseFontWeightStep,
+        LargeChange = 100,
+        SnapsTo = SliderSnapsTo.StepValues,
+        IsThumbToolTipEnabled = true
     };
 
     private readonly Button _restoreDefaultsButton = new()
@@ -187,9 +199,8 @@ public sealed class TypographySettingsControl : UserControl
     private bool _loadingInstalledFonts;
     private bool _installedFontsLoaded;
     private bool _installedFontsLoadFailed;
-    private int? _pendingSizeToSave;
-    private int _draftSize;
-    private bool _hasDraftSize;
+    private int? _draftSize;
+    private int? _draftWeight;
     private bool _draftInstalledMode;
     private string? _lastInstalledFamilyName;
 
@@ -198,7 +209,7 @@ public sealed class TypographySettingsControl : UserControl
         _sizeSaveTimer = DispatcherQueue.CreateTimer();
         _sizeSaveTimer.Interval = TimeSpan.FromMilliseconds(250);
         _sizeSaveTimer.IsRepeating = false;
-        _sizeSaveTimer.Tick += (_, _) => FlushPendingSizeSave();
+        _sizeSaveTimer.Tick += (_, _) => FlushPendingSliderSave();
 
         _fontModeSelector.Items.Add(_systemFontOption);
         _fontModeSelector.Items.Add(_miSansFontOption);
@@ -236,8 +247,8 @@ public sealed class TypographySettingsControl : UserControl
             _loadingInstalledFonts = false;
         }
         _draftInstalledMode = false;
-        _hasDraftSize = false;
-        _pendingSizeToSave = null;
+        _draftSize = null;
+        _draftWeight = null;
         _lastInstalledFamilyName = settings.Current.Font.Kind == UiFontSelectionKind.InstalledFamily
             ? settings.Current.Font.FamilyName
             : null;
@@ -254,7 +265,7 @@ public sealed class TypographySettingsControl : UserControl
 
     private void Disconnect()
     {
-        FlushPendingSizeSave();
+        FlushPendingSliderSave();
         if (_settings is not null)
             _settings.Changed -= OnSettingsChanged;
         _settings = null;
@@ -308,6 +319,17 @@ public sealed class TypographySettingsControl : UserControl
         sizePanel.Children.Add(_sizeActionsGrid);
         options.Children.Add(sizePanel);
 
+        var weightHeader = new Grid { ColumnSpacing = 8 };
+        weightHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        weightHeader.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        weightHeader.Children.Add(new TextBlock { Text = UiTypographyPolicy.BaseFontWeightLabel });
+        Grid.SetColumn(_weightValueText, 1);
+        weightHeader.Children.Add(_weightValueText);
+        var weightPanel = new StackPanel { Spacing = 4 };
+        weightPanel.Children.Add(weightHeader);
+        weightPanel.Children.Add(_weightSlider);
+        options.Children.Add(weightPanel);
+
         _previewBorder.Child = BuildPreviewContent();
 
         _editorGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -360,6 +382,7 @@ public sealed class TypographySettingsControl : UserControl
         _fontModeSelector.SelectionChanged += FontModeSelector_SelectionChanged;
         _installedFontComboBox.SelectionChanged += InstalledFontComboBox_SelectionChanged;
         _sizeSlider.ValueChanged += SizeSlider_ValueChanged;
+        _weightSlider.ValueChanged += WeightSlider_ValueChanged;
         _decreaseSizeButton.Click += (_, _) => AdjustBaseFontSize(-1);
         _increaseSizeButton.Click += (_, _) => AdjustBaseFontSize(1);
         _restoreDefaultsButton.Click += (_, _) => RestoreDefaults();
@@ -377,7 +400,6 @@ public sealed class TypographySettingsControl : UserControl
         };
         Unloaded += (_, _) =>
         {
-            FlushPendingSizeSave();
             Disconnect();
         };
         ActualThemeChanged += (_, _) => RefreshThemeResources();
@@ -420,6 +442,9 @@ public sealed class TypographySettingsControl : UserControl
         AutomationProperties.SetName(_decreaseSizeButton, "减小基础字号");
         AutomationProperties.SetAutomationId(_sizeSlider, "TypographyFontSizeSlider");
         AutomationProperties.SetName(_sizeSlider, UiTypographyPolicy.BaseFontSizeLabel);
+        AutomationProperties.SetAutomationId(_weightSlider, "TypographyFontWeightSlider");
+        AutomationProperties.SetName(_weightSlider, UiTypographyPolicy.BaseFontWeightLabel);
+        AutomationProperties.SetAutomationId(_weightValueText, "TypographyBaseFontWeightValueText");
         AutomationProperties.SetAutomationId(_increaseSizeButton, "TypographyFontSizeIncreaseButton");
         AutomationProperties.SetName(_increaseSizeButton, "增大基础字号");
         AutomationProperties.SetAutomationId(_sizeValueText, "TypographyBaseFontSizeValueText");
@@ -475,25 +500,13 @@ public sealed class TypographySettingsControl : UserControl
         {
             if (settings.SaveFailed)
             {
-                _pendingSizeToSave = null;
-                _hasDraftSize = false;
+                _draftSize = null;
+                _draftWeight = null;
                 _sizeSaveTimer.Stop();
             }
-            else if (_pendingSizeToSave is { } pending)
+            else if (!_sizeSaveTimer.IsRunning && (_draftSize is not null || _draftWeight is not null))
             {
-                if (pending == settings.Current.BaseFontSize)
-                {
-                    _pendingSizeToSave = null;
-                    _hasDraftSize = false;
-                }
-                else
-                {
-                    FlushPendingSizeSave();
-                }
-            }
-            else if (_hasDraftSize && _draftSize == settings.Current.BaseFontSize)
-            {
-                _hasDraftSize = false;
+                FlushPendingSliderSave();
             }
         }
 
@@ -572,18 +585,32 @@ public sealed class TypographySettingsControl : UserControl
 
         var nextSize = UiTypographyPolicy.ClampBaseFontSize((int)Math.Round(e.NewValue, MidpointRounding.AwayFromZero));
         _draftSize = nextSize;
-        _hasDraftSize = true;
         _sizeValueText.Text = UiTypographyPolicy.FormatBaseFontSizeText(nextSize);
         UpdatePreview(GetPreviewPreference(settings));
-        ScheduleSizeSave(nextSize);
+        ScheduleSliderSave();
     }
+
+    private void WeightSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_rendering || _settings is not { IsLoaded: true } settings)
+            return;
+
+        var weight = UiTypographyPolicy.NormalizeBaseFontWeight((int)Math.Round(e.NewValue));
+        _draftWeight = weight;
+        _weightValueText.Text = FormatWeight(weight);
+        UpdatePreview(GetPreviewPreference(settings));
+        ScheduleSliderSave();
+    }
+
+    private static string FormatWeight(int weight)
+        => weight == UiTypographyPolicy.DefaultBaseFontWeight ? $"{weight}（默认）" : $"{weight}";
 
     private void AdjustBaseFontSize(int delta)
     {
         if (_settings is not { IsLoaded: true } settings)
             return;
 
-        var current = _hasDraftSize ? _draftSize : settings.Current.BaseFontSize;
+        var current = _draftSize ?? settings.Current.BaseFontSize;
         var nextSize = UiTypographyPolicy.ClampBaseFontSize(current + delta);
         if (nextSize == current)
             return;
@@ -599,39 +626,30 @@ public sealed class TypographySettingsControl : UserControl
         }
 
         _draftSize = nextSize;
-        _hasDraftSize = true;
         _sizeValueText.Text = UiTypographyPolicy.FormatBaseFontSizeText(nextSize);
         UpdatePreview(GetPreviewPreference(settings));
-        ScheduleSizeSave(nextSize);
+        ScheduleSliderSave();
     }
 
-    private void ScheduleSizeSave(int nextSize)
+    private void ScheduleSliderSave()
     {
-        _pendingSizeToSave = nextSize;
         _sizeSaveTimer.Stop();
         _sizeSaveTimer.Start();
     }
 
-    internal void FlushPendingSizeSave()
+    private void FlushPendingSliderSave()
     {
         _sizeSaveTimer.Stop();
-        if (_settings is not { IsLoaded: true } settings || _pendingSizeToSave is not { } size)
+        if (_settings is not { IsLoaded: true, IsSaving: false } settings ||
+            (_draftSize is null && _draftWeight is null))
             return;
 
-        if (settings.IsSaving)
-            return;
-
-        if (settings.Current.BaseFontSize == size && !settings.SaveFailed && !settings.IsStatusError)
-        {
-            _pendingSizeToSave = null;
-            _hasDraftSize = false;
-            return;
-        }
-
-        _pendingSizeToSave = null;
+        var (size, weight) = (_draftSize, _draftWeight);
+        _draftSize = null;
+        _draftWeight = null;
         _ = UiAsyncEventGuard.RunSafeAsync(
-            () => settings.SetBaseFontSizeAsync(size),
-            "TypographySettings.SetBaseFontSize");
+            () => settings.SetBaseTypographyAsync(size, weight),
+            "TypographySettings.SetBaseTypography");
     }
 
     private void RestoreDefaults()
@@ -640,8 +658,8 @@ public sealed class TypographySettingsControl : UserControl
             return;
 
         _sizeSaveTimer.Stop();
-        _pendingSizeToSave = null;
-        _hasDraftSize = false;
+        _draftSize = null;
+        _draftWeight = null;
         _draftInstalledMode = false;
         Render();
         _ = UiAsyncEventGuard.RunSafeAsync(settings.RestoreDefaultsAsync, "TypographySettings.RestoreDefaults");
@@ -709,19 +727,23 @@ public sealed class TypographySettingsControl : UserControl
 
             RenderInstalledFontList();
 
-            var displaySize = _hasDraftSize ? _draftSize : settings.Current.BaseFontSize;
+            var displaySize = _draftSize ?? settings.Current.BaseFontSize;
+            var displayWeight = _draftWeight ?? settings.Current.BaseFontWeight;
             _sizeSlider.Value = displaySize;
             _sizeValueText.Text = UiTypographyPolicy.FormatBaseFontSizeText(displaySize);
+            _weightSlider.Value = displayWeight;
+            _weightValueText.Text = FormatWeight(displayWeight);
 
             var controlsEnabled = settings.IsLoaded && !settings.IsSaving;
             _fontModeSelector.IsEnabled = controlsEnabled;
             _installedFontComboBox.IsEnabled = controlsEnabled && !_loadingInstalledFonts;
             _sizeSlider.IsEnabled = controlsEnabled;
+            _weightSlider.IsEnabled = controlsEnabled;
             _decreaseSizeButton.IsEnabled = controlsEnabled && displaySize > UiTypographyPolicy.MinBaseFontSize;
             _increaseSizeButton.IsEnabled = controlsEnabled && displaySize < UiTypographyPolicy.MaxBaseFontSize;
 
             var canRestore = controlsEnabled &&
-                             (!settings.Current.IsDefault || _hasDraftSize || _draftInstalledMode || settings.SaveFailed);
+                             (!settings.Current.IsDefault || _draftSize is not null || _draftWeight is not null || _draftInstalledMode || settings.SaveFailed);
             _restoreDefaultsButton.IsEnabled = canRestore;
 
             var showError = settings.LoadFailed || settings.SaveFailed ||
@@ -796,13 +818,13 @@ public sealed class TypographySettingsControl : UserControl
 
     private UiTypographyPreference GetPreviewPreference(UiTypographySettings settings)
     {
-        var size = _hasDraftSize ? _draftSize : settings.Current.BaseFontSize;
+        var size = _draftSize ?? settings.Current.BaseFontSize;
         var font = _draftInstalledMode && settings.Current.Font.Kind != UiFontSelectionKind.InstalledFamily
             ? (!string.IsNullOrWhiteSpace(_lastInstalledFamilyName)
                 ? UiFontSelection.Installed(_lastInstalledFamilyName)
                 : UiFontSelection.SystemDefault)
             : settings.Current.Font;
-        return new UiTypographyPreference(font, size);
+        return new UiTypographyPreference(font, size, _draftWeight ?? settings.Current.BaseFontWeight);
     }
 
     private void UpdatePreview(UiTypographyPreference preference)
@@ -817,12 +839,15 @@ public sealed class TypographySettingsControl : UserControl
 
         _previewTitleSample.FontFamily = previewFont;
         _previewTitleSample.FontSize = scale.Subtitle;
+        _previewTitleSample.FontWeight = AppTypographyResources.ResolveWeight(FontWeights.SemiBold, preference.BaseFontWeight);
 
         _previewBodySample.FontFamily = previewFont;
         _previewBodySample.FontSize = scale.Body;
+        _previewBodySample.FontWeight = AppTypographyResources.ResolveWeight(FontWeights.Normal, preference.BaseFontWeight);
 
         _previewCaptionSample.FontFamily = previewFont;
         _previewCaptionSample.FontSize = scale.Caption;
+        _previewCaptionSample.FontWeight = AppTypographyResources.ResolveWeight(FontWeights.Normal, preference.BaseFontWeight);
     }
 
     private static bool TryGetResource<T>(string key, out T value) where T : class

@@ -81,6 +81,8 @@
     <Compile Include="..\..\src\LLMGateway.App\SidebarGitDandelionLayout.cs" Link="Sidebar\SidebarGitDandelionLayout.cs" />
     <Compile Include="..\..\src\LLMGateway.App\ProjectCatalogEditorState.cs" Link="Sidebar\ProjectCatalogEditorState.cs" />
     <Compile Include="..\..\src\LLMGateway.App\SidebarTerminalLogic.cs" Link="Sidebar\SidebarTerminalLogic.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarAgyCommand.cs" Link="Sidebar\SidebarAgyCommand.cs" />
+    <Compile Include="..\..\src\LLMGateway.App\SidebarConPtySession.cs" Link="Sidebar\SidebarConPtySession.cs" />
     <Compile Include="..\..\src\LLMGateway.App\AttachmentTapGate.cs" Link="Inspiration\AttachmentTapGate.cs" />
     <Compile Include="..\..\src\LLMGateway.App\DialogSerialGateCoordinator.cs" Link="App\DialogSerialGateCoordinator.cs" />
     <Compile Include="..\..\src\LLMGateway.App\InspirationCardPresentation.cs" Link="Inspiration\InspirationCardPresentation.cs" />

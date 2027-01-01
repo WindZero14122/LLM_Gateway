@@ -78,7 +78,28 @@ try {
         }
         Write-Host "Install confirmation warning expected=${ExpectWarning}: passed without installing."
     }
-    Assert-InstallConfirmation $gatewayRunning
+    if ($gatewayRunning) {
+        Assert-InstallConfirmation $true
+    } else {
+        # Disable only the disposable bootstrap extraction; bootstrap cleans it on exit.
+        if ((Split-Path -Leaf $tempRoot) -cnotmatch '^Gateway-Setup-[a-f0-9]{32}$' -or
+            ![string]::Equals((Split-Path -Parent $tempRoot), [IO.Path]::GetTempPath().TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Unexpected bootstrap extraction path.'
+        }
+        Rename-Item -LiteralPath (Join-Path $tempRoot 'Engine\Setup.sha256') -NewName 'Setup.sha256.smoke-disabled'
+        $install.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $byError = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, '无法访问安装目录或安装包，请检查路径并确认已完整解压。')
+        $deadline = [DateTime]::UtcNow.AddSeconds(10)
+        do {
+            $verificationReached = $root.FindFirst([Windows.Automation.TreeScope]::Descendants, $byError)
+            if ($verificationReached -and $install.Current.IsEnabled) { break }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if (!$verificationReached -or !$install.Current.IsEnabled -or (Test-Path -LiteralPath $fixturePath)) {
+            throw 'The first click did not reach package validation without installing.'
+        }
+        Write-Host 'With no Gateway running, one click reached package validation without installing.'
+    }
     if ($TestExitEvent) {
         # Only use this fixture in a disposable Windows session; it shares the product event name.
         $createdNew = $false

@@ -1101,7 +1101,7 @@ private void UpdateGatewayStatus()
             Minimum = 1,
             Maximum = 65_535,
             ValidationMode = NumberBoxValidationMode.Disabled,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden,
             Description = "修改后会自动重启网关；如果端口被占用，将自动恢复原端口。"
         };
         var error = new InfoBar
@@ -9450,7 +9450,7 @@ private void UpdateGatewayStatus()
             Header = "目前已使用额度（CNY）",
             Minimum = 0,
             Value = 0,
-            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact
+            SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden
         };
         modeCombo.SelectionChanged += (_, _) =>
         {
@@ -14803,7 +14803,7 @@ private void UpdateGatewayStatus()
         currencyCombo.SelectedIndex = string.Equals(pricing?.Currency, "USD", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         foreach (var box in new[] { inputBox, cachedBox, outputBox })
         {
-            box.SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact;
+            box.SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden;
             box.ValueChanged += (_, _) => { if (box.Value < 0) box.Value = double.NaN; };
         }
 
@@ -14947,12 +14947,13 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
 
     public StoredProviderModel Source => _source;
     public bool IsBasalt => _isBasalt;
+    public Visibility BasaltStateVisibility => _isBasalt ? Visibility.Visible : Visibility.Collapsed;
     public bool IsEnabledOn => _source.Enabled;
     public Microsoft.UI.Xaml.Visibility FastModeVisibility => _providerKind is ProviderKind.CodexOAuth or ProviderKind.AntigravityOAuth
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
     public bool UseFastMode => _source.UseFastMode;
-    public string DisplayName => _source.DisplayName;
+    public string DisplayName => ModelNameFormatter.Format(_source.DisplayName) ?? _source.DisplayName;
     public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
     public string DetailText => _providerName + " · " + _source.UpstreamModelId + " · [" + (_source.PrimaryModelType?.ToString() ?? "TextGeneration") + "]";
     public string ProtocolText => DecisionModelProtocolPolicy.IsDecisionModel(
@@ -14971,14 +14972,12 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         {
             if (_isBasalt && _basaltDraftContextTokens is int draftTokens && draftTokens > 0 && draftTokens != _contextWindowTokens)
                 return $"上下文：{draftTokens / 1000}k（待部署）";
-            var context = $"上下文：{_contextWindowTokens / 1000}k";
-            if (CodexOAuthModelPresets.TryGet(_providerKind, _source.UpstreamModelId) is not { } preset)
-                return context;
-            var inputs = preset.NativeAudio ? "文本、图片、音频" : "文本、图片";
-            var catalog = _contextWindowTokens == preset.ContextTokens ? string.Empty : $"（Codex 默认 {preset.ContextTokens / 1000}k）";
-            return $"{context}{catalog} · 原生输入：{inputs}";
+            return $"上下文：{_contextWindowTokens / 1000}k";
         }
     }
+    private CodexOAuthModelPreset? NativeInputPreset => CodexOAuthModelPresets.TryGet(_providerKind, _source.UpstreamModelId);
+    public Visibility NativeInputVisibility => NativeInputPreset is not null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility NativeAudioVisibility => NativeInputPreset is { NativeAudio: true } ? Visibility.Visible : Visibility.Collapsed;
     public string ArchitectureText => ModelCatalogPresets.TryGet(_source.UpstreamModelId) is { } info
         ? $"架构：{info.Architecture} · 参数：{info.Parameters} · 上下文：{info.ContextWindow}"
         : "架构：暂无内置资料";
@@ -14988,10 +14987,10 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         {
             var pricing = GatewayConfigurationJson.DeserializePricing(_source.PricingJson) ?? ModelPricePresets.TryGet(_source.UpstreamModelId, _providerKind);
             var compositeCost = CompositeModelCost.CalculateCnyPerHundredMillionTokens(pricing);
-            var label = _providerKind == ProviderKind.CodexOAuth ? "API 参考成本" : "综合成本";
+            var prefix = _providerKind == ProviderKind.CodexOAuth ? string.Empty : "综合成本：";
             return compositeCost is { } cost
-                ? $"{label}：¥{cost.ToString("N2", CultureInfo.CurrentCulture)} / 亿 Token"
-                : $"{label}：未知";
+                ? $"{prefix}¥{cost.ToString("N2", CultureInfo.CurrentCulture)} / 亿 Token"
+                : _providerKind == ProviderKind.CodexOAuth ? "成本未知" : $"{prefix}未知";
         }
     }
     public Microsoft.UI.Xaml.Visibility PriceVisibility =>
@@ -15041,8 +15040,9 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
     public string FastModeControlName => $"{DisplayName} Fast 模式";
     public string TestSummaryText
     {
-        get => ProviderBasicTestSummary.Format(GatewayConfigurationJson.DeserializeTestResults(_source.TestResultsJson));
+        get => ProviderBasicTestSummary.Format(GatewayConfigurationJson.DeserializeTestResults(_source.TestResultsJson), hideUntested: true);
     }
+    public Visibility TestSummaryVisibility => TestSummaryText.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 

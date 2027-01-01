@@ -76,6 +76,11 @@ public sealed class ChatCompletionCapabilityGateTests : IAsyncLifetime
                     })), true, 2));
         }
 
+        await repository.UpsertProviderModelAsync(new StoredProviderModel(
+            "stub-name-casing", "stub-provider", "deepseek-Flash", "deepseek-flash",
+            GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.FromSupported(Capability.TextGeneration)),
+            true, 3));
+
         _app = GatewayHost.CreateHost("http://127.0.0.1:0", dataDirectories);
         await _app.StartAsync();
         _client = new HttpClient { BaseAddress = new Uri(_app.Urls.First()) };
@@ -191,6 +196,26 @@ public sealed class ChatCompletionCapabilityGateTests : IAsyncLifetime
         var (status, _) = await PostAsync(ImageRequestBody("Stub Source/Video False"));
         Assert.Equal(HttpStatusCode.OK, status);
         Assert.Single(_upstreamBodies);
+    }
+
+    [Theory]
+    [InlineData("Stub Source/DeepSeek-Flash")]
+    [InlineData("Stub Source/deepseek-flash")]
+    public async Task Formatted_and_legacy_names_send_the_exact_upstream_model_id(string publicId)
+    {
+        var payload = JsonSerializer.Serialize(new
+        {
+            model = publicId,
+            messages = new[] { new { role = "user", content = "hi" } },
+            max_tokens = 8
+        });
+
+        var (status, body) = await PostAsync(payload);
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Contains(UpstreamAnswer, body, StringComparison.Ordinal);
+        using var forwarded = JsonDocument.Parse(Assert.Single(_upstreamBodies));
+        Assert.Equal("deepseek-Flash", forwarded.RootElement.GetProperty("model").GetString());
     }
 
     private static string ImageRequestBody(string model) =>

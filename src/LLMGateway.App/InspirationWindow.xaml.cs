@@ -91,6 +91,7 @@ public sealed partial class InspirationWindow : Window
     public InspirationWindow()
     {
         InitializeComponent();
+        TerminalPageContent = CreateProjectTerminal(InspirationWorkspace.Local, null);
         TabHeaderSurface.ActualThemeChanged += (_, _) =>
             OnBackgroundRenderStateChanged(BackgroundSurface.CurrentRenderState);
         _elementMarker = ElementMarker.Attach(this, ((App)Application.Current).ElementMarkerPreferences, () =>
@@ -122,7 +123,6 @@ public sealed partial class InspirationWindow : Window
                 FilesPageContent,
                 CostPageContent,
                 BrowserPageContent,
-                TerminalPageContent,
                 GitPageContent);
             _themeBinding = new WindowThemeBinding(WindowRoot, appearanceApp.MainWindowBackgroundPreferences);
             BackgroundSurface.RenderStateChanged += OnBackgroundRenderStateChanged;
@@ -155,6 +155,7 @@ public sealed partial class InspirationWindow : Window
         GitPageContent.OpenTerminalDirectoryRequested += path =>
         {
             if (_hiddenSidebarTabs.Contains(SidebarTab.Terminal)) return;
+            SetTerminalProject(_terminalSidebarProject, directSwitch: true);
             SelectTab(SidebarTab.Terminal);
             TerminalPageContent.OpenDirectory(path);
         };
@@ -295,7 +296,7 @@ public sealed partial class InspirationWindow : Window
             CostPageContent.Shutdown();
             FilesPageContent.Shutdown();
             BrowserPageContent.Shutdown();
-            TerminalPageContent.Shutdown();
+            ShutDownProjectTerminals();
             GitPageContent.Shutdown();
             FilesPageContent.SetActive(false);
             GitPageContent.SetActive(false);
@@ -441,7 +442,7 @@ public sealed partial class InspirationWindow : Window
         CostPageContent.Shutdown();
         FilesPageContent.Shutdown();
         BrowserPageContent.Shutdown();
-        TerminalPageContent.Shutdown();
+        ShutDownProjectTerminals();
         GitPageContent.Shutdown();
         await PersistWindowSettingsAsync(CaptureCurrentBoundsSnapshot());
         _allowClose = true;
@@ -479,7 +480,7 @@ public sealed partial class InspirationWindow : Window
         WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);
         BrowserPageContent.ApplyAppearanceState(state);
         FilesPageContent.ApplyAppearanceState(state);
-        TerminalPageContent.ApplyAppearanceState(state);
+        ApplyProjectTerminalAppearance(state);
         PageContent.ApplyAppearanceState(state);
         CostPageContent.ApplyAppearanceState(state);
         GitPageContent.ApplyAppearanceState(state);
@@ -544,7 +545,7 @@ public sealed partial class InspirationWindow : Window
         FilesPageContent.Visibility = tab == SidebarTab.Files ? Visibility.Visible : Visibility.Collapsed;
         CostPageContent.Visibility = tab == SidebarTab.Cost ? Visibility.Visible : Visibility.Collapsed;
         BrowserPageContent.Visibility = tab == SidebarTab.Browser ? Visibility.Visible : Visibility.Collapsed;
-        TerminalPageContent.Visibility = tab == SidebarTab.Terminal ? Visibility.Visible : Visibility.Collapsed;
+        TerminalPageHost.Visibility = tab == SidebarTab.Terminal ? Visibility.Visible : Visibility.Collapsed;
         GitPageContent.Visibility = tab == SidebarTab.Git ? Visibility.Visible : Visibility.Collapsed;
         UpdateAgentProgressPage(tab == SidebarTab.Tasks);
         if (previousTab != tab) SlideToPage(previousTab, tab);
@@ -636,6 +637,7 @@ public sealed partial class InspirationWindow : Window
         FilesPageContent.SetActive(_selectedTab == SidebarTab.Files && visible);
         GitPageContent.SetActive(_selectedTab == SidebarTab.Git && visible);
         BrowserPageContent.NotifyPaneActiveChanged(_selectedTab == SidebarTab.Browser && visible);
+        MarkForegroundTerminalViewed();
     }
 
     internal void NotifyProgressChecksStopped()
@@ -1658,6 +1660,7 @@ public sealed partial class InspirationWindow : Window
     private void ShowProjectPicker()
     {
         if (_selectedTab == SidebarTab.Files || HeaderAction != SidebarHeaderAction.ProjectMenu) return;
+        ConfigureProjectMenuForTab();
 
         switch (SidebarProjectPickerState.ResolveShowAction(
                     _projectPickerVisualPhase,
@@ -1725,6 +1728,7 @@ public sealed partial class InspirationWindow : Window
     private void ApplyProjectPickerCollapsedImmediate()
     {
         ProjectPickerPopup.Visibility = Visibility.Collapsed;
+        DispatcherQueue.TryEnqueue(MarkForegroundTerminalViewed);
         UpdateHeaderCorners();
         ResetProjectPickerVisuals();
         StopProjectPickerAnimation();
@@ -1922,6 +1926,7 @@ public sealed partial class InspirationWindow : Window
             isBrowserToolbar = _selectedTab == SidebarTab.Browser;
             if (isBrowserToolbar) label = "显示或隐藏浏览器工具栏";
             if (_selectedTab == SidebarTab.Git) label = "打开 Git 菜单";
+            if (_selectedTab == SidebarTab.Terminal) label = "打开终端菜单";
         }
 
         AutomationProperties.SetName(PageNavigationButton, label);
@@ -2052,7 +2057,7 @@ public sealed partial class InspirationWindow : Window
             if (isCurrent?.Invoke() == false) return false;
             _projectCards.Clear();
             foreach (var project in projects)
-                _projectCards.Add(new ProjectPickerCard(project));
+                _projectCards.Add(CreateProjectPickerCard(project));
             EmptyProjectListHint.Visibility = _projectCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             return true;
         }
@@ -2078,7 +2083,10 @@ public sealed partial class InspirationWindow : Window
             var projects = await _projectRepository.ListAsync();
             _projectCards.Clear();
             foreach (var project in projects)
-                _projectCards.Add(new ProjectPickerCard(project));
+                _projectCards.Add(CreateProjectPickerCard(project));
+            foreach (var project in projects)
+                if (_projectTerminals.TryGetValue(InspirationWorkspace.ForProject(project.Id), out var terminal))
+                    terminal.SetProject(project);
             EmptyProjectListHint.Visibility = _projectCards.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
 
             if (!string.IsNullOrWhiteSpace(_selectedProjectId))
@@ -2089,7 +2097,7 @@ public sealed partial class InspirationWindow : Window
                 {
                     UpdateProjectIdentity(updated.Name);
                     FilesPageContent.SetProject(updated);
-                    TerminalPageContent.SetProject(updated);
+                    SetTerminalProject(updated, directSwitch: false);
                     GitPageContent.SetProject(updated);
                     PageContent.Refresh();
                 }
@@ -2114,6 +2122,7 @@ public sealed partial class InspirationWindow : Window
     private void SelectProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((sender as FrameworkElement)?.Tag is not InspirationProject project || _projectRepository is null) return;
+        var directTerminalSwitch = _selectedTab == SidebarTab.Terminal;
         HideProjectPickerImmediate();
         var latest = (await _projectRepository.ListAsync()).FirstOrDefault(item =>
             string.Equals(item.Id, project.Id, StringComparison.Ordinal));
@@ -2123,19 +2132,21 @@ public sealed partial class InspirationWindow : Window
             await ShowProjectErrorAsync("找不到该项目", "该项目可能已在主窗口归档，已刷新项目列表。");
             return;
         }
-        await TrySelectProjectAsync(latest, persistSelection: true);
+        await TrySelectProjectAsync(latest, persistSelection: true, directTerminalSwitch: directTerminalSwitch);
     }, nameof(SelectProjectButton_Click));
 
     private void SelectUnboundProjectButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
+        var directTerminalSwitch = _selectedTab == SidebarTab.Terminal;
         HideProjectPickerImmediate();
-        await TrySelectProjectAsync(null, persistSelection: true);
+        await TrySelectProjectAsync(null, persistSelection: true, directTerminalSwitch: directTerminalSwitch);
     }, nameof(SelectUnboundProjectButton_Click));
 
     private async Task<bool> TrySelectProjectAsync(
         InspirationProject? project,
         bool persistSelection,
-        bool waitForInitialization = true)
+        bool waitForInitialization = true,
+        bool directTerminalSwitch = false)
     {
         if (waitForInitialization)
         {
@@ -2164,7 +2175,7 @@ public sealed partial class InspirationWindow : Window
             }
 
             FilesPageContent.SetProject(project);
-            TerminalPageContent.SetProject(project);
+            SetTerminalProject(project, directTerminalSwitch);
             GitPageContent.SetProject(project);
             _selectedProjectId = project?.Id;
             BrowserPageContent.SetProjectContext(_selectedProjectId);
@@ -2336,11 +2347,31 @@ public sealed class SidebarLayoutLockedException : InvalidOperationException
     }
 }
 
-public sealed class ProjectPickerCard
+public sealed class ProjectPickerCard : System.ComponentModel.INotifyPropertyChanged
 {
+    private SidebarTerminalAttention _attention;
+    public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
     public InspirationProject Project { get; set; } = null!;
     public string Name => Project.Name;
     public string PathSummary => ProjectCatalogEditorState.FormatProjectFolderSummary(Project);
+    public Visibility RunningDot => _attention == SidebarTerminalAttention.Running ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility SuccessDot => _attention == SidebarTerminalAttention.Succeeded ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FailureDot => _attention == SidebarTerminalAttention.Failed ? Visibility.Visible : Visibility.Collapsed;
+    public string TerminalStatusText => _attention switch
+    {
+        SidebarTerminalAttention.Running => "终端命令运行中",
+        SidebarTerminalAttention.Succeeded => "终端命令成功，结果未读",
+        SidebarTerminalAttention.Failed => "终端命令失败，结果未读",
+        _ => string.Empty
+    };
+
+    internal void UpdateTerminalAttention(SidebarTerminalAttention attention)
+    {
+        if (_attention == attention) return;
+        _attention = attention;
+        foreach (var name in new[] { nameof(RunningDot), nameof(SuccessDot), nameof(FailureDot), nameof(TerminalStatusText) })
+            PropertyChanged?.Invoke(this, new(name));
+    }
 
     public ProjectPickerCard() { }
 

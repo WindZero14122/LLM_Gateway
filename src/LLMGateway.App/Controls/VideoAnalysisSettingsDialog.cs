@@ -84,9 +84,9 @@ internal sealed class VideoAnalysisSettingsDialog
         }
         LoadModelOptions();
         modelCombo.SelectionChanged += (_, _) => { SaveModelOptions(); LoadModelOptions(); };
-        var inlineBox = new NumberBox { Header = "内联视频上限（MiB，最大 6）", Minimum = 1.0 / 1_048_576, Maximum = 6, Value = settings.MaxInlineBytes / 1_048_576.0, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var concurrencyBox = new NumberBox { Header = "并发数（1–4）", Minimum = 1, Maximum = 4, Value = settings.MaxConcurrentRequests, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
-        var timeoutBox = new NumberBox { Header = "总超时（秒，最大 600）", Minimum = 1, Maximum = 600, Value = settings.TimeoutSeconds, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact };
+        var inlineBox = new NumberBox { Header = "内联视频上限（MiB，最大 6）", Minimum = 1.0 / 1_048_576, Maximum = 6, Value = settings.MaxInlineBytes / 1_048_576.0, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden };
+        var concurrencyBox = new NumberBox { Header = "并发数（1–4）", Minimum = 1, Maximum = 4, Value = settings.MaxConcurrentRequests, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden };
+        var timeoutBox = new NumberBox { Header = "总超时（秒，最大 600）", Minimum = 1, Maximum = 600, Value = settings.TimeoutSeconds, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden };
         var panel = new StackPanel { Spacing = 12 };
         panel.Children.Add(modelCombo);
         panel.Children.Add(profileCombo);

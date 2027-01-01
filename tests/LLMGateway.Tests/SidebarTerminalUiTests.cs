@@ -3,8 +3,58 @@ using LLMGateway.App;
 
 namespace LLMGateway.Tests;
 
+public sealed class SidebarTerminalDisplayLineEndingTests
+{
+    [Fact]
+    public void Transcript_uses_the_winui_text_box_line_break_without_shifting_the_input_prefix()
+    {
+        var output = SidebarTerminalLogic.NormalizeDisplayLineEndings("first\r\nsecond\nthird\rfourth\r\n");
+        Assert.Equal("first\rsecond\rthird\rfourth\r", output);
+        Assert.Equal(output, SidebarTerminalLogic.NormalizeDisplayLineEndings(output));
+    }
+}
+
 public sealed class SidebarTerminalUiTests
 {
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void Project_switch_from_other_tabs_only_follows_a_pristine_terminal(bool direct, bool hasContent, bool expected)
+        => Assert.Equal(expected, SidebarTerminalActivity.ShouldSwitchProject(direct, hasContent));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Viewing_acknowledges_only_the_result_for_that_terminal(bool succeeded)
+    {
+        var first = new SidebarTerminalActivity();
+        var second = new SidebarTerminalActivity();
+        first.Begin();
+        first.MarkViewed();
+        Assert.Equal(SidebarTerminalAttention.Running, first.Attention);
+        first.Complete(succeeded);
+        second.MarkViewed();
+        Assert.Equal(succeeded ? SidebarTerminalAttention.Succeeded : SidebarTerminalAttention.Failed, first.Attention);
+        first.MarkViewed();
+        Assert.Equal(SidebarTerminalAttention.None, first.Attention);
+        Assert.True(first.HasExecuted);
+        Assert.False(second.HasExecuted);
+    }
+
+    [Theory]
+    [InlineData("WARNING: deprecated", "Warning")]
+    [InlineData("警告：过时", "Warning")]
+    [InlineData("  [ERROR] broken", "Error")]
+    [InlineData("x.cs(1,2): error CS0001: failed", "Error")]
+    [InlineData("x.cs(1,2) : error CS0001: failed", "Error")]
+    [InlineData("npm ERR! broken", "Error")]
+    [InlineData("PS C:\\work> Write-Warning test", "None")]
+    [InlineData("zero errors and zero warnings", "None")]
+    public void Recognizes_diagnostics_without_coloring_commands_or_summary_text(string line, string expected)
+        => Assert.Equal(expected, SidebarTerminalDiagnostics.Classify(line).ToString());
+
     [Fact]
     public void Ctrl_shift_z_never_conflicts_with_element_picker()
     {

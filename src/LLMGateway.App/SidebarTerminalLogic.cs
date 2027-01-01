@@ -1,5 +1,53 @@
 namespace LLMGateway.App;
 
+internal enum SidebarTerminalAttention { None, Running, Succeeded, Failed }
+
+internal sealed class SidebarTerminalActivity
+{
+    internal static bool ShouldSwitchProject(bool directSwitch, bool hasContent) => directSwitch || !hasContent;
+
+    internal bool HasExecuted { get; private set; }
+    internal SidebarTerminalAttention Attention { get; private set; }
+
+    internal void Begin()
+    {
+        HasExecuted = true;
+        Attention = SidebarTerminalAttention.Running;
+    }
+
+    internal void Complete(bool succeeded)
+    {
+        if (Attention == SidebarTerminalAttention.Running)
+            Attention = succeeded ? SidebarTerminalAttention.Succeeded : SidebarTerminalAttention.Failed;
+    }
+
+    internal void MarkViewed()
+    {
+        if (Attention is SidebarTerminalAttention.Succeeded or SidebarTerminalAttention.Failed)
+            Attention = SidebarTerminalAttention.None;
+    }
+}
+
+internal enum SidebarTerminalDiagnosticKind { None, Warning, Error }
+
+internal static class SidebarTerminalDiagnostics
+{
+    private static readonly System.Text.RegularExpressions.Regex Prefix = new(
+        @"^(?:\[\s*(?<level>warning|warn|error|err|fatal|警告|错误)\s*\]|(?<level>warning|warn|error|err|fatal|警告|错误|Write-Error|ParserError)\s*[:：]|(?:npm\s+)(?<level>warn|err!?|error)\s|.*?(?:\)|\s):\s*(?<level>warning|error)\s+(?:[A-Z]+\d+\b|[^:]+:))",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant |
+        System.Text.RegularExpressions.RegexOptions.NonBacktracking);
+
+    internal static SidebarTerminalDiagnosticKind Classify(string line)
+    {
+        if (line.StartsWith("PS ", StringComparison.Ordinal) && line.Contains('>'))
+            return SidebarTerminalDiagnosticKind.None;
+        var match = Prefix.Match(line.TrimStart());
+        if (!match.Success) return SidebarTerminalDiagnosticKind.None;
+        return match.Groups["level"].Value.ToUpperInvariant() is "WARN" or "WARNING" or "警告"
+            ? SidebarTerminalDiagnosticKind.Warning : SidebarTerminalDiagnosticKind.Error;
+    }
+}
+
 public enum SidebarTerminalShortcutAction
 {
     None,
@@ -25,6 +73,9 @@ public enum SidebarTerminalShortcutAction
 
 internal static class SidebarTerminalLogic
 {
+    // WinUI's multiline TextBox stores each displayed line break as one CR.
+    internal static string NormalizeDisplayLineEndings(string text) => text.Replace("\r\n", "\r").Replace('\n', '\r');
+
     public const double DefaultFontSizeDip = 14.0;
     public const double MinFontSizeDip = 10.0;
     public const double MaxFontSizeDip = 28.0;

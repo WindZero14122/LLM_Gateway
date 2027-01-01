@@ -6,6 +6,28 @@ namespace LLMGateway.Tests;
 
 public sealed class ElementMarkerCoordinatesTests
 {
+    [Fact]
+    public void Hint_moves_on_approach_and_stays_in_the_new_corner_until_approached_again()
+    {
+        var initial = ElementMarkerCoordinates.PlaceHint(0, 620, 480, 200, 60, 300, 220);
+        Assert.Equal((0, 12d, 48d), initial);
+
+        var moved = ElementMarkerCoordinates.PlaceHint(initial.Corner, 620, 480, 200, 60, 220, 80);
+        Assert.NotEqual(initial.Corner, moved.Corner);
+        Assert.Equal(moved, ElementMarkerCoordinates.PlaceHint(moved.Corner, 620, 480, 200, 60, 300, 220));
+        Assert.NotEqual(moved.Corner, ElementMarkerCoordinates.PlaceHint(moved.Corner, 620, 480, 200, 60,
+            moved.Left + 100, moved.Top + 30).Corner);
+    }
+
+    [Fact]
+    public void Hint_stays_within_a_narrow_window_when_avoiding_the_pointer()
+    {
+        var moved = ElementMarkerCoordinates.PlaceHint(0, 200, 180, 176, 70, 100, 65);
+        Assert.InRange(moved.Left, 0, 24);
+        Assert.InRange(moved.Top, 0, 110);
+        Assert.True(moved.Top > 65 + 24);
+    }
+
     [Theory]
     [InlineData(1, 100, 200, 110, 220, 140, 260, 125, 240)]
     [InlineData(1.5, -1920, -40, -1905, -10, -1860, 50, -1883, 20)]

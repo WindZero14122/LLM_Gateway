@@ -78,9 +78,12 @@ internal static class AppTypographyResources
             resources["DisplayTextBlockFontSize"] = scale.Display;
         }
 
-        ApplyStandardTypographyStyles(resources, effectiveFont, scale);
-        ExtendExistingStyle(resources, "GatewayPageTitleStyle", customFont, hasCustomSize ? scale.Title : null);
-        ExtendExistingStyle(resources, "GatewayContentDialogStyle", customFont, hasCustomSize ? scale.Body : null);
+        var hasCustomWeight = preference.BaseFontWeight != UiTypographyPolicy.DefaultBaseFontWeight;
+        ApplyStandardTypographyStyles(resources, effectiveFont, scale, preference.BaseFontWeight);
+        ExtendExistingStyle(resources, "GatewayPageTitleStyle", customFont, hasCustomSize ? scale.Title : null,
+            hasCustomWeight ? ResolveWeight(FontWeights.SemiBold, preference.BaseFontWeight) : null);
+        ExtendExistingStyle(resources, "GatewayContentDialogStyle", customFont, hasCustomSize ? scale.Body : null,
+            hasCustomWeight ? ResolveWeight(FontWeights.Normal, preference.BaseFontWeight) : null);
     }
 
     internal static void ApplyToWindowRoot(
@@ -95,6 +98,7 @@ internal static class AppTypographyResources
         var customFont = fontSource is null ? null : new FontFamily(fontSource);
         var hasCustomSize = preference.BaseFontSize != UiTypographyPolicy.DefaultBaseFontSize;
         var bodySize = UiTypographyPolicy.ComputeScale(preference.BaseFontSize).Body;
+        var hasCustomWeight = preference.BaseFontWeight != UiTypographyPolicy.DefaultBaseFontWeight;
 
         if (titleBar is not null && customFont is not null)
             titleBar.FontFamily = customFont;
@@ -108,6 +112,8 @@ internal static class AppTypographyResources
                 root.FontFamily = customFont;
             if (hasCustomSize)
                 root.FontSize = bodySize;
+            if (hasCustomWeight)
+                root.FontWeight = ResolveWeight(root.FontWeight, preference.BaseFontWeight);
         }
     }
 
@@ -151,35 +157,39 @@ internal static class AppTypographyResources
     private static void ApplyStandardTypographyStyles(
         ResourceDictionary resources,
         FontFamily font,
-        UiTypographyScale scale)
+        UiTypographyScale scale,
+        int baseWeight)
     {
-        var baseTextStyle = CreateBaseTextBlockStyle(font, scale.Body);
+        var normal = ResolveWeight(FontWeights.Normal, baseWeight);
+        var semibold = ResolveWeight(FontWeights.SemiBold, baseWeight);
+        var light = ResolveWeight(FontWeights.Light, baseWeight);
+        var baseTextStyle = CreateBaseTextBlockStyle(font, scale.Body, semibold);
         resources["BaseTextBlockStyle"] = baseTextStyle;
-        resources["BodyTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, weight: FontWeights.Normal);
+        resources["BodyTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, weight: normal);
         resources["BodyStrongTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.BodyStrong);
-        resources["CaptionTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Caption, weight: FontWeights.Normal);
-        resources["BodyLargeTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.BodyLarge, weight: FontWeights.Normal, trimSideBearings: true);
+        resources["CaptionTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Caption, weight: normal);
+        resources["BodyLargeTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.BodyLarge, weight: normal, trimSideBearings: true);
         resources["BodyLargeStrongTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.BodyLarge, trimSideBearings: true);
         resources["SubtitleTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Subtitle, trimSideBearings: true);
         resources["TitleTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Title, trimSideBearings: true);
         resources["TitleLargeTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.TitleLarge, trimSideBearings: true);
-        resources["SubheaderTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Subheader, weight: FontWeights.Light, trimSideBearings: true);
-        resources["HeaderTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Header, weight: FontWeights.Light, trimSideBearings: true);
+        resources["SubheaderTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Subheader, weight: light, trimSideBearings: true);
+        resources["HeaderTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Header, weight: light, trimSideBearings: true);
         resources["DisplayTextBlockStyle"] = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.Display, trimSideBearings: true);
 
-        var navHeaderStyle = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.BodyStrong, weight: FontWeights.SemiBold, trimSideBearings: true);
+        var navHeaderStyle = CreateDerivedTextBlockStyle(baseTextStyle, fontSize: scale.BodyStrong, weight: semibold, trimSideBearings: true);
         navHeaderStyle.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.NoWrap));
         resources["NavigationViewItemHeaderTextStyle"] = navHeaderStyle;
 
         var navTitleStyle = new Style(typeof(ContentControl));
         navTitleStyle.Setters.Add(new Setter(Control.FontFamilyProperty, font));
-        navTitleStyle.Setters.Add(new Setter(Control.FontWeightProperty, FontWeights.SemiBold));
+        navTitleStyle.Setters.Add(new Setter(Control.FontWeightProperty, semibold));
         navTitleStyle.Setters.Add(new Setter(Control.FontSizeProperty, scale.Title));
         resources["NavigationViewTitleHeaderContentControlTextStyle"] = navTitleStyle;
 
         var baseRichStyle = new Style(typeof(RichTextBlock));
         baseRichStyle.Setters.Add(new Setter(RichTextBlock.FontFamilyProperty, font));
-        baseRichStyle.Setters.Add(new Setter(RichTextBlock.FontWeightProperty, FontWeights.SemiBold));
+        baseRichStyle.Setters.Add(new Setter(RichTextBlock.FontWeightProperty, semibold));
         baseRichStyle.Setters.Add(new Setter(RichTextBlock.FontSizeProperty, scale.Body));
         baseRichStyle.Setters.Add(new Setter(RichTextBlock.TextTrimmingProperty, TextTrimming.None));
         baseRichStyle.Setters.Add(new Setter(RichTextBlock.TextWrappingProperty, TextWrapping.Wrap));
@@ -189,16 +199,19 @@ internal static class AppTypographyResources
         resources["BaseRichTextBlockStyle"] = baseRichStyle;
 
         var bodyRichStyle = new Style(typeof(RichTextBlock)) { BasedOn = baseRichStyle };
-        bodyRichStyle.Setters.Add(new Setter(RichTextBlock.FontWeightProperty, FontWeights.Normal));
+        bodyRichStyle.Setters.Add(new Setter(RichTextBlock.FontWeightProperty, normal));
         resources["BodyRichTextBlockStyle"] = bodyRichStyle;
     }
 
-    private static Style CreateBaseTextBlockStyle(FontFamily font, double bodySize)
+    internal static FontWeight ResolveWeight(FontWeight original, int baseWeight)
+        => new() { Weight = UiTypographyPolicy.ResolveFontWeight(original.Weight, baseWeight) };
+
+    private static Style CreateBaseTextBlockStyle(FontFamily font, double bodySize, FontWeight weight)
     {
         var style = new Style(typeof(TextBlock));
         style.Setters.Add(new Setter(TextBlock.FontFamilyProperty, font));
         style.Setters.Add(new Setter(TextBlock.FontSizeProperty, bodySize));
-        style.Setters.Add(new Setter(TextBlock.FontWeightProperty, FontWeights.SemiBold));
+        style.Setters.Add(new Setter(TextBlock.FontWeightProperty, weight));
         style.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
         style.Setters.Add(new Setter(TextBlock.TextWrappingProperty, TextWrapping.Wrap));
         style.Setters.Add(new Setter(TextBlock.LineStackingStrategyProperty, LineStackingStrategy.MaxHeight));
@@ -226,9 +239,10 @@ internal static class AppTypographyResources
         ResourceDictionary resources,
         string key,
         FontFamily? customFont,
-        double? fontSize)
+        double? fontSize,
+        FontWeight? weight)
     {
-        if (customFont is null && fontSize is null)
+        if (customFont is null && fontSize is null && weight is null)
             return;
         if (!resources.TryGetValue(key, out var raw) || raw is not Style existing)
             return;
@@ -241,6 +255,8 @@ internal static class AppTypographyResources
                 extended.Setters.Add(new Setter(TextBlock.FontFamilyProperty, customFont));
             if (fontSize is { } size)
                 extended.Setters.Add(new Setter(TextBlock.FontSizeProperty, size));
+            if (weight is { } textWeight)
+                extended.Setters.Add(new Setter(TextBlock.FontWeightProperty, textWeight));
         }
         else if (typeof(Control).IsAssignableFrom(existing.TargetType))
         {
@@ -248,6 +264,8 @@ internal static class AppTypographyResources
                 extended.Setters.Add(new Setter(Control.FontFamilyProperty, customFont));
             if (fontSize is { } size)
                 extended.Setters.Add(new Setter(Control.FontSizeProperty, size));
+            if (weight is { } controlWeight)
+                extended.Setters.Add(new Setter(Control.FontWeightProperty, controlWeight));
         }
 
         resources[key] = extended;

@@ -114,11 +114,12 @@ internal sealed class UiTypographySettings(
         return SavePreferenceAsync(Current with { Font = normalized });
     }
 
-    internal Task<bool> SetBaseFontSizeAsync(int baseFontSize)
-    {
-        var clamped = UiTypographyPolicy.ClampBaseFontSize(baseFontSize);
-        return SavePreferenceAsync(Current with { BaseFontSize = clamped });
-    }
+    internal Task<bool> SetBaseTypographyAsync(int? size, int? weight)
+        => SavePreferenceAsync(Current with
+        {
+            BaseFontSize = size is { } s ? UiTypographyPolicy.ClampBaseFontSize(s) : Current.BaseFontSize,
+            BaseFontWeight = weight is { } w ? UiTypographyPolicy.NormalizeBaseFontWeight(w) : Current.BaseFontWeight
+        });
 
     internal Task<bool> RestoreDefaultsAsync()
         => SavePreferenceAsync(UiTypographyPreference.Default);
@@ -137,6 +138,8 @@ internal sealed class UiTypographySettings(
             edits[UiTypographyPolicy.FontFamilySettingKey] = UiTypographyPolicy.SerializeFontSelection(next.Font);
         if (previous.BaseFontSize != next.BaseFontSize || SaveFailed || IsStatusError)
             edits[UiTypographyPolicy.FontSizeSettingKey] = UiTypographyPolicy.SerializeBaseFontSize(next.BaseFontSize);
+        if (previous.BaseFontWeight != next.BaseFontWeight || SaveFailed || IsStatusError)
+            edits[UiTypographyPolicy.FontWeightSettingKey] = UiTypographyPolicy.SerializeBaseFontWeight(next.BaseFontWeight);
 
         IsSaving = true;
         SaveFailed = false;
@@ -170,8 +173,10 @@ internal sealed class UiTypographySettings(
     {
         values.TryGetValue(UiTypographyPolicy.FontFamilySettingKey, out var rawFamily);
         values.TryGetValue(UiTypographyPolicy.FontSizeSettingKey, out var rawSize);
+        values.TryGetValue(UiTypographyPolicy.FontWeightSettingKey, out var rawWeight);
         return new UiTypographyPreference(
             Font: UiTypographyPolicy.ParseFontSelection(rawFamily),
-            BaseFontSize: UiTypographyPolicy.ParseBaseFontSize(rawSize));
+            BaseFontSize: UiTypographyPolicy.ParseBaseFontSize(rawSize),
+            BaseFontWeight: UiTypographyPolicy.ParseBaseFontWeight(rawWeight));
     }
 }

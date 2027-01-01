@@ -36,6 +36,8 @@ internal sealed class ElementMarker
     private Border? _outline;
     private TextBlock? _hint;
     private TextBlock? _targetHint;
+    private Border? _hintBadge;
+    private int _hintCorner;
     private UIElement? _targetScope;
     private readonly List<PressedTargetSnapshot> _selectionPath = new(8);
     private int _selectionIndex;
@@ -367,11 +369,10 @@ internal sealed class ElementMarker
             Background = new SolidColorBrush(Windows.UI.Color.FromArgb(235, 22, 22, 22)),
             Padding = new Thickness(10, 5, 10, 5),
             CornerRadius = new CornerRadius(4),
-            MaxWidth = Math.Max(80, _xamlRoot.Size.Width - 24),
             Child = new StackPanel { Spacing = 4, Children = { hint, targetHint } }
         };
-        Canvas.SetLeft(badge, 12);
-        Canvas.SetTop(badge, 48);
+        _hintBadge = badge;
+        _hintCorner = 0;
         canvas.Children.Add(_outline);
         canvas.Children.Add(badge);
 
@@ -676,6 +677,7 @@ internal sealed class ElementMarker
             _selectionIndex = 0;
             if (_targetHint is not null) _targetHint.Text = string.Empty;
             _outline.Visibility = Visibility.Collapsed;
+            PlaceHint(pointer);
             return;
         }
         var previousElement = _selectionPath.Count > 0 ? _selectionPath[0].Element : null;
@@ -685,6 +687,21 @@ internal sealed class ElementMarker
             ? Math.Clamp(previousIndex, 0, _selectionPath.Count - 1)
             : 0;
         RenderSelectedTarget();
+        PlaceHint(pointer);
+    }
+
+    private void PlaceHint(Point pointer)
+    {
+        if (_hintBadge is not { } badge || _xamlRoot is not { } root) return;
+        var size = root.Size;
+        var maxWidth = Math.Max(0, size.Width - 24);
+        if (badge.MaxWidth != maxWidth) badge.MaxWidth = maxWidth;
+        badge.Measure(size);
+        var (corner, left, top) = ElementMarkerCoordinates.PlaceHint(_hintCorner, size.Width, size.Height,
+            badge.DesiredSize.Width, badge.DesiredSize.Height, pointer.X, pointer.Y);
+        _hintCorner = corner;
+        if (Canvas.GetLeft(badge) != left) Canvas.SetLeft(badge, left);
+        if (Canvas.GetTop(badge) != top) Canvas.SetTop(badge, top);
     }
 
     private void BuildSelectionPath(FrameworkElement selected, FrameworkElement hitElement, Point pointer, NativePoint origin, bool isFromPopup)
@@ -730,9 +747,10 @@ internal sealed class ElementMarker
                 name = parent.Element?.Name is { Length: > 0 } parentName ? $"位于 {parentName}" : "未命名";
             }
             var id = ElementMarkerMetadata.SafeAutomationId(target.Element);
-            _targetHint.Text = string.IsNullOrWhiteSpace(id) || id == name
+            var text = string.IsNullOrWhiteSpace(id) || id == name
                 ? $"{target.Element.GetType().Name} · {name} · {target.Bounds.Width:0.#} × {target.Bounds.Height:0.#} DIP"
                 : $"{target.Element.GetType().Name} · {name} · {id} · {target.Bounds.Width:0.#} × {target.Bounds.Height:0.#} DIP";
+            if (_targetHint.Text != text) _targetHint.Text = text;
         }
     }
 
@@ -1086,6 +1104,7 @@ internal sealed class ElementMarker
         _overlay = null;
         _outline = null;
         _hint = null;
+        _hintBadge = null;
         _targetHint = null;
         _selectionPath.Clear();
         _selectionIndex = 0;

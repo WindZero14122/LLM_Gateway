@@ -314,7 +314,7 @@ public sealed partial class MainPage
         Value = seconds,
         Minimum = 1,
         Maximum = RaceModelConfig.MaximumFirstOutputTimeoutSeconds,
-        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Hidden,
         HorizontalAlignment = HorizontalAlignment.Stretch,
         MinWidth = 0
     };

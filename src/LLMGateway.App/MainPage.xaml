@@ -485,7 +485,7 @@
                                             <NumberBox x:Name="InspirationPriorityConfidenceThresholdNumberBox"
                                                        Header="自动应用最低置信度（低于此值需人工确认）"
                                                        Minimum="0" Maximum="1" SmallChange="0.05"
-                                                       SpinButtonPlacementMode="Compact" Value="0.9"
+                                                       SpinButtonPlacementMode="Hidden" Value="0.9"
                                                        HorizontalAlignment="Left" MinWidth="180" />
                                             <TextBlock Text="低于该置信度时，建议会转为人工确认，不会自动应用。"
                                                        Opacity="0.68" FontSize="12" TextWrapping="Wrap" />
@@ -1253,8 +1253,8 @@
                                                 <Button Content="扩展 (680×820)" Click="SidebarPresetExtended_Click" Padding="10,4" />
                                             </StackPanel>
                                             <StackPanel x:Name="SidebarDimensionsPanel" Orientation="Horizontal" Spacing="16">
-                                                <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="352" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
-                                                <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Inline" Width="140" />
+                                                <NumberBox x:Name="SidebarWidthBox" Header="宽度 (px)" Value="520" Minimum="352" Maximum="3840" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Hidden" Width="140" />
+                                                <NumberBox x:Name="SidebarHeightBox" Header="高度 (px)" Value="760" Minimum="480" Maximum="2160" SmallChange="10" LargeChange="50" SpinButtonPlacementMode="Hidden" Width="140" />
                                                 <Button Content="应用尺寸" Click="ApplySidebarSizeButton_Click" VerticalAlignment="Bottom" Padding="16,6" Style="{ThemeResource AccentButtonStyle}" />
                                             </StackPanel>
                                             <StackPanel x:Name="SidebarMinimumWidthPanel" Orientation="Horizontal" Spacing="16">
@@ -1266,7 +1266,7 @@
                                                            Maximum="3840"
                                                            SmallChange="10"
                                                            LargeChange="50"
-                                                           SpinButtonPlacementMode="Inline"
+                                                           SpinButtonPlacementMode="Hidden"
                                                            Width="140" HorizontalAlignment="Left" />
                                                 <Button x:Name="ApplySidebarMinimumWidthButton"
                                                         Content="应用最小宽度"
@@ -1714,8 +1714,8 @@
                                         </Border>
                                         <StackPanel Spacing="8">
                                             <TextBlock Text="请求限制" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                            <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Compact" ValueChanged="ProviderDetailConcurrencyChanged" />
-                                            <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Compact" ValueChanged="DetailTimeoutBox_ValueChanged" />
+                                            <NumberBox x:Name="DetailConcurrencyBox" AutomationProperties.AutomationId="DetailConcurrencyBox" Header="供应商最大并发" Minimum="1" Maximum="128" SpinButtonPlacementMode="Hidden" ValueChanged="ProviderDetailConcurrencyChanged" />
+                                            <NumberBox x:Name="DetailTimeoutBox" AutomationProperties.AutomationId="DetailTimeoutBox" Header="超时（秒，留空为不限时）" Minimum="0" Maximum="600" SpinButtonPlacementMode="Hidden" ValueChanged="DetailTimeoutBox_ValueChanged" />
                                             <TextBlock Text="适用于 Responses 直连（含 Codex）、竞争池和测试，排队不计入供应商超时。保存后生效。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                         </StackPanel>
                                         <Border Padding="12" CornerRadius="8" Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
@@ -1798,7 +1798,7 @@
                                                                 </StackPanel>
                                                             </Grid>
                                                             <StackPanel x:Name="QuotaFiveHourConfigPanel" Spacing="8">
-                                                                <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                                <NumberBox x:Name="QuotaFiveHourLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Hidden" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions>
                                                                         <ColumnDefinition Width="*" MinWidth="0" />
@@ -1842,7 +1842,7 @@
                                                                 </StackPanel>
                                                             </Grid>
                                                             <StackPanel x:Name="QuotaWeekConfigPanel" Spacing="8">
-                                                                <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                                <NumberBox x:Name="QuotaWeekLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Hidden" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions>
                                                                         <ColumnDefinition Width="*" MinWidth="0" />
@@ -1883,7 +1883,7 @@
                                                                     <TextBlock x:Name="QuotaMonthBaselineText" Opacity="0.68" TextWrapping="Wrap" FontSize="12" Text="未校准：按默认周期统计。点击“校准”可填入供应商显示的已用额度。" />
                                                                 </StackPanel>
                                                             </Grid>
-                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Compact" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
+                                                            <NumberBox x:Name="QuotaMonthLimitBox" Header="额度（CNY）" Minimum="0.01" SpinButtonPlacementMode="Hidden" HorizontalAlignment="Stretch" ValueChanged="QuotaLimit_ValueChanged" />
                                                             <Button x:Name="QuotaMonthCalibrateButton" Content="校准" Tag="Monthly" Click="QuotaCalibrate_Click" Padding="12,6" HorizontalAlignment="Right" />
                                                         </StackPanel>
                                                     </StackPanel>
@@ -2018,12 +2018,23 @@
                                                         <StackPanel Spacing="4" MinWidth="0">
                                                                 <Grid ColumnSpacing="8">
                                                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                                                    <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                                                                    <TextBlock Text="{x:Bind DisplayName, Mode=OneWay}" Style="{ThemeResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                                                 </Grid>
-                                                                <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                <TextBlock Text="{x:Bind StateText, Mode=OneWay}" Visibility="{x:Bind BasaltStateVisibility}" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" />
                                                                 <TextBlock Text="{x:Bind PriceText}" Visibility="{x:Bind PriceVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
-                                                                <TextBlock Text="{x:Bind TestSummaryText}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <TextBlock Text="{x:Bind TestSummaryText}" Visibility="{x:Bind TestSummaryVisibility}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                                 <TextBlock Text="{x:Bind ContextText, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
+                                                                <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind NativeInputVisibility}" AutomationProperties.Name="原生输入模态">
+                                                                    <Border CornerRadius="4" Padding="6,1" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                                                        <TextBlock Text="文本" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                    </Border>
+                                                                    <Border CornerRadius="4" Padding="6,1" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                                                        <TextBlock Text="图片" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                    </Border>
+                                                                    <Border CornerRadius="4" Padding="6,1" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" Visibility="{x:Bind NativeAudioVisibility}">
+                                                                        <TextBlock Text="音频" Style="{ThemeResource CaptionTextBlockStyle}" />
+                                                                    </Border>
+                                                                </StackPanel>
                                                                 <TextBlock Text="{x:Bind BasaltDetailText, Mode=OneWay}" Visibility="{x:Bind BasaltDetailVisibility, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                                 <TextBlock Text="{x:Bind ProtocolText, Mode=OneTime}" Visibility="{x:Bind ProtocolVisibility, Mode=OneTime}" Style="{ThemeResource CaptionTextBlockStyle}" Opacity="0.72" TextWrapping="Wrap" />
                                                                 <StackPanel Spacing="4" Margin="0,4,0,0">

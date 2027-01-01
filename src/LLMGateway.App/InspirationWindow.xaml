@@ -127,7 +127,7 @@
                 <local:SidebarFilesPage x:Name="FilesPageContent" Visibility="Collapsed" />
                 <local:SidebarCostPage x:Name="CostPageContent" Visibility="Collapsed" />
                 <local:SidebarBrowserPage x:Name="BrowserPageContent" Visibility="Collapsed" />
-                <local:SidebarTerminalPage x:Name="TerminalPageContent" Visibility="Collapsed" />
+                <Grid x:Name="TerminalPageHost" Visibility="Collapsed" />
                 <local:SidebarGitPage x:Name="GitPageContent" Visibility="Collapsed" />
                 <ScrollViewer x:Name="AgentProgressScroll" Visibility="Collapsed"
                               HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled"
@@ -158,7 +158,7 @@
                         <TranslateTransform x:Name="ProjectPickerTransform" />
                     </Border.RenderTransform>
                     <Grid RowDefinitions="Auto,Auto,*" RowSpacing="8" Padding="10">
-                        <Grid ColumnDefinitions="*,8,*">
+                        <Grid x:Name="ProjectMenuActions" ColumnDefinitions="*,8,*">
                             <Button Content="主窗口" Click="OpenMainWindowButton_Click"
                                     HorizontalAlignment="Stretch"
                                     Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
@@ -173,12 +173,38 @@
                                           AutomationProperties.AutomationId="SidebarLayoutLockButton"
                                           AutomationProperties.Name="锁定布局" />
                         </Grid>
-                        <Button Grid.Row="1" Content="未绑定事项"
+                        <StackPanel x:Name="TerminalMenuActions" Spacing="4" Visibility="Collapsed">
+                            <TextBlock Text="终端" FontWeight="SemiBold" />
+                            <CommandBar x:Name="TerminalMenuCommands" DefaultLabelPosition="Collapsed"
+                                        IsOpen="False" Background="Transparent">
+                                <AppBarButton x:Name="TerminalCopyDirectoryButton" Icon="Copy" Label="复制当前目录"
+                                              Click="TerminalCopyDirectory_Click" />
+                                <AppBarButton x:Name="TerminalClearScreenButton" Icon="Clear" Label="清屏" Click="TerminalClearScreen_Click" />
+                                <AppBarButton Icon="Refresh" Label="重启当前会话" Click="TerminalRestart_Click" />
+                                <AppBarButton x:Name="TerminalOpenExternalButton" Icon="OpenWith" Label="在 Windows 终端打开当前目录"
+                                              Click="TerminalOpenExternal_Click" />
+                            </CommandBar>
+                            <TextBlock Text="切换项目" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <Button x:Name="UnboundProjectButton" Grid.Row="1"
                                 Click="SelectUnboundProjectButton_Click"
                                 HorizontalAlignment="Stretch"
+                                HorizontalContentAlignment="Stretch"
                                 Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                                AutomationProperties.AutomationId="SidebarUnboundButton" />
+                                AutomationProperties.AutomationId="SidebarUnboundButton">
+                            <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                <TextBlock Text="未绑定事项" />
+                                <Grid Grid.Column="1" VerticalAlignment="Center">
+                                    <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}"
+                                             Visibility="{x:Bind UnboundProjectCard.RunningDot, Mode=OneWay}" />
+                                    <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                                             Visibility="{x:Bind UnboundProjectCard.SuccessDot, Mode=OneWay}" />
+                                    <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}"
+                                             Visibility="{x:Bind UnboundProjectCard.FailureDot, Mode=OneWay}" />
+                                </Grid>
+                            </Grid>
+                        </Button>
                         <Grid Grid.Row="2">
                             <ListView x:Name="ProjectListView"
                                       ItemsSource="{x:Bind ProjectCards}"
@@ -204,15 +230,27 @@
                                                 Loaded="ProjectCardSurface_Loaded" Unloaded="ProjectCardSurface_Unloaded">
                                             <Button Tag="{x:Bind Project}"
                                                     Click="SelectProjectButton_Click"
+                                                    AutomationProperties.ItemStatus="{x:Bind TerminalStatusText, Mode=OneWay}"
                                                     HorizontalContentAlignment="Stretch"
                                                     HorizontalAlignment="Stretch"
                                                     Background="Transparent" BorderThickness="0"
                                                     Padding="10,8" MinWidth="0" MinHeight="0">
-                                                <StackPanel Spacing="2">
-                                                    <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
-                                                    <TextBlock Text="{x:Bind PathSummary}" FontSize="11"
-                                                               Opacity="0.65" TextTrimming="CharacterEllipsis" />
-                                                </StackPanel>
+                                                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                                    <StackPanel Spacing="2">
+                                                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                                                        <TextBlock Text="{x:Bind PathSummary}" FontSize="11"
+                                                                   Opacity="0.65" TextTrimming="CharacterEllipsis" />
+                                                    </StackPanel>
+                                                    <Grid Grid.Column="1" VerticalAlignment="Center"
+                                                          ToolTipService.ToolTip="{x:Bind TerminalStatusText, Mode=OneWay}">
+                                                        <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorCautionBrush}"
+                                                                 Visibility="{x:Bind RunningDot, Mode=OneWay}" />
+                                                        <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorSuccessBrush}"
+                                                                 Visibility="{x:Bind SuccessDot, Mode=OneWay}" />
+                                                        <Ellipse Width="8" Height="8" Fill="{ThemeResource SystemFillColorCriticalBrush}"
+                                                                 Visibility="{x:Bind FailureDot, Mode=OneWay}" />
+                                                    </Grid>
+                                                </Grid>
                                             </Button>
                                         </Border>
                                     </DataTemplate>

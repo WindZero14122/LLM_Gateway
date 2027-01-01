@@ -303,7 +303,10 @@ try {
     Remove-Item -LiteralPath $resolvedCompanion -Recurse -Force
 
     foreach ($requiredResource in @('MainPage.xbf', 'ProjectMemoryPage.xbf', 'LLMGateway.pri', 'Assets/AppIcon.ico',
-            'Assets/Fonts/MiSansVF.ttf', 'ThirdPartyNotices/MiSans-LICENSE.pdf')) {
+            'Assets/Fonts/MiSansVF.ttf', 'ThirdPartyNotices/MiSans-LICENSE.pdf', 'SidebarTerminalPage.xbf',
+            'Assets/Terminal/index.html', 'Assets/Terminal/terminal.js', 'Assets/Terminal/xterm.js',
+            'Assets/Terminal/xterm.css', 'Assets/Terminal/addon-fit.js', 'Assets/Terminal/VENDORING.md',
+            'Assets/Terminal/LICENSE-xterm.txt', 'Assets/Terminal/LICENSE-addon-fit.txt')) {
         $resourcePath = Join-Path $stageDirectory $requiredResource
         if (-not (Test-Path -LiteralPath $resourcePath -PathType Leaf)) {
             throw "Published app is missing UI resource $requiredResource."

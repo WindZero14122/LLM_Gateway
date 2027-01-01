@@ -245,7 +245,7 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             {
                 CodexModelIdAlias.ToSlug("Friendly/Public ID"),
                 "auto-race",
-                CodexModelIdAlias.ToSlug("Enabled Provider/Friendly name"),
+                CodexModelIdAlias.ToSlug("Enabled Provider/Friendly Name"),
                 CodexModelIdAlias.ToSlug("Implicit Provider/Implicit Display"),
                 "gpt-6.2-sol",
                 "gpt-6-luna"
@@ -301,8 +301,8 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
             new[]
             {
                 "Friendly/Public ID", "disabled-mapping", "disabled-provider-model", "disabled-model",
-                "no-text-model", "auto-race", "Enabled Provider/Friendly name", "Enabled Provider/no-text-model",
-                "Implicit Provider/Implicit Display", "GPT OAuth/gpt-6.2-sol", "GPT OAuth/gpt-6-luna"
+                "no-text-model", "auto-race", "Enabled Provider/Friendly Name", "Enabled Provider/No-Text-Model",
+                "Implicit Provider/Implicit Display", "GPT OAuth/Gpt-6.2-Sol", "GPT OAuth/Gpt-6-Luna"
             },
             openAiJson.RootElement.GetProperty("data").EnumerateArray().Select(static model => model.GetProperty("id").GetString()));
     }
@@ -685,12 +685,12 @@ public sealed class CodexModelCatalogEndpointTests : IAsyncLifetime
         {
             ["small-route"] = 32_000,
             ["large-route"] = 1_024_000,
-            ["Direct/small"] = 32_000,
-            ["Direct/large"] = 1_024_000,
-            ["Direct/secondary"] = 512_000,
+            ["Direct/Small"] = 32_000,
+            ["Direct/Large"] = 1_024_000,
+            ["Direct/Secondary"] = 512_000,
             ["gpt-6-luna"] = 1_024_000,
             ["gemini-route"] = 512_000,
-            ["Antigravity/gemini-3-pro"] = 512_000,
+            ["Antigravity/Gemini-3-Pro"] = 512_000,
             ["context-pool"] = 512_000
         }.ToDictionary(pair => CodexModelIdAlias.ToSlug(pair.Key), static pair => pair.Value);
 

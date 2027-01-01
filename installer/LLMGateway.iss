@@ -148,11 +148,8 @@ begin
   ReleaseUpdateLease;
 end;
 
-function PrepareInAppUpdate(const PidText, StartText: String): String;
+function AcquireIdleInstallationLease(): String;
 begin
-  Result := '未能确认发起更新的 LLM Gateway 已退出。请关闭应用后重新检查更新。';
-  if not WaitForUpdateParent(PidText, StartText) then Exit;
-
   Result := '原安装文件仍在使用或无法验证。请退出从此目录启动的所有 LLM Gateway 实例后重试。';
   { Hold the installation-directory lease through replacement, then check for older
     copies that do not acquire it. Custom data roots do not bypass the lease. }
@@ -172,6 +169,13 @@ begin
     Exit;
   end;
   Result := '';
+end;
+
+function PrepareInAppUpdate(const PidText, StartText: String): String;
+begin
+  Result := '未能确认发起更新的 LLM Gateway 已退出。请关闭应用后重新检查更新。';
+  if WaitForUpdateParent(PidText, StartText) then
+    Result := AcquireIdleInstallationLease();
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -195,7 +199,12 @@ begin
   if ExitEvent <> 0 then
   begin
     try
-      if not SetEvent(ExitEvent) then
+      if ExpandConstant('{param:NOEXITGATEWAY|}') = '1' then
+      begin
+        Result := 'LLM Gateway 正在运行。请重新点击安装并确认退出网关。';
+        Log(Result);
+      end
+      else if not SetEvent(ExitEvent) then
       begin
         Result := '无法请求 LLM Gateway 安全退出。请在应用中处理未保存的更改并退出，再重试安装。';
         Log(Result);
@@ -222,6 +231,12 @@ begin
     finally
       CloseHandle(ExitEvent);
     end;
+  end;
+  if (Result = '') and (ExpandConstant('{param:NOEXITGATEWAY|}') = '1') and
+     FileExists(ExpandConstant('{app}\LLMGateway.exe')) then
+  begin
+    Result := AcquireIdleInstallationLease();
+    if Result <> '' then Log(Result);
   end;
 end;
 

@@ -26,7 +26,7 @@ public sealed class InspirationWindowLifecycleTests
         Assert.Contains("AppWindow.Changed -= OnAppWindowChanged;", closing, StringComparison.Ordinal);
         Assert.Contains("PageContent.Shutdown();", closing, StringComparison.Ordinal);
         Assert.Contains("BrowserPageContent.Shutdown();", closing, StringComparison.Ordinal);
-        Assert.Contains("TerminalPageContent.Shutdown();", closing, StringComparison.Ordinal);
+        Assert.Contains("ShutDownProjectTerminals();", closing, StringComparison.Ordinal);
     }
 
     private static string ReadAppSource(string filename)

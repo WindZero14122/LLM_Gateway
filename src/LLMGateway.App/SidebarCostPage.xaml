@@ -29,7 +29,7 @@
                   AutomationProperties.AutomationId="SidebarCostPageRoot"
                   AutomationProperties.Name="成本（全网关）">
         <!-- Keep the content inset even on both sides while leaving space for the viewer scrollbar. -->
-        <StackPanel Margin="12,12,12,20" Spacing="12">
+        <StackPanel Margin="12,12,12,0" Spacing="12">
             <TextBlock x:Name="StatsStatusText" Style="{StaticResource CostLabelStyle}" TextWrapping="Wrap" Visibility="Collapsed" />
             <Grid x:Name="MetricsGrid" ColumnDefinitions="*,*" RowDefinitions="Auto,Auto,Auto,Auto"
                   ColumnSpacing="8" RowSpacing="8">

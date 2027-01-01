@@ -55,14 +55,16 @@ internal readonly record struct UiFontSelection : IEquatable<UiFontSelection>
 
 internal readonly record struct UiTypographyPreference(
     UiFontSelection Font,
-    int BaseFontSize)
+    int BaseFontSize,
+    int BaseFontWeight = UiTypographyPolicy.DefaultBaseFontWeight)
 {
     public static UiTypographyPreference Default { get; } =
         new(UiFontSelection.SystemDefault, UiTypographyPolicy.DefaultBaseFontSize);
 
     public bool IsDefault =>
         Font.Kind == UiFontSelectionKind.SystemDefault &&
-        BaseFontSize == UiTypographyPolicy.DefaultBaseFontSize;
+        BaseFontSize == UiTypographyPolicy.DefaultBaseFontSize &&
+        BaseFontWeight == UiTypographyPolicy.DefaultBaseFontWeight;
 }
 
 internal sealed record InstalledWindowsFontFamily(
@@ -85,11 +87,13 @@ internal static class UiTypographyPolicy
 {
     internal const string FontFamilySettingKey = "ui.font.family";
     internal const string FontSizeSettingKey = "ui.font.size";
+    internal const string FontWeightSettingKey = "ui.font.weight";
 
     internal static readonly IReadOnlyList<string> AllSettingKeys =
     [
         FontFamilySettingKey,
-        FontSizeSettingKey
+        FontSizeSettingKey,
+        FontWeightSettingKey
     ];
 
     internal const string BundledMiSansFontSource = "ms-appx:///Assets/Fonts/MiSansVF.ttf#MiSans VF";
@@ -102,6 +106,10 @@ internal static class UiTypographyPolicy
     internal const int DefaultBaseFontSize = 14;
     internal const int MinBaseFontSize = 12;
     internal const int MaxBaseFontSize = 20;
+    internal const int DefaultBaseFontWeight = 400;
+    internal const int MinBaseFontWeight = 300;
+    internal const int MaxBaseFontWeight = 600;
+    internal const int BaseFontWeightStep = 50;
     internal const int MaxFontFamilyNameLength = 128;
 
     internal const string SectionHeader = "字体与字号";
@@ -114,6 +122,7 @@ internal static class UiTypographyPolicy
     internal const string InstalledFontsEmptyText = "未读取到可用的已安装字体，请稍后重试。";
     internal const string InstalledFontMissingNotice = "当前设备未找到已保存的字体“{0}”，预览与重启后将回退到系统字体，原设置不会被自动覆盖。";
     internal const string BaseFontSizeLabel = "基础字号";
+    internal const string BaseFontWeightLabel = "基础字重";
     internal const string PreviewHeader = "实时预览";
     internal const string RestoreDefaultsLabel = "恢复默认";
     internal const string RestartRequiredNotice = "字体与字号设置已保存，重启 LLM Gateway 后应用于界面。";
@@ -219,6 +228,23 @@ internal static class UiTypographyPolicy
 
     internal static string SerializeBaseFontSize(int size)
         => ClampBaseFontSize(size).ToString(CultureInfo.InvariantCulture);
+
+    internal static int NormalizeBaseFontWeight(int weight)
+    {
+        var clamped = Math.Clamp(weight, MinBaseFontWeight, MaxBaseFontWeight);
+        return ((clamped + BaseFontWeightStep / 2) / BaseFontWeightStep) * BaseFontWeightStep;
+    }
+
+    internal static int ParseBaseFontWeight(string? stored)
+        => int.TryParse(stored, NumberStyles.Integer, CultureInfo.InvariantCulture, out var weight)
+            ? NormalizeBaseFontWeight(weight)
+            : DefaultBaseFontWeight;
+
+    internal static string SerializeBaseFontWeight(int weight)
+        => NormalizeBaseFontWeight(weight).ToString(CultureInfo.InvariantCulture);
+
+    internal static ushort ResolveFontWeight(int originalWeight, int baseFontWeight)
+        => (ushort)Math.Clamp(originalWeight + NormalizeBaseFontWeight(baseFontWeight) - DefaultBaseFontWeight, 100, 900);
 
     internal static string? ResolveFontFamilySource(UiFontSelection selection) => selection.Kind switch
     {

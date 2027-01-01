@@ -17,11 +17,33 @@ internal sealed class SidebarPowerShellSession : IDisposable
         $ProgressPreference = 'SilentlyContinue'
         Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop
         while ($null -ne ($__gatewayLine = [Console]::ReadLine())) {
-            try { . ([ScriptBlock]::Create($__gatewayLine)) | Out-Default }
-            catch { [Console]::Error.WriteLine($_.ToString()) }
+            $__gatewayPreviousError = $Error[0]
+            $__gatewaySucceeded = $false
+            $__gatewayInvocationSucceeded = $true
+            try {
+                # Capture the last pipeline status inside the submitted block, before wrapper commands overwrite it.
+                $__gatewayScript = [ScriptBlock]::Create($__gatewayLine + "`n`n" + '$__gatewayInvocationSucceeded = $?')
+                . $__gatewayScript 2>&1 3>&1 | ForEach-Object {
+                    if ($_ -is [System.Management.Automation.WarningRecord]) {
+                        [Console]::Out.WriteLine('WARNING: ' + $_.Message)
+                    }
+                    elseif ($_ -is [System.Management.Automation.ErrorRecord]) {
+                        if ($_.FullyQualifiedErrorId -like 'NativeCommandError*') { [Console]::Out.WriteLine($_.ToString()) }
+                        else { [Console]::Out.WriteLine('ERROR: ' + $_.ToString()) }
+                    }
+                    else { $_ }
+                } | Out-Default
+                $__gatewaySucceeded = $__gatewayInvocationSucceeded -and ([object]::ReferenceEquals($__gatewayPreviousError, $Error[0]) -or
+                    $Error[0].FullyQualifiedErrorId -like 'NativeCommandError*')
+            }
+            catch {
+                $__gatewaySucceeded = $false
+                [Console]::Out.WriteLine('ERROR: ' + $_.ToString())
+            }
             finally {
                 $__gatewayLocation = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($PWD.Path))
-                [Console]::Out.Write(([char]30).ToString() + '{{completionMarker}}' + ':' + $__gatewayLocation + [char]31 + [Environment]::NewLine)
+                $__gatewayStatus = if ($__gatewaySucceeded) { '0:' } else { '1:' }
+                [Console]::Out.Write(([char]30).ToString() + '{{completionMarker}}' + ':' + $__gatewayStatus + $__gatewayLocation + [char]31 + [Environment]::NewLine)
             }
         }
         """;
@@ -34,6 +56,7 @@ internal sealed class SidebarPowerShellSession : IDisposable
     private const string CompletionFrameSuffix = "\u001f\r\n";
     private bool _omitted;
     private bool _commandCompleted;
+    private bool _commandSucceeded;
     private string? _workingDirectory;
     private int _disposed;
 
@@ -89,10 +112,11 @@ internal sealed class SidebarPowerShellSession : IDisposable
     {
         lock (_pending)
         {
-            var result = new SidebarPowerShellOutput(_pending.ToString(), _omitted, _commandCompleted, _workingDirectory);
+            var result = new SidebarPowerShellOutput(_pending.ToString(), _omitted, _commandCompleted, _workingDirectory, _commandSucceeded);
             _pending.Clear();
             _omitted = false;
             _commandCompleted = false;
+            _commandSucceeded = false;
             _workingDirectory = null;
             return result;
         }
@@ -150,10 +174,13 @@ internal sealed class SidebarPowerShellSession : IDisposable
                 }
 
                 AppendOutput(text[..markerIndex]);
-                var workingDirectory = DecodeWorkingDirectory(text[valueStart..markerEnd]);
+                var frame = text.AsSpan(valueStart, markerEnd - valueStart);
+                var succeeded = frame.StartsWith("0:", StringComparison.Ordinal);
+                var workingDirectory = frame.Length >= 2 ? DecodeWorkingDirectory(frame[2..].ToString()) : null;
                 lock (_pending)
                 {
                     _commandCompleted = true;
+                    _commandSucceeded = succeeded;
                     _workingDirectory = workingDirectory;
                 }
                 text = text[(markerEnd + CompletionFrameSuffix.Length)..];
@@ -220,7 +247,7 @@ internal sealed class SidebarPowerShellSession : IDisposable
 }
 
 internal readonly record struct SidebarPowerShellOutput(
-    string Text, bool Omitted, bool CommandCompleted, string? WorkingDirectory)
+    string Text, bool Omitted, bool CommandCompleted, string? WorkingDirectory, bool CommandSucceeded = false)
 {
     public void Deconstruct(out string text, out bool omitted)
     {

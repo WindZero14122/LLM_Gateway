@@ -16,7 +16,7 @@ namespace LLMGateway.App;
 
 public sealed partial class SidebarTerminalPage : UserControl
 {
-    private const string OmittedNotice = "[已省略较早的输出]\r\n";
+    private const string OmittedNotice = "[已省略较早的输出]\r";
     private const int CommandLineLimit = 8192;
     private const int TranscriptLimit = SidebarPowerShellSession.TranscriptLimit;
     private readonly DispatcherQueueTimer _outputTimer;
@@ -33,6 +33,20 @@ public sealed partial class SidebarTerminalPage : UserControl
     private bool _updatingTerminal;
     private bool _startupFailed;
     private bool _closed;
+    private bool _highlightQueued;
+    private ScrollViewer? _highlightScroller;
+    private string? _highlightedTranscript;
+    private readonly List<(int Start, int End, SidebarTerminalDiagnosticKind Kind)> _diagnostics = [];
+    private readonly SidebarTerminalActivity _activity = new();
+
+    internal event Action? AttentionChanged;
+    internal SidebarTerminalAttention Attention => _activity.Attention;
+    internal bool HasContent => _activity.HasExecuted || _startupFailed || ErrorBar.IsOpen ||
+        (_sessionDirectory is { } directory
+            ? TerminalBox.Text != $"PS {directory}> "
+            : TerminalBox.Text.Length != 0);
+    internal string ProjectName { get; private set; } = "未绑定事项";
+    internal string? CurrentDirectory => _sessionDirectory;
 
     internal Func<bool>? TransparencyEnabledOverride { get; set; }
 
@@ -44,6 +58,8 @@ public sealed partial class SidebarTerminalPage : UserControl
         _outputTimer.Tick += (_, _) => UiAsyncEventGuard.RunSafe(ReadOutput, "SidebarTerminalPage.OutputTimer");
         TerminalBox.IsReadOnly = true;
         Loaded += SidebarTerminalPage_Loaded;
+        TerminalBox.SizeChanged += (_, _) => QueueHighlights();
+        TerminalBox.RegisterPropertyChangedCallback(Control.FontSizeProperty, (_, _) => QueueHighlights());
         ActualThemeChanged += SidebarTerminalPage_ActualThemeChanged;
         _uiSettings.AdvancedEffectsEnabledChanged += OnSystemTransparencyChanged;
     }
@@ -52,6 +68,9 @@ public sealed partial class SidebarTerminalPage : UserControl
     {
         // Only updates the primary folder for a future lazy start; a running shell is never stopped or restarted.
         _projectPrimaryFolder = ProjectCatalogEditorState.GetPrimaryFolderPath(project);
+        ProjectName = project?.Name ?? "未绑定事项";
+        TerminalProjectTitle.Text = ProjectName;
+        ToolTipService.SetToolTip(TerminalProjectTitle, ProjectName);
         if (_session is null)
             _startupFailed = false;
     }
@@ -59,14 +78,38 @@ public sealed partial class SidebarTerminalPage : UserControl
     internal void OnActivated()
     {
         if (_closed) return;
-        if (_session is null && !_startupFailed)
+        if (_session is null && !_startupFailed && _interactiveRun is null)
             TryStartSession();
-        TerminalBox.Focus(FocusState.Programmatic);
+        QueueHighlights();
+        FocusCurrentView();
+    }
+
+    internal void MarkViewed()
+    {
+        var previous = Attention;
+        _activity.MarkViewed();
+        if (previous != Attention) AttentionChanged?.Invoke();
+    }
+
+    internal void Restart()
+    {
+        CloseInteractiveView();
+        EndSession(string.Empty, isError: false);
+        _startupFailed = false;
+        TryStartSession();
+    }
+
+    internal void CopyDirectory()
+    {
+        if (_sessionDirectory is not { } directory) return;
+        var data = new DataPackage();
+        data.SetText(directory);
+        Clipboard.SetContent(data);
     }
 
     internal void OpenDirectory(string directoryPath)
     {
-        if (_closed || string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+        if (_closed || _interactiveRun is not null || string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
             return;
 
         if (_session is null)
@@ -86,7 +129,9 @@ public sealed partial class SidebarTerminalPage : UserControl
         var session = _session;
         _history.Record(command);
         _waitingForCommand = true;
-        _transcript += command + Environment.NewLine;
+        _activity.Begin();
+        AttentionChanged?.Invoke();
+        _transcript += command + '\r';
         RenderTerminal(string.Empty);
         UpdateTerminalEditability();
         _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -112,7 +157,10 @@ public sealed partial class SidebarTerminalPage : UserControl
     }
 
     private void SidebarTerminalPage_Loaded(object sender, RoutedEventArgs e)
-        => RefreshTerminalSurface();
+    {
+        RefreshTerminalSurface();
+        QueueHighlights();
+    }
 
     private void SidebarTerminalPage_ActualThemeChanged(FrameworkElement sender, object args)
         => RefreshTerminalSurface();
@@ -200,7 +248,7 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     private void RetryStart_Click(object sender, RoutedEventArgs e)
     {
-        if (_closed || _session is not null) return;
+        if (_closed || _session is not null || _interactiveRun is not null) return;
         _startupFailed = false;
         TryStartSession();
         TerminalBox.Focus(FocusState.Programmatic);
@@ -208,7 +256,7 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     private void TryStartSession()
     {
-        if (_closed || _session is not null) return;
+        if (_closed || _session is not null || _interactiveRun is not null) return;
 
         var resolution = SidebarTerminalStartupResolver.ResolveStartingDirectory(
             _projectPrimaryFolder,
@@ -266,7 +314,8 @@ public sealed partial class SidebarTerminalPage : UserControl
     private void TerminalBox_BeforeTextChanging(TextBox sender, TextBoxBeforeTextChangingEventArgs args)
     {
         if (_updatingTerminal) return;
-        if (_session is null || _waitingForCommand || !args.NewText.StartsWith(_transcript, StringComparison.Ordinal))
+        if (_session is null || _waitingForCommand || _interactiveRun is not null ||
+            !args.NewText.StartsWith(_transcript, StringComparison.Ordinal))
         {
             args.Cancel = true;
             return;
@@ -403,7 +452,7 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     private async Task SendCommandAsync()
     {
-        if (_session is not { } session || _waitingForCommand) return;
+        if (_session is not { } session || _waitingForCommand || _interactiveRun is not null) return;
         var currentText = TerminalBox.Text;
         if (!currentText.StartsWith(_transcript, StringComparison.Ordinal)) return;
         var command = currentText[_transcript.Length..];
@@ -411,9 +460,17 @@ public sealed partial class SidebarTerminalPage : UserControl
 
         _history.Record(command);
         _waitingForCommand = true;
-        _transcript = currentText + Environment.NewLine;
+        _activity.Begin();
+        AttentionChanged?.Invoke();
+        _transcript = currentText + '\r';
         RenderTerminal(string.Empty);
         UpdateTerminalEditability();
+        if (_sessionDirectory is { } directory && SidebarAgyCommand.TryGetArguments(command, out var arguments))
+        {
+            _waitingForCommand = false;
+            await RunInteractiveAsync(directory, arguments);
+            return;
+        }
         try
         {
             await session.SendAsync(command);
@@ -442,21 +499,23 @@ public sealed partial class SidebarTerminalPage : UserControl
         var followTail = TerminalBox.FocusState != FocusState.Unfocused &&
                          selectionStart + selectionLength == currentText.Length;
 
-        _transcript += output.Text;
+        _transcript += SidebarTerminalLogic.NormalizeDisplayLineEndings(output.Text);
         if (output.Omitted) _historyOmitted = true;
 
         if (output.CommandCompleted && _waitingForCommand)
         {
             if (!string.IsNullOrWhiteSpace(output.WorkingDirectory))
                 _sessionDirectory = output.WorkingDirectory;
-            if (!_transcript.EndsWith('\n')) _transcript += Environment.NewLine;
+            if (!_transcript.EndsWith('\r')) _transcript += '\r';
             AppendPrompt();
             _waitingForCommand = false;
+            _activity.Complete(output.CommandSucceeded);
         }
 
         TrimTranscript();
         RenderTerminal(input, followTail, selectionStart, selectionLength);
         UpdateTerminalEditability();
+        if (output.CommandCompleted) AttentionChanged?.Invoke();
     }
 
     private void AppendPrompt() => _transcript += $"PS {_sessionDirectory}> ";
@@ -474,7 +533,7 @@ public sealed partial class SidebarTerminalPage : UserControl
         var excess = Math.Max(0, transcriptBody.Length - retainedLength);
         if (excess > 0)
         {
-            var lineEnd = transcriptBody.IndexOf('\n', excess);
+            var lineEnd = transcriptBody.IndexOf('\r', excess);
             var start = lineEnd >= 0 ? lineEnd + 1 : excess;
             transcriptBody = start >= transcriptBody.Length ? string.Empty : transcriptBody[start..];
         }
@@ -506,6 +565,71 @@ public sealed partial class SidebarTerminalPage : UserControl
         {
             _updatingTerminal = false;
         }
+        QueueHighlights();
+    }
+
+    private void TerminalScrollChanged(object? sender, ScrollViewerViewChangedEventArgs e) => QueueHighlights();
+
+    private void QueueHighlights()
+    {
+        if (_closed || _highlightQueued) return;
+        _highlightQueued = DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _highlightQueued = false;
+            UiAsyncEventGuard.RunSafe(RefreshHighlights, nameof(RefreshHighlights));
+        });
+    }
+
+    private void RefreshHighlights()
+    {
+        if (_closed || Visibility != Visibility.Visible || TerminalBox.ActualWidth < 15 || TerminalBox.ActualHeight <= 0)
+            return;
+        if (_highlightScroller is null && FindVisualChild<ScrollViewer>(TerminalBox) is { } scroller)
+        {
+            _highlightScroller = scroller;
+            scroller.ViewChanged += TerminalScrollChanged;
+        }
+
+        if (!ReferenceEquals(_highlightedTranscript, _transcript))
+        {
+            _highlightedTranscript = _transcript;
+            _diagnostics.Clear();
+            var start = 0;
+            while (start < _transcript.Length)
+            {
+                var offset = _transcript.AsSpan(start).IndexOfAny('\r', '\n');
+                var end = offset >= 0 ? start + offset : _transcript.Length;
+                var kind = SidebarTerminalDiagnostics.Classify(_transcript[start..end]);
+                if (kind != SidebarTerminalDiagnosticKind.None) _diagnostics.Add((start, end - 1, kind));
+                start = end + 1;
+                if (offset >= 0 && _transcript[end] == '\r' && start < _transcript.Length && _transcript[start] == '\n')
+                    start++;
+            }
+        }
+
+        var warnings = new GeometryGroup();
+        var errors = new GeometryGroup();
+        var warningStripes = new GeometryGroup();
+        var errorStripes = new GeometryGroup();
+        var height = TerminalBox.ActualHeight;
+        var width = TerminalBox.ActualWidth - 14;
+        foreach (var (start, end, kind) in _diagnostics)
+        {
+            // Character rectangles are in TextBox coordinates; the overlay shares its origin.
+            var first = TerminalBox.GetRectFromCharacterIndex(start, false);
+            var last = start == end ? first : TerminalBox.GetRectFromCharacterIndex(end, false);
+            if (first.Height <= 0 || last.Height <= 0 || first.Y >= height || last.Bottom <= 0) continue;
+            var y = Math.Max(0, first.Y);
+            var h = Math.Min(height, last.Bottom) - y;
+            if (h <= 0) continue;
+            var isError = kind == SidebarTerminalDiagnosticKind.Error;
+            (isError ? errors : warnings).Children.Add(new RectangleGeometry { Rect = new(4, y, width, h) });
+            (isError ? errorStripes : warningStripes).Children.Add(new RectangleGeometry { Rect = new(4, y, 3, h) });
+        }
+        TerminalWarningHighlight.Data = warnings;
+        TerminalErrorHighlight.Data = errors;
+        TerminalWarningStripe.Data = warningStripes;
+        TerminalErrorStripe.Data = errorStripes;
     }
 
     private void CopySelection()
@@ -523,7 +647,7 @@ public sealed partial class SidebarTerminalPage : UserControl
         if (_session is null || _waitingForCommand) return;
         var currentText = TerminalBox.Text;
         _history.ResetNavigation();
-        _transcript = currentText + "^C" + Environment.NewLine;
+        _transcript = currentText + "^C\r";
         AppendPrompt();
         TrimTranscript();
         RenderTerminal(string.Empty);
@@ -561,9 +685,9 @@ public sealed partial class SidebarTerminalPage : UserControl
         }
     }
 
-    private void ClearScreen()
+    internal void ClearScreen()
     {
-        if (_session is null) return;
+        if (_session is null || !CanClearScreen) return;
         var currentText = TerminalBox.Text;
         var input = currentText.StartsWith(_transcript, StringComparison.Ordinal)
             ? currentText[_transcript.Length..]
@@ -628,9 +752,11 @@ public sealed partial class SidebarTerminalPage : UserControl
     internal void Shutdown()
     {
         _closed = true;
+        CloseInteractiveView();
         Loaded -= SidebarTerminalPage_Loaded;
         ActualThemeChanged -= SidebarTerminalPage_ActualThemeChanged;
         _uiSettings.AdvancedEffectsEnabledChanged -= OnSystemTransparencyChanged;
+        if (_highlightScroller is not null) _highlightScroller.ViewChanged -= TerminalScrollChanged;
         EndSession(string.Empty, isError: false);
     }
 
@@ -641,6 +767,11 @@ public sealed partial class SidebarTerminalPage : UserControl
         ReadOutput();
         _session = null;
         _sessionDirectory = null;
+        if (_waitingForCommand)
+        {
+            _activity.Complete(succeeded: false);
+            if (!_closed) AttentionChanged?.Invoke();
+        }
         _waitingForCommand = false;
         try { session.Dispose(); }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or AggregateException)
@@ -673,6 +804,6 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     private void UpdateTerminalEditability()
     {
-        TerminalBox.IsReadOnly = _closed || _session is null || _waitingForCommand;
+        TerminalBox.IsReadOnly = _closed || _session is null || _waitingForCommand || _interactiveRun is not null;
     }
 }

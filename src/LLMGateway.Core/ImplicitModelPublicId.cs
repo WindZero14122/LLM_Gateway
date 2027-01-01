@@ -4,8 +4,22 @@ namespace LLMGateway.Core;
 public static class ImplicitModelPublicId
 {
     public static string Allocate(
-        ISet<string> usedIds, string providerId, string providerName, string modelId, string modelDisplayName)
+        ISet<string> usedIds, string providerId, string providerName, string modelId, string modelDisplayName) =>
+        Allocate(usedIds, providerId, providerName, modelId, modelDisplayName, applySmartFormatting: true);
+
+    public static string Allocate(
+        ISet<string> usedIds,
+        string providerId,
+        string providerName,
+        string modelId,
+        string modelDisplayName,
+        bool applySmartFormatting)
     {
+        if (applySmartFormatting)
+        {
+            modelDisplayName = ModelNameFormatter.Format(modelDisplayName) ?? modelDisplayName;
+        }
+
         var baseId = $"{providerName}/{modelDisplayName}";
         if (usedIds.Add(baseId))
         {
