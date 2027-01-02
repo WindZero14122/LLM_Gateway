@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.25.1
+
+- 将阿里云百炼原生语音识别与语音合成按协议格式拆分为独立选项并在括号中标注支持的模型系列：
+  - `百炼原生语音识别（Qwen3-ASR 系列）`（`POST /v1/bailian/audio/transcriptions`）
+  - `百炼原生语音识别（Qwen-Audio-3.0-ASR 系列）`（`POST /v1/bailian/audio3/transcriptions`）
+  - `百炼原生语音合成（Qwen3-TTS 系列）`（`POST /v1/bailian/audio/speech`）
+  - `百炼原生语音合成（Qwen-Audio-3.0-TTS 系列）`（`POST /v1/bailian/audio3/speech`）
+- 修复侧边栏灵感语音输入使用 `Qwen-Audio-3.0-ASR` 时因误发 `Qwen3-ASR` 报文导致上游返回 HTTP 400 的问题；内部语音转写 JSON 请求统一改用定长字节发送（携带 `Content-Length`），并对齐小米 MiMo `input_audio` Data URL 报文。
+- 改进侧边栏语音转写错误提示：显式区分 HTTP 402（余额不足/额度耗尽）、400（协议与模型系列不匹配或模型 ID 错误）、404（接口或模型不存在），并修正上游返回 422 时被误报为“模型不可用”的问题；同时拒绝未解压的压缩响应体并保持不泄露上游正文与密钥。
+
 ## 1.25.0
 
 - 侧边栏「文件」页支持多选与完整键盘快捷键操作：`Ctrl+A` 全选、`Shift+方向键/Home/End/PageUp/PageDown` 范围多选、`Ctrl+方向键+Space` 隔行多选、`Ctrl/Shift+单击` 多选、左键空白区取消多选；多选时底部显示紧凑操作栏并适配毛玻璃/液态玻璃材质。

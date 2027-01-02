@@ -58,6 +58,8 @@ public static class SafeLogFields
         "tls_authentication_failed", "tls_unclassified", "inference_rate_limit_retry", "compaction_rate_limit_retry",
         "invalid_api_key", "authentication_error", "permission_error", "api_error", "server_error",
         "insufficient_quota", "tool_call_failed", "acp_start_failed", "acp_request_failed", "acp_catalog_invalid",
+        "asr_insufficient_balance", "asr_rate_limited", "asr_auth_rejected", "asr_upstream_rejected",
+        "asr_invalid_response", "asr_timeout", "asr_upstream_failed", "asr_internal_error", "request_cancelled",
     }
     .Concat(Enum.GetNames<HttpRequestError>())
     .Concat(Enum.GetNames<SocketError>().Select(static name => "Socket_" + name))

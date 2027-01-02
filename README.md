@@ -30,7 +30,8 @@
 | 百炼原生文本重排 | `POST /api/v1/services/rerank/text-rerank/text-rerank` |
 | 百炼原生图片 / 千问兼容文生图 | `POST /v1/bailian/images` / `POST /v1/images/generations` |
 | 百炼原生视频 | `POST /v1/bailian/videos`，用同一网关 Key `GET /v1/bailian/videos/{id}` 查询 |
-| 百炼原生 TTS / ASR | `POST /v1/bailian/audio/speech` / `POST /v1/bailian/audio/transcriptions` |
+| 百炼原生 TTS / ASR（Qwen3 系列） | `POST /v1/bailian/audio/speech` / `POST /v1/bailian/audio/transcriptions` |
+| 百炼原生 TTS / ASR（Qwen-Audio-3.0 系列） | `POST /v1/bailian/audio3/speech` / `POST /v1/bailian/audio3/transcriptions` |
 | 小米 MiMo TTS / ASR | `POST /v1/mimo/audio/speech` / `POST /v1/mimo/audio/transcriptions` |
 | 百炼 System One | `POST /v1/systemone` |
 

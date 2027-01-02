@@ -7,7 +7,9 @@ public sealed class VendorModelProtocolsTests
     [Theory]
     [InlineData(UpstreamProtocol.BailianImages, ModelType.ImageGeneration, VendorModelProtocols.MultimodalPath)]
     [InlineData(UpstreamProtocol.BailianSpeech, ModelType.SpeechSynthesis, VendorModelProtocols.MultimodalPath)]
+    [InlineData(UpstreamProtocol.BailianAudio3Speech, ModelType.SpeechSynthesis, VendorModelProtocols.SpeechSynthesizerPath)]
     [InlineData(UpstreamProtocol.BailianTranscriptions, ModelType.SpeechRecognition, VendorModelProtocols.MultimodalPath)]
+    [InlineData(UpstreamProtocol.BailianAudio3Transcriptions, ModelType.SpeechRecognition, VendorModelProtocols.MultimodalPath)]
     [InlineData(UpstreamProtocol.BailianVideos, ModelType.VideoGeneration, VendorModelProtocols.VideoPath)]
     [InlineData(UpstreamProtocol.BailianTextEmbedding, ModelType.Embedding, VendorModelProtocols.TextEmbeddingPath)]
     [InlineData(UpstreamProtocol.BailianMultimodalEmbedding, ModelType.Embedding, VendorModelProtocols.MultimodalEmbeddingPath)]
@@ -41,5 +43,16 @@ public sealed class VendorModelProtocolsTests
         var context = new ModelEditorProtocolContext(ProviderKind.OpenAiCompatibleApiKey, UpstreamProtocol.ChatCompletions, "https://api.xiaomimimo.com/v1");
         Assert.Contains(protocol, ModelEditorProtocolLabels.SpecialProtocolChoices(type, context));
         Assert.Contains(protocol, ModelEditorProtocolLabels.SpecialProtocolChoices(type, context with { ProviderKind = ProviderKind.CodexOAuth, BaseUrl = null }));
+    }
+
+    [Theory]
+    [InlineData(UpstreamProtocol.BailianSpeech, "百炼原生语音合成（Qwen3-TTS 系列）")]
+    [InlineData(UpstreamProtocol.BailianAudio3Speech, "百炼原生语音合成（Qwen-Audio-3.0-TTS 系列）")]
+    [InlineData(UpstreamProtocol.BailianTranscriptions, "百炼原生语音识别（Qwen3-ASR 系列）")]
+    [InlineData(UpstreamProtocol.BailianAudio3Transcriptions, "百炼原生语音识别（Qwen-Audio-3.0-ASR 系列）")]
+    public void Bailian_audio_protocol_labels_name_supported_model_series(UpstreamProtocol protocol, string expectedLabel)
+    {
+        var descriptor = Assert.IsType<VendorModelProtocol>(VendorModelProtocols.Find(protocol));
+        Assert.Equal(expectedLabel, descriptor.Label);
     }
 }

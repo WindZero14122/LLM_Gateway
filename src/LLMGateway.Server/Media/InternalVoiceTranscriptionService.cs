@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -179,6 +178,11 @@ public sealed class InternalVoiceTranscriptionService
                     .ConfigureAwait(false);
 
                 status = (int)response.StatusCode;
+                if (response.StatusCode == HttpStatusCode.PaymentRequired)
+                {
+                    errorCode = "asr_insufficient_balance";
+                    return new(false, ErrorMessage: MapErrorMessage(status, errorCode));
+                }
                 if (response.StatusCode == HttpStatusCode.TooManyRequests)
                 {
                     errorCode = "asr_rate_limited";
@@ -192,6 +196,12 @@ public sealed class InternalVoiceTranscriptionService
                 if (!response.IsSuccessStatusCode)
                 {
                     errorCode = "asr_upstream_rejected";
+                    return new(false, ErrorMessage: MapErrorMessage(status, errorCode));
+                }
+                if (response.Content.Headers.ContentEncoding.Count > 0)
+                {
+                    status = 502;
+                    errorCode = "asr_invalid_response";
                     return new(false, ErrorMessage: MapErrorMessage(status, errorCode));
                 }
 
@@ -321,7 +331,9 @@ public sealed class InternalVoiceTranscriptionService
             return null;
 
         var exposed = catalog.GetEnabledModels()
-            .FirstOrDefault(item => string.Equals(item.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(item => string.Equals(item.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase))
+            ?? catalog.GetInternalModels()
+                .FirstOrDefault(item => string.Equals(item.PublicModelId, publicModelId, StringComparison.OrdinalIgnoreCase));
         if (exposed?.DirectMapping is not { IsEnabled: true } direct)
             return null;
 
@@ -335,7 +347,7 @@ public sealed class InternalVoiceTranscriptionService
 
         var protocol = model.ProtocolOverride ?? UpstreamProtocol.OpenAiTranscriptions;
         Uri? endpoint;
-        if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.MiMoTranscriptions)
+        if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.MiMoTranscriptions)
         {
             if (VendorModelProtocols.Find(protocol) is not { } vendor ||
                 !VendorModelProtocols.TryResolve(vendor, provider.BaseUrl, out endpoint))
@@ -360,12 +372,55 @@ public sealed class InternalVoiceTranscriptionService
             endpoint!);
     }
 
+    private static ByteArrayContent CreateJsonContent(object payload)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+        var content = new ByteArrayContent(bytes);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        return content;
+    }
+
     private static HttpRequestMessage CreateRequest(DirectAsrRoute route, byte[] waveBytes)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, route.Endpoint);
+        if (route.Protocol == UpstreamProtocol.BailianAudio3Transcriptions)
+        {
+            request.Content = CreateJsonContent(new
+            {
+                model = route.UpstreamModelId,
+                input = new
+                {
+                    messages = new[]
+                    {
+                        new
+                        {
+                            role = "user",
+                            content = new[]
+                            {
+                                new
+                                {
+                                    type = "input_audio",
+                                    input_audio = new
+                                    {
+                                        data = "data:audio/wav;base64," + Convert.ToBase64String(waveBytes)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                parameters = new
+                {
+                    format = "wav",
+                    sample_rate = 16000
+                }
+            });
+            return request;
+        }
+
         if (route.Protocol == UpstreamProtocol.BailianTranscriptions)
         {
-            request.Content = JsonContent.Create(new
+            request.Content = CreateJsonContent(new
             {
                 model = route.UpstreamModelId,
                 input = new
@@ -392,7 +447,7 @@ public sealed class InternalVoiceTranscriptionService
 
         if (route.Protocol == UpstreamProtocol.MiMoTranscriptions)
         {
-            request.Content = JsonContent.Create(new
+            request.Content = CreateJsonContent(new
             {
                 model = route.UpstreamModelId,
                 stream = false,
@@ -408,8 +463,7 @@ public sealed class InternalVoiceTranscriptionService
                                 type = "input_audio",
                                 input_audio = new
                                 {
-                                    data = "data:audio/wav;base64," + Convert.ToBase64String(waveBytes),
-                                    format = "wav"
+                                    data = "data:audio/wav;base64," + Convert.ToBase64String(waveBytes)
                                 }
                             }
                         }
@@ -464,7 +518,7 @@ public sealed class InternalVoiceTranscriptionService
                 return false;
             }
 
-            if (protocol == UpstreamProtocol.BailianTranscriptions)
+            if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.BailianAudio3Transcriptions)
             {
                 if (root.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Object)
                 {
@@ -543,19 +597,25 @@ public sealed class InternalVoiceTranscriptionService
         }
     }
 
-    private static string MapErrorMessage(int status, string? code) => status switch
+    internal static string MapErrorMessage(int status, string? code) => status switch
     {
+        402 => "ASR 供应商账户余额不足或额度已耗尽（HTTP 402），请检查供应商余额或套餐配置。",
         401 or 403 => "ASR 供应商鉴权失败，请检查该供应商的 API Key 配置。",
         429 => "ASR 服务触发限流或并发已满，请稍后重试。",
         499 => "已取消语音转写。",
         503 => "ASR 供应商凭证不可用，请检查供应商密钥配置。",
         504 => "ASR 语音转写超时，请检查网络或稍后重试。",
-        422 => "当前配置的 ASR 模型不可用，请前往「路由」页重新选择。",
+        422 when !string.Equals(code, "asr_upstream_rejected", StringComparison.Ordinal)
+            => "当前配置的 ASR 模型不可用，请前往「路由」页重新选择。",
         _ => code switch
         {
+            "asr_insufficient_balance" => "ASR 供应商账户余额不足或额度已耗尽（HTTP 402），请检查供应商余额或套餐配置。",
             "bailian_token_plan_upstream_auth_rejected" or "asr_auth_rejected" => "ASR 供应商鉴权失败，请检查该供应商的 API Key 配置。",
             "bailian_token_plan_rate_or_credit_limit" or "asr_rate_limited" => "ASR 服务触发限流或额度不足，请稍后重试。",
             "bailian_transcription_invalid_response" or "asr_invalid_response" => "ASR 上游返回了无法解析的响应格式。",
+            "asr_upstream_rejected" when status == 400 => "ASR 上游拒绝了请求（HTTP 400），请确认所选协议与模型系列匹配及模型 ID 正确。",
+            "asr_upstream_rejected" when status == 404 => "ASR 上游接口或模型不存在（HTTP 404），请检查供应商地址、协议选择与模型 ID。",
+            "asr_upstream_rejected" => $"ASR 上游返回错误（HTTP {status}），请检查模型配置或稍后重试。",
             _ => "语音转写失败，请检查 ASR 模型配置和网络连接后重试。"
         }
     };

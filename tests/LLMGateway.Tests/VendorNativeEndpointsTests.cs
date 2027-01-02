@@ -22,7 +22,9 @@ public sealed class VendorNativeEndpointsTests
     [Theory]
     [InlineData(UpstreamProtocol.BailianImages)]
     [InlineData(UpstreamProtocol.BailianSpeech)]
+    [InlineData(UpstreamProtocol.BailianAudio3Speech)]
     [InlineData(UpstreamProtocol.BailianTranscriptions)]
+    [InlineData(UpstreamProtocol.BailianAudio3Transcriptions)]
     [InlineData(UpstreamProtocol.BailianVideos)]
     [InlineData(UpstreamProtocol.BailianTextEmbedding)]
     [InlineData(UpstreamProtocol.BailianMultimodalEmbedding)]
@@ -105,6 +107,21 @@ public sealed class VendorNativeEndpointsTests
         Assert.False(VendorNativeEndpoints.IsValidResponse(UpstreamProtocol.MiMoTranscriptions, response.RootElement, UpstreamKey));
     }
 
+    [Fact]
+    public void Bailian_asr_protocol_variants_reject_each_others_request_shape()
+    {
+        var qwen3Payload = Wire(UpstreamProtocol.BailianTranscriptions).Request;
+        var audio3Payload = Wire(UpstreamProtocol.BailianAudio3Transcriptions).Request;
+
+        using var qwen3Json = JsonDocument.Parse(qwen3Payload);
+        using var audio3Json = JsonDocument.Parse(audio3Payload);
+
+        Assert.True(VendorNativeEndpoints.TryValidateRequest(UpstreamProtocol.BailianTranscriptions, qwen3Json.RootElement, out _));
+        Assert.False(VendorNativeEndpoints.TryValidateRequest(UpstreamProtocol.BailianTranscriptions, audio3Json.RootElement, out _));
+        Assert.True(VendorNativeEndpoints.TryValidateRequest(UpstreamProtocol.BailianAudio3Transcriptions, audio3Json.RootElement, out _));
+        Assert.False(VendorNativeEndpoints.TryValidateRequest(UpstreamProtocol.BailianAudio3Transcriptions, qwen3Json.RootElement, out _));
+    }
+
     [Theory]
     [InlineData(ProviderKind.CodexOAuth)]
     [InlineData(ProviderKind.AcpAgent)]
@@ -174,8 +191,12 @@ public sealed class VendorNativeEndpointsTests
             """{"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"image":"https://asset.example/image.png"}]}}]}}"""),
         UpstreamProtocol.BailianSpeech => ("""{"model":"Fixture/Model","input":{"text":"hello","voice":"Cherry"}}""",
             """{"output":{"audio":{"url":"https://asset.example/speech.wav"}}}"""),
+        UpstreamProtocol.BailianAudio3Speech => ("""{"model":"Fixture/Model","input":{"text":"hello","voice":"Cherry","format":"wav","sample_rate":22050}}""",
+            """{"output":{"audio":{"url":"https://asset.example/speech.wav"}}}"""),
         UpstreamProtocol.BailianTranscriptions => ("""{"model":"Fixture/Model","input":{"messages":[{"role":"user","content":[{"audio":"DATA"}]}]}}""".Replace("DATA", Wave()),
             """{"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"text":"hello"}]}}]}}"""),
+        UpstreamProtocol.BailianAudio3Transcriptions => ("""{"model":"Fixture/Model","input":{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"DATA"}}]}]},"parameters":{"format":"wav","sample_rate":16000}}""".Replace("DATA", Wave()),
+            """{"output":{"text":"hello"}}"""),
         UpstreamProtocol.BailianVideos => ("""{"model":"Fixture/Model","input":{"prompt":"cloud"}}""", """{"output":{"task_id":"vendor_task","task_status":"PENDING"}}"""),
         UpstreamProtocol.BailianTextEmbedding => ("""{"model":"Fixture/Model","input":{"texts":["hello"]}}""", """{"output":{"embeddings":[{"text_index":0,"embedding":[0.4]}]}}"""),
         UpstreamProtocol.BailianMultimodalEmbedding => ("""{"model":"Fixture/Model","input":{"contents":[{"text":"hello"}]}}""", """{"output":{"embeddings":[{"embedding":[0.4]}]}}"""),

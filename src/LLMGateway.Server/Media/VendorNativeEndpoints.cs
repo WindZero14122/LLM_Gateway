@@ -100,9 +100,24 @@ internal static class VendorNativeEndpoints
             UpstreamProtocol.BailianSpeech => Only(input, "text", "voice", "language_type") &&
                 Text(Read(input, "text"), 600) && Text(Read(input, "voice"), 128) &&
                 Optional(input, "language_type", value => Text(StringValue(value), 40)) && parameters.ValueKind == JsonValueKind.Undefined,
+            UpstreamProtocol.BailianAudio3Speech => parameters.ValueKind == JsonValueKind.Undefined &&
+                Only(input, "text", "voice", "format", "sample_rate") &&
+                Text(Read(input, "text"), 2000) && Text(Read(input, "voice"), 128) &&
+                Optional(input, "format", value => StringValue(value) is "mp3" or "wav") &&
+                Optional(input, "sample_rate", value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var rate) && rate == 22050),
             UpstreamProtocol.BailianTranscriptions => Only(input, "messages") &&
                 OneUserPart(Get(input, "messages")) is { } part && Only(part, "audio") && InlineWave(Read(part, "audio")) &&
                 Params(parameters, "asr_options") && AsrOptions(Get(parameters, "asr_options")),
+            UpstreamProtocol.BailianAudio3Transcriptions => Only(input, "messages") &&
+                OneUserPart(Get(input, "messages")) is { } audio3Part && Only(audio3Part, "type", "input_audio") &&
+                Read(audio3Part, "type") == "input_audio" &&
+                Get(audio3Part, "input_audio") is var audio3Input && Only(audio3Input, "data") &&
+                InlineWave(Read(audio3Input, "data")) &&
+                Params(parameters, "format", "sample_rate", "language_hints") &&
+                Optional(parameters, "format", value => StringValue(value) == "wav") &&
+                Optional(parameters, "sample_rate", value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var rate) && rate == 16000) &&
+                Optional(parameters, "language_hints", value => ArrayOf(value, 4, hint =>
+                    Text(StringValue(hint), 12) && StringValue(hint)!.All(static c => char.IsAsciiLetter(c) || c == '-'))),
             UpstreamProtocol.BailianTextEmbedding => Only(input, "texts") && TextArray(Get(input, "texts"), 25, 32768) &&
                 ScalarParams(parameters, "text_type", "dimension", "output_type", "instruct"),
             UpstreamProtocol.BailianMultimodalEmbedding => Only(input, "contents") &&
@@ -154,9 +169,11 @@ internal static class VendorNativeEndpoints
         {
             UpstreamProtocol.MiMoSpeech => IsAudioBase64(Get(Get(message, "audio"), "data"), key),
             UpstreamProtocol.MiMoTranscriptions => Read(message, "content") is not null,
-            UpstreamProtocol.BailianSpeech => BailianAssetUrl.Read(Read(Get(output, "audio"), "url")) is not null &&
+            UpstreamProtocol.BailianSpeech or UpstreamProtocol.BailianAudio3Speech => BailianAssetUrl.Read(Read(Get(output, "audio"), "url")) is not null &&
                 Optional(Get(output, "audio"), "data", value => StringValue(value) == "" || IsAudioBase64(value, key)),
             UpstreamProtocol.BailianTranscriptions => ArrayOf(Get(message, "content"), 16, part => Read(part, "text") is not null),
+            UpstreamProtocol.BailianAudio3Transcriptions => Read(output, "text") is not null ||
+                ArrayOf(Get(message, "content"), 16, part => Read(part, "text") is not null),
             UpstreamProtocol.BailianImages => ArrayOf(Get(message, "content"), 16, part => BailianAssetUrl.Read(Read(part, "image")) is not null),
             UpstreamProtocol.BailianTextEmbedding or UpstreamProtocol.BailianMultimodalEmbedding =>
                 ArrayOf(Get(output.ValueKind == JsonValueKind.Undefined ? root : output, "embeddings"), 100, IsEmbedding),
