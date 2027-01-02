@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace LLMGateway.App;
 
@@ -7,16 +9,126 @@ public sealed partial class SidebarTerminalPage
     private SidebarConPtyView? _interactiveView;
     private SidebarConPtySession? _interactiveSession;
     private CancellationTokenSource? _interactiveRun;
+    private SidebarTerminalLaunchSpec? _interactiveLaunchSpec;
     private bool _interactiveRendererFailed;
+    private bool _conPtyHasUserInput;
 
     internal Func<bool>? IsForegroundTerminal { get; set; }
     private bool IsShowingInteractive => InteractiveHost.Visibility == Visibility.Visible;
-    internal bool CanClearScreen => !IsShowingInteractive && _interactiveRun is null;
+    internal bool CanClearScreen =>
+        (_interactiveView is not null && IsShowingInteractive) ||
+        (_session is not null && !IsShowingInteractive && _interactiveRun is null);
+
+    private async Task StartConPtySessionAsync(string directory, SidebarTerminalLaunchSpec spec)
+    {
+        using var run = new CancellationTokenSource();
+        _interactiveRun = run;
+        _interactiveLaunchSpec = spec;
+        _conPtyHasUserInput = false;
+        var cancellation = run.Token;
+        SidebarConPtySession? session = null;
+        var viewReady = false;
+        var exitStatus = (string?)null;
+        var exitIsError = false;
+        var succeeded = false;
+        ClearError();
+        UpdateTerminalEditability();
+        try
+        {
+            var view = GetInteractiveView();
+            view.SetInputEnabled(false);
+            SetInteractiveStatus($"正在启动 {spec.DisplayName}…");
+            ShowInteractiveView(true, focus: false);
+            ApplyAppearanceToInteractiveView(view);
+            await view.PrepareAsync().WaitAsync(cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            await view.ResetAsync(cancellation);
+            viewReady = true;
+            var columns = view.Columns;
+            var rows = view.Rows;
+            session = await Task.Run(() => SidebarConPtySession.Start(
+                spec.ExecutablePath,
+                spec.Arguments,
+                directory,
+                columns,
+                rows,
+                spec.ExtraEnvironment), cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            _interactiveSession = session;
+            if (_interactiveRendererFailed) return;
+            SetInteractiveStatus(null);
+            view.SetInputEnabled(true);
+            session.Resize(view.Columns, view.Rows);
+            if (IsForegroundTerminal?.Invoke() == true) view.FocusTerminal();
+
+            await foreach (var data in session.Output.ReadAllAsync(cancellation))
+                await view.WriteAsync(data, cancellation);
+
+            var exitCode = await session.Completion.WaitAsync(cancellation);
+            if (_interactiveRendererFailed)
+            {
+                exitStatus = $"{spec.DisplayName} 终端连接已中断。";
+                exitIsError = true;
+                return;
+            }
+            succeeded = exitCode == 0;
+            exitStatus = succeeded
+                ? $"{spec.DisplayName} 会话已结束。"
+                : $"{spec.DisplayName} 已退出（退出码：{exitCode}）。";
+            exitIsError = !succeeded;
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+        }
+        catch (Exception) when (!_closed)
+        {
+            if (session is null && !viewReady && spec.Family == SidebarTerminalShellFamily.PowerShell)
+            {
+                if (ReferenceEquals(_interactiveRun, run))
+                {
+                    _interactiveRun = null;
+                    _interactiveLaunchSpec = null;
+                    StartFallbackPowerShellSession(
+                        directory,
+                        spec.ExecutablePath,
+                        "交互终端组件不可用，已自动切换到兼容文本模式（支持多行命令）。");
+                }
+                return;
+            }
+
+            exitIsError = true;
+            exitStatus = session is not null
+                ? $"{spec.DisplayName} 终端连接已中断。"
+                : $"无法启动 {spec.DisplayName}，请检查终端程序或 WebView2 运行时后重试。";
+        }
+        finally
+        {
+            session?.Dispose();
+            if (ReferenceEquals(_interactiveRun, run))
+            {
+                _interactiveSession = null;
+                _interactiveRun = null;
+                _interactiveLaunchSpec = null;
+                if (!_closed)
+                {
+                    if (!_interactiveRendererFailed) _interactiveView?.SetInputEnabled(false);
+                    SetInteractiveStatus(null);
+                    if (!string.IsNullOrWhiteSpace(exitStatus))
+                        ShowError(exitStatus, exitIsError ? InfoBarSeverity.Error : InfoBarSeverity.Informational, "重新启动");
+                    _activity.Complete(succeeded);
+                    AttentionChanged?.Invoke();
+                    UpdateTerminalEditability();
+                    RefreshInteractiveToggle();
+                }
+            }
+        }
+    }
 
     private async Task RunInteractiveAsync(string directory, string arguments)
     {
         using var run = new CancellationTokenSource();
         _interactiveRun = run;
+        _interactiveLaunchSpec = null;
         var cancellation = run.Token;
         SidebarConPtySession? session = null;
         var succeeded = false;
@@ -37,6 +149,7 @@ public sealed partial class SidebarTerminalPage
             view.SetInputEnabled(false);
             SetInteractiveStatus("正在启动 agy…");
             ShowInteractiveView(true, focus: false);
+            ApplyAppearanceToInteractiveView(view);
             await view.PrepareAsync().WaitAsync(cancellation);
             await view.ResetAsync(cancellation);
             var columns = view.Columns;
@@ -116,9 +229,59 @@ public sealed partial class SidebarTerminalPage
             else if (_interactiveSession is not null && InteractiveStatus.Visibility == Visibility.Visible)
                 SetInteractiveStatus(null);
         };
+        view.CopyRequested += text => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            var package = new DataPackage();
+            package.SetText(text);
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+        }, "SidebarTerminalPage.ConPtyCopy");
+        view.PasteRequested += () => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (_closed || !ReferenceEquals(_interactiveView, view) || _interactiveSession is null) return;
+            var content = Clipboard.GetContent();
+            if (!content.Contains(StandardDataFormats.Text)) return;
+            var text = await content.GetTextAsync();
+            if (_closed || !ReferenceEquals(_interactiveView, view) || _interactiveSession is null || string.IsNullOrEmpty(text)) return;
+            if (text.Contains('\r') || text.Contains('\n')) _conPtyHasUserInput = true;
+            view.Paste(text);
+        }, "SidebarTerminalPage.ConPtyPaste");
+        view.WorkingDirectoryChanged += path => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (!_closed && ReferenceEquals(_interactiveView, view) && Directory.Exists(path))
+                _sessionDirectory = path;
+        }, "SidebarTerminalPage.ConPtyCwd");
+        view.CommandStateChanged += (state, exitCode) => UiAsyncEventGuard.RunSafe(() =>
+        {
+            if (_closed || !ReferenceEquals(_interactiveView, view)) return;
+            if (state == "C")
+            {
+                _activity.Begin();
+                AttentionChanged?.Invoke();
+            }
+            else if (state == "D")
+            {
+                _activity.Complete(exitCode is null or 0);
+                AttentionChanged?.Invoke();
+            }
+        }, "SidebarTerminalPage.ConPtyCommandState");
+        view.UserCommandSubmitted += () =>
+        {
+            if (!_closed && ReferenceEquals(_interactiveView, view))
+                _conPtyHasUserInput = true;
+        };
+        view.FontSizeChanged += fontSize => _terminalFontSize = fontSize;
+        view.ElementMarkerRequested += () => ElementMarkerRequested?.Invoke();
         InteractiveViewport.Children.Add(view);
         _interactiveView = view;
         return view;
+    }
+
+    private void ApplyAppearanceToInteractiveView(SidebarConPtyView view)
+    {
+        if (_hasSurfaceSpec)
+            view.ApplyAppearance(_lastSurfaceSpec, ActualTheme == ElementTheme.Light, _terminalFontSize);
     }
 
     private void SetInteractiveStatus(string? status)
@@ -129,7 +292,7 @@ public sealed partial class SidebarTerminalPage
 
     private void InteractiveToggle_Click(object sender, RoutedEventArgs e)
     {
-        if (_interactiveView is not null && _interactiveRun is null)
+        if (_interactiveView is not null && _interactiveRun is null && _session is not null)
             ShowInteractiveView(!IsShowingInteractive);
     }
 
@@ -144,7 +307,7 @@ public sealed partial class SidebarTerminalPage
 
     private void RefreshInteractiveToggle()
     {
-        InteractiveToggle.Visibility = _interactiveView is not null && _interactiveRun is null
+        InteractiveToggle.Visibility = _interactiveView is not null && _interactiveRun is null && _session is not null
             ? Visibility.Visible : Visibility.Collapsed;
         InteractiveToggle.Content = IsShowingInteractive ? "返回 PowerShell" : "查看 agy";
     }
@@ -159,6 +322,8 @@ public sealed partial class SidebarTerminalPage
     {
         var run = _interactiveRun;
         _interactiveRun = null;
+        _interactiveLaunchSpec = null;
+        _conPtyHasUserInput = false;
         run?.Cancel();
         _interactiveSession?.Dispose();
         _interactiveSession = null;

@@ -54,9 +54,161 @@ public sealed partial class MainPage
     }
     private HashSet<SidebarTab> _shownHiddenBaseline = [];
     private bool _savingTabChoices;
+    internal void OpenSidebarSettings()
+    {
+        _settingsCategory = SettingsCategoryRules.SidebarCategory;
+        RootNavView.SelectedItem = RootNavView.SettingsItem;
+        ApplySectionVisibility("settings");
+        ApplySettingsCategoryVisibility();
+    }
+
+    private bool _loadingTerminalSettings;
+    private bool _savingTerminalSettings;
+
+    private async Task LoadTerminalSettingsAsync()
+    {
+        var combo = SettingsTerminalProfileComboBox;
+        if (combo is null || _savingTerminalSettings) return;
+        _loadingTerminalSettings = true;
+        try
+        {
+            var raw = await _repository.GetAppSettingAsync(SidebarTerminalSettings.SettingKey);
+            if (!ReferenceEquals(combo, SettingsTerminalProfileComboBox) || _savingTerminalSettings) return;
+            var settings = SidebarTerminalSettings.FromJson(raw);
+            PopulateTerminalProfileOptions(combo, settings);
+        }
+        catch (Exception)
+        {
+            if (ReferenceEquals(combo, SettingsTerminalProfileComboBox))
+                SettingsTerminalStatusText.Text = "暂时无法读取终端设置，请重试。";
+        }
+        finally
+        {
+            _loadingTerminalSettings = false;
+        }
+    }
+
+    internal void ApplyExternalTerminalSettings(SidebarTerminalSettings settings)
+    {
+        if (SettingsTerminalProfileComboBox is not { IsLoaded: true } combo || _savingTerminalSettings)
+            return;
+        _loadingTerminalSettings = true;
+        try
+        {
+            PopulateTerminalProfileOptions(combo, SidebarTerminalSettings.Normalize(settings));
+        }
+        finally
+        {
+            _loadingTerminalSettings = false;
+        }
+    }
+
+    private void PopulateTerminalProfileOptions(ComboBox combo, SidebarTerminalSettings settings)
+    {
+        var options = SidebarTerminalShellCatalog.DetectOptions();
+        combo.Items.Clear();
+        ComboBoxItem? selected = null;
+        foreach (var option in options)
+        {
+            var item = new ComboBoxItem
+            {
+                Content = option.IsAvailable ? option.Label : $"{option.Label}（未检测到）",
+                Tag = option.Kind
+            };
+            combo.Items.Add(item);
+            if (option.Kind == settings.ProfileKind)
+                selected = item;
+        }
+        combo.SelectedItem = selected ?? combo.Items.FirstOrDefault();
+        SettingsTerminalCustomPathBox.Text = settings.CustomExecutablePath;
+        SettingsTerminalCustomArgsBox.Text = settings.CustomArguments;
+        UpdateTerminalSettingsPreview(settings);
+    }
+
+    private SidebarTerminalSettings ReadTerminalSettingsDraft()
+    {
+        var kind = SettingsTerminalProfileComboBox?.SelectedItem is ComboBoxItem { Tag: SidebarTerminalProfileKind selectedKind }
+            ? selectedKind
+            : SidebarTerminalProfileKind.Auto;
+        return new SidebarTerminalSettings
+        {
+            ProfileKind = kind,
+            CustomExecutablePath = SettingsTerminalCustomPathBox?.Text ?? string.Empty,
+            CustomArguments = SettingsTerminalCustomArgsBox?.Text ?? string.Empty
+        };
+    }
+
+    private void UpdateTerminalSettingsPreview(SidebarTerminalSettings settings)
+    {
+        if (SettingsTerminalCustomPanel is null || SettingsTerminalResolvedPathText is null)
+            return;
+
+        SettingsTerminalCustomPanel.Visibility = settings.ProfileKind == SidebarTerminalProfileKind.Custom
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        var resolved = SidebarTerminalShellCatalog.ResolveLaunchSpec(settings);
+        SettingsTerminalResolvedPathText.Text = resolved.Succeeded && resolved.Spec is { } spec
+            ? $"当前解析：{spec.DisplayName}（{spec.ExecutablePath}）"
+            : resolved.ErrorMessage ?? string.Empty;
+    }
+
+    private void SettingsTerminalProfileComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loadingTerminalSettings) return;
+        SettingsTerminalStatusText.Text = string.Empty;
+        UpdateTerminalSettingsPreview(ReadTerminalSettingsDraft());
+    }
+
+    private void SettingsTerminalBrowseButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        var picker = new Windows.Storage.Pickers.FileOpenPicker();
+        picker.FileTypeFilter.Add(".exe");
+        picker.SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.ComputerFolder;
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, ((App)Application.Current).MainWindowHandle);
+        var file = await picker.PickSingleFileAsync();
+        if (file is null) return;
+        SettingsTerminalCustomPathBox.Text = file.Path;
+        SettingsTerminalStatusText.Text = string.Empty;
+        UpdateTerminalSettingsPreview(ReadTerminalSettingsDraft());
+    }, nameof(SettingsTerminalBrowseButton_Click));
+
+    private async void SaveTerminalSettings_Click(object sender, RoutedEventArgs e)
+    {
+        if (_savingTerminalSettings) return;
+        var draft = SidebarTerminalSettings.Normalize(ReadTerminalSettingsDraft());
+        var resolved = SidebarTerminalShellCatalog.ResolveLaunchSpec(draft);
+        if (!resolved.Succeeded)
+        {
+            SettingsTerminalResolvedPathText.Text = resolved.ErrorMessage ?? "终端程序配置无效。";
+            SettingsTerminalStatusText.Text = resolved.ErrorMessage ?? "未能保存，请检查路径。";
+            return;
+        }
+
+        _savingTerminalSettings = true;
+        SaveTerminalSettingsButton.IsEnabled = false;
+        try
+        {
+            await _repository.SetAppSettingAsync(SidebarTerminalSettings.SettingKey, draft.ToJson());
+            UpdateTerminalSettingsPreview(draft);
+            ((App)Application.Current).ApplySidebarTerminalSettings(draft);
+            SettingsTerminalStatusText.Text = "终端设置已保存。新开或空闲终端会立即使用新程序。";
+        }
+        catch (Exception)
+        {
+            SettingsTerminalStatusText.Text = "未能保存终端设置，请重试。";
+        }
+        finally
+        {
+            _savingTerminalSettings = false;
+            SaveTerminalSettingsButton.IsEnabled = true;
+        }
+    }
+
     internal async Task ReloadPortableSidebarSettingsAsync()
     {
         await LoadSidebarQuotaVisibilityAsync();
+        await LoadTerminalSettingsAsync();
         if (SettingsSidebarTabChoices is not { IsLoaded: true } choices || _savingTabChoices) return;
         var raw = await _repository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
         if (!ReferenceEquals(choices,SettingsSidebarTabChoices) || _savingTabChoices) return;
@@ -70,7 +222,10 @@ public sealed partial class MainPage
     }
 
     private async void SettingsSidebarPanel_Loaded(object sender, RoutedEventArgs e)
-        => await LoadPortableSidebarChoicesAsync();
+    {
+        await LoadPortableSidebarChoicesAsync();
+        await LoadTerminalSettingsAsync();
+    }
 
     private async Task LoadPortableSidebarChoicesAsync()
     {

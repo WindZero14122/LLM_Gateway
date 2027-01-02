@@ -691,6 +691,9 @@ public sealed partial class InspirationWindow : Window
             var pin = await _settingsRepository.GetAppSettingAsync(PinSettingKey);
             var savedTabOrder = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.OrderSettingKey);
             var savedTabVisibility = await _settingsRepository.GetAppSettingAsync(SidebarTabStripLogic.HiddenSettingKey);
+            var savedTerminalProfile = await _settingsRepository.GetAppSettingAsync(SidebarTerminalSettings.SettingKey);
+            if (!_windowClosed)
+                ApplySidebarTerminalSettings(SidebarTerminalSettings.FromJson(savedTerminalProfile));
             var resolvedTabOrder = SidebarTabStripLogic.ParseOrder(savedTabOrder);
             if (!_userReorderedTabs && !_windowClosed)
             {

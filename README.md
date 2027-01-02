@@ -51,7 +51,7 @@
 - **搜索中转**：提供搜索请求的中转能力。
 - **项目、技能与 MCP 管理**：在应用内集中管理项目、技能（Skills）与 MCP 相关配置。
 - **可选桌面侧边栏**：提供可选的桌面侧边栏形态，便于日常快速操作。
-- **侧栏项目终端**：在终端页通过菜单切项目，各项目保留自己的 PowerShell 会话和输出，正在执行的命令继续运行。从其他页面切项目时，只有停在初始提示符的终端才跟随。项目卡片的黄点表示运行中，绿点、红点表示成功或失败的结果未读；对应终端在前台可见后即清除未读。会话和输出不跨应用退出保存。安装 Antigravity CLI 后，在侧栏直接输入 `agy` 即可进入交互界面，退出后可切回原 PowerShell。独立的 `agy` 或 `agy.exe` 命令支持简单参数；带管道、变量等 PowerShell 表达式的命令仍由 PowerShell 执行。终端菜单仍可在 Windows 终端打开当前目录。
+- **侧栏项目终端**：在终端页默认使用 ConPTY 交互终端，支持多行命令粘贴执行（含注释与续行）、Tab 补全、`Ctrl+C` 中断、ANSI 彩色和主题透明适配；可在标题栏下拉按钮或「设置 → 侧边栏 → 侧边栏终端程序」选择自动（优先 PowerShell 7）、PowerShell 7、Windows PowerShell、CMD、Git Bash、WSL 或自定义可执行文件（仅保存本机）。各项目保留独立会话与未读状态，切换项目不会停止正在运行的命令。当交互组件不可用时，PowerShell 自动回退到支持多行脚本的兼容文本模式。终端菜单仍可在 Windows 终端打开当前目录。
 - **界面字体和字号**：在「设置 → 外观」可选系统默认字体、本机已安装字体或内置的 MiSans，并调整基础字号与字重。设置中可实时预览，重启应用后应用到界面。LLM Gateway 使用小米的 [MiSans 字体](https://hyperos.mi.com/font/zh/faq)，[许可协议](src/LLMGateway.App/ThirdPartyNotices/MiSans-LICENSE.pdf)随应用附带。
 - **界面元素标记**：在「设置 → 诊断」启用后，按 `Ctrl+Shift+Z`，点击控件即可复制它的位置和控件路径；按 `Esc` 取消。
 - **Gemini 桌面开发工具**：在「连接 → Gemini」单独启用（默认关闭），「在 Gemini 中接入」直接显示授权步骤，并提供目录路径和探针指令的复制按钮。支持通过官方 Gemini Windows App 的 Agent 读取授权项目、查看 Git 差异和对照测试报告；关闭不影响 Gemini 自带能力。[接入说明](docs/ai/gemini-capabilities.md#桌面-app-接入)

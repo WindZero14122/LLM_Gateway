@@ -206,4 +206,81 @@ public sealed class SidebarConPtySessionNativeFixtureTests
 
         }
     }
+
+    [Fact]
+    public async Task NativeConPtyPassesExtraEnvironmentAndRunsMultilinePowerShellScript()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        string systemDirectory = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        string powerShell = Path.Combine(systemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        Assert.True(File.Exists(powerShell), $"Windows PowerShell is missing: {powerShell}");
+
+        var extraEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["GATEWAY_FIXTURE_ENV"] = "ENV_OK_VALUE"
+        };
+        using var session = SidebarConPtySession.Start(
+            powerShell,
+            "-NoLogo -NoProfile",
+            systemDirectory,
+            columns: 120,
+            rows: 30,
+            extraEnvironment: extraEnv);
+        using var outputBytes = new MemoryStream();
+        var gotResult = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task outputReader = Task.Run(async () =>
+        {
+            await foreach (byte[] chunk in session.Output.ReadAllAsync())
+            {
+                lock (outputBytes)
+                {
+                    outputBytes.Write(chunk);
+                    var text = Encoding.UTF8.GetString(outputBytes.GetBuffer(), 0, checked((int)outputBytes.Length));
+                    if (text.Contains("CONPTY_ML:ENV_OK_VALUE:one+two", StringComparison.Ordinal))
+                    {
+                        gotResult.TrySetResult();
+                    }
+                }
+            }
+        });
+
+        try
+        {
+            const string script = "# step 1 comment\r\n" +
+                                  "$parts = @(\r\n" +
+                                  "    'one', `\r\n" +
+                                  "    'two'\r\n" +
+                                  ")\r\n" +
+                                  "# step 2 comment\r\n" +
+                                  "Write-Output ('CONPTY_ML:' + $env:GATEWAY_FIXTURE_ENV + ':' + ($parts -join '+'))\r\n";
+            Assert.True(session.TryWriteInput(script));
+            await gotResult.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.True(session.TryWriteInput("exit 0\r\n"));
+            _ = await session.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            await outputReader.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            session.Dispose();
+            try
+            {
+                await session.Completion.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                await outputReader.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            catch
+            {
+            }
+        }
+    }
 }

@@ -1375,6 +1375,50 @@
                                     <TextBlock x:Name="SettingsAgentProgressStatus" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
                                 </StackPanel>
                             </Border>
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="侧边栏终端程序" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Text="选择外置侧边栏终端启动的 Shell 程序。支持自动检测本机已安装终端或指定自定义可执行文件，仅保存在本机。"
+                                               Opacity="0.68" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="SettingsTerminalProfileComboBox"
+                                              MinWidth="280"
+                                              HorizontalAlignment="Left"
+                                              AutomationProperties.AutomationId="SettingsTerminalProfileComboBox"
+                                              SelectionChanged="SettingsTerminalProfileComboBox_SelectionChanged" />
+                                    <StackPanel x:Name="SettingsTerminalCustomPanel" Spacing="8" Visibility="Collapsed">
+                                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="8">
+                                            <TextBox x:Name="SettingsTerminalCustomPathBox"
+                                                     Header="可执行文件路径"
+                                                     PlaceholderText="例如 D:\PowerShell7\pwsh.exe"
+                                                     AutomationProperties.AutomationId="SettingsTerminalCustomPathBox" />
+                                            <Button x:Name="SettingsTerminalBrowseButton"
+                                                    Grid.Column="1"
+                                                    Content="浏览…"
+                                                    VerticalAlignment="Bottom"
+                                                    Click="SettingsTerminalBrowseButton_Click"
+                                                    AutomationProperties.AutomationId="SettingsTerminalBrowseButton" />
+                                        </Grid>
+                                        <TextBox x:Name="SettingsTerminalCustomArgsBox"
+                                                 Header="启动参数（可选）"
+                                                 PlaceholderText="留空则按默认方式启动"
+                                                 AutomationProperties.AutomationId="SettingsTerminalCustomArgsBox" />
+                                    </StackPanel>
+                                    <TextBlock x:Name="SettingsTerminalResolvedPathText"
+                                               Opacity="0.72"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.AutomationId="SettingsTerminalResolvedPathText" />
+                                    <StackPanel Orientation="Horizontal" Spacing="12">
+                                        <Button x:Name="SaveTerminalSettingsButton"
+                                                Content="保存终端设置"
+                                                Click="SaveTerminalSettings_Click"
+                                                AutomationProperties.AutomationId="SaveTerminalSettingsButton" />
+                                        <TextBlock x:Name="SettingsTerminalStatusText"
+                                                   VerticalAlignment="Center"
+                                                   TextWrapping="Wrap"
+                                                   AutomationProperties.LiveSetting="Polite" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <StackPanel x:Name="SettingsDiagnosticsPanel" Spacing="12" Visibility="Collapsed">

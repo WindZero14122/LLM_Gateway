@@ -34,6 +34,19 @@ public partial class App : Application, IProjectMemoryGatewayStatus, IEmbeddedGa
 
     internal void ApplySidebarTabVisibility(string value)
         => _inspirationWindow?.ApplySidebarTabVisibility(value, fromSettings: true);
+
+    internal void ApplySidebarTerminalSettings(SidebarTerminalSettings settings)
+        => _inspirationWindow?.ApplySidebarTerminalSettings(settings);
+
+    internal void NotifySidebarTerminalSettingsChanged(SidebarTerminalSettings settings)
+        => _window?.CurrentPage?.ApplyExternalTerminalSettings(settings);
+
+    internal void OpenSidebarTerminalSettings()
+    {
+        ShowMainWindow();
+        if (_window is MainWindow { CurrentPage: { } page })
+            page.OpenSidebarSettings();
+    }
     private WebApplication? _gateway;
     private TrayIcon? _trayIcon;
     private IntPtr _ownedTrayIconHandle;

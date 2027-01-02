@@ -174,19 +174,18 @@ internal static class SidebarTerminalLogic
         if (string.IsNullOrEmpty(raw) || remainingLimit <= 0)
             return string.Empty;
 
-        var singleLine = raw
+        var multiLine = raw
             .TrimEnd('\r', '\n')
-            .Replace("\r\n", " ", StringComparison.Ordinal)
-            .Replace('\r', ' ')
-            .Replace('\n', ' ');
+            .Replace("\r\n", "\r", StringComparison.Ordinal)
+            .Replace('\n', '\r');
 
-        if (singleLine.Length <= remainingLimit)
-            return singleLine;
+        if (multiLine.Length <= remainingLimit)
+            return multiLine;
 
         var cut = remainingLimit;
-        if (cut > 0 && char.IsHighSurrogate(singleLine[cut - 1]))
+        if (cut > 0 && char.IsHighSurrogate(multiLine[cut - 1]))
             cut--;
-        return singleLine[..cut];
+        return multiLine[..cut];
     }
 }
 

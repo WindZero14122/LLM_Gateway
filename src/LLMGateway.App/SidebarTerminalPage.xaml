@@ -27,11 +27,19 @@
         </ResourceDictionary>
     </UserControl.Resources>
     <Grid x:Name="TerminalRootGrid" RowDefinitions="Auto,Auto,*" Background="{ThemeResource TerminalBackgroundBrush}">
-        <Grid ColumnDefinitions="*,Auto" Margin="10,4,8,2" ColumnSpacing="4">
+        <Grid ColumnDefinitions="*,Auto,Auto" Margin="10,4,8,2" ColumnSpacing="4">
             <TextBlock x:Name="TerminalProjectTitle" VerticalAlignment="Center" FontWeight="SemiBold"
                        TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SidebarTerminalProjectTitle" />
             <Button x:Name="InteractiveToggle" Grid.Column="1" Padding="6,2" Visibility="Collapsed"
                     Click="InteractiveToggle_Click" AutomationProperties.AutomationId="SidebarTerminalInteractiveToggle" />
+            <DropDownButton x:Name="TerminalShellButton" Grid.Column="2" Padding="8,2" MinHeight="24" FontSize="12"
+                            Content="PowerShell" ToolTipService.ToolTip="切换终端程序"
+                            AutomationProperties.Name="选择终端程序"
+                            AutomationProperties.AutomationId="SidebarTerminalShellButton">
+                <DropDownButton.Flyout>
+                    <MenuFlyout x:Name="TerminalShellMenu" Opening="TerminalShellMenu_Opening" />
+                </DropDownButton.Flyout>
+            </DropDownButton>
         </Grid>
         <InfoBar x:Name="ErrorBar" Grid.Row="1" IsOpen="False" IsClosable="True" Severity="Error"
                  Visibility="Collapsed" Margin="8,8,8,0"
@@ -43,7 +51,7 @@
         </InfoBar>
 
         <TextBox x:Name="TerminalBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True"
-                 MaxLength="73728"
+                 MaxLength="1048576"
                  FontFamily="Cascadia Mono, Consolas, Courier New"
                  FontSize="14"
                  Padding="10,8"

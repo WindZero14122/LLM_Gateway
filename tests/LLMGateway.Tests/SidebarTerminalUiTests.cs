@@ -114,7 +114,8 @@ public sealed class SidebarTerminalUiTests
         Assert.Equal(SidebarTerminalLogic.MinFontSizeDip, SidebarTerminalLogic.AdjustFontSize(10, -1));
         Assert.Equal(15.0, SidebarTerminalLogic.AdjustFontSize(14.0, +1));
 
-        Assert.Equal("echo hi echo two", SidebarTerminalLogic.SanitizePasteText("echo hi\r\necho two\r\n", 100));
+        Assert.Equal("echo hi\recho two", SidebarTerminalLogic.SanitizePasteText("echo hi\r\necho two\r\n", 100));
+        Assert.Equal("echo hi\r# comment\recho two", SidebarTerminalLogic.SanitizePasteText("echo hi\n# comment\necho two\n", 100));
         Assert.Equal("abc", SidebarTerminalLogic.SanitizePasteText("abcdef", 3));
 
         var history = new SidebarTerminalCommandHistory();
@@ -169,7 +170,18 @@ public sealed class SidebarTerminalUiTests
         Assert.DoesNotContain("DirectoryText", names);
         Assert.DoesNotContain("StatusText", names);
         Assert.Contains("TerminalBox", names);
+        Assert.Contains("TerminalShellButton", names);
+        Assert.Contains("InteractiveHost", names);
         Assert.Contains("ErrorBar", names);
+
+        var mainXaml = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
+        var mainNames = mainXaml.Descendants()
+            .Select(el => (string?)el.Attribute(x + "Name"))
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("SettingsTerminalProfileComboBox", mainNames);
+        Assert.Contains("SettingsTerminalCustomPathBox", mainNames);
+        Assert.Contains("SaveTerminalSettingsButton", mainNames);
 
         var rawXaml = File.ReadAllText(xamlPath);
         Assert.Contains("Cascadia Mono", rawXaml, StringComparison.Ordinal);

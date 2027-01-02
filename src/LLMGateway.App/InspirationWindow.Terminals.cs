@@ -9,6 +9,7 @@ public sealed partial class InspirationWindow
 {
     private readonly Dictionary<string, SidebarTerminalPage> _projectTerminals = new(StringComparer.Ordinal);
     private SidebarTerminalPage TerminalPageContent = null!;
+    private SidebarTerminalSettings _terminalSettings = new();
     private string _terminalProjectScope = InspirationWorkspace.Local;
     private InspirationProject? _terminalSidebarProject;
     private MainWindowBackgroundRenderState? _terminalAppearance;
@@ -20,13 +21,50 @@ public sealed partial class InspirationWindow
         var terminal = new SidebarTerminalPage();
         if (Application.Current is App app)
             AppTypographyResources.ApplyToWindowRoot(app.UiTypographyPreferences.StartupApplied, null, terminal);
+        terminal.ApplyTerminalSettings(_terminalSettings, restartIfIdle: false);
         terminal.SetProject(project);
         terminal.IsForegroundTerminal = () => IsForegroundTerminal(terminal);
         if (_terminalAppearance is { } appearance) terminal.ApplyAppearanceState(appearance);
         terminal.AttentionChanged += () => UpdateTerminalAttention(scope, terminal);
+        terminal.TerminalSettingsSelected += OnTerminalSettingsSelected;
+        terminal.OpenTerminalSettingsRequested += OnOpenTerminalSettingsRequested;
+        terminal.ElementMarkerRequested += () => _elementMarker?.InvokeMarkShortcut(WindowRoot);
         _projectTerminals.Add(scope, terminal);
         TerminalPageHost.Children.Add(terminal);
         return terminal;
+    }
+
+    internal void ApplySidebarTerminalSettings(SidebarTerminalSettings settings)
+    {
+        _terminalSettings = SidebarTerminalSettings.Normalize(settings);
+        foreach (var terminal in _projectTerminals.Values)
+            terminal.ApplyTerminalSettings(_terminalSettings, restartIfIdle: true);
+    }
+
+    private void OnTerminalSettingsSelected(SidebarTerminalSettings settings)
+    {
+        _terminalSettings = SidebarTerminalSettings.Normalize(settings);
+        foreach (var terminal in _projectTerminals.Values)
+            terminal.ApplyTerminalSettings(_terminalSettings, restartIfIdle: false);
+
+        if (_settingsRepository is { } repository)
+        {
+            var json = _terminalSettings.ToJson();
+            _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+            {
+                await repository.InitializeAsync();
+                await repository.SetAppSettingAsync(SidebarTerminalSettings.SettingKey, json);
+            }, nameof(OnTerminalSettingsSelected));
+        }
+
+        if (Application.Current is App app)
+            app.NotifySidebarTerminalSettingsChanged(_terminalSettings.Clone());
+    }
+
+    private void OnOpenTerminalSettingsRequested()
+    {
+        if (Application.Current is App app)
+            app.OpenSidebarTerminalSettings();
     }
 
     private void SetTerminalProject(InspirationProject? project, bool directSwitch)

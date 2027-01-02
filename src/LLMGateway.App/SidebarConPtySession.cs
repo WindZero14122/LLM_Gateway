@@ -10,10 +10,12 @@ internal sealed class SidebarConPtySession : IDisposable
 {
     private const int IoBufferSize = 16 * 1024;
     private const int ChannelCapacity = 32;
+    private const int InputChannelCapacity = 128;
     private const int MaximumInputBytes = 16 * 1024;
     private const int MaximumCommandLineLength = 32_766;
     private const uint ProcThreadAttributePseudoConsole = 0x0002_0016;
     private const uint ExtendedStartupInfoPresent = 0x0008_0000;
+    private const uint CreateUnicodeEnvironment = 0x0000_0400;
     private const uint StartfUseStdHandles = 0x0000_0100;
     private const uint WaitObject0 = 0;
     private const uint Infinite = 0xFFFF_FFFF;
@@ -32,7 +34,7 @@ internal sealed class SidebarConPtySession : IDisposable
         SingleWriter = true,
         AllowSynchronousContinuations = false
     });
-    private readonly Channel<byte[]> _input = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(ChannelCapacity)
+    private readonly Channel<byte[]> _input = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(InputChannelCapacity)
     {
         FullMode = BoundedChannelFullMode.Wait,
         SingleReader = true,
@@ -79,7 +81,13 @@ internal sealed class SidebarConPtySession : IDisposable
 
     public Task<int> Completion => _completion;
 
-    public static SidebarConPtySession Start(string executable, string arguments, string directory, int columns, int rows)
+    public static SidebarConPtySession Start(
+        string executable,
+        string arguments,
+        string directory,
+        int columns,
+        int rows,
+        IReadOnlyDictionary<string, string>? extraEnvironment = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(executable);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -140,7 +148,7 @@ internal sealed class SidebarConPtySession : IDisposable
                 Marshal.ThrowExceptionForHR(createConsoleResult);
             }
 
-            processHandle = CreateChildProcess(executable, commandLine, workingDirectory, pseudoConsole);
+            processHandle = CreateChildProcess(executable, commandLine, workingDirectory, pseudoConsole, extraEnvironment);
             processStarted = true;
 
             inputPipe.DisposeConsoleEnd();
@@ -357,7 +365,12 @@ internal sealed class SidebarConPtySession : IDisposable
         }
     }
 
-    private static SafeFileHandle CreateChildProcess(string executable, string commandLine, string directory, IntPtr pseudoConsole)
+    private static SafeFileHandle CreateChildProcess(
+        string executable,
+        string commandLine,
+        string directory,
+        IntPtr pseudoConsole,
+        IReadOnlyDictionary<string, string>? extraEnvironment)
     {
         IntPtr attributeListSize = IntPtr.Zero;
         _ = NativeMethods.InitializeProcThreadAttributeList(IntPtr.Zero, 1, IntPtr.Zero, ref attributeListSize);
@@ -366,6 +379,8 @@ internal sealed class SidebarConPtySession : IDisposable
             throw new Win32Exception(Marshal.GetLastWin32Error(), "Could not size the process attribute list.");
         }
 
+        char[] environmentBlock = BuildEnvironmentBlock(extraEnvironment);
+        GCHandle environmentHandle = GCHandle.Alloc(environmentBlock, GCHandleType.Pinned);
         IntPtr attributeList = Marshal.AllocHGlobal(attributeListSize);
         bool initialized = false;
         try
@@ -405,8 +420,8 @@ internal sealed class SidebarConPtySession : IDisposable
                     IntPtr.Zero,
                     IntPtr.Zero,
                     false,
-                    ExtendedStartupInfoPresent,
-                    IntPtr.Zero,
+                    ExtendedStartupInfoPresent | CreateUnicodeEnvironment,
+                    environmentHandle.AddrOfPinnedObject(),
                     directory,
                     ref startupInfo,
                     out ProcessInformation processInformation))
@@ -425,7 +440,51 @@ internal sealed class SidebarConPtySession : IDisposable
             }
 
             Marshal.FreeHGlobal(attributeList);
+            if (environmentHandle.IsAllocated)
+            {
+                environmentHandle.Free();
+            }
         }
+    }
+
+    private static char[] BuildEnvironmentBlock(IReadOnlyDictionary<string, string>? extraEnvironment)
+    {
+        var merged = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (System.Collections.DictionaryEntry entry in Environment.GetEnvironmentVariables())
+        {
+            if (entry.Key is not string key || string.IsNullOrEmpty(key) || key.Contains('=') || key.Contains('\0'))
+                continue;
+            if (key.StartsWith("LLMGATEWAY_", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (entry.Value is string value && !value.Contains('\0'))
+                merged[key] = value;
+        }
+
+        merged["TERM"] = "xterm-256color";
+        merged["COLORTERM"] = "truecolor";
+
+        if (extraEnvironment is not null)
+        {
+            foreach (var (key, value) in extraEnvironment)
+            {
+                if (string.IsNullOrEmpty(key) || key.Contains('=') || key.Contains('\0'))
+                    continue;
+                if (value is null)
+                    merged.Remove(key);
+                else if (!value.Contains('\0'))
+                    merged[key] = value;
+            }
+        }
+
+        var builder = new StringBuilder();
+        foreach (var (key, value) in merged)
+        {
+            builder.Append(key).Append('=').Append(value).Append('\0');
+        }
+        builder.Append('\0');
+        if (builder.Length == 1)
+            builder.Append('\0');
+        return builder.ToString().ToCharArray();
     }
 
     private async Task PumpInputAsync()

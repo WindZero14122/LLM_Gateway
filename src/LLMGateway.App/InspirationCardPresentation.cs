@@ -49,3 +49,9 @@ public static class InspirationCardPresentation
         return isAttachedController;
     }
 }
+
+public static class InspirationSaveStatePolicy
+{
+    public static bool HasUnsavedCreateDraft(string? text, int pendingImageCount)
+        => !string.IsNullOrWhiteSpace(text) || pendingImageCount > 0;
+}

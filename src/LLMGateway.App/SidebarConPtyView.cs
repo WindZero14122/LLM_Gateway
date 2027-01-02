@@ -1,8 +1,10 @@
 using System.Text.Json;
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
+using Windows.UI;
 
 namespace LLMGateway.App;
 
@@ -12,6 +14,8 @@ internal sealed class SidebarConPtyView : Grid
     private const string DocumentUri = "https://llmgateway-terminal-assets.invalid/index.html";
     private const int MaxInputCharsPerMessage = 4096;
     private const int MaxBridgeMessageChars = 128 * 1024;
+    private const int MaxCopyChars = 64 * 1024;
+    private const int MaxPasteChunkChars = 16 * 1024;
     private const int WriteChunkSize = 64 * 1024;
     private static readonly TimeSpan PreparationTimeout = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan AcknowledgementTimeout = TimeSpan.FromSeconds(15);
@@ -29,6 +33,7 @@ internal sealed class SidebarConPtyView : Grid
     private long _nextSequence;
     private string? _userDataFolder;
     private Exception? _rendererFailure;
+    private object? _pendingThemeMessage;
     private bool _inputEnabled = true;
     private bool _closed;
 
@@ -38,7 +43,8 @@ internal sealed class SidebarConPtyView : Grid
         _webView = new WebView2
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch
+            VerticalAlignment = VerticalAlignment.Stretch,
+            DefaultBackgroundColor = Colors.Transparent
         };
         AutomationProperties.SetName(_webView, "交互式终端");
         AutomationProperties.SetAutomationId(_webView, "SidebarConPtyWebView");
@@ -50,6 +56,13 @@ internal sealed class SidebarConPtyView : Grid
 
     public event Action<int, int>? ViewportChanged;
     public event Action<string>? InputReceived;
+    public event Action<string>? CopyRequested;
+    public event Action? PasteRequested;
+    public event Action<string>? WorkingDirectoryChanged;
+    public event Action<string, int?>? CommandStateChanged;
+    public event Action? UserCommandSubmitted;
+    public event Action<double>? FontSizeChanged;
+    public event Action? ElementMarkerRequested;
     public event Action<Exception>? RendererFailed;
 
     public Task PrepareAsync()
@@ -128,6 +141,87 @@ internal sealed class SidebarConPtyView : Grid
         _webView.Focus(FocusState.Programmatic);
         if (_documentReady.Task.IsCompletedSuccessfully)
             PostControlMessage(new { type = "focus" });
+    }
+
+    public void ApplyAppearance(SidebarTerminalSurfaceSpec spec, bool isLightTheme, double fontSize)
+    {
+        VerifyUiThread();
+        if (_closed)
+            return;
+
+        var useTransparent = !spec.UseHighContrastSystemColors && spec.ScrimA == 0;
+        if (spec.UseHighContrastSystemColors)
+        {
+            _webView.DefaultBackgroundColor = Colors.Transparent;
+        }
+        else if (useTransparent)
+        {
+            _webView.DefaultBackgroundColor = Colors.Transparent;
+        }
+        else
+        {
+            _webView.DefaultBackgroundColor = Color.FromArgb(255, spec.ScrimR, spec.ScrimG, spec.ScrimB);
+        }
+
+        var effectiveLight = isLightTheme && !spec.UseHighContrastSystemColors && (useTransparent || spec.ScrimA == 0);
+        var bgCss = useTransparent
+            ? "transparent"
+            : spec.UseHighContrastSystemColors
+                ? "#000000"
+                : $"#{spec.ScrimR:x2}{spec.ScrimG:x2}{spec.ScrimB:x2}";
+        var fgCss = spec.UseHighContrastSystemColors
+            ? "#ffffff"
+            : effectiveLight ? "#1c1e23" : "#e8ebf1";
+        var cursorCss = spec.UseHighContrastSystemColors
+            ? "#ffffff"
+            : effectiveLight ? "#1a73e8" : "#4ac3f6";
+        var selectionCss = spec.UseHighContrastSystemColors
+            ? "#264f78"
+            : effectiveLight ? "rgba(38, 79, 120, 0.28)" : "rgba(38, 79, 120, 0.65)";
+
+        var message = new
+        {
+            type = "theme",
+            background = bgCss,
+            foreground = fgCss,
+            cursor = cursorCss,
+            selectionBackground = selectionCss,
+            isLight = effectiveLight,
+            fontSize = Math.Clamp(fontSize, SidebarTerminalLogic.MinFontSizeDip, SidebarTerminalLogic.MaxFontSizeDip)
+        };
+        _pendingThemeMessage = message;
+        if (_documentReady.Task.IsCompletedSuccessfully)
+            PostControlMessage(message);
+    }
+
+    public void Paste(string text)
+    {
+        VerifyUiThread();
+        if (_closed || string.IsNullOrEmpty(text) || !_inputEnabled)
+            return;
+
+        if (!_documentReady.Task.IsCompletedSuccessfully)
+            return;
+
+        for (var offset = 0; offset < text.Length;)
+        {
+            var end = Math.Min(text.Length, offset + MaxPasteChunkChars);
+            if (end < text.Length && char.IsHighSurrogate(text[end - 1]))
+                end--;
+            if (end <= offset)
+                end = Math.Min(text.Length, offset + 2);
+            PostControlMessage(new { type = "paste", text = text[offset..end] });
+            offset = end;
+        }
+    }
+
+    public void Clear()
+    {
+        VerifyUiThread();
+        if (_closed || !_documentReady.Task.IsCompletedSuccessfully)
+            return;
+
+        PostControlMessage(new { type = "clear" });
     }
 
     public void Close()
@@ -292,6 +386,8 @@ internal sealed class SidebarConPtyView : Grid
                     UpdateViewportFromMessage(message);
                     _documentReady.TrySetResult(true);
                     PostControlMessage(new { type = "inputEnabled", enabled = _inputEnabled });
+                    if (_pendingThemeMessage is { } themeMessage)
+                        PostControlMessage(themeMessage);
                     break;
                 case "viewport":
                     UpdateViewportFromMessage(message);
@@ -309,6 +405,52 @@ internal sealed class SidebarConPtyView : Grid
                         return;
                     }
                     InputReceived?.Invoke(input);
+                    break;
+                case "copy":
+                    if (message.TryGetProperty("text", out var copyElement) &&
+                        copyElement.ValueKind == JsonValueKind.String &&
+                        copyElement.GetString() is { Length: > 0 and <= MaxCopyChars } copyText)
+                        CopyRequested?.Invoke(copyText);
+                    break;
+                case "requestPaste":
+                    PasteRequested?.Invoke();
+                    break;
+                case "cwd":
+                    if (message.TryGetProperty("path", out var cwdElement) &&
+                        cwdElement.ValueKind == JsonValueKind.String &&
+                        cwdElement.GetString() is { Length: > 0 and <= 1024 } cwdPath &&
+                        !cwdPath.Contains('\0'))
+                        WorkingDirectoryChanged?.Invoke(cwdPath);
+                    break;
+                case "commandState":
+                    if (message.TryGetProperty("state", out var stateElement) &&
+                        stateElement.ValueKind == JsonValueKind.String &&
+                        stateElement.GetString() is { } cmdState &&
+                        cmdState is "A" or "B" or "C" or "D")
+                    {
+                        int? exitCode = null;
+                        if (message.TryGetProperty("exitCode", out var exitElement) &&
+                            exitElement.ValueKind == JsonValueKind.Number &&
+                            exitElement.TryGetInt32(out var parsedExit))
+                            exitCode = parsedExit;
+                        CommandStateChanged?.Invoke(cmdState, exitCode);
+                    }
+                    break;
+                case "userCommandSubmitted":
+                    UserCommandSubmitted?.Invoke();
+                    break;
+                case "fontSizeChanged":
+                    if (message.TryGetProperty("fontSize", out var fontSizeElement) &&
+                        fontSizeElement.ValueKind == JsonValueKind.Number &&
+                        fontSizeElement.TryGetDouble(out var newFontSize) &&
+                        double.IsFinite(newFontSize))
+                        FontSizeChanged?.Invoke(Math.Clamp(newFontSize, SidebarTerminalLogic.MinFontSizeDip, SidebarTerminalLogic.MaxFontSizeDip));
+                    break;
+                case "shortcut":
+                    if (message.TryGetProperty("action", out var actionElement) &&
+                        actionElement.ValueKind == JsonValueKind.String &&
+                        string.Equals(actionElement.GetString(), "elementMarker", StringComparison.Ordinal))
+                        ElementMarkerRequested?.Invoke();
                     break;
                 case "writeAck":
                 case "resetAck":

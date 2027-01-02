@@ -383,4 +383,57 @@ public sealed class InspirationVoiceTypingTests
             base.Dispose(disposing);
         }
     }
+
+    [Fact]
+    public void Inspiration_save_state_policy_flags_text_or_pending_images_as_unsaved()
+    {
+        Assert.False(InspirationSaveStatePolicy.HasUnsavedCreateDraft(null, 0));
+        Assert.False(InspirationSaveStatePolicy.HasUnsavedCreateDraft(string.Empty, 0));
+        Assert.False(InspirationSaveStatePolicy.HasUnsavedCreateDraft("   \r\n\t ", 0));
+        Assert.True(InspirationSaveStatePolicy.HasUnsavedCreateDraft("idea", 0));
+        Assert.True(InspirationSaveStatePolicy.HasUnsavedCreateDraft(string.Empty, 1));
+        Assert.True(InspirationSaveStatePolicy.HasUnsavedCreateDraft("   ", 2));
+    }
+
+    [Fact]
+    public void Inspiration_page_removes_edit_voice_button_and_moves_create_save_indicator_to_focus_underline()
+    {
+        var repoRoot = FindRepositoryRoot();
+        var xamlPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationPage.xaml");
+        var csPath = Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationPage.xaml.cs");
+
+        var xaml = File.ReadAllText(xamlPath);
+        var cs = File.ReadAllText(csPath);
+
+        Assert.DoesNotContain("EditVoiceButton", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditVoiceIcon", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditVoiceError", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditVoiceButton", cs, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditVoiceIcon", cs, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditVoiceError", cs, StringComparison.Ordinal);
+        Assert.DoesNotContain("_voiceTargetIsEdit", cs, StringComparison.Ordinal);
+
+        Assert.Contains("CreateVoiceButton", xaml, StringComparison.Ordinal);
+        Assert.Contains("CreateSaveButton", xaml, StringComparison.Ordinal);
+        Assert.Contains("PlaceholderText=\"首行标题，后续正文 · Ctrl+S 保存\"", xaml, StringComparison.Ordinal);
+
+        var createGridStart = xaml.IndexOf("x:Name=\"ContentBox\"", StringComparison.Ordinal);
+        var createErrorStart = xaml.IndexOf("x:Name=\"CreateVoiceError\"", createGridStart, StringComparison.Ordinal);
+        Assert.True(createGridStart >= 0 && createErrorStart > createGridStart);
+        var createInputBlock = xaml[createGridStart..createErrorStart];
+        Assert.DoesNotContain("InspirationSaveStateSavedBrush", createInputBlock, StringComparison.Ordinal);
+
+        Assert.Contains("TextControlBorderBrushFocused", cs, StringComparison.Ordinal);
+        Assert.Contains("InspirationSaveStatePolicy.HasUnsavedCreateDraft", cs, StringComparison.Ordinal);
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        for (var current = AppContext.BaseDirectory; !string.IsNullOrEmpty(current); current = Directory.GetParent(current)?.FullName)
+        {
+            if (File.Exists(Path.Combine(current, "LLMGateway.slnx")))
+                return current;
+        }
+        throw new DirectoryNotFoundException("Could not locate the LLM Gateway repository root.");
+    }
 }

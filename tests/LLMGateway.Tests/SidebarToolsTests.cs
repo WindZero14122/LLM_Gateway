@@ -168,4 +168,38 @@ public sealed class SidebarPowerShellProcessTests
             directory.Delete();
         }
     }
+
+    [Fact]
+    public async Task Terminal_executes_multiline_script_with_comments_and_backtick_continuations()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var session = SidebarPowerShellSession.Start(Path.GetTempPath());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        const string script = "# 1. First step comment\r\n" +
+                              "$items = @(\r\n" +
+                              "    'alpha', `\r\n" +
+                              "    'beta'\r\n" +
+                              ")\r\n" +
+                              "# 2. Second step comment\r\n" +
+                              "[Console]::WriteLine('ML:' + ($items -join '+'))";
+
+        await session.SendAsync(script);
+        var collected = new StringBuilder();
+        var succeeded = false;
+        while (true)
+        {
+            var output = session.TakeOutput();
+            collected.Append(output.Text);
+            if (output.CommandCompleted)
+            {
+                succeeded = output.CommandSucceeded;
+                break;
+            }
+            await Task.Delay(25, timeout.Token);
+        }
+
+        Assert.True(succeeded);
+        Assert.Contains("ML:alpha+beta", collected.ToString(), StringComparison.Ordinal);
+    }
 }

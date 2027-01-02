@@ -7,6 +7,7 @@ internal sealed class SidebarPowerShellSession : IDisposable
 {
     internal const int TranscriptLimit = 64 * 1024;
     private const int MaximumCompletionFrameLength = 192 * 1024;
+    private const string Base64CommandPrefix = "\u001dB64:";
     private static readonly UTF8Encoding Utf8 = new(false);
     private static string CreateBootstrap(string completionMarker) => $$"""
         [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
@@ -16,13 +17,19 @@ internal sealed class SidebarPowerShellSession : IDisposable
         $PSDefaultParameterValues['Get-Content:Encoding'] = 'UTF8'
         $ProgressPreference = 'SilentlyContinue'
         Set-Location -LiteralPath ([Environment]::CurrentDirectory) -ErrorAction Stop
+        $__gatewayB64Prefix = ([char]29).ToString() + 'B64:'
         while ($null -ne ($__gatewayLine = [Console]::ReadLine())) {
             $__gatewayPreviousError = $Error[0]
             $__gatewaySucceeded = $false
             $__gatewayInvocationSucceeded = $true
+            $__gatewayScriptText = if ($__gatewayLine.StartsWith($__gatewayB64Prefix, [System.StringComparison]::Ordinal)) {
+                [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($__gatewayLine.Substring($__gatewayB64Prefix.Length)))
+            } else {
+                $__gatewayLine
+            }
             try {
                 # Capture the last pipeline status inside the submitted block, before wrapper commands overwrite it.
-                $__gatewayScript = [ScriptBlock]::Create($__gatewayLine + "`n`n" + '$__gatewayInvocationSucceeded = $?')
+                $__gatewayScript = [ScriptBlock]::Create($__gatewayScriptText + "`n`n" + '$__gatewayInvocationSucceeded = $?')
                 . $__gatewayScript 2>&1 3>&1 | ForEach-Object {
                     if ($_ -is [System.Management.Automation.WarningRecord]) {
                         [Console]::Out.WriteLine('WARNING: ' + $_.Message)
@@ -72,11 +79,14 @@ internal sealed class SidebarPowerShellSession : IDisposable
 
     public Task Completion { get; }
 
-    public static SidebarPowerShellSession Start(string directory)
+    public static SidebarPowerShellSession Start(string directory, string? executablePath = null)
     {
+        var resolvedExecutable = string.IsNullOrWhiteSpace(executablePath)
+            ? Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe")
+            : executablePath;
         var start = new ProcessStartInfo
         {
-            FileName = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
+            FileName = resolvedExecutable,
             WorkingDirectory = directory,
             CreateNoWindow = true,
             UseShellExecute = false,
@@ -106,7 +116,17 @@ internal sealed class SidebarPowerShellSession : IDisposable
         return new SidebarPowerShellSession(process, completionFramePrefix);
     }
 
-    public Task SendAsync(string command) => _process.StandardInput.WriteLineAsync(command);
+    public Task SendAsync(string command)
+    {
+        if (command.IndexOfAny(['\r', '\n']) >= 0)
+        {
+            var normalized = command.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+            var encoded = Convert.ToBase64String(Utf8.GetBytes(normalized));
+            return _process.StandardInput.WriteLineAsync(Base64CommandPrefix + encoded);
+        }
+
+        return _process.StandardInput.WriteLineAsync(command);
+    }
 
     public SidebarPowerShellOutput TakeOutput()
     {

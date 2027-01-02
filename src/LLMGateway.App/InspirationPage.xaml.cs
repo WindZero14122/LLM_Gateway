@@ -94,9 +94,12 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private CancellationTokenSource? _voiceTranscriptionCts;
     private bool _voiceRecording;
     private bool _voiceTranscribing;
-    private bool _voiceTargetIsEdit;
     private int _voiceSelectionStart;
     private int _voiceSelectionLength;
+    private readonly Windows.UI.ViewManagement.AccessibilitySettings _accessibilitySettings = new();
+    private readonly LinearGradientBrush _createFocusBorderBrush;
+    private readonly GradientStop _createFocusUnderlineStop;
+    private readonly GradientStop _createFocusStrokeStop;
 
     public event Action<bool>? AlwaysOnTopChanged;
     public event Action<SidebarPageLevel>? PageLevelChanged;
@@ -217,10 +220,23 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     public InspirationPage()
     {
         InitializeComponent();
+        _createFocusUnderlineStop = new GradientStop { Offset = 1.0, Color = ((SolidColorBrush)Resources["InspirationSaveStateSavedBrush"]).Color };
+        _createFocusStrokeStop = new GradientStop { Offset = 1.0, Color = ResolveCreateFocusStrokeColor() };
+        _createFocusBorderBrush = new LinearGradientBrush
+        {
+            MappingMode = BrushMappingMode.Absolute,
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(0, 2),
+            RelativeTransform = new ScaleTransform { ScaleY = -1, CenterY = 0.5 }
+        };
+        _createFocusBorderBrush.GradientStops.Add(_createFocusUnderlineStop);
+        _createFocusBorderBrush.GradientStops.Add(_createFocusStrokeStop);
+        UpdateCreateSaveStateIndicator();
         ContentBox.TextChanged += (_, _) =>
         {
             CreateVoiceError.Visibility = Visibility.Collapsed;
             UpdateContentBoxHeight();
+            UpdateCreateSaveStateIndicator();
         };
         ContentBox.SizeChanged += (_, args) =>
         {
@@ -229,7 +245,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         };
         EditContentBox.TextChanged += (_, _) =>
         {
-            EditVoiceError.Visibility = Visibility.Collapsed;
             UpdateEditContentBoxHeight();
             UpdateEditSaveStateIndicator();
         };
@@ -238,6 +253,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
                 UpdateEditContentBoxHeight();
         };
+        ActualThemeChanged += (_, _) => UpdateCreateSaveStateIndicator();
         ItemsListView.ItemsSource = _cards;
         ArchivedItemsListView.ItemsSource = _archivedCards;
         MergeSelectedItemsList.ItemsSource = _mergeCards;
@@ -830,28 +846,26 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private void VoiceInput_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
-        var edit = ReferenceEquals(sender, EditVoiceButton);
         if (_voiceTranscribing)
             return;
 
         if (_voiceRecording)
         {
-            if (_voiceTargetIsEdit == edit)
-                await StopVoiceRecordingAndTranscribeAsync();
+            await StopVoiceRecordingAndTranscribeAsync();
             return;
         }
 
-        await StartVoiceRecordingAsync(edit);
+        await StartVoiceRecordingAsync();
     }, nameof(VoiceInput_Click), _ =>
     {
         CancelVoiceInput();
         ShowStatus("语音输入发生异常，请重试。", InfoBarSeverity.Error);
     });
 
-    private async Task StartVoiceRecordingAsync(bool edit)
+    private async Task StartVoiceRecordingAsync()
     {
-        var box = edit ? EditContentBox : ContentBox;
-        var error = edit ? EditVoiceError : CreateVoiceError;
+        var box = ContentBox;
+        var error = CreateVoiceError;
         error.Visibility = Visibility.Collapsed;
         if (_shutDown || !_pageLoaded || box.XamlRoot is null || box.IsReadOnly || !box.IsEnabled)
             return;
@@ -875,7 +889,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             return;
         }
 
-        _voiceTargetIsEdit = edit;
         _voiceSelectionStart = box.SelectionStart;
         _voiceSelectionLength = box.SelectionLength;
 
@@ -915,9 +928,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         if (!_voiceRecording || _voiceRecorder is null)
             return;
 
-        var edit = _voiceTargetIsEdit;
-        var box = edit ? EditContentBox : ContentBox;
-        var error = edit ? EditVoiceError : CreateVoiceError;
+        var box = ContentBox;
+        var error = CreateVoiceError;
         var recorder = _voiceRecorder;
         _voiceRecorder = null;
         _voiceRecording = false;
@@ -1046,21 +1058,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         const string stopGlyph = "\uE71A";
         const string defaultTip = "点击开始/停止语音输入（使用路由页配置的 ASR 模型）";
 
-        var createRecording = _voiceRecording && !_voiceTargetIsEdit;
-        var editRecording = _voiceRecording && _voiceTargetIsEdit;
-
-        CreateVoiceIcon.Glyph = createRecording ? stopGlyph : micGlyph;
-        EditVoiceIcon.Glyph = editRecording ? stopGlyph : micGlyph;
-
-        CreateVoiceButton.IsEnabled = !_voiceTranscribing && !editRecording;
-        EditVoiceButton.IsEnabled = !_voiceTranscribing && !createRecording;
-
-        ToolTipService.SetToolTip(CreateVoiceButton, createRecording
+        CreateVoiceIcon.Glyph = _voiceRecording ? stopGlyph : micGlyph;
+        CreateVoiceButton.IsEnabled = !_voiceTranscribing;
+        ToolTipService.SetToolTip(CreateVoiceButton, _voiceRecording
             ? "点击停止录音并转写"
-            : _voiceTranscribing && !_voiceTargetIsEdit ? "正在转写…" : defaultTip);
-        ToolTipService.SetToolTip(EditVoiceButton, editRecording
-            ? "点击停止录音并转写"
-            : _voiceTranscribing && _voiceTargetIsEdit ? "正在转写…" : defaultTip);
+            : _voiceTranscribing ? "正在转写…" : defaultTip);
     }
 
     private void CreateSaveButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
@@ -1138,6 +1140,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private void RefreshPendingCreateImages()
     {
         PendingCreateImagesPanel.Children.Clear();
+        UpdateCreateSaveStateIndicator();
         if (_pendingCreateImages.Count == 0)
         {
             CreateImagePreviewArea.Visibility = Visibility.Collapsed;
@@ -1442,9 +1445,6 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     public async Task ReturnFromEditorAsync()
     {
-        if (_voiceTargetIsEdit)
-            CancelVoiceInput();
-
         if (_editingItem is null)
         {
             ResetEditor();
@@ -1574,6 +1574,31 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private void UpdateEditContentBoxHeight()
     {
         UpdateAutoGrowingTextBoxHeight(EditContentBox, _editContentMeasureBlock, 420);
+    }
+
+    private Windows.UI.Color ResolveCreateFocusStrokeColor()
+        => ActualTheme == ElementTheme.Light
+            ? Windows.UI.Color.FromArgb(0x0F, 0x00, 0x00, 0x00)
+            : Windows.UI.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF);
+
+    private void UpdateCreateSaveStateIndicator()
+    {
+        if (ContentBox is null)
+            return;
+
+        if (_accessibilitySettings.HighContrast)
+        {
+            ContentBox.Resources.Remove("TextControlBorderBrushFocused");
+            return;
+        }
+
+        var hasUnsavedDraft = InspirationSaveStatePolicy.HasUnsavedCreateDraft(ContentBox.Text, _pendingCreateImages.Count);
+        var resourceKey = hasUnsavedDraft
+            ? "InspirationSaveStateUnsavedBrush"
+            : "InspirationSaveStateSavedBrush";
+        _createFocusUnderlineStop.Color = ((SolidColorBrush)Resources[resourceKey]).Color;
+        _createFocusStrokeStop.Color = ResolveCreateFocusStrokeColor();
+        ContentBox.Resources["TextControlBorderBrushFocused"] = _createFocusBorderBrush;
     }
 
     private void UpdateEditSaveStateIndicator()

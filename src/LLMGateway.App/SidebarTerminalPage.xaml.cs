@@ -17,13 +17,17 @@ namespace LLMGateway.App;
 public sealed partial class SidebarTerminalPage : UserControl
 {
     private const string OmittedNotice = "[已省略较早的输出]\r";
-    private const int CommandLineLimit = 8192;
+    private const int CommandLineLimit = 32768;
     private const int TranscriptLimit = SidebarPowerShellSession.TranscriptLimit;
     private readonly DispatcherQueueTimer _outputTimer;
     private readonly SidebarTerminalCommandHistory _history = new();
     private readonly UISettings _uiSettings = new();
     private MainWindowBackgroundRenderState _appearanceState;
     private bool _hasAppearanceState;
+    private SidebarTerminalSettings _terminalSettings = new();
+    private SidebarTerminalSurfaceSpec _lastSurfaceSpec;
+    private bool _hasSurfaceSpec;
+    private double _terminalFontSize = SidebarTerminalLogic.DefaultFontSizeDip;
     private SidebarPowerShellSession? _session;
     private string? _projectPrimaryFolder;
     private string? _sessionDirectory;
@@ -40,8 +44,11 @@ public sealed partial class SidebarTerminalPage : UserControl
     private readonly SidebarTerminalActivity _activity = new();
 
     internal event Action? AttentionChanged;
+    internal event Action<SidebarTerminalSettings>? TerminalSettingsSelected;
+    internal event Action? OpenTerminalSettingsRequested;
+    internal event Action? ElementMarkerRequested;
     internal SidebarTerminalAttention Attention => _activity.Attention;
-    internal bool HasContent => _activity.HasExecuted || _startupFailed || ErrorBar.IsOpen ||
+    internal bool HasContent => _activity.HasExecuted || _conPtyHasUserInput || _startupFailed || ErrorBar.IsOpen ||
         (_sessionDirectory is { } directory
             ? TerminalBox.Text != $"PS {directory}> "
             : TerminalBox.Text.Length != 0);
@@ -62,7 +69,100 @@ public sealed partial class SidebarTerminalPage : UserControl
         TerminalBox.RegisterPropertyChangedCallback(Control.FontSizeProperty, (_, _) => QueueHighlights());
         ActualThemeChanged += SidebarTerminalPage_ActualThemeChanged;
         _uiSettings.AdvancedEffectsEnabledChanged += OnSystemTransparencyChanged;
+        UpdateShellButtonLabel();
     }
+
+    internal void ApplyTerminalSettings(SidebarTerminalSettings settings, bool restartIfIdle = false)
+    {
+        _terminalSettings = SidebarTerminalSettings.Normalize(settings);
+        UpdateShellButtonLabel();
+        if (_session is null && _interactiveRun is null)
+        {
+            _startupFailed = false;
+            return;
+        }
+
+        if (restartIfIdle && !HasContent && _attentionIdle())
+        {
+            Restart();
+            if (Visibility == Visibility.Visible)
+                OnActivated();
+        }
+    }
+
+    private bool _attentionIdle() => Attention != SidebarTerminalAttention.Running;
+
+    private void UpdateShellButtonLabel()
+    {
+        if (TerminalShellButton is null) return;
+        var label = SidebarTerminalShellCatalog.GetShortLabel(_terminalSettings);
+        TerminalShellButton.Content = label;
+        ToolTipService.SetToolTip(TerminalShellButton, $"切换终端程序（当前：{label}）");
+    }
+
+    private void TerminalShellMenu_Opening(object sender, object e)
+    {
+        TerminalShellMenu.Items.Clear();
+        var options = SidebarTerminalShellCatalog.DetectOptions();
+        foreach (var option in options)
+        {
+            if (option.Kind == SidebarTerminalProfileKind.Custom)
+                continue;
+
+            var isSelected = _terminalSettings.ProfileKind == option.Kind;
+            var text = option.IsAvailable
+                ? (isSelected ? $"\u2713 {option.Label}" : option.Label)
+                : $"{option.Label}（未检测到）";
+            var item = new MenuFlyoutItem
+            {
+                Text = text,
+                IsEnabled = option.IsAvailable,
+                Tag = option.Kind
+            };
+            item.Click += TerminalShellOption_Click;
+            TerminalShellMenu.Items.Add(item);
+        }
+
+        TerminalShellMenu.Items.Add(new MenuFlyoutSeparator());
+        var customItem = new MenuFlyoutItem
+        {
+            Text = _terminalSettings.ProfileKind == SidebarTerminalProfileKind.Custom
+                ? $"\u2713 自定义终端程序（{SidebarTerminalShellCatalog.GetShortLabel(_terminalSettings)}）…"
+                : "自定义终端程序…"
+        };
+        customItem.Click += (_, _) => OpenTerminalSettingsRequested?.Invoke();
+        TerminalShellMenu.Items.Add(customItem);
+    }
+
+    private void TerminalShellOption_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_closed || sender is not MenuFlyoutItem { Tag: SidebarTerminalProfileKind kind })
+            return;
+
+        if (Attention == SidebarTerminalAttention.Running)
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "切换并重启终端？",
+                Content = $"会结束「{ProjectName}」正在运行的命令，并使用新的终端程序重新启动。",
+                PrimaryButtonText = "切换并重启",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary)
+                return;
+        }
+
+        if (_closed) return;
+        var updated = _terminalSettings.Clone();
+        updated.ProfileKind = kind;
+        _terminalSettings = SidebarTerminalSettings.Normalize(updated);
+        UpdateShellButtonLabel();
+        TerminalSettingsSelected?.Invoke(_terminalSettings.Clone());
+        Restart();
+        OnActivated();
+    }, nameof(TerminalShellOption_Click));
 
     internal void SetProject(InspirationProject? project)
     {
@@ -109,7 +209,23 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     internal void OpenDirectory(string directoryPath)
     {
-        if (_closed || _interactiveRun is not null || string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+        if (_closed || string.IsNullOrWhiteSpace(directoryPath) || !Directory.Exists(directoryPath))
+            return;
+
+        if (_interactiveSession is { } conPty && _interactiveLaunchSpec is { } spec && IsShowingInteractive)
+        {
+            var cdCommand = SidebarTerminalShellCatalog.FormatChangeDirectoryCommand(spec.Family, directoryPath);
+            if (cdCommand is not null)
+            {
+                _conPtyHasUserInput = true;
+                _sessionDirectory = directoryPath;
+                conPty.TryWriteInput(cdCommand + "\r");
+            }
+            FocusCurrentView();
+            return;
+        }
+
+        if (_interactiveRun is not null)
             return;
 
         if (_session is null)
@@ -117,7 +233,7 @@ public sealed partial class SidebarTerminalPage : UserControl
             _projectPrimaryFolder = directoryPath;
             _startupFailed = false;
             TryStartSession();
-            TerminalBox.Focus(FocusState.Programmatic);
+            FocusCurrentView();
             return;
         }
 
@@ -196,6 +312,8 @@ public sealed partial class SidebarTerminalPage : UserControl
             effectiveState,
             ActualTheme == ElementTheme.Light,
             ReadSystemTransparencyEnabled());
+        _lastSurfaceSpec = spec;
+        _hasSurfaceSpec = true;
 
         if (spec.UseHighContrastSystemColors)
         {
@@ -203,6 +321,7 @@ public sealed partial class SidebarTerminalPage : UserControl
             TerminalBox.ClearValue(Control.BackgroundProperty);
             TerminalBox.ClearValue(Control.ForegroundProperty);
             ClearTerminalForegroundResources();
+            _interactiveView?.ApplyAppearance(spec, ActualTheme == ElementTheme.Light, _terminalFontSize);
             return;
         }
 
@@ -211,6 +330,7 @@ public sealed partial class SidebarTerminalPage : UserControl
         ApplyTerminalForeground(new SolidColorBrush(spec.ScrimA == 255 || ActualTheme != ElementTheme.Light
             ? Color.FromArgb(255, 232, 235, 241)
             : Color.FromArgb(255, 28, 30, 35)));
+        _interactiveView?.ApplyAppearance(spec, ActualTheme == ElementTheme.Light, _terminalFontSize);
     }
 
     private void ApplyTerminalForeground(SolidColorBrush brush)
@@ -251,7 +371,7 @@ public sealed partial class SidebarTerminalPage : UserControl
         if (_closed || _session is not null || _interactiveRun is not null) return;
         _startupFailed = false;
         TryStartSession();
-        TerminalBox.Focus(FocusState.Programmatic);
+        FocusCurrentView();
     }
 
     private void TryStartSession()
@@ -270,27 +390,52 @@ public sealed partial class SidebarTerminalPage : UserControl
             return;
         }
 
+        var shellResult = SidebarTerminalShellCatalog.ResolveLaunchSpec(_terminalSettings);
+        if (!shellResult.Succeeded || shellResult.Spec is null)
+        {
+            _startupFailed = true;
+            ShowError(shellResult.ErrorMessage ?? "无法解析所选终端程序，请在设置中检查后重试。", InfoBarSeverity.Error, "重试");
+            UpdateTerminalEditability();
+            return;
+        }
+
+        UpdateShellButtonLabel();
+        _sessionDirectory = resolution.DirectoryPath;
+        _startupFailed = false;
+        ClearError();
+        _ = StartConPtySessionAsync(resolution.DirectoryPath, shellResult.Spec);
+    }
+
+    private void StartFallbackPowerShellSession(string directoryPath, string? executablePath, string? noticeMessage = null)
+    {
+        if (_closed || _session is not null) return;
         try
         {
-            var session = SidebarPowerShellSession.Start(resolution.DirectoryPath);
+            var session = SidebarPowerShellSession.Start(directoryPath, executablePath);
             _session = session;
-            _sessionDirectory = resolution.DirectoryPath;
+            _sessionDirectory = directoryPath;
             _historyOmitted = false;
             _waitingForCommand = false;
             _startupFailed = false;
             _transcript = string.Empty;
             _history.ResetNavigation();
-            ClearError();
+            ShowInteractiveView(false, focus: false);
+            if (!string.IsNullOrWhiteSpace(noticeMessage))
+                ShowError(noticeMessage, InfoBarSeverity.Informational, null);
+            else
+                ClearError();
             AppendPrompt();
             RenderTerminal(string.Empty);
             UpdateTerminalEditability();
             _outputTimer.Start();
             _ = ObserveCompletionAsync(session);
+            if (IsForegroundTerminal?.Invoke() == true)
+                TerminalBox.Focus(FocusState.Programmatic);
         }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {
             _startupFailed = true;
-            ShowError("无法启动 PowerShell，请检查系统 Windows PowerShell 后重试。", InfoBarSeverity.Error, "重试");
+            ShowError("无法启动 PowerShell，请检查系统 PowerShell 后重试。", InfoBarSeverity.Error, "重试");
             UpdateTerminalEditability();
         }
     }
@@ -322,7 +467,7 @@ public sealed partial class SidebarTerminalPage : UserControl
         }
 
         var input = args.NewText.AsSpan(_transcript.Length);
-        if (input.Length > CommandLineLimit || input.IndexOfAny('\r', '\n') >= 0)
+        if (input.Length > CommandLineLimit)
             args.Cancel = true;
     }
 
@@ -687,6 +832,11 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     internal void ClearScreen()
     {
+        if (IsShowingInteractive && _interactiveView is { } view)
+        {
+            view.Clear();
+            return;
+        }
         if (_session is null || !CanClearScreen) return;
         var currentText = TerminalBox.Text;
         var input = currentText.StartsWith(_transcript, StringComparison.Ordinal)
@@ -786,11 +936,20 @@ public sealed partial class SidebarTerminalPage : UserControl
         UpdateTerminalEditability();
     }
 
-    private void ShowError(string message, InfoBarSeverity severity, string actionLabel)
+    private void ShowError(string message, InfoBarSeverity severity, string? actionLabel)
     {
         ErrorBar.Severity = severity;
         ErrorBar.Message = message;
-        RetryButton.Content = actionLabel;
+        if (string.IsNullOrWhiteSpace(actionLabel))
+        {
+            RetryButton.Visibility = Visibility.Collapsed;
+            RetryButton.Content = string.Empty;
+        }
+        else
+        {
+            RetryButton.Content = actionLabel;
+            RetryButton.Visibility = Visibility.Visible;
+        }
         ErrorBar.IsOpen = true;
         ErrorBar.Visibility = Visibility.Visible;
     }
