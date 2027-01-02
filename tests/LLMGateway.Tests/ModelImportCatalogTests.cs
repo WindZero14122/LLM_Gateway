@@ -1,4 +1,5 @@
 using LLMGateway.App;
+using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 
 namespace LLMGateway.Tests;
@@ -153,5 +154,41 @@ public sealed class ModelImportCatalogTests
         gesture.CompositionStarted();
         gesture.CompositionEnded(310);
         Assert.False(gesture.Release(physicalEnter: true));
+    }
+
+    [Fact]
+    public void CollectExistingUpstreamIds_filters_by_provider_ignores_blanks_and_deduplicates()
+    {
+        StoredProviderModel Row(string id, string providerId, string upstreamId)
+            => new(id, providerId, upstreamId, upstreamId, "{}", true, 0);
+
+        var rows = new[]
+        {
+            Row("m1", "prov-a", "gpt-4.1"),
+            Row("m2", "PROV-A", "GPT-4.1"),
+            Row("m3", "prov-a", "claude-3.7"),
+            Row("m4", "prov-a", "   "),
+            Row("m5", "prov-b", "gemini-2.5"),
+        };
+
+        var existing = ModelImportCatalog.CollectExistingUpstreamIds(rows, "prov-a");
+        Assert.Equal(new[] { "gpt-4.1", "claude-3.7" }, existing);
+
+        var catalog = new ModelImportCatalog<OAuthModelOption>(
+            static model => model.Id,
+            static model => model.DisplayName,
+            existing);
+        catalog.ReplaceSnapshot([
+            new OAuthModelOption("GPT-4.1", "GPT-4.1"),
+            new OAuthModelOption("new-model", "New Model"),
+            new OAuthModelOption("gemini-2.5", "Gemini 2.5"),
+        ]);
+
+        Assert.True(catalog.IsSelected("GPT-4.1"));
+        Assert.False(catalog.IsSelected("new-model"));
+        Assert.False(catalog.IsSelected("gemini-2.5"));
+        Assert.Equal(new[] { "GPT-4.1" }, catalog.SelectedModels().Select(static model => model.Id));
+        Assert.Equal(3, catalog.Filter(string.Empty).Count);
+        Assert.DoesNotContain(catalog.Filter(string.Empty), static model => model.Id == "claude-3.7");
     }
 }
