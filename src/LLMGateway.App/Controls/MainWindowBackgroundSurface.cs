@@ -854,14 +854,14 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _appliedLightPalette = isLight;
 
         _imageBackdropRect.Fill = new SolidColorBrush(isLight
-            ? Color.FromArgb(255, 243, 246, 252)
-            : Color.FromArgb(255, 18, 22, 30));
+            ? Color.FromArgb(255, 245, 245, 245)
+            : Color.FromArgb(255, 18, 18, 18));
         _scrimBaseRect.Fill = new SolidColorBrush(isLight
             ? Color.FromArgb(255, 255, 255, 255)
-            : Color.FromArgb(255, 11, 15, 23));
+            : Color.FromArgb(255, 0, 0, 0));
 
         _frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight);
-        _liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);
+        _liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateWindowLiquidGlassBackgroundBrush(isLight);
 
         _liquidGlassSheenRect.Fill = LiquidGlassLighting.CreateXamlBrush(isLight, LiquidGlassLightLayer.Sheen);
 

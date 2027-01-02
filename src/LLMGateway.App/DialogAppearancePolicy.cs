@@ -74,23 +74,21 @@ internal static class DialogAppearancePolicy
                 SurfaceKind: DialogSurfaceKind.LiquidGlass,
                 UseSolidSystemFallback: false,
                 TintA: 255,
-                TintR: input.IsLightTheme ? (byte)248 : (byte)26,
-                TintG: input.IsLightTheme ? (byte)251 : (byte)32,
-                TintB: input.IsLightTheme ? (byte)255 : (byte)46,
+                TintR: input.IsLightTheme ? (byte)255 : (byte)0,
+                TintG: input.IsLightTheme ? (byte)255 : (byte)0,
+                TintB: input.IsLightTheme ? (byte)255 : (byte)0,
                 TintOpacity: hasDynamicBackdrop
                     ? (input.IsLightTheme ? 0.40 : 0.36)
                     : (input.IsLightTheme ? 0.46 : 0.42),
-                LuminosityOpacity: hasDynamicBackdrop
-                    ? (input.IsLightTheme ? 0.54 : 0.48)
-                    : (input.IsLightTheme ? 0.60 : 0.52),
+                LuminosityOpacity: 0.0,
                 FallbackA: (byte)(input.IsLightTheme ? 210 : 202),
-                FallbackR: input.IsLightTheme ? (byte)246 : (byte)24,
-                FallbackG: input.IsLightTheme ? (byte)249 : (byte)30,
-                FallbackB: input.IsLightTheme ? (byte)255 : (byte)44,
+                FallbackR: input.IsLightTheme ? (byte)245 : (byte)24,
+                FallbackG: input.IsLightTheme ? (byte)245 : (byte)24,
+                FallbackB: input.IsLightTheme ? (byte)245 : (byte)24,
                 BorderA: (byte)(input.IsLightTheme ? 180 : 110),
-                BorderR: input.IsLightTheme ? (byte)255 : (byte)220,
-                BorderG: input.IsLightTheme ? (byte)255 : (byte)234,
-                BorderB: (byte)255,
+                BorderR: input.IsLightTheme ? (byte)255 : (byte)232,
+                BorderG: input.IsLightTheme ? (byte)255 : (byte)232,
+                BorderB: input.IsLightTheme ? (byte)255 : (byte)232,
                 SmokeA: (byte)(hasDynamicBackdrop
                     ? (input.IsLightTheme ? 96 : 136)
                     : (input.IsLightTheme ? 72 : 112)),
@@ -102,23 +100,21 @@ internal static class DialogAppearancePolicy
                 SurfaceKind: DialogSurfaceKind.FrostedGlass,
                 UseSolidSystemFallback: false,
                 TintA: 255,
-                TintR: input.IsLightTheme ? (byte)244 : (byte)28,
-                TintG: input.IsLightTheme ? (byte)247 : (byte)32,
-                TintB: input.IsLightTheme ? (byte)252 : (byte)40,
+                TintR: input.IsLightTheme ? (byte)255 : (byte)0,
+                TintG: input.IsLightTheme ? (byte)255 : (byte)0,
+                TintB: input.IsLightTheme ? (byte)255 : (byte)0,
                 TintOpacity: hasDynamicBackdrop
-                    ? (input.IsLightTheme ? 0.72 : 0.68)
-                    : (input.IsLightTheme ? 0.66 : 0.62),
-                LuminosityOpacity: hasDynamicBackdrop
-                    ? (input.IsLightTheme ? 0.84 : 0.76)
-                    : (input.IsLightTheme ? 0.78 : 0.70),
+                    ? (input.IsLightTheme ? 0.62 : 0.58)
+                    : (input.IsLightTheme ? 0.56 : 0.52),
+                LuminosityOpacity: 0.0,
                 FallbackA: (byte)(input.IsLightTheme ? 238 : 232),
-                FallbackR: input.IsLightTheme ? (byte)244 : (byte)28,
-                FallbackG: input.IsLightTheme ? (byte)247 : (byte)32,
-                FallbackB: input.IsLightTheme ? (byte)252 : (byte)40,
+                FallbackR: input.IsLightTheme ? (byte)245 : (byte)24,
+                FallbackG: input.IsLightTheme ? (byte)245 : (byte)24,
+                FallbackB: input.IsLightTheme ? (byte)245 : (byte)24,
                 BorderA: (byte)(input.IsLightTheme ? 86 : 78),
-                BorderR: input.IsLightTheme ? (byte)28 : (byte)235,
+                BorderR: input.IsLightTheme ? (byte)34 : (byte)240,
                 BorderG: input.IsLightTheme ? (byte)34 : (byte)240,
-                BorderB: input.IsLightTheme ? (byte)46 : (byte)250,
+                BorderB: input.IsLightTheme ? (byte)34 : (byte)240,
                 SmokeA: (byte)(hasDynamicBackdrop
                     ? (input.IsLightTheme ? 96 : 136)
                     : (input.IsLightTheme ? 76 : 116)),

@@ -100,25 +100,37 @@ public sealed class DialogAppearanceAndModalPickerTests
     }
 
     [Fact]
-    public void Liquid_glass_dialog_has_a_clearer_surface_than_frosted_glass()
+    public void Liquid_glass_dialog_has_a_clearer_surface_than_frosted_glass_and_both_are_neutral()
     {
         foreach (var isLight in new[] { false, true })
+        foreach (var mode in new[] { MainWindowBackgroundMode.Default, MainWindowBackgroundMode.LiquidRainbow })
         {
             var liquid = DialogAppearancePolicy.Resolve(new DialogAppearanceInput(
                 WindowMaterialStyle.LiquidGlass,
-                MainWindowBackgroundMode.LiquidRainbow,
+                mode,
                 isLight,
                 IsHighContrast: false,
                 SystemTransparencyEnabled: true));
             var frosted = DialogAppearancePolicy.Resolve(new DialogAppearanceInput(
                 WindowMaterialStyle.FrostedGlass,
-                MainWindowBackgroundMode.LiquidRainbow,
+                mode,
                 isLight,
                 IsHighContrast: false,
                 SystemTransparencyEnabled: true));
 
             Assert.True(liquid.TintOpacity < frosted.TintOpacity);
-            Assert.True(liquid.LuminosityOpacity < frosted.LuminosityOpacity);
+            Assert.Equal(0.0, liquid.LuminosityOpacity);
+            Assert.Equal(0.0, frosted.LuminosityOpacity);
+
+            foreach (var spec in new[] { liquid, frosted })
+            {
+                Assert.Equal(spec.TintR, spec.TintG);
+                Assert.Equal(spec.TintG, spec.TintB);
+                Assert.Equal(spec.FallbackR, spec.FallbackG);
+                Assert.Equal(spec.FallbackG, spec.FallbackB);
+                Assert.Equal(spec.BorderR, spec.BorderG);
+                Assert.Equal(spec.BorderG, spec.BorderB);
+            }
         }
     }
 

@@ -7,6 +7,7 @@
 - 修复多行命令（含 `#` 注释、反引号续行和多条连续命令）在侧边栏终端无法执行的问题；当交互终端组件不可用时，PowerShell 兼容文本模式也支持保留多行粘贴、`Shift+Enter` 换行和 Base64 分帧多行脚本执行。
 - 灵感新建框（`ContentBox`）移除底部常驻绿色装饰条，改为将保存/未保存显色逻辑（干净绿色 `#FF3EB958`、有未保存草稿或待保存图片黄色 `#FFEDB820`）实时写入 WinUI `TextBox` 的底部焦点状态指示条，并将占位提示文案精简为「首行标题，后续正文 · Ctrl+S 保存」。
 - 移除灵感编辑页面的语音输入按钮（`EditVoiceButton`）及相关编辑态语音错误提示，保留新建框语音输入（使用路由页配置的 ASR 模型）和保存按钮。
+- 修复「毛玻璃（FrostedGlass）」与「液态玻璃（LiquidGlass）」背景模糊导致桌面壁纸与自定义背景色调偏移的问题：新增 `NeutralDesktopAcrylicBackdrop` 替代默认 `DesktopAcrylicBackdrop`，将窗口级与全部应用内玻璃/弹窗/下拉菜单的 `LuminosityOpacity` 归零，清除所有蓝偏色并使用严格中性无色偏色值（`R == G == B`），保持 `HighContrastNone` 与系统云母（`Mica`）原有行为不变。
 
 ## 1.26.0
 

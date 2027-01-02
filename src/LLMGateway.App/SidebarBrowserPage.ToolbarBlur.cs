@@ -38,8 +38,8 @@ public sealed partial class SidebarBrowserPage
         TopBarOverlay.Background = new SolidColorBrush(highContrast
             ? new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Background)
             : isLight
-                ? Color.FromArgb(_toolbarBlurAllowed ? (byte)172 : (byte)255, 248, 251, 255)
-                : Color.FromArgb(_toolbarBlurAllowed ? (byte)168 : (byte)255, 23, 29, 42));
+                ? Color.FromArgb(_toolbarBlurAllowed ? (byte)172 : (byte)255, 248, 248, 248)
+                : Color.FromArgb(_toolbarBlurAllowed ? (byte)168 : (byte)255, 24, 24, 24));
         StopToolbarBlur();
         StartToolbarBlur();
     }

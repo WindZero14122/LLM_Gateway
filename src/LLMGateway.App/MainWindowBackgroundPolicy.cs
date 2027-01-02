@@ -358,8 +358,8 @@ internal static class MainWindowBackgroundPolicy
     }
 
     internal static FrostedCardMaterialSpec ResolveFrostedCardMaterial(bool isLightTheme) => isLightTheme
-        ? new(94, 0.34, 0.50, 115)
-        : new(84, 0.30, 0.40, 108);
+        ? new(94, 0.34, 0.0, 115)
+        : new(84, 0.30, 0.0, 108);
 
     internal static double ResolveFrostedHintOpacity(MainWindowBackgroundRenderState state, bool isLightTheme, double normalOpacity) =>
         isLightTheme && state.EffectiveMaterialStyle == WindowMaterialStyle.FrostedGlass &&
@@ -370,15 +370,28 @@ internal static class MainWindowBackgroundPolicy
     internal static FrostedGlassBackdropSpec ResolveFrostedGlassCustomOverlay(bool isLightTheme) =>
         isLightTheme
             ? new FrostedGlassBackdropSpec(
-                TintR: 246, TintG: 249, TintB: 253,
-                TintOpacity: 0.28,
-                LuminosityOpacity: 0.44,
-                FallbackA: 112, FallbackR: 245, FallbackG: 248, FallbackB: 253)
+                TintR: 255, TintG: 255, TintB: 255,
+                TintOpacity: 0.06,
+                LuminosityOpacity: 0.0,
+                FallbackA: 112, FallbackR: 245, FallbackG: 245, FallbackB: 245)
             : new FrostedGlassBackdropSpec(
-                TintR: 40, TintG: 46, TintB: 58,
-                TintOpacity: 0.24,
-                LuminosityOpacity: 0.38,
-                FallbackA: 108, FallbackR: 34, FallbackG: 40, FallbackB: 50);
+                TintR: 0, TintG: 0, TintB: 0,
+                TintOpacity: 0.06,
+                LuminosityOpacity: 0.0,
+                FallbackA: 108, FallbackR: 24, FallbackG: 24, FallbackB: 24);
+
+    internal static FrostedGlassBackdropSpec ResolveLiquidGlassCustomOverlay(bool isLightTheme) =>
+        isLightTheme
+            ? new FrostedGlassBackdropSpec(
+                TintR: 255, TintG: 255, TintB: 255,
+                TintOpacity: 0.04,
+                LuminosityOpacity: 0.0,
+                FallbackA: 58, FallbackR: 245, FallbackG: 245, FallbackB: 245)
+            : new FrostedGlassBackdropSpec(
+                TintR: 0, TintG: 0, TintB: 0,
+                TintOpacity: 0.04,
+                LuminosityOpacity: 0.0,
+                FallbackA: 58, FallbackR: 24, FallbackG: 24, FallbackB: 24);
 
     internal static string GetModeDescription(MainWindowBackgroundMode mode) => mode switch
     {

@@ -90,11 +90,11 @@ public partial class App
                 else
                     Check(host.SystemBackdrop is null, "Unsupported DesktopAcrylic and Mica fall back to null backdrop");
 
-                _captureNotes.Add("DesktopAcrylicController.IsSupported() returned false on this host; stock DesktopAcrylicBackdrop lifecycle was verified via fallback path.");
+                _captureNotes.Add("DesktopAcrylicController.IsSupported() returned false on this host; NeutralDesktopAcrylicBackdrop lifecycle was verified via fallback path.");
                 return;
             }
 
-            Check(host.SystemBackdrop is DesktopAcrylicBackdrop, "FrostedGlass retains stock DesktopAcrylicBackdrop");
+            Check(host.SystemBackdrop is NeutralDesktopAcrylicBackdrop, "FrostedGlass uses NeutralDesktopAcrylicBackdrop");
             var frosted = host.SystemBackdrop!;
 
             // Idempotent re-apply must retain the same backdrop instance.
@@ -110,14 +110,14 @@ public partial class App
                 micaSupported ? host.SystemBackdrop is MicaBackdrop : host.SystemBackdrop is null,
                 "Switching Frosted->Mica assigns expected Mica fallback");
 
-            // Switch Mica -> LiquidGlass: also uses stock DesktopAcrylicBackdrop.
+            // Switch Mica -> LiquidGlass: also uses NeutralDesktopAcrylicBackdrop.
             WindowBackdropCoordinator.Apply(host, WindowEffectiveBackdropKind.DesktopAcrylic);
-            Check(host.SystemBackdrop is DesktopAcrylicBackdrop, "Switching Mica->LiquidGlass assigns stock DesktopAcrylicBackdrop");
+            Check(host.SystemBackdrop is NeutralDesktopAcrylicBackdrop, "Switching Mica->LiquidGlass assigns NeutralDesktopAcrylicBackdrop");
             var liquidBackdrop = host.SystemBackdrop!;
 
-            // Switch LiquidGlass -> Frosted: reuses stock DesktopAcrylicBackdrop without replacing instance.
+            // Switch LiquidGlass -> Frosted: reuses NeutralDesktopAcrylicBackdrop without replacing instance.
             WindowBackdropCoordinator.Apply(host, WindowEffectiveBackdropKind.DesktopAcrylic);
-            Check(ReferenceEquals(host.SystemBackdrop, liquidBackdrop), "Switching LiquidGlass->Frosted retains stock DesktopAcrylicBackdrop instance");
+            Check(ReferenceEquals(host.SystemBackdrop, liquidBackdrop), "Switching LiquidGlass->Frosted retains NeutralDesktopAcrylicBackdrop instance");
 
             // Switch Frosted -> HighContrastNone: clears SystemBackdrop.
             WindowBackdropCoordinator.Apply(host, WindowEffectiveBackdropKind.HighContrastNone);
@@ -125,9 +125,9 @@ public partial class App
 
             // Re-apply and close window cleanly.
             WindowBackdropCoordinator.Apply(host, WindowEffectiveBackdropKind.DesktopAcrylic);
-            Check(host.SystemBackdrop is DesktopAcrylicBackdrop, "Pre-close re-apply assigns stock DesktopAcrylicBackdrop");
+            Check(host.SystemBackdrop is NeutralDesktopAcrylicBackdrop, "Pre-close re-apply assigns NeutralDesktopAcrylicBackdrop");
             host.Close();
-            _checks.Add("Closing window with stock DesktopAcrylicBackdrop completed cleanly");
+            _checks.Add("Closing window with NeutralDesktopAcrylicBackdrop completed cleanly");
         }
         finally
         {
@@ -271,12 +271,15 @@ public partial class App
                 MaterialSurface.Apply(floatingCard, surface.CurrentRenderState);
                 var cardBrush = floatingCard.Background as AcrylicBrush;
                 var expectedCardTint = isLight ? 0.34 : 0.30;
-                var expectedCardLum = isLight ? 0.50 : 0.40;
                 Check(cardBrush is not null &&
                       Math.Abs(cardBrush.TintOpacity - expectedCardTint) < 0.001 &&
-                      Math.Abs((cardBrush.TintLuminosityOpacity ?? -1) - expectedCardLum) < 0.001 &&
+                      Math.Abs((cardBrush.TintLuminosityOpacity ?? -1) - 0.0) < 0.001 &&
+                      cardBrush.TintColor.R == cardBrush.TintColor.G &&
+                      cardBrush.TintColor.G == cardBrush.TintColor.B &&
+                      cardBrush.FallbackColor.R == cardBrush.FallbackColor.G &&
+                      cardBrush.FallbackColor.G == cardBrush.FallbackColor.B &&
                       cardBrush.FallbackColor.A == (isLight ? 115 : 108),
-                    $"{themeLabel} MaterialSurface floating Frosted card uses the dedicated lighter acrylic");
+                    $"{themeLabel} MaterialSurface floating Frosted card uses neutral zero-luminosity acrylic");
                 MaterialSurface.Apply(floatingCard, surface.CurrentRenderState, floating: false);
                 Check((floatingCard.Background as SolidColorBrush)?.Color.A == (isLight ? 94 : 84),
                     $"{themeLabel} MaterialSurface in-flow Frosted card uses the dedicated lighter alpha");
@@ -310,10 +313,15 @@ public partial class App
                 Check(Math.Abs(surface.ScrimBaseRectForTest.Opacity - (isLight ? 0.18 : 0.16)) < 0.001,
                     $"{themeLabel} LiquidRainbow+LiquidGlass scrim unchanged");
                 var liquidBrush = surface.LiquidGlassBlurRectForTest.Fill as AcrylicBrush;
+                var liquidSpec = MainWindowBackgroundPolicy.ResolveLiquidGlassCustomOverlay(isLight);
                 Check(liquidBrush is not null &&
-                      Math.Abs(liquidBrush.TintOpacity - (isLight ? 0.18 : 0.16)) < 0.001 &&
-                      Math.Abs((liquidBrush.TintLuminosityOpacity ?? -1) - (isLight ? 0.34 : 0.28)) < 0.001,
-                    $"{themeLabel} LiquidGlass blur brush unchanged");
+                      Math.Abs(liquidBrush.TintOpacity - liquidSpec.TintOpacity) < 0.001 &&
+                      Math.Abs((liquidBrush.TintLuminosityOpacity ?? -1) - 0.0) < 0.001 &&
+                      liquidBrush.TintColor.R == liquidBrush.TintColor.G &&
+                      liquidBrush.TintColor.G == liquidBrush.TintColor.B &&
+                      liquidBrush.FallbackColor.R == liquidBrush.FallbackColor.G &&
+                      liquidBrush.FallbackColor.G == liquidBrush.FallbackColor.B,
+                    $"{themeLabel} LiquidGlass blur brush is neutral with zero luminosity");
 
                 // LocalImage + LiquidGlass (unchanged).
                 Check(await settings.SetModeAsync(MainWindowBackgroundMode.LocalImage), $"{themeLabel} LiquidGlass mode -> LocalImage");
@@ -421,7 +429,7 @@ public partial class App
             if (c == 0)
                 panel.Background = floating
                     ? WindowBackdropCoordinator.CreateInAppFrostedBrush(light, isLiquidGlass: false)
-                    : new SolidColorBrush(light ? Color.FromArgb(122, 255, 255, 255) : Color.FromArgb(116, 22, 25, 33));
+                    : new SolidColorBrush(light ? Color.FromArgb(122, 255, 255, 255) : Color.FromArgb(116, 24, 24, 24));
         }
         await Task.Delay(300);
 
@@ -495,8 +503,8 @@ public partial class App
             reader.ReadBytes(rawBgra);
 
         var expectedFallbacks = light
-            ? new[] { Color.FromArgb(165, 244, 247, 252), Color.FromArgb(115, 244, 247, 252), Color.FromArgb(58, 244, 248, 255) }
-            : new[] { Color.FromArgb(165, 22, 26, 34), Color.FromArgb(108, 22, 26, 34), Color.FromArgb(58, 20, 26, 38) };
+            ? new[] { Color.FromArgb(165, 245, 245, 245), Color.FromArgb(115, 245, 245, 245), Color.FromArgb(58, 245, 245, 245) }
+            : new[] { Color.FromArgb(165, 24, 24, 24), Color.FromArgb(108, 24, 24, 24), Color.FromArgb(58, 24, 24, 24) };
         var fallbackError = new int[3];
         for (var col = 0; col < 3; col++)
         {
@@ -705,7 +713,7 @@ public partial class App
     {
         var fg = new SolidColorBrush(isLight ? Color.FromArgb(255, 22, 26, 34) : Color.FromArgb(255, 240, 244, 250));
         var subFg = new SolidColorBrush(isLight ? Color.FromArgb(210, 44, 52, 66) : Color.FromArgb(210, 210, 218, 232));
-        var scrimColor = isLight ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 11, 15, 23);
+        var scrimColor = isLight ? Color.FromArgb(255, 255, 255, 255) : Color.FromArgb(255, 0, 0, 0);
         var borderBrush = new SolidColorBrush(isLight ? Color.FromArgb(72, 20, 28, 42) : Color.FromArgb(72, 235, 240, 255));
         var pillBg = new SolidColorBrush(isLight ? Color.FromArgb(52, 20, 28, 42) : Color.FromArgb(64, 255, 255, 255));
 
@@ -824,16 +832,16 @@ public partial class App
                 OldFrostedBrush()),
             Tile(
                 "After: New Frosted",
-                isLight ? "Scrim 0.14 + Tint 0.28 / Lum 0.44" : "Scrim 0.12 + Tint 0.24 / Lum 0.38",
+                isLight ? "Scrim 0.14 + Tint 0.06 / Lum 0.0" : "Scrim 0.12 + Tint 0.06 / Lum 0.0",
                 "RAINBOW · AFTER",
                 isLight ? 0.14 : 0.12,
                 WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight)),
             Tile(
                 "Ref: Liquid Glass",
-                isLight ? "Scrim 0.18 + Tint 0.18 / Lum 0.34" : "Scrim 0.16 + Tint 0.16 / Lum 0.28",
+                isLight ? "Scrim 0.18 + Tint 0.04 / Lum 0.0" : "Scrim 0.16 + Tint 0.04 / Lum 0.0",
                 "RAINBOW · LIQUID REF",
                 isLight ? 0.18 : 0.16,
-                WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true),
+                WindowBackdropCoordinator.CreateWindowLiquidGlassBackgroundBrush(isLight),
                 LiquidGlassLighting.CreateXamlBrush(isLight, LiquidGlassLightLayer.Sheen)));
         Grid.SetRow(rainbowRow, 1);
         layout.Children.Add(rainbowRow);
@@ -847,7 +855,7 @@ public partial class App
                 OldFrostedBrush()),
             Tile(
                 "After: New Frosted",
-                isLight ? "Scrim 0.38 + Tint 0.28 / Lum 0.44" : "Scrim 0.34 + Tint 0.24 / Lum 0.38",
+                isLight ? "Scrim 0.38 + Tint 0.06 / Lum 0.0" : "Scrim 0.34 + Tint 0.06 / Lum 0.0",
                 "LOCAL IMAGE · AFTER",
                 isLight ? 0.38 : 0.34,
                 WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight)),

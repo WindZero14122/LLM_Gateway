@@ -1,3 +1,4 @@
+using Microsoft.UI.Composition;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -14,6 +15,85 @@ internal sealed class DialogCardMaterial : DependencyObject
     internal const int Native = 0, Dark = 1, Light = 2;
     internal static readonly DependencyProperty StateProperty = DependencyProperty.RegisterAttached(
         "State", typeof(int), typeof(DialogCardMaterial), new PropertyMetadata(Native));
+}
+
+internal sealed class NeutralDesktopAcrylicBackdrop : SystemBackdrop
+{
+    private DesktopAcrylicController? _controller;
+
+    protected override void OnTargetConnected(ICompositionSupportsSystemBackdrop connectedTarget, XamlRoot xamlRoot)
+    {
+        base.OnTargetConnected(connectedTarget, xamlRoot);
+        if (_controller is not null)
+            return;
+
+        DesktopAcrylicController? controller = null;
+        try
+        {
+            controller = new DesktopAcrylicController();
+            var config = GetDefaultSystemBackdropConfiguration(connectedTarget, xamlRoot);
+            controller.SetSystemBackdropConfiguration(config);
+            ApplyNeutralProperties(controller, config, xamlRoot);
+            controller.AddSystemBackdropTarget(connectedTarget);
+            _controller = controller;
+            controller = null;
+        }
+        finally
+        {
+            controller?.Dispose();
+        }
+    }
+
+    protected override void OnTargetDisconnected(ICompositionSupportsSystemBackdrop disconnectedTarget)
+    {
+        if (_controller is { } controller)
+        {
+            _controller = null;
+            if (!controller.IsClosed)
+                controller.RemoveSystemBackdropTarget(disconnectedTarget);
+            controller.Dispose();
+        }
+
+        base.OnTargetDisconnected(disconnectedTarget);
+    }
+
+    protected override void OnDefaultSystemBackdropConfigurationChanged(ICompositionSupportsSystemBackdrop target, XamlRoot xamlRoot)
+    {
+        base.OnDefaultSystemBackdropConfigurationChanged(target, xamlRoot);
+        if (_controller is { IsClosed: false } controller)
+        {
+            var config = GetDefaultSystemBackdropConfiguration(target, xamlRoot);
+            controller.SetSystemBackdropConfiguration(config);
+            ApplyNeutralProperties(controller, config, xamlRoot);
+        }
+    }
+
+    private static void ApplyNeutralProperties(
+        DesktopAcrylicController controller,
+        SystemBackdropConfiguration config,
+        XamlRoot? xamlRoot)
+    {
+        var isLight = ResolveIsLightTheme(config, xamlRoot);
+        controller.TintColor = isLight
+            ? Color.FromArgb(255, 255, 255, 255)
+            : Color.FromArgb(255, 0, 0, 0);
+        controller.TintOpacity = 0.0f;
+        controller.LuminosityOpacity = 0.0f;
+        controller.FallbackColor = isLight
+            ? Color.FromArgb(255, 245, 245, 245)
+            : Color.FromArgb(255, 24, 24, 24);
+    }
+
+    private static bool ResolveIsLightTheme(SystemBackdropConfiguration config, XamlRoot? xamlRoot)
+    {
+        if (config.Theme == SystemBackdropTheme.Light)
+            return true;
+        if (config.Theme == SystemBackdropTheme.Dark)
+            return false;
+        if (xamlRoot?.Content is FrameworkElement root && root.ActualTheme != ElementTheme.Default)
+            return root.ActualTheme == ElementTheme.Light;
+        return Application.Current?.RequestedTheme == ApplicationTheme.Light;
+    }
 }
 
 internal static class WindowBackdropCoordinator
@@ -37,14 +117,14 @@ internal static class WindowBackdropCoordinator
                 return;
 
             case WindowEffectiveBackdropKind.DesktopAcrylic:
-                if (window.SystemBackdrop is DesktopAcrylicBackdrop)
+                if (window.SystemBackdrop is NeutralDesktopAcrylicBackdrop)
                     return;
 
                 try
                 {
                     if (DesktopAcrylicController.IsSupported())
                     {
-                        window.SystemBackdrop = new DesktopAcrylicBackdrop();
+                        window.SystemBackdrop = new NeutralDesktopAcrylicBackdrop();
                         return;
                     }
                 }
@@ -74,19 +154,31 @@ internal static class WindowBackdropCoordinator
         };
     }
 
+    internal static AcrylicBrush CreateWindowLiquidGlassBackgroundBrush(bool isLightTheme)
+    {
+        var spec = MainWindowBackgroundPolicy.ResolveLiquidGlassCustomOverlay(isLightTheme);
+        return new AcrylicBrush
+        {
+            TintColor = Color.FromArgb(255, spec.TintR, spec.TintG, spec.TintB),
+            TintOpacity = spec.TintOpacity,
+            TintLuminosityOpacity = spec.LuminosityOpacity,
+            FallbackColor = Color.FromArgb(spec.FallbackA, spec.FallbackR, spec.FallbackG, spec.FallbackB)
+        };
+    }
+
     internal static AcrylicBrush CreateFrostedFloatingCardBrush(bool isLightTheme)
     {
         var spec = MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(isLightTheme);
         return new AcrylicBrush
         {
             TintColor = isLightTheme
-                ? Color.FromArgb(255, 244, 247, 252)
-                : Color.FromArgb(255, 24, 28, 36),
+                ? Color.FromArgb(255, 255, 255, 255)
+                : Color.FromArgb(255, 0, 0, 0),
             TintOpacity = spec.FloatingTintOpacity,
             TintLuminosityOpacity = spec.FloatingLuminosityOpacity,
             FallbackColor = isLightTheme
-                ? Color.FromArgb(spec.FloatingFallbackAlpha, 244, 247, 252)
-                : Color.FromArgb(spec.FloatingFallbackAlpha, 22, 26, 34)
+                ? Color.FromArgb(spec.FloatingFallbackAlpha, 245, 245, 245)
+                : Color.FromArgb(spec.FloatingFallbackAlpha, 24, 24, 24)
         };
     }
 
@@ -97,26 +189,26 @@ internal static class WindowBackdropCoordinator
             return new AcrylicBrush
             {
                 TintColor = isLightTheme
-                    ? Color.FromArgb(255, 246, 250, 255)
-                    : Color.FromArgb(255, 24, 30, 44),
+                    ? Color.FromArgb(255, 255, 255, 255)
+                    : Color.FromArgb(255, 0, 0, 0),
                 TintOpacity = isLightTheme ? 0.18 : 0.16,
-                TintLuminosityOpacity = isLightTheme ? 0.34 : 0.28,
+                TintLuminosityOpacity = 0.0,
                 FallbackColor = isLightTheme
-                    ? Color.FromArgb(58, 244, 248, 255)
-                    : Color.FromArgb(58, 20, 26, 38)
+                    ? Color.FromArgb(58, 245, 245, 245)
+                    : Color.FromArgb(58, 24, 24, 24)
             };
         }
 
         return new AcrylicBrush
         {
             TintColor = isLightTheme
-                ? Color.FromArgb(255, 244, 247, 252)
-                : Color.FromArgb(255, 24, 28, 36),
+                ? Color.FromArgb(255, 255, 255, 255)
+                : Color.FromArgb(255, 0, 0, 0),
             TintOpacity = isLightTheme ? 0.58 : 0.56,
-            TintLuminosityOpacity = isLightTheme ? 0.72 : 0.62,
+            TintLuminosityOpacity = 0.0,
             FallbackColor = isLightTheme
-                ? Color.FromArgb(165, 244, 247, 252)
-                : Color.FromArgb(165, 22, 26, 34)
+                ? Color.FromArgb(165, 245, 245, 245)
+                : Color.FromArgb(165, 24, 24, 24)
         };
     }
 

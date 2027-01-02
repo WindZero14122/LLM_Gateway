@@ -873,14 +873,22 @@ public sealed class MainWindowBackgroundTests : IDisposable
     }
 
     [Fact]
-    public void Window_backdrop_coordinator_retains_stock_desktop_acrylic_without_custom_overrides()
+    public void Window_backdrop_coordinator_uses_neutral_desktop_acrylic_without_luminosity_or_color_tint()
     {
         var repoRoot = FindRepositoryRoot();
         var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
         var coordinatorCs = File.ReadAllText(Path.Combine(appDir, "WindowBackdropCoordinator.cs"));
         var policyCs = File.ReadAllText(Path.Combine(appDir, "MainWindowBackgroundPolicy.cs"));
 
-        Assert.Contains("new DesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("sealed class NeutralDesktopAcrylicBackdrop : SystemBackdrop", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("new NeutralDesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
+        Assert.DoesNotContain("new DesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("controller.TintOpacity = 0.0f;", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("controller.LuminosityOpacity = 0.0f;", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("Color.FromArgb(255, 255, 255, 255)", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("Color.FromArgb(255, 0, 0, 0)", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("Color.FromArgb(255, 245, 245, 245)", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("Color.FromArgb(255, 24, 24, 24)", coordinatorCs, StringComparison.Ordinal);
         Assert.DoesNotContain("FrostedDesktopAcrylicBackdrop", coordinatorCs, StringComparison.Ordinal);
         Assert.DoesNotContain("DesktopAcrylicKind.Thin", coordinatorCs, StringComparison.Ordinal);
         Assert.DoesNotContain("ResolveFrostedGlassSystemBackdrop", policyCs, StringComparison.Ordinal);
@@ -892,7 +900,7 @@ public sealed class MainWindowBackgroundTests : IDisposable
     [InlineData(true, "LiquidRainbow", 0.14, 0.22, 0.58, 0.72)]
     [InlineData(false, "LocalImage", 0.34, 0.42, 0.56, 0.62)]
     [InlineData(true, "LocalImage", 0.38, 0.48, 0.58, 0.72)]
-    public void Frosted_glass_custom_backdrop_stack_is_more_translucent_and_preserves_fallback(
+    public void Frosted_glass_custom_backdrop_stack_is_neutral_zero_luminosity_and_preserves_fallback(
         bool isLightTheme,
         string modeName,
         double expectedScrim,
@@ -925,10 +933,23 @@ public sealed class MainWindowBackgroundTests : IDisposable
 
         var overlay = MainWindowBackgroundPolicy.ResolveFrostedGlassCustomOverlay(isLightTheme);
         Assert.True(overlay.FallbackA >= 96);
-        if (!isLightTheme)
-        {
-            Assert.True(overlay.TintR > 24 && overlay.TintG > 28 && overlay.TintB > 36);
-        }
+        Assert.Equal(0.0, overlay.LuminosityOpacity);
+        Assert.InRange(overlay.TintOpacity, 0.04, 0.08);
+        Assert.Equal(overlay.TintR, overlay.TintG);
+        Assert.Equal(overlay.TintG, overlay.TintB);
+        Assert.Equal(overlay.FallbackR, overlay.FallbackG);
+        Assert.Equal(overlay.FallbackG, overlay.FallbackB);
+
+        var liquidOverlay = MainWindowBackgroundPolicy.ResolveLiquidGlassCustomOverlay(isLightTheme);
+        Assert.Equal(0.0, liquidOverlay.LuminosityOpacity);
+        Assert.InRange(liquidOverlay.TintOpacity, 0.04, 0.08);
+        Assert.Equal(liquidOverlay.TintR, liquidOverlay.TintG);
+        Assert.Equal(liquidOverlay.TintG, liquidOverlay.TintB);
+        Assert.Equal(liquidOverlay.FallbackR, liquidOverlay.FallbackG);
+        Assert.Equal(liquidOverlay.FallbackG, liquidOverlay.FallbackB);
+
+        var cardMaterial = MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(isLightTheme);
+        Assert.Equal(0.0, cardMaterial.FloatingLuminosityOpacity);
 
         var stackedTint = 1.0 - (1.0 - state.ContrastScrimOpacity) * (1.0 - overlay.TintOpacity);
         var oldStackedTint = 1.0 - (1.0 - oldScrim) * (1.0 - oldOverlayTint);
@@ -994,7 +1015,7 @@ public sealed class MainWindowBackgroundTests : IDisposable
     }
 
     [Fact]
-    public void Frosted_glass_keeps_native_backdrop_with_separate_window_and_card_recipes()
+    public void Frosted_glass_keeps_neutral_backdrop_with_separate_window_and_card_recipes()
     {
         var repoRoot = FindRepositoryRoot();
         var appDir = Path.Combine(repoRoot, "src", "LLMGateway.App");
@@ -1004,27 +1025,32 @@ public sealed class MainWindowBackgroundTests : IDisposable
         var surfaceCs = File.ReadAllText(Path.Combine(appDir, "Controls", "MainWindowBackgroundSurface.cs"));
         var appearanceControlCs = File.ReadAllText(Path.Combine(appDir, "Controls", "AppearanceSettingsControl.cs"));
         var materialSurfaceCs = File.ReadAllText(Path.Combine(appDir, "MaterialSurface.cs"));
+        var dropdownGlassCs = File.ReadAllText(Path.Combine(appDir, "DropdownGlass.cs"));
 
         Assert.DoesNotContain("FrostedDesktopAcrylicBackdrop", coordinatorCs, StringComparison.Ordinal);
-        Assert.Contains("new DesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("new NeutralDesktopAcrylicBackdrop()", coordinatorCs, StringComparison.Ordinal);
         Assert.Contains("CreateWindowFrostedBackgroundBrush", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("CreateWindowLiquidGlassBackgroundBrush", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("CreateFrostedFloatingCardBrush", coordinatorCs, StringComparison.Ordinal);
         Assert.Contains("CreateInAppFrostedBrush", coordinatorCs, StringComparison.Ordinal);
         Assert.Contains("TintOpacity = isLightTheme ? 0.58 : 0.56", coordinatorCs, StringComparison.Ordinal);
-        Assert.Contains("TintLuminosityOpacity = isLightTheme ? 0.72 : 0.62", coordinatorCs, StringComparison.Ordinal);
+        Assert.Contains("TintLuminosityOpacity = 0.0", coordinatorCs, StringComparison.Ordinal);
 
         Assert.Contains("WindowBackdropCoordinator.Apply(this, BackgroundSurface.CurrentRenderState.EffectiveBackdrop);", mainWindowCs, StringComparison.Ordinal);
         Assert.Contains("WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);", mainWindowCs, StringComparison.Ordinal);
         Assert.Contains("WindowBackdropCoordinator.Apply(this, state.EffectiveBackdrop);", inspirationWindowCs, StringComparison.Ordinal);
 
         Assert.Contains("_frostedGlassLayer.Fill = WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight);", surfaceCs, StringComparison.Ordinal);
-        Assert.Contains("_liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);", surfaceCs, StringComparison.Ordinal);
+        Assert.Contains("_liquidGlassBlurRect.Fill = WindowBackdropCoordinator.CreateWindowLiquidGlassBackgroundBrush(isLight);", surfaceCs, StringComparison.Ordinal);
 
         Assert.Contains("WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight)", appearanceControlCs, StringComparison.Ordinal);
-        Assert.Contains("WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true)", appearanceControlCs, StringComparison.Ordinal);
+        Assert.Contains("WindowBackdropCoordinator.CreateWindowLiquidGlassBackgroundBrush(isLight)", appearanceControlCs, StringComparison.Ordinal);
 
         Assert.Contains("WindowBackdropCoordinator.CreateFrostedFloatingCardBrush(light)", materialSurfaceCs, StringComparison.Ordinal);
         Assert.Contains("WindowBackdropCoordinator.CreateInAppFrostedBrush(light, isLiquidGlass: true)", materialSurfaceCs, StringComparison.Ordinal);
         Assert.DoesNotContain("CreateWindowFrostedBackgroundBrush", materialSurfaceCs, StringComparison.Ordinal);
+
+        Assert.Contains("spec.LuminosityOpacity <= 0.0 ? 0.0", dropdownGlassCs, StringComparison.Ordinal);
     }
 
     private static byte[] BuildMinimalPngHeader(int width, int height)

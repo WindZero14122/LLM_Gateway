@@ -132,7 +132,7 @@ public sealed class DropdownGlass : DependencyObject
             // MaterialSurface's translucent in-page glass tint instead of heavy popup acrylic.
             var fillColor = light
                 ? Color.FromArgb(64, 255, 255, 255)
-                : Color.FromArgb(60, 22, 25, 33);
+                : Color.FromArgb(60, 24, 24, 24);
             var fill = new SolidColorBrush(fillColor);
 
             // Discrete zero-duration overrides preserve ThemeResource expressions
@@ -199,7 +199,7 @@ public sealed class DropdownGlass : DependencyObject
             {
                 TintColor = Color.FromArgb(spec.TintA, spec.TintR, spec.TintG, spec.TintB),
                 TintOpacity = spec.TintOpacity + (glass ? 0.05 : 0.10),
-                TintLuminosityOpacity = spec.LuminosityOpacity + 0.06,
+                TintLuminosityOpacity = spec.LuminosityOpacity <= 0.0 ? 0.0 : Math.Min(1.0, spec.LuminosityOpacity + 0.06),
                 FallbackColor = Color.FromArgb(255, spec.FallbackR, spec.FallbackG, spec.FallbackB)
             };
 

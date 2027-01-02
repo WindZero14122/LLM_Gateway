@@ -411,7 +411,7 @@ public sealed class AppearanceSettingsControl : UserControl
             var isLight = ActualTheme == ElementTheme.Light;
             _previewCardBorder.Background = state.EffectiveMaterialStyle == WindowMaterialStyle.FrostedGlass
                 ? WindowBackdropCoordinator.CreateWindowFrostedBackgroundBrush(isLight)
-                : WindowBackdropCoordinator.CreateInAppFrostedBrush(isLight, isLiquidGlass: true);
+                : WindowBackdropCoordinator.CreateWindowLiquidGlassBackgroundBrush(isLight);
         }
         else if (TryGetResource<Brush>("SolidBackgroundFillColorBaseBrush", out var baseBrush))
         {

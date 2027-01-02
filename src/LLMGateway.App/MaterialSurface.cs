@@ -84,7 +84,7 @@ internal static class MaterialSurface
                 : WindowBackdropCoordinator.CreateFrostedFloatingCardBrush(light)
             : new SolidColorBrush(light
                 ? Color.FromArgb(liquid ? (byte)64 : MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(light).InPageAlpha, 255, 255, 255)
-                : Color.FromArgb(liquid ? (byte)60 : MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(light).InPageAlpha, 22, 25, 33));
+                : Color.FromArgb(liquid ? (byte)60 : MainWindowBackgroundPolicy.ResolveFrostedCardMaterial(light).InPageAlpha, 24, 24, 24));
 
         // Fill-only cards retain selection/status borders, including framework bindings.
         if (original.ManagesBorder)
