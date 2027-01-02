@@ -169,6 +169,256 @@ public static class ProjectFileOperations
         return !IsSameOrDescendant(source, targetDir);
     }
 
+    public static IReadOnlyList<string> NormalizeBatchSelectionPaths(IEnumerable<string?> relativePaths)
+    {
+        ArgumentNullException.ThrowIfNull(relativePaths);
+        var ordered = new List<string>();
+        var set = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        foreach (var raw in relativePaths)
+        {
+            var normalized = ProjectPathPolicy.NormalizeRelativePath(raw ?? string.Empty);
+            if (normalized.Length == 0) continue;
+            if (set.Add(normalized))
+                ordered.Add(normalized);
+        }
+
+        if (ordered.Count <= 1)
+            return ordered;
+
+        var result = new List<string>(ordered.Count);
+        foreach (var path in ordered)
+        {
+            var hasSelectedAncestor = false;
+            var parent = GetParentRelativePath(path);
+            while (parent.Length > 0)
+            {
+                if (set.Contains(parent))
+                {
+                    hasSelectedAncestor = true;
+                    break;
+                }
+                parent = GetParentRelativePath(parent);
+            }
+
+            if (!hasSelectedAncestor)
+                result.Add(path);
+        }
+
+        return result;
+    }
+
+    public static string ResolveTargetDirectoryForSelection(
+        IReadOnlyList<(string RelativePath, ProjectFileEntryKind Kind)> selection)
+    {
+        ArgumentNullException.ThrowIfNull(selection);
+        if (selection.Count == 0)
+            return string.Empty;
+
+        if (selection.Count == 1)
+        {
+            var (relativePath, kind) = selection[0];
+            var normalized = ProjectPathPolicy.NormalizeRelativePath(relativePath);
+            if (normalized.Length == 0) return string.Empty;
+            return kind == ProjectFileEntryKind.Directory
+                ? normalized
+                : GetParentRelativePath(normalized);
+        }
+
+        var normalizedPaths = NormalizeBatchSelectionPaths(selection.Select(item => item.RelativePath));
+        if (normalizedPaths.Count == 0)
+            return string.Empty;
+
+        var commonParent = GetParentRelativePath(normalizedPaths[0]);
+        for (var i = 1; i < normalizedPaths.Count; i++)
+        {
+            if (!string.Equals(commonParent, GetParentRelativePath(normalizedPaths[i]), PathComparison))
+                return string.Empty;
+        }
+
+        return commonParent;
+    }
+
+    public static bool CanMoveBatch(IEnumerable<string?> sourceRelativePaths, string? targetDirectoryRelativePath)
+    {
+        var sources = NormalizeBatchSelectionPaths(sourceRelativePaths);
+        if (sources.Count == 0) return false;
+        var targetDir = ProjectPathPolicy.NormalizeRelativePath(targetDirectoryRelativePath ?? string.Empty);
+
+        var anyMovable = false;
+        foreach (var source in sources)
+        {
+            if (IsSameOrDescendant(source, targetDir))
+                return false;
+            if (CanMove(source, targetDir))
+                anyMovable = true;
+        }
+
+        return anyMovable;
+    }
+
+    public static bool CanCopyBatch(IEnumerable<string?> sourceRelativePaths, string? targetDirectoryRelativePath)
+    {
+        var sources = NormalizeBatchSelectionPaths(sourceRelativePaths);
+        if (sources.Count == 0) return false;
+        var targetDir = ProjectPathPolicy.NormalizeRelativePath(targetDirectoryRelativePath ?? string.Empty);
+
+        var anyCopyable = false;
+        foreach (var source in sources)
+        {
+            if (IsSameOrDescendant(source, targetDir))
+                return false;
+            if (CanCopy(source, targetDir))
+                anyCopyable = true;
+        }
+
+        return anyCopyable;
+    }
+
+    public static ProjectFileBatchResult MoveBatch(
+        string? rootPath,
+        IEnumerable<string?> sourceRelativePaths,
+        string? targetDirectoryRelativePath,
+        CancellationToken cancellationToken = default)
+    {
+        var sources = NormalizeBatchSelectionPaths(sourceRelativePaths);
+        var targetDir = ProjectPathPolicy.NormalizeRelativePath(targetDirectoryRelativePath ?? string.Empty);
+        var moved = new List<string>();
+        var errors = new List<string>();
+        var skipped = 0;
+
+        foreach (var source in sources)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.Equals(GetParentRelativePath(source), targetDir, PathComparison))
+            {
+                skipped++;
+                continue;
+            }
+
+            var result = Move(rootPath, source, targetDir);
+            if (result.Succeeded && result.TargetRelativePath is not null)
+                moved.Add(result.TargetRelativePath);
+            else if (!result.Succeeded)
+                errors.Add(result.Message ?? $"移动 “{source}” 失败。");
+        }
+
+        return new ProjectFileBatchResult(moved.Count, skipped, moved, errors);
+    }
+
+    public static ProjectFileBatchResult CopyBatch(
+        string? rootPath,
+        IEnumerable<string?> sourceRelativePaths,
+        string? targetDirectoryRelativePath,
+        bool allowAutoRename = true,
+        bool forceDuplicateSuffix = false,
+        CancellationToken cancellationToken = default)
+    {
+        var sources = NormalizeBatchSelectionPaths(sourceRelativePaths);
+        var targetDir = ProjectPathPolicy.NormalizeRelativePath(targetDirectoryRelativePath ?? string.Empty);
+        var copied = new List<string>();
+        var errors = new List<string>();
+
+        foreach (var source in sources)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = Copy(rootPath, source, targetDir, allowAutoRename, forceDuplicateSuffix, cancellationToken);
+            if (result.Succeeded && result.TargetRelativePath is not null)
+                copied.Add(result.TargetRelativePath);
+            else if (!result.Succeeded)
+                errors.Add(result.Message ?? $"复制 “{source}” 失败。");
+        }
+
+        return new ProjectFileBatchResult(copied.Count, 0, copied, errors);
+    }
+
+    public static ProjectFileBatchResult DuplicateBatch(
+        string? rootPath,
+        IEnumerable<string?> sourceRelativePaths,
+        CancellationToken cancellationToken = default)
+    {
+        var sources = NormalizeBatchSelectionPaths(sourceRelativePaths);
+        var duplicated = new List<string>();
+        var errors = new List<string>();
+
+        foreach (var source in sources)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var parentDir = GetParentRelativePath(source);
+            var result = Copy(rootPath, source, parentDir, allowAutoRename: true, forceDuplicateSuffix: true, cancellationToken);
+            if (result.Succeeded && result.TargetRelativePath is not null)
+                duplicated.Add(result.TargetRelativePath);
+            else if (!result.Succeeded)
+                errors.Add(result.Message ?? $"创建 “{source}” 的副本失败。");
+        }
+
+        return new ProjectFileBatchResult(duplicated.Count, 0, duplicated, errors);
+    }
+
+    public static ProjectFileBatchResult DeleteBatch(
+        string? rootPath,
+        IEnumerable<string?> relativePaths,
+        bool permanent,
+        IProjectFileTrashService? trashService,
+        CancellationToken cancellationToken = default)
+    {
+        var sources = NormalizeBatchSelectionPaths(relativePaths);
+        var deleted = new List<string>();
+        var errors = new List<string>();
+
+        foreach (var source in sources)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var result = Delete(rootPath, source, permanent, trashService);
+            if (result.Succeeded)
+                deleted.Add(result.TargetRelativePath ?? source);
+            else
+                errors.Add(result.Message ?? $"删除 “{source}” 失败。");
+        }
+
+        return new ProjectFileBatchResult(deleted.Count, 0, deleted, errors);
+    }
+
+    public static string? ResolvePostDeleteFocusPath(
+        IReadOnlyList<string> orderedRowPaths,
+        IEnumerable<string> deletedRelativePaths)
+    {
+        ArgumentNullException.ThrowIfNull(orderedRowPaths);
+        var deleted = NormalizeBatchSelectionPaths(deletedRelativePaths);
+        if (orderedRowPaths.Count == 0 || deleted.Count == 0)
+            return null;
+
+        var isDeleted = new bool[orderedRowPaths.Count];
+        var firstDeletedIndex = -1;
+        for (var i = 0; i < orderedRowPaths.Count; i++)
+        {
+            var rowPath = orderedRowPaths[i];
+            if (deleted.Any(d => IsSameOrDescendant(d, rowPath)))
+            {
+                isDeleted[i] = true;
+                if (firstDeletedIndex < 0) firstDeletedIndex = i;
+            }
+        }
+
+        if (firstDeletedIndex < 0)
+            return null;
+
+        for (var i = firstDeletedIndex + 1; i < orderedRowPaths.Count; i++)
+        {
+            if (!isDeleted[i])
+                return orderedRowPaths[i];
+        }
+
+        for (var i = firstDeletedIndex - 1; i >= 0; i--)
+        {
+            if (!isDeleted[i])
+                return orderedRowPaths[i];
+        }
+
+        return null;
+    }
+
     public static (string Stem, string Extension) SplitName(string name, bool isDirectory)
     {
         if (isDirectory || string.IsNullOrEmpty(name)) return (name, string.Empty);

@@ -40,4 +40,67 @@ internal static class InternalModelPickerCatalog
                 : model.Capabilities.IsCompatibleWith(Capability.Vision, allowUnknown);
         }
     }
+
+    public const string VoiceInputModelSettingKey = "Inspiration.VoiceInputModel";
+
+    public static bool CanSelectForSpeechRecognition(ExposedModel exposed, GatewayCatalog catalog)
+    {
+        if (!exposed.IsEnabled || exposed.DirectMapping is not { IsEnabled: true } mapping)
+            return false;
+
+        if (catalog.FindById(mapping.ProviderModelId) is not { IsEnabled: true } model ||
+            catalog.FindProviderById(model.ProviderId) is not { IsEnabled: true } provider ||
+            provider.Kind == ProviderKind.AcpAgent ||
+            BailianMediaProvider.IsNativeMedia(provider.Kind) ||
+            BailianSystemOneProtocol.IsRoute(provider, model))
+            return false;
+
+        return model.PrimaryModelType == ModelType.SpeechRecognition ||
+               model.ModelTypes.Contains(ModelType.SpeechRecognition);
+    }
+
+    public static IReadOnlyList<AsrModelOption> ListSpeechRecognitionOptions(StoredGatewaySnapshot snapshot, GatewayCatalog catalog)
+    {
+        var options = new List<AsrModelOption>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var exposed in catalog.GetInternalModels())
+        {
+            if (!CanSelectForSpeechRecognition(exposed, catalog))
+                continue;
+            if (seen.Add(exposed.PublicModelId))
+                options.Add(new AsrModelOption(exposed.PublicModelId, exposed.PublicModelId));
+        }
+
+        var nativeMediaProviders = snapshot.Providers
+            .Where(static provider => provider.Enabled &&
+                                      !RacePoolPickerCatalog.IsRetiredSenseNovaBuiltIn(provider.Id) &&
+                                      BailianMediaProvider.IsNativeMedia(provider.Kind))
+            .ToDictionary(static provider => provider.Id, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var model in snapshot.ProviderModels)
+        {
+            if (!model.Enabled || model.CustomConnectionJson is not null)
+                continue;
+            if (!nativeMediaProviders.TryGetValue(model.ProviderId, out var provider))
+                continue;
+            if (model.PrimaryModelType != ModelType.SpeechRecognition &&
+                !GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson).Contains(ModelType.SpeechRecognition))
+                continue;
+
+            var label = string.IsNullOrWhiteSpace(model.DisplayName) ? model.UpstreamModelId : model.DisplayName;
+            var displayText = string.IsNullOrWhiteSpace(provider.Name) ? label : $"{label} · {provider.Name}";
+            if (seen.Add(model.Id))
+                options.Add(new AsrModelOption(model.Id, displayText));
+        }
+
+        return options
+            .OrderBy(static option => option.DisplayText, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+}
+
+internal sealed record AsrModelOption(string SettingValue, string DisplayText, bool IsAvailable = true)
+{
+    public override string ToString() => DisplayText;
 }

@@ -297,6 +297,14 @@ public static class GatewayHost
                 ConnectTimeout = TimeSpan.FromSeconds(10)
             });
         builder.Services.AddSingleton<BailianTranscriptionService>();
+        builder.Services.AddSingleton(static services => new InternalVoiceTranscriptionService(
+            services.GetRequiredService<GatewayRuntimeSnapshotStore>(),
+            services.GetRequiredService<ProviderCredentialSelector>(),
+            services.GetRequiredService<IProviderCredentialDispatchValidator>(),
+            services.GetRequiredService<IProviderHttpClientResolver>(),
+            services.GetRequiredService<Testing.TestConcurrencyGate>(),
+            services.GetRequiredService<IUsageLedger>(),
+            services.GetRequiredService<BailianTranscriptionService>()));
         builder.Services.AddHttpClient(BailianSynthesisService.HttpClientName, static client => client.Timeout = Timeout.InfiniteTimeSpan)
             .RemoveAllLoggers()
             .ConfigurePrimaryHttpMessageHandler(static () => new SocketsHttpHandler

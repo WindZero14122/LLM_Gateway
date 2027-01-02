@@ -281,4 +281,62 @@ public sealed class ProjectFileContextMenuTests
             }
         }
     }
+
+    [Fact]
+    public void Shortcut_hints_are_populated_for_root_directory_and_file_menus()
+    {
+        var root = ProjectFileContextMenu.BuildRootMenu(new ProjectFileMenuContext(false, false, CanPaste: true));
+        Assert.Equal("Ctrl+N", Item(root, ProjectFileMenuCommand.NewFile).ShortcutText);
+        Assert.Equal("Ctrl+Shift+N", Item(root, ProjectFileMenuCommand.NewFolder).ShortcutText);
+        Assert.Equal("Ctrl+V", Item(root, ProjectFileMenuCommand.Paste).ShortcutText);
+        Assert.Equal("F5", Item(root, ProjectFileMenuCommand.RefreshDirectory).ShortcutText);
+
+        var file = ProjectFileContextMenu.Build(File("notes.md"), ProjectFileMenuContext.None);
+        Assert.Equal("F2", Item(file, ProjectFileMenuCommand.Rename).ShortcutText);
+        Assert.Equal("Ctrl+X", Item(file, ProjectFileMenuCommand.Cut).ShortcutText);
+        Assert.Equal("Ctrl+C", Item(file, ProjectFileMenuCommand.Copy).ShortcutText);
+        Assert.Equal("Ctrl+D", Item(file, ProjectFileMenuCommand.Duplicate).ShortcutText);
+        Assert.Equal("Del", Item(file, ProjectFileMenuCommand.Delete).ShortcutText);
+        Assert.Equal("Ctrl+Shift+C", Item(file, ProjectFileMenuCommand.CopyFullPath).ShortcutText);
+        Assert.Equal("Ctrl+Alt+C", Item(file, ProjectFileMenuCommand.CopyRelativePath).ShortcutText);
+        Assert.Equal("Alt+Enter", Item(file, ProjectFileMenuCommand.FileInfo).ShortcutText);
+
+        var dir = ProjectFileContextMenu.Build(Directory("src"), new ProjectFileMenuContext(true, false, CanPaste: true));
+        Assert.Equal("Ctrl+N", Item(dir, ProjectFileMenuCommand.NewFile).ShortcutText);
+        Assert.Equal("Ctrl+V", Item(dir, ProjectFileMenuCommand.Paste).ShortcutText);
+        Assert.Equal("Del", Item(dir, ProjectFileMenuCommand.Delete).ShortcutText);
+    }
+
+    [Fact]
+    public void Multi_selection_menu_counts_valid_entries_and_disables_unavailable_actions()
+    {
+        var mixed = ProjectFileContextMenu.BuildMultiSelectionMenu([
+            File("a.cs"),
+            Directory("src"),
+            new ProjectFileEntry("link", "link", ProjectFileEntryKind.Link, null, null, "链接")
+        ]);
+        Assert.Equal("剪切 (2 项)", Item(mixed, ProjectFileMenuCommand.Cut).Text);
+        Assert.True(Item(mixed, ProjectFileMenuCommand.Cut).IsEnabled);
+        Assert.Equal("Ctrl+X", Item(mixed, ProjectFileMenuCommand.Cut).ShortcutText);
+        Assert.Equal("复制 (2 项)", Item(mixed, ProjectFileMenuCommand.Copy).Text);
+        Assert.True(Item(mixed, ProjectFileMenuCommand.Copy).IsEnabled);
+        Assert.Equal("创建副本 (2 项)", Item(mixed, ProjectFileMenuCommand.Duplicate).Text);
+        Assert.Equal("Ctrl+D", Item(mixed, ProjectFileMenuCommand.Duplicate).ShortcutText);
+        Assert.Equal("删除 (2 项)", Item(mixed, ProjectFileMenuCommand.Delete).Text);
+        Assert.Equal("Del", Item(mixed, ProjectFileMenuCommand.Delete).ShortcutText);
+        Assert.Equal("复制完整路径 (2 项)", Item(mixed, ProjectFileMenuCommand.CopyFullPath).Text);
+        Assert.Equal("复制相对路径 (3 项)", Item(mixed, ProjectFileMenuCommand.CopyRelativePath).Text);
+
+        var linksOnly = ProjectFileContextMenu.BuildMultiSelectionMenu([
+            new ProjectFileEntry("l1", "l1", ProjectFileEntryKind.Link, null, null, "链接"),
+            new ProjectFileEntry("u1", "u1", ProjectFileEntryKind.Unavailable, null, null, "不可访问")
+        ]);
+        Assert.False(Item(linksOnly, ProjectFileMenuCommand.Cut).IsEnabled);
+        Assert.False(Item(linksOnly, ProjectFileMenuCommand.Copy).IsEnabled);
+        Assert.False(Item(linksOnly, ProjectFileMenuCommand.Duplicate).IsEnabled);
+        Assert.False(Item(linksOnly, ProjectFileMenuCommand.Delete).IsEnabled);
+        Assert.False(Item(linksOnly, ProjectFileMenuCommand.CopyFullPath).IsEnabled);
+        Assert.True(Item(linksOnly, ProjectFileMenuCommand.CopyRelativePath).IsEnabled);
+        Assert.Equal("复制相对路径 (2 项)", Item(linksOnly, ProjectFileMenuCommand.CopyRelativePath).Text);
+    }
 }

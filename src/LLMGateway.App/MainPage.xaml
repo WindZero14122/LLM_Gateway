@@ -369,6 +369,21 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- 卡片 3：语音输入模型 -->
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="语音输入模型" Style="{ThemeResource SubtitleTextBlockStyle}" />
+                                <TextBlock Text="语音输入使用的语音识别（ASR）模型，仅可选择已启用的 ASR 模型。" Opacity="0.68" TextWrapping="Wrap" />
+                                <ComboBox x:Name="VoiceInputModelCombo"
+                                          Header="ASR 模型"
+                                          PlaceholderText="选择已启用的 ASR 模型"
+                                          SelectionChanged="VoiceInputModelCombo_SelectionChanged"
+                                          Tapped="InteractiveControl_Tapped"
+                                          HorizontalAlignment="Stretch" MinWidth="0" />
+                                <TextBlock x:Name="VoiceInputModelHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
                         <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="灵感评审模型" Style="{ThemeResource SubtitleTextBlockStyle}" />

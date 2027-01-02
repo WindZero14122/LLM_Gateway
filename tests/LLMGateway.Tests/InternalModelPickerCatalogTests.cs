@@ -63,4 +63,46 @@ public sealed class InternalModelPickerCatalogTests
         Assert.Equal(expected, InternalModelPickerCatalog.CanSelectForVision(pool, catalog));
         Assert.Equal(expected, ImageRecognitionTools.CanUseRaceForVision(pool, catalog));
     }
+
+    [Fact]
+    public void SpeechRecognitionPickerIncludesOnlyEnabledAsrModelsIncludingBailianNativeMedia()
+    {
+        var catalog = new GatewayCatalog();
+        catalog.ReplaceAll(
+            [new Provider("api", "API", "https://example.invalid"),
+             new Provider("acp", "ACP", "", ProviderKind.AcpAgent),
+             new Provider("off", "Off", "https://off.invalid", isEnabled: false)],
+            [new ProviderModel("asr-1", "api", "whisper-1", modelTypes: [ModelType.SpeechRecognition]),
+             new ProviderModel("chat-1", "api", "gpt-5", modelTypes: [ModelType.TextGeneration]),
+             new ProviderModel("tts-1", "api", "tts-1", modelTypes: [ModelType.SpeechSynthesis]),
+             new ProviderModel("embed-1", "api", "text-embedding-3-small", modelTypes: [ModelType.Embedding]),
+             new ProviderModel("asr-disabled", "api", "whisper-off", isEnabled: false, modelTypes: [ModelType.SpeechRecognition]),
+             new ProviderModel("asr-hidden", "off", "whisper-hidden", modelTypes: [ModelType.SpeechRecognition]),
+             new ProviderModel("asr-acp", "acp", "whisper-acp", modelTypes: [ModelType.SpeechRecognition])],
+            [ExposedModel.Direct("asr-alias", "ASR Alias", new DirectModelMapping("asr-1")),
+             ExposedModel.Race("asr-pool", "ASR Pool", new RaceModelConfig([new RaceModelMember("asr-1")], enableInternalReuse: true))]);
+
+        var snapshot = new StoredGatewaySnapshot(
+            Providers:
+            [
+                new StoredProvider("bailian-plan", "百炼套餐", BailianMediaProvider.TokenPlanBaseUrl, "", true, 0, Kind: ProviderKind.BailianTokenPlan),
+                new StoredProvider("bailian-off", "百炼停用", BailianMediaProvider.PayAsYouGoBaseUrl, "", false, 1, Kind: ProviderKind.BailianPayAsYouGo)
+            ],
+            ProviderModels:
+            [
+                new StoredProviderModel("bailian-plan-asr", "bailian-plan", BailianMediaProvider.TranscriptionModel, BailianMediaProvider.TranscriptionModel, "{}", true, 0,
+                    ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.SpeechRecognition]), PrimaryModelType: ModelType.SpeechRecognition),
+                new StoredProviderModel("bailian-plan-tts", "bailian-plan", BailianMediaProvider.SynthesisModel, BailianMediaProvider.SynthesisModel, "{}", true, 1,
+                    ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.SpeechSynthesis]), PrimaryModelType: ModelType.SpeechSynthesis),
+                new StoredProviderModel("bailian-off-asr", "bailian-off", BailianMediaProvider.TranscriptionModel, BailianMediaProvider.TranscriptionModel, "{}", true, 2,
+                    ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.SpeechRecognition]), PrimaryModelType: ModelType.SpeechRecognition)
+            ],
+            ExposedModels: [],
+            LocalApiKeys: [],
+            RacePools: []);
+
+        var options = InternalModelPickerCatalog.ListSpeechRecognitionOptions(snapshot, catalog);
+        Assert.Equal(["API/Whisper-1", "asr-alias", "bailian-plan-asr"], options.Select(o => o.SettingValue).Order(StringComparer.Ordinal).ToArray());
+        Assert.Contains(options, o => o.SettingValue == "bailian-plan-asr" && o.DisplayText == "qwen-audio-3.0-asr-flash · 百炼套餐");
+    }
 }

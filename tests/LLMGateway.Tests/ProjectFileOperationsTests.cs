@@ -248,6 +248,103 @@ public sealed class ProjectFileOperationsTests : IDisposable
         Assert.NotNull(session.TryGetSnapshot("docs"));
     }
 
+    [Fact]
+    public void Normalize_batch_selection_paths_deduplicates_prunes_descendants_and_respects_sibling_prefixes()
+    {
+        var normalized = ProjectFileOperations.NormalizeBatchSelectionPaths([
+            "",
+            null,
+            "src",
+            "src/app.cs",
+            "src/nested/file.txt",
+            "src2/keep.txt",
+            "SRC/other.cs",
+            "README.md",
+            "readme.md"
+        ]);
+
+        Assert.Equal(["src", "src2/keep.txt", "README.md"], normalized);
+    }
+
+    [Fact]
+    public void Resolve_target_directory_and_batch_move_copy_guards_work()
+    {
+        Assert.Equal(string.Empty, ProjectFileOperations.ResolveTargetDirectoryForSelection([]));
+        Assert.Equal("src", ProjectFileOperations.ResolveTargetDirectoryForSelection([("src", ProjectFileEntryKind.Directory)]));
+        Assert.Equal("src", ProjectFileOperations.ResolveTargetDirectoryForSelection([("src/a.cs", ProjectFileEntryKind.File)]));
+        Assert.Equal("src", ProjectFileOperations.ResolveTargetDirectoryForSelection([
+            ("src/a.cs", ProjectFileEntryKind.File),
+            ("src/b.cs", ProjectFileEntryKind.File)
+        ]));
+        Assert.Equal(string.Empty, ProjectFileOperations.ResolveTargetDirectoryForSelection([
+            ("src/a.cs", ProjectFileEntryKind.File),
+            ("docs/b.md", ProjectFileEntryKind.File)
+        ]));
+
+        Assert.True(ProjectFileOperations.CanMoveBatch(["a.txt", "docs/b.txt"], "docs"));
+        Assert.False(ProjectFileOperations.CanMoveBatch(["docs/a.txt", "docs/b.txt"], "docs"));
+        Assert.False(ProjectFileOperations.CanMoveBatch(["src", "other.txt"], "src/nested"));
+        Assert.True(ProjectFileOperations.CanCopyBatch(["docs/a.txt"], "docs"));
+        Assert.False(ProjectFileOperations.CanCopyBatch(["src", "other.txt"], "src"));
+        Assert.False(ProjectFileOperations.CanCopyBatch([], "docs"));
+    }
+
+    [Fact]
+    public void Batch_move_copy_duplicate_and_delete_handle_nested_paths_conflicts_and_traversal()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "src", "sub"));
+        Directory.CreateDirectory(Path.Combine(_root, "dest"));
+        File.WriteAllText(Path.Combine(_root, "src", "a.txt"), "alpha");
+        File.WriteAllText(Path.Combine(_root, "src", "b.txt"), "beta");
+        File.WriteAllText(Path.Combine(_root, "dest", "already.txt"), "keep");
+        File.WriteAllText(Path.Combine(_root, "src", "already.txt"), "incoming");
+        File.WriteAllText(Path.Combine(_root, "dest", "stay.txt"), "stay");
+
+        var dupBatch = ProjectFileOperations.DuplicateBatch(_root, ["src/a.txt", "src", "src/sub"]);
+        Assert.Equal(1, dupBatch.SucceededCount);
+        Assert.Empty(dupBatch.Errors);
+        Assert.Equal(["src - 副本"], dupBatch.CreatedRelativePaths);
+        Assert.True(File.Exists(Path.Combine(_root, "src - 副本", "a.txt")));
+
+        var copyBatch = ProjectFileOperations.CopyBatch(_root, ["src/a.txt", "src/b.txt"], "dest", allowAutoRename: true);
+        Assert.Equal(2, copyBatch.SucceededCount);
+        Assert.Empty(copyBatch.Errors);
+        Assert.Equal(["dest/a.txt", "dest/b.txt"], copyBatch.CreatedRelativePaths);
+
+        var moveBatch = ProjectFileOperations.MoveBatch(_root, ["src/a.txt", "src/already.txt", "dest/stay.txt", "../outside"], "dest");
+        Assert.Equal(1, moveBatch.SkippedCount);
+        Assert.Equal(0, moveBatch.SucceededCount);
+        Assert.Equal(3, moveBatch.Errors.Count);
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(_root, "dest", "already.txt")));
+
+        var trash = new FakeTrashService();
+        var deleteTrash = ProjectFileOperations.DeleteBatch(_root, ["dest/a.txt", "src - 副本", "src - 副本/a.txt"], permanent: false, trash);
+        Assert.Equal(2, deleteTrash.SucceededCount);
+        Assert.Empty(deleteTrash.Errors);
+        Assert.Single(trash.TrashedFiles);
+        Assert.Single(trash.TrashedDirectories);
+
+        var deletePerm = ProjectFileOperations.DeleteBatch(_root, ["dest/b.txt", "src/b.txt", ""], permanent: true, trash);
+        Assert.Equal(2, deletePerm.SucceededCount);
+        Assert.Empty(deletePerm.Errors);
+        Assert.False(File.Exists(Path.Combine(_root, "dest", "b.txt")));
+        Assert.False(File.Exists(Path.Combine(_root, "src", "b.txt")));
+    }
+
+    [Fact]
+    public void Resolve_post_delete_focus_path_handles_middle_tail_subtree_and_delete_all()
+    {
+        var rows = new[] { "a.txt", "dir", "dir/child1.cs", "dir/child2.cs", "b.txt", "c.txt" };
+
+        Assert.Equal("b.txt", ProjectFileOperations.ResolvePostDeleteFocusPath(rows, ["dir"]));
+        Assert.Equal("b.txt", ProjectFileOperations.ResolvePostDeleteFocusPath(rows, ["dir", "dir/child1.cs"]));
+        Assert.Equal("b.txt", ProjectFileOperations.ResolvePostDeleteFocusPath(rows, ["c.txt"]));
+        Assert.Equal("dir/child2.cs", ProjectFileOperations.ResolvePostDeleteFocusPath(rows, ["dir/child1.cs"]));
+        Assert.Equal("a.txt", ProjectFileOperations.ResolvePostDeleteFocusPath(rows, ["dir", "b.txt", "c.txt"]));
+        Assert.Null(ProjectFileOperations.ResolvePostDeleteFocusPath(rows, ["a.txt", "dir", "b.txt", "c.txt"]));
+        Assert.Null(ProjectFileOperations.ResolvePostDeleteFocusPath([], ["a.txt"]));
+    }
+
     private static ProjectDirectorySnapshot EmptySnapshot(string dir) =>
         new(dir, [], false, null);
 

@@ -27,6 +27,7 @@ internal readonly record struct SidebarFilesToolbarSignals(
 internal static class SidebarFilesHeaderState
 {
     internal const double NarrowPreviewActionsMaxWidthDip = 380.0;
+    internal const double CompactSelectionBarMaxWidthDip = 230.0;
 
     internal static SidebarFilesHeaderPresentation ResolveHeader(
         bool isPreviewVisible,
@@ -222,5 +223,143 @@ internal sealed class SidebarFilesToolbarState
         }
 
         return IsExpanded;
+    }
+}
+
+public enum SidebarFilesShortcutAction
+{
+    None,
+    RevealToolbar,
+    Escape,
+    NavigateBack,
+    Refresh,
+    NewFile,
+    NewFolder,
+    SelectAll,
+    Cut,
+    Copy,
+    Paste,
+    Duplicate,
+    CopyFullPath,
+    CopyRelativePath,
+    Rename,
+    Delete,
+    PermanentDelete,
+    FileInfo,
+    OpenOrInvoke,
+    ExpandOrFocusFirstChild,
+    CollapseOrFocusParent,
+    FocusParentDirectory,
+    FocusTree
+}
+
+public static class SidebarFilesShortcuts
+{
+    private const int KeyBack = 8;
+    private const int KeyEnter = 13;
+    private const int KeyEscape = 27;
+    private const int KeyLeft = 37;
+    private const int KeyUp = 38;
+    private const int KeyRight = 39;
+    private const int KeyDown = 40;
+    private const int KeyDelete = 46;
+    private const int KeyA = 65;
+    private const int KeyC = 67;
+    private const int KeyD = 68;
+    private const int KeyM = 77;
+    private const int KeyN = 78;
+    private const int KeyV = 86;
+    private const int KeyX = 88;
+    private const int KeyZ = 90;
+    private const int KeyF2 = 113;
+    private const int KeyF5 = 116;
+    private const int KeyF6 = 117;
+
+    public static SidebarFilesShortcutAction Resolve(
+        int virtualKeyCode,
+        bool ctrl,
+        bool shift,
+        bool alt,
+        bool hasActiveRoot,
+        bool isPreviewVisible,
+        bool isToolbarOpen,
+        bool isFocusInToolbar,
+        bool isFocusInTree,
+        int selectedCount,
+        bool hasRows)
+    {
+        if (ctrl && shift && virtualKeyCode == KeyZ)
+            return SidebarFilesShortcutAction.None;
+
+        if (!ctrl && !shift && !alt && virtualKeyCode == KeyF6)
+            return SidebarFilesShortcutAction.RevealToolbar;
+        if (!ctrl && !shift && alt && virtualKeyCode == KeyM)
+            return SidebarFilesShortcutAction.RevealToolbar;
+        if (!ctrl && !shift && !alt && virtualKeyCode == KeyEscape)
+            return SidebarFilesShortcutAction.Escape;
+
+        if (isFocusInToolbar)
+            return SidebarFilesShortcutAction.None;
+
+        if (isPreviewVisible)
+        {
+            if (!ctrl && !shift && alt && virtualKeyCode == KeyLeft)
+                return SidebarFilesShortcutAction.NavigateBack;
+            if (!ctrl && !shift && !alt && virtualKeyCode == KeyBack)
+                return SidebarFilesShortcutAction.NavigateBack;
+            return SidebarFilesShortcutAction.None;
+        }
+
+        if (!hasActiveRoot)
+            return SidebarFilesShortcutAction.None;
+
+        if (ctrl && !alt)
+        {
+            if (shift)
+            {
+                return virtualKeyCode switch
+                {
+                    KeyN => SidebarFilesShortcutAction.NewFolder,
+                    KeyC when selectedCount > 0 => SidebarFilesShortcutAction.CopyFullPath,
+                    _ => SidebarFilesShortcutAction.None
+                };
+            }
+
+            return virtualKeyCode switch
+            {
+                KeyN => SidebarFilesShortcutAction.NewFile,
+                KeyV => SidebarFilesShortcutAction.Paste,
+                KeyA when hasRows => SidebarFilesShortcutAction.SelectAll,
+                KeyX when selectedCount > 0 => SidebarFilesShortcutAction.Cut,
+                KeyC when selectedCount > 0 => SidebarFilesShortcutAction.Copy,
+                KeyD when selectedCount > 0 => SidebarFilesShortcutAction.Duplicate,
+                _ => SidebarFilesShortcutAction.None
+            };
+        }
+
+        if (ctrl && alt && !shift && virtualKeyCode == KeyC && selectedCount > 0)
+            return SidebarFilesShortcutAction.CopyRelativePath;
+
+        if (alt && !ctrl && !shift && virtualKeyCode == KeyEnter && selectedCount == 1)
+            return SidebarFilesShortcutAction.FileInfo;
+
+        if (shift && !ctrl && !alt && virtualKeyCode == KeyDelete && selectedCount > 0)
+            return SidebarFilesShortcutAction.PermanentDelete;
+
+        if (ctrl || shift || alt)
+            return SidebarFilesShortcutAction.None;
+
+        return virtualKeyCode switch
+        {
+            KeyF5 => SidebarFilesShortcutAction.Refresh,
+            KeyF2 when selectedCount > 0 => SidebarFilesShortcutAction.Rename,
+            KeyDelete when selectedCount > 0 => SidebarFilesShortcutAction.Delete,
+            KeyEnter when isFocusInTree && selectedCount == 1 => SidebarFilesShortcutAction.OpenOrInvoke,
+            KeyRight when isFocusInTree && selectedCount == 1 => SidebarFilesShortcutAction.ExpandOrFocusFirstChild,
+            KeyLeft when isFocusInTree && selectedCount == 1 => SidebarFilesShortcutAction.CollapseOrFocusParent,
+            KeyBack when isFocusInTree && selectedCount >= 1 => SidebarFilesShortcutAction.FocusParentDirectory,
+            KeyUp or KeyDown when !isFocusInTree && hasRows => SidebarFilesShortcutAction.FocusTree,
+            _ => SidebarFilesShortcutAction.None
+        };
     }
 }

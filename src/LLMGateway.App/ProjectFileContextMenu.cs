@@ -34,7 +34,8 @@ public sealed record ProjectFileMenuItem(
     string Glyph,
     bool IsEnabled,
     string? DisabledReason = null,
-    bool IsSeparator = false)
+    bool IsSeparator = false,
+    string? ShortcutText = null)
 {
     public static ProjectFileMenuItem Separator { get; } = new(null, string.Empty, string.Empty, false, null, true);
 }
@@ -79,20 +80,75 @@ public static class ProjectFileContextMenu
         };
     }
 
+    public static IReadOnlyList<ProjectFileMenuItem> BuildMultiSelectionMenu(IReadOnlyList<ProjectFileEntry> entries)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        var mutableCount = entries.Count(e => e.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory);
+        var fullPathCount = entries.Count(e => e.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory);
+        var relativePathCount = entries.Count(e => e.Kind != ProjectFileEntryKind.LoadMore);
+
+        return new[]
+        {
+            new ProjectFileMenuItem(
+                ProjectFileMenuCommand.Cut,
+                $"剪切 ({mutableCount} 项)",
+                ProjectFileVisuals.CutGlyph,
+                mutableCount > 0,
+                mutableCount > 0 ? null : "所选项中没有可剪切的文件或文件夹。",
+                ShortcutText: "Ctrl+X"),
+            new ProjectFileMenuItem(
+                ProjectFileMenuCommand.Copy,
+                $"复制 ({mutableCount} 项)",
+                ProjectFileVisuals.CopyGlyph,
+                mutableCount > 0,
+                mutableCount > 0 ? null : "所选项中没有可复制的文件或文件夹。",
+                ShortcutText: "Ctrl+C"),
+            new ProjectFileMenuItem(
+                ProjectFileMenuCommand.Duplicate,
+                $"创建副本 ({mutableCount} 项)",
+                ProjectFileVisuals.DuplicateGlyph,
+                mutableCount > 0,
+                mutableCount > 0 ? null : "所选项中没有可创建副本的文件或文件夹。",
+                ShortcutText: "Ctrl+D"),
+            new ProjectFileMenuItem(
+                ProjectFileMenuCommand.Delete,
+                $"删除 ({mutableCount} 项)",
+                ProjectFileVisuals.DeleteGlyph,
+                mutableCount > 0,
+                mutableCount > 0 ? null : "所选项中没有可删除的文件或文件夹。",
+                ShortcutText: "Del"),
+            ProjectFileMenuItem.Separator,
+            new ProjectFileMenuItem(
+                ProjectFileMenuCommand.CopyFullPath,
+                $"复制完整路径 ({fullPathCount} 项)",
+                ProjectFileVisuals.CopyGlyph,
+                fullPathCount > 0,
+                fullPathCount > 0 ? null : "所选项不支持复制完整路径。",
+                ShortcutText: "Ctrl+Shift+C"),
+            new ProjectFileMenuItem(
+                ProjectFileMenuCommand.CopyRelativePath,
+                $"复制相对路径 ({relativePathCount} 项)",
+                ProjectFileVisuals.CopyGlyph,
+                relativePathCount > 0,
+                relativePathCount > 0 ? null : "所选项不支持复制相对路径。",
+                ShortcutText: "Ctrl+Alt+C")
+        };
+    }
+
     public static IReadOnlyList<ProjectFileMenuItem> BuildRootMenu(ProjectFileMenuContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         return new[]
         {
-            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFile, "新建文件", ProjectFileVisuals.NewFileGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFolder, "新建文件夹", ProjectFileVisuals.NewFolderGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFile, "新建文件", ProjectFileVisuals.NewFileGlyph, true, ShortcutText: "Ctrl+N"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFolder, "新建文件夹", ProjectFileVisuals.NewFolderGlyph, true, ShortcutText: "Ctrl+Shift+N"),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Paste, "粘贴", ProjectFileVisuals.PasteGlyph,
-                context.CanPaste, context.CanPaste ? null : NothingToPasteReason),
+                context.CanPaste, context.CanPaste ? null : NothingToPasteReason, ShortcutText: "Ctrl+V"),
             ProjectFileMenuItem.Separator,
             new ProjectFileMenuItem(ProjectFileMenuCommand.OpenContainingFolder, "在资源管理器中打开",
                 ProjectFileVisuals.OpenFolderGlyph, true),
             new ProjectFileMenuItem(ProjectFileMenuCommand.RefreshDirectory, "刷新列表",
-                ProjectFileVisuals.RefreshGlyph, true)
+                ProjectFileVisuals.RefreshGlyph, true, ShortcutText: "F5")
         };
     }
 
@@ -105,21 +161,21 @@ public static class ProjectFileContextMenu
             new ProjectFileMenuItem(ProjectFileMenuCommand.Collapse, "折叠", ProjectFileVisuals.CollapseGlyph,
                 context.CanCollapse, context.CanCollapse ? null : "当前未展开。"),
             ProjectFileMenuItem.Separator,
-            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFile, "新建文件", ProjectFileVisuals.NewFileGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFolder, "新建文件夹", ProjectFileVisuals.NewFolderGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFile, "新建文件", ProjectFileVisuals.NewFileGlyph, true, ShortcutText: "Ctrl+N"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.NewFolder, "新建文件夹", ProjectFileVisuals.NewFolderGlyph, true, ShortcutText: "Ctrl+Shift+N"),
             ProjectFileMenuItem.Separator,
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Rename, "重命名", ProjectFileVisuals.RenameGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Cut, "剪切", ProjectFileVisuals.CutGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Copy, "复制", ProjectFileVisuals.CopyGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Rename, "重命名", ProjectFileVisuals.RenameGlyph, true, ShortcutText: "F2"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Cut, "剪切", ProjectFileVisuals.CutGlyph, true, ShortcutText: "Ctrl+X"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Copy, "复制", ProjectFileVisuals.CopyGlyph, true, ShortcutText: "Ctrl+C"),
             new ProjectFileMenuItem(ProjectFileMenuCommand.Paste, "粘贴", ProjectFileVisuals.PasteGlyph,
-                context.CanPaste, context.CanPaste ? null : NothingToPasteReason),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Duplicate, "创建副本", ProjectFileVisuals.DuplicateGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Delete, "删除", ProjectFileVisuals.DeleteGlyph, true),
+                context.CanPaste, context.CanPaste ? null : NothingToPasteReason, ShortcutText: "Ctrl+V"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Duplicate, "创建副本", ProjectFileVisuals.DuplicateGlyph, true, ShortcutText: "Ctrl+D"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Delete, "删除", ProjectFileVisuals.DeleteGlyph, true, ShortcutText: "Del"),
             ProjectFileMenuItem.Separator,
             new ProjectFileMenuItem(ProjectFileMenuCommand.OpenContainingFolder, "在资源管理器中打开",
                 ProjectFileVisuals.OpenFolderGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyFullPath, "复制完整路径", ProjectFileVisuals.CopyGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyFullPath, "复制完整路径", ProjectFileVisuals.CopyGlyph, true, ShortcutText: "Ctrl+Shift+C"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true, ShortcutText: "Ctrl+Alt+C"),
             ProjectFileMenuItem.Separator,
             new ProjectFileMenuItem(ProjectFileMenuCommand.RefreshDirectory, "刷新此目录",
                 ProjectFileVisuals.RefreshGlyph, true)
@@ -151,16 +207,16 @@ public static class ProjectFileContextMenu
             new ProjectFileMenuItem(ProjectFileMenuCommand.Reveal, "在资源管理器中定位",
                 ProjectFileVisuals.OpenFolderGlyph, true),
             ProjectFileMenuItem.Separator,
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Rename, "重命名", ProjectFileVisuals.RenameGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Cut, "剪切", ProjectFileVisuals.CutGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Copy, "复制", ProjectFileVisuals.CopyGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Duplicate, "创建副本", ProjectFileVisuals.DuplicateGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.Delete, "删除", ProjectFileVisuals.DeleteGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Rename, "重命名", ProjectFileVisuals.RenameGlyph, true, ShortcutText: "F2"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Cut, "剪切", ProjectFileVisuals.CutGlyph, true, ShortcutText: "Ctrl+X"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Copy, "复制", ProjectFileVisuals.CopyGlyph, true, ShortcutText: "Ctrl+C"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Duplicate, "创建副本", ProjectFileVisuals.DuplicateGlyph, true, ShortcutText: "Ctrl+D"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.Delete, "删除", ProjectFileVisuals.DeleteGlyph, true, ShortcutText: "Del"),
             ProjectFileMenuItem.Separator,
-            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyFullPath, "复制完整路径", ProjectFileVisuals.CopyGlyph, true),
-            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyFullPath, "复制完整路径", ProjectFileVisuals.CopyGlyph, true, ShortcutText: "Ctrl+Shift+C"),
+            new ProjectFileMenuItem(ProjectFileMenuCommand.CopyRelativePath, "复制相对路径", ProjectFileVisuals.CopyGlyph, true, ShortcutText: "Ctrl+Alt+C"),
             ProjectFileMenuItem.Separator,
-            new ProjectFileMenuItem(ProjectFileMenuCommand.FileInfo, "文件信息", ProjectFileVisuals.InfoGlyph, true)
+            new ProjectFileMenuItem(ProjectFileMenuCommand.FileInfo, "文件信息", ProjectFileVisuals.InfoGlyph, true, ShortcutText: "Alt+Enter")
         };
     }
 

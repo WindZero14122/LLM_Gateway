@@ -119,6 +119,7 @@ public sealed class MainPageProgressiveSplitContractTests
         var expected = new Dictionary<string, string>
         {
             ["VisionModelHint"] = "ModelSelectorSection",
+            ["VoiceInputModelHint"] = "ModelSelectorSection",
             ["InspirationReviewModelHint"] = "ModelSelectorSection",
             ["InspirationPrioritySettingsHint"] = "ModelSelectorSection",
             ["LocalApiUsageHint"] = "KeysSection",

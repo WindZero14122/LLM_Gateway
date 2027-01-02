@@ -4,6 +4,8 @@ using LLMGateway.App.Markdown;
 using LLMGateway.Infrastructure;
 using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Infrastructure.ToDo;
+using LLMGateway.Server.Media;
+using Microsoft.Extensions.DependencyInjection;
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
@@ -87,6 +89,14 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private string _currentWorkspaceId = InspirationWorkspace.Local;
     private ImageCopyToastController? _imageCopyToast;
     private bool _shouldScrollToTopAfterLoad;
+    private bool _savingCreate;
+    private WindowsAudioRecorder? _voiceRecorder;
+    private CancellationTokenSource? _voiceTranscriptionCts;
+    private bool _voiceRecording;
+    private bool _voiceTranscribing;
+    private bool _voiceTargetIsEdit;
+    private int _voiceSelectionStart;
+    private int _voiceSelectionLength;
 
     public event Action<bool>? AlwaysOnTopChanged;
     public event Action<SidebarPageLevel>? PageLevelChanged;
@@ -207,7 +217,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     public InspirationPage()
     {
         InitializeComponent();
-        ContentBox.TextChanged += (_, _) => UpdateContentBoxHeight();
+        ContentBox.TextChanged += (_, _) =>
+        {
+            CreateVoiceError.Visibility = Visibility.Collapsed;
+            UpdateContentBoxHeight();
+        };
         ContentBox.SizeChanged += (_, args) =>
         {
             if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
@@ -215,6 +229,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         };
         EditContentBox.TextChanged += (_, _) =>
         {
+            EditVoiceError.Visibility = Visibility.Collapsed;
             UpdateEditContentBoxHeight();
             UpdateEditSaveStateIndicator();
         };
@@ -482,6 +497,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             _subscribedApp = null;
         }
 
+        CancelVoiceInput();
         AttachmentGestureController.CancelPendingForPage();
         _imageCopyToast?.Hide();
     }
@@ -812,6 +828,246 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             target.RemoveAt(target.Count - 1);
     }
 
+    private void VoiceInput_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        var edit = ReferenceEquals(sender, EditVoiceButton);
+        if (_voiceTranscribing)
+            return;
+
+        if (_voiceRecording)
+        {
+            if (_voiceTargetIsEdit == edit)
+                await StopVoiceRecordingAndTranscribeAsync();
+            return;
+        }
+
+        await StartVoiceRecordingAsync(edit);
+    }, nameof(VoiceInput_Click), _ =>
+    {
+        CancelVoiceInput();
+        ShowStatus("语音输入发生异常，请重试。", InfoBarSeverity.Error);
+    });
+
+    private async Task StartVoiceRecordingAsync(bool edit)
+    {
+        var box = edit ? EditContentBox : ContentBox;
+        var error = edit ? EditVoiceError : CreateVoiceError;
+        error.Visibility = Visibility.Collapsed;
+        if (_shutDown || !_pageLoaded || box.XamlRoot is null || box.IsReadOnly || !box.IsEnabled)
+            return;
+
+        var transcriptionService = (Application.Current as App)?.GetEmbeddedGatewayServices()
+            ?.GetService<InternalVoiceTranscriptionService>();
+        if (transcriptionService is null)
+        {
+            error.Text = "网关未运行，请先启动网关后再使用语音输入。";
+            error.Visibility = Visibility.Visible;
+            return;
+        }
+
+        var configuredModel = _settingsRepository is null
+            ? null
+            : await _settingsRepository.GetAppSettingAsync(InternalModelPickerCatalog.VoiceInputModelSettingKey);
+        if (string.IsNullOrWhiteSpace(configuredModel))
+        {
+            error.Text = "尚未选择语音输入 ASR 模型，请先前往「路由」页选择。";
+            error.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _voiceTargetIsEdit = edit;
+        _voiceSelectionStart = box.SelectionStart;
+        _voiceSelectionLength = box.SelectionLength;
+
+        var recorder = new WindowsAudioRecorder();
+        recorder.MaxDurationReached += OnVoiceMaxDurationReached;
+        try
+        {
+            recorder.Start();
+        }
+        catch (Exception exception)
+        {
+            recorder.MaxDurationReached -= OnVoiceMaxDurationReached;
+            recorder.Dispose();
+            error.Text = exception.Message;
+            error.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _voiceRecorder = recorder;
+        _voiceRecording = true;
+        UpdateVoiceButtonVisualState();
+        error.Text = "正在录音，再次点击按钮停止并转写…";
+        error.Visibility = Visibility.Visible;
+    }
+
+    private void OnVoiceMaxDurationReached()
+    {
+        DispatcherQueue?.TryEnqueue(() => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (_voiceRecording && !_voiceTranscribing)
+                await StopVoiceRecordingAndTranscribeAsync();
+        }, nameof(OnVoiceMaxDurationReached)));
+    }
+
+    private async Task StopVoiceRecordingAndTranscribeAsync()
+    {
+        if (!_voiceRecording || _voiceRecorder is null)
+            return;
+
+        var edit = _voiceTargetIsEdit;
+        var box = edit ? EditContentBox : ContentBox;
+        var error = edit ? EditVoiceError : CreateVoiceError;
+        var recorder = _voiceRecorder;
+        _voiceRecorder = null;
+        _voiceRecording = false;
+        recorder.MaxDurationReached -= OnVoiceMaxDurationReached;
+
+        byte[] waveBytes;
+        try
+        {
+            waveBytes = recorder.StopAndGetWaveBytes();
+        }
+        finally
+        {
+            recorder.Dispose();
+        }
+
+        if (waveBytes.Length <= 44)
+        {
+            UpdateVoiceButtonVisualState();
+            error.Text = "未录到有效声音，请重试。";
+            error.Visibility = Visibility.Visible;
+            return;
+        }
+
+        var transcriptionService = (Application.Current as App)?.GetEmbeddedGatewayServices()
+            ?.GetService<InternalVoiceTranscriptionService>();
+        if (transcriptionService is null)
+        {
+            UpdateVoiceButtonVisualState();
+            error.Text = "网关已停止运行，无法完成语音转写。";
+            error.Visibility = Visibility.Visible;
+            return;
+        }
+
+        var configuredModel = _settingsRepository is null
+            ? null
+            : await _settingsRepository.GetAppSettingAsync(InternalModelPickerCatalog.VoiceInputModelSettingKey);
+        if (string.IsNullOrWhiteSpace(configuredModel))
+        {
+            UpdateVoiceButtonVisualState();
+            error.Text = "尚未选择语音输入 ASR 模型，请先前往「路由」页选择。";
+            error.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _voiceTranscribing = true;
+        UpdateVoiceButtonVisualState();
+        error.Text = "正在使用 ASR 模型转写…";
+        error.Visibility = Visibility.Visible;
+
+        var cts = new CancellationTokenSource();
+        _voiceTranscriptionCts = cts;
+        try
+        {
+            var result = await transcriptionService.TranscribeAsync(configuredModel, waveBytes, cts.Token);
+            if (_shutDown || !_pageLoaded || cts.IsCancellationRequested)
+                return;
+
+            if (!result.Succeeded)
+            {
+                error.Text = result.ErrorMessage ?? "语音转写失败，请重试。";
+                error.Visibility = Visibility.Visible;
+                return;
+            }
+
+            var transcript = result.Text?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(transcript))
+            {
+                error.Text = "未识别到语音内容。";
+                error.Visibility = Visibility.Visible;
+                return;
+            }
+
+            InsertTranscribedText(box, transcript, _voiceSelectionStart, _voiceSelectionLength);
+            error.Visibility = Visibility.Collapsed;
+        }
+        catch (OperationCanceledException)
+        {
+            // Cancelled by page unload or navigation.
+        }
+        finally
+        {
+            if (ReferenceEquals(_voiceTranscriptionCts, cts))
+                _voiceTranscriptionCts = null;
+            cts.Dispose();
+            _voiceTranscribing = false;
+            if (!_shutDown)
+                UpdateVoiceButtonVisualState();
+        }
+    }
+
+    private static void InsertTranscribedText(TextBox box, string transcript, int savedStart, int savedLength)
+    {
+        var current = box.Text ?? string.Empty;
+        var start = Math.Clamp(savedStart, 0, current.Length);
+        var length = Math.Clamp(savedLength, 0, current.Length - start);
+        var updated = current.Remove(start, length).Insert(start, transcript);
+        box.Text = updated;
+        box.Focus(FocusState.Programmatic);
+        box.Select(start + transcript.Length, 0);
+    }
+
+    private void CancelVoiceInput()
+    {
+        if (_voiceRecorder is { } recorder)
+        {
+            _voiceRecorder = null;
+            recorder.MaxDurationReached -= OnVoiceMaxDurationReached;
+            recorder.Dispose();
+        }
+
+        if (_voiceTranscriptionCts is { } cts)
+        {
+            _voiceTranscriptionCts = null;
+            try { cts.Cancel(); } catch { }
+        }
+
+        _voiceRecording = false;
+        _voiceTranscribing = false;
+        if (!_shutDown)
+            UpdateVoiceButtonVisualState();
+    }
+
+    private void UpdateVoiceButtonVisualState()
+    {
+        const string micGlyph = "\uE720";
+        const string stopGlyph = "\uE71A";
+        const string defaultTip = "点击开始/停止语音输入（使用路由页配置的 ASR 模型）";
+
+        var createRecording = _voiceRecording && !_voiceTargetIsEdit;
+        var editRecording = _voiceRecording && _voiceTargetIsEdit;
+
+        CreateVoiceIcon.Glyph = createRecording ? stopGlyph : micGlyph;
+        EditVoiceIcon.Glyph = editRecording ? stopGlyph : micGlyph;
+
+        CreateVoiceButton.IsEnabled = !_voiceTranscribing && !editRecording;
+        EditVoiceButton.IsEnabled = !_voiceTranscribing && !createRecording;
+
+        ToolTipService.SetToolTip(CreateVoiceButton, createRecording
+            ? "点击停止录音并转写"
+            : _voiceTranscribing && !_voiceTargetIsEdit ? "正在转写…" : defaultTip);
+        ToolTipService.SetToolTip(EditVoiceButton, editRecording
+            ? "点击停止录音并转写"
+            : _voiceTranscribing && _voiceTargetIsEdit ? "正在转写…" : defaultTip);
+    }
+
+    private void CreateSaveButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        await SaveCurrentAsync();
+    }, nameof(CreateSaveButton_Click), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Error));
+
     private void ContentBox_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
         if ((GetKeyState(0x11) & 0x8000) != 0 && e.Key == VirtualKey.V && ClipboardContainsImage())
@@ -1028,7 +1284,7 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private async Task<bool> SaveCurrentAsync()
     {
-        if (_repository is null) return false;
+        if (_repository is null || _savingCreate) return false;
         var parsed = InspirationContent.Parse(ContentBox.Text);
         if (string.IsNullOrWhiteSpace(parsed.Body))
         {
@@ -1037,6 +1293,8 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             return false;
         }
 
+        _savingCreate = true;
+        CreateSaveButton.IsEnabled = false;
         try
         {
             string? autoReviewPersistenceWarning = null;
@@ -1083,6 +1341,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         {
             ShowStatus("保存失败：" + exception.Message, InfoBarSeverity.Error);
             return false;
+        }
+        finally
+        {
+            _savingCreate = false;
+            CreateSaveButton.IsEnabled = true;
         }
     }
 
@@ -1179,6 +1442,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     public async Task ReturnFromEditorAsync()
     {
+        if (_voiceTargetIsEdit)
+            CancelVoiceInput();
+
         if (_editingItem is null)
         {
             ResetEditor();
@@ -1342,7 +1608,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
         measureBlock.Measure(availableTextSize);
         var verticalChrome = textBox.Padding.Top + textBox.Padding.Bottom +
                              textBox.BorderThickness.Top + textBox.BorderThickness.Bottom + 8;
-        var minimumHeight = twoLineTextHeight + verticalChrome;
+        var configuredMinimumHeight = double.IsFinite(textBox.MinHeight) && textBox.MinHeight > 0
+            ? textBox.MinHeight
+            : 0;
+        var minimumHeight = Math.Max(configuredMinimumHeight, twoLineTextHeight + verticalChrome);
         var maximumHeight = double.IsFinite(textBox.MaxHeight) && textBox.MaxHeight > 0
             ? textBox.MaxHeight
             : fallbackMaximumHeight;

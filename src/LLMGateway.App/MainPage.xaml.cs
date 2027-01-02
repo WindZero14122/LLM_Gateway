@@ -118,6 +118,7 @@ public sealed partial class MainPage : Page
     private SidebarQuotaVisibilityEdits _pendingSidebarQuotaVisibility;
     private SidebarQuotaVisibilitySettings? _lastSavedSidebarQuotaVisibility;
     private bool _updatingVisionModel;
+    private bool _updatingVoiceInputModel;
     private bool _updatingProjectMemoryEmbeddingModel;
     private bool _updatingInspirationReviewModel;
     private bool _clearOpenAiDecisionKeyRequested;
@@ -125,6 +126,7 @@ public sealed partial class MainPage : Page
     private bool _updatingMicrosoftToDoTaskList;
     private bool _hasMicrosoftToDoCredentials;
     private bool _microsoftToDoLoginInProgress;
+    private readonly SemaphoreSlim _voiceInputModelLoadLock = new(1, 1);
     private readonly SemaphoreSlim _inspirationReviewModelLoadLock = new(1, 1);
     private readonly SemaphoreSlim _usagePerformanceLoadLock = new(1, 1);
     private const int ProviderPerformanceLookbackDays = 7;
@@ -1217,7 +1219,10 @@ private void UpdateGatewayStatus()
             UpdateGatewayStatus();
             _basaltRefreshRuntimeState?.Invoke();
             if (_snapshot is not null && ModelSelectorSectionState.IsLoaded)
+            {
+                _ = RefreshVoiceInputModelComboAsync();
                 _ = RefreshInspirationReviewModelComboAsync();
+            }
             RequestMcpRefresh();
         });
     }
@@ -1668,6 +1673,7 @@ private void UpdateGatewayStatus()
                 _ = LoadDefaultEffortAsync(VisionEffortCombo, ReasoningDefaults.VisionSettingKey);
                 _ = LoadDefaultEffortAsync(InspirationReviewEffortCombo, ReasoningDefaults.ReviewSettingKey);
                 _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshVisionModelComboAsync(), nameof(RefreshVisionModelComboAsync), ShowAsyncEventFailure);
+                _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshVoiceInputModelComboAsync(), nameof(RefreshVoiceInputModelComboAsync), ShowAsyncEventFailure);
                 _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshInspirationReviewModelComboAsync(), nameof(RefreshInspirationReviewModelComboAsync), ShowAsyncEventFailure);
                 _ = LoadInspirationPrioritySettingsAsync();
                 break;
@@ -2540,6 +2546,97 @@ private void UpdateGatewayStatus()
             _updatingVisionModel = false;
         }
     }
+
+    /// <summary>刷新语音输入 ASR 模型候选；仅允许选择已启用的 ASR 模型，不可用的已保存值保留显示。</summary>
+    private async Task RefreshVoiceInputModelComboAsync()
+    {
+        await _voiceInputModelLoadLock.WaitAsync();
+        _updatingVoiceInputModel = true;
+        VoiceInputModelCombo.IsEnabled = false;
+        try
+        {
+            var snapshot = _snapshot ?? await _repository.LoadAsync();
+            var catalog = BuildInternalModelCatalog(snapshot);
+            var options = InternalModelPickerCatalog.ListSpeechRecognitionOptions(snapshot, catalog);
+            var configured = await _repository.GetAppSettingAsync(InternalModelPickerCatalog.VoiceInputModelSettingKey);
+            var resolvedValue = string.IsNullOrWhiteSpace(configured)
+                ? string.Empty
+                : catalog.FindEnabledByPublicModelId(configured)?.PublicModelId ?? configured.Trim();
+
+            VoiceInputModelCombo.Items.Clear();
+            VoiceInputModelCombo.Items.Add(new AsrModelOption(string.Empty, "未选择"));
+            foreach (var option in options)
+                VoiceInputModelCombo.Items.Add(option);
+
+            var selected = VoiceInputModelCombo.Items
+                .OfType<AsrModelOption>()
+                .FirstOrDefault(option => string.Equals(option.SettingValue, resolvedValue, StringComparison.OrdinalIgnoreCase));
+            if (selected is null && !string.IsNullOrWhiteSpace(configured))
+            {
+                selected = new AsrModelOption(configured.Trim(), configured.Trim() + "（当前不可用）", IsAvailable: false);
+                VoiceInputModelCombo.Items.Add(selected);
+            }
+
+            VoiceInputModelCombo.SelectedItem = selected ?? VoiceInputModelCombo.Items[0];
+
+            if (options.Count == 0)
+            {
+                VoiceInputModelHint.Text = selected is { IsAvailable: false }
+                    ? "当前设置的 ASR 模型不可用，已保留原设置。"
+                    : "暂无可用的 ASR 模型。请在“供应商”添加并启用类型为“语音识别 (ASR)”的模型。";
+                VoiceInputModelCombo.IsEnabled = !string.IsNullOrWhiteSpace(configured);
+            }
+            else
+            {
+                VoiceInputModelHint.Text = selected is { IsAvailable: false }
+                    ? "当前设置的 ASR 模型不可用，已保留原设置。"
+                    : $"可用 ASR 模型：{options.Count} 个";
+                VoiceInputModelCombo.IsEnabled = true;
+            }
+        }
+        finally
+        {
+            _updatingVoiceInputModel = false;
+            _voiceInputModelLoadLock.Release();
+        }
+    }
+
+    private void VoiceInputModelCombo_SelectionChanged(object sender, SelectionChangedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_updatingVoiceInputModel || VoiceInputModelCombo.SelectedItem is not AsrModelOption option || !option.IsAvailable)
+            return;
+
+        await _voiceInputModelLoadLock.WaitAsync();
+        _updatingVoiceInputModel = true;
+        try
+        {
+            await _repository.SetAppSettingAsync(InternalModelPickerCatalog.VoiceInputModelSettingKey, option.SettingValue);
+            VoiceInputModelHint.Text = string.IsNullOrWhiteSpace(option.SettingValue)
+                ? "尚未选择语音输入 ASR 模型，请先选择后再使用语音输入。"
+                : $"当前语音输入 ASR 模型：{option.DisplayText}";
+        }
+        catch (Exception exception)
+        {
+            await ShowMessageAsync("未能保存设置", "语音输入模型选择未保存，请重试。", exception);
+            try
+            {
+                var previous = await _repository.GetAppSettingAsync(InternalModelPickerCatalog.VoiceInputModelSettingKey) ?? string.Empty;
+                VoiceInputModelCombo.SelectedItem = VoiceInputModelCombo.Items
+                    .OfType<AsrModelOption>()
+                    .FirstOrDefault(item => string.Equals(item.SettingValue, previous, StringComparison.OrdinalIgnoreCase))
+                    ?? VoiceInputModelCombo.Items[0];
+            }
+            catch
+            {
+                // UI rollback best effort
+            }
+        }
+        finally
+        {
+            _updatingVoiceInputModel = false;
+            _voiceInputModelLoadLock.Release();
+        }
+    }, nameof(VoiceInputModelCombo_SelectionChanged), ShowAsyncEventFailure);
 
     private void VideoAnalysisSettingsButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
     {
@@ -12181,6 +12278,7 @@ private void UpdateGatewayStatus()
             if (card is not null && GetPool(_snapshot, card.Source.RacePoolId) is { } updated)
                 card.ApplyPool(updated);
             await RefreshVisionModelComboAsync();
+            await RefreshVoiceInputModelComboAsync();
             await RefreshInspirationReviewModelComboAsync();
             await RefreshCodexCatalogAfterModelSaveAsync();
         }

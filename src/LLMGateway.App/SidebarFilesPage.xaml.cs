@@ -27,8 +27,9 @@ namespace LLMGateway.App;
 
 public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 {
-    private sealed record InternalFileDrag(string RootPath, string RelativePath, ProjectFileEntryKind Kind);
-    private sealed record InternalClipboardItem(string RootPath, string RelativePath, ProjectFileEntryKind Kind, bool IsCut);
+    private sealed record InternalClipboardEntry(string RelativePath, ProjectFileEntryKind Kind);
+    private sealed record InternalFileDrag(string RootPath, IReadOnlyList<InternalClipboardEntry> Items);
+    private sealed record InternalClipboardBatch(string RootPath, IReadOnlyList<InternalClipboardEntry> Items, bool IsCut);
 
     private static readonly TimeSpan InfoToastDuration = TimeSpan.FromSeconds(3.5);
     private static readonly TimeSpan WarningToastDuration = TimeSpan.FromSeconds(5.5);
@@ -69,7 +70,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private bool _updatingRootSelector;
     private bool _mutating;
     private InternalFileDrag? _activeInternalDrag;
-    private InternalClipboardItem? _clipboard;
+    private InternalClipboardBatch? _clipboard;
     private int _previewGeneration;
     private ProjectFilePreview? _lastPreview;
     private ProjectTextWindow? _textWindow;
@@ -131,6 +132,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             {
                 MaterialSurface.Apply(FilesToolbarOverlay, _appearanceState, drawCardEdge: false);
                 MaterialSurface.Apply(FilesStatusToastSurface, _appearanceState, floating: true);
+                MaterialSurface.Apply(SelectionActionBar, _appearanceState, floating: false);
             }
             UpdateActivation();
         };
@@ -162,6 +164,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             MaterialSurface.Apply(FilesToolbarOverlay, state, drawCardEdge: false);
         if (FilesStatusToastSurface is not null)
             MaterialSurface.Apply(FilesStatusToastSurface, state, floating: true);
+        if (SelectionActionBar is not null)
+            MaterialSurface.Apply(SelectionActionBar, state, floating: false);
     }
 
     public Task NavigateToPrimaryPageAsync()
@@ -174,6 +178,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         PreviewHost.Visibility = Visibility.Collapsed;
         TreeHost.Visibility = Visibility.Visible;
         UpdateHeaderPresentation();
+        UpdateSelectionBar();
+        if (_active && Visibility == Visibility.Visible)
+            EnqueueTreeFocusIfAppropriate();
         PageLevelChanged?.Invoke(PageLevel);
         return Task.CompletedTask;
     }
@@ -354,6 +361,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                     () => RefreshRootPreservingExpansionAsync(quiet: true),
                     "SidebarFilesPage.ReactivateRefresh");
             }
+            if (wasInactive && !_previewVisible && !IsToolbarLogicallyOpen && !_elementSelectionActive)
+                EnqueueTreeFocusIfAppropriate();
         }
         else if (!_active || Visibility != Visibility.Visible)
         {
@@ -580,6 +589,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         _treeRevision++;
         _loadingRoot = false;
         _rows.ReplaceRange(0, _rows.Count, []);
+        UpdateSelectionBar();
     }
 
     private void SetTreeLoading(bool loading)
@@ -656,6 +666,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         EmptyStateButton.Visibility = showButton ? Visibility.Visible : Visibility.Collapsed;
         EmptyStateActionsPanel.Visibility = showCreateActions ? Visibility.Visible : Visibility.Collapsed;
         EmptyStatePanel.Visibility = Visibility.Visible;
+        UpdateSelectionBar();
     }
 
     private async Task SetExpandedAsync(ProjectFileNode row, bool expanded, bool refresh = false)
@@ -688,29 +699,47 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         var index = _rows.IndexOf(row) + 1;
         var end = index;
         while (end < _rows.Count && _rows[end].Depth > row.Depth) end++;
-        var selected = FileTree.SelectedItem as ProjectFileNode;
-        var selectionIndex = selected is null ? -1 : _rows.IndexOf(selected);
+        var selectedPaths = CaptureSelectedPaths();
+        var leadPath = (FileTree.SelectedItem as ProjectFileNode)?.Entry.RelativePath;
+        var selectionRemoved = false;
+        var removedSet = new HashSet<string>(
+            _rows.Skip(index).Take(Math.Max(0, end - index))
+                .Select(r => ProjectFileAccessPolicy.NormalizeRelativePath(r.Entry.RelativePath)),
+            StringComparer.OrdinalIgnoreCase);
+        if (selectedPaths.Count > 0 && removedSet.Count > 0)
+            selectionRemoved = selectedPaths.Any(p => removedSet.Contains(ProjectFileAccessPolicy.NormalizeRelativePath(p)));
         var focused = XamlRoot is not null &&
             FindAncestor<ListViewItem>(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject) is not null;
         var childList = children as IReadOnlyList<ProjectFileNode> ?? children.ToArray();
         row.SetExpanded(expanded);
         var didReset = _rows.ReplaceRangeIncremental(index, end - index, childList);
-        if (selected is not null || focused)
+        if (selectedPaths.Count > 0 || focused)
         {
-            var selectionRemoved = selectionIndex >= index && selectionIndex < end;
-            var target = selectionRemoved ? row : (selected ?? row);
-            if (!ReferenceEquals(FileTree.SelectedItem, target))
-                FileTree.SelectedItem = target;
-            if (focused && selectionRemoved)
+            if (selectionRemoved)
             {
-                DispatcherQueue.TryEnqueue(() =>
+                var surviving = selectedPaths
+                    .Where(p => !removedSet.Contains(ProjectFileAccessPolicy.NormalizeRelativePath(p)))
+                    .ToList();
+                if (surviving.Count == 0)
+                    surviving.Add(row.Entry.RelativePath);
+                RestoreSelectedPaths(surviving, leadPath is not null && !removedSet.Contains(ProjectFileAccessPolicy.NormalizeRelativePath(leadPath)) ? leadPath : row.Entry.RelativePath);
+                if (focused)
                 {
-                    if (ReferenceEquals(FileTree.SelectedItem, target) && FileTree.ContainerFromItem(target) is Control container)
-                        container.Focus(FocusState.Keyboard);
-                });
+                    var target = _rows.FirstOrDefault(r => string.Equals(r.Entry.RelativePath, surviving[0], StringComparison.OrdinalIgnoreCase)) ?? row;
+                    DispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (FileTree.SelectedItems.Contains(target) && FileTree.ContainerFromItem(target) is Control container)
+                            container.Focus(FocusState.Keyboard);
+                    });
+                }
+            }
+            else if (didReset && selectedPaths.Count > 0)
+            {
+                RestoreSelectedPaths(selectedPaths, leadPath);
             }
         }
 
+        UpdateSelectionBar();
         if (didReset)
             RestoreScrollOffset(savedOffset);
     }
@@ -751,31 +780,45 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     {
         if (_project is null || ActiveRootPath is not { Length: > 0 }) return;
         var item = FindAncestor<ListViewItem>(args.OriginalSource as DependencyObject);
-        args.TryGetPosition(FileTree, out var position);
+        var hasPosition = args.TryGetPosition(FileTree, out var position);
         if (item is null || FileTree.ItemFromContainer(item) is not ProjectFileNode row)
         {
             var rootContext = new ProjectFileMenuContext(false, false, CanPasteIntoCurrentRoot());
-            ShowContextMenu(ProjectFileContextMenu.BuildRootMenu(rootContext), row: null, position, FileTree);
+            ShowContextMenu(ProjectFileContextMenu.BuildRootMenu(rootContext), row: null, position, hasPosition, FileTree);
             args.Handled = true;
             return;
         }
+
+        if (FileTree.SelectedItems.Count > 1 && FileTree.SelectedItems.Contains(row))
+        {
+            var selectedNodes = GetSelectedNodesInTreeOrder(null);
+            var selectedEntries = selectedNodes.Select(n => n.Entry).ToArray();
+            ShowMultiSelectionContextMenu(ProjectFileContextMenu.BuildMultiSelectionMenu(selectedEntries), selectedNodes, position, hasPosition, FileTree);
+            args.Handled = true;
+            return;
+        }
+
+        if (!FileTree.SelectedItems.Contains(row) || FileTree.SelectedItems.Count > 1)
+            SelectSingleRow(row);
 
         var directory = row.Entry.Kind == ProjectFileEntryKind.Directory;
         var context = new ProjectFileMenuContext(
             directory && !row.IsExpanded,
             directory && row.IsExpanded,
             CanPasteIntoCurrentRoot());
-        ShowContextMenu(ProjectFileContextMenu.Build(row.Entry, context), row, position, FileTree);
+        ShowContextMenu(ProjectFileContextMenu.Build(row.Entry, context), row, position, hasPosition, FileTree);
         args.Handled = true;
     }
 
     private void TreeHost_ContextRequested(UIElement sender, ContextRequestedEventArgs args)
     {
         if (args.Handled || _project is null || ActiveRootPath is not { Length: > 0 }) return;
-        if (args.OriginalSource is DependencyObject source && FindAncestor<Button>(source) is not null) return;
-        args.TryGetPosition(TreeHost, out var position);
+        if (args.OriginalSource is DependencyObject source &&
+            (FindAncestor<Button>(source) is not null || FindAncestor<Border>(source) == SelectionActionBar))
+            return;
+        var hasPosition = args.TryGetPosition(TreeHost, out var position);
         var rootContext = new ProjectFileMenuContext(false, false, CanPasteIntoCurrentRoot());
-        ShowContextMenu(ProjectFileContextMenu.BuildRootMenu(rootContext), row: null, position, TreeHost);
+        ShowContextMenu(ProjectFileContextMenu.BuildRootMenu(rootContext), row: null, position, hasPosition, TreeHost);
         args.Handled = true;
     }
 
@@ -794,6 +837,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         IReadOnlyList<ProjectFileMenuItem> items,
         ProjectFileNode? row,
         Point position,
+        bool hasPosition,
         FrameworkElement anchor)
     {
         var revision = _treeRevision;
@@ -812,6 +856,8 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                 IsEnabled = item.IsEnabled,
                 Icon = string.IsNullOrEmpty(item.Glyph) ? null : new FontIcon { Glyph = item.Glyph }
             };
+            if (!string.IsNullOrEmpty(item.ShortcutText))
+                menuItem.KeyboardAcceleratorTextOverride = item.ShortcutText;
             if (item.DisabledReason is not null)
                 ToolTipService.SetToolTip(menuItem, item.DisabledReason);
             if (item.Command is { } command)
@@ -822,7 +868,83 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             menu.Items.Add(menuItem);
         }
 
-        menu.ShowAt(anchor, new FlyoutShowOptions { Position = position, ShowMode = FlyoutShowMode.Standard });
+        if (hasPosition)
+            menu.ShowAt(anchor, new FlyoutShowOptions { Position = position, ShowMode = FlyoutShowMode.Standard });
+        else
+            menu.ShowAt(anchor);
+    }
+
+    private void ShowMultiSelectionContextMenu(
+        IReadOnlyList<ProjectFileMenuItem> items,
+        IReadOnlyList<ProjectFileNode> rows,
+        Point position,
+        bool hasPosition,
+        FrameworkElement anchor)
+    {
+        var revision = _treeRevision;
+        var menu = new MenuFlyout();
+        foreach (var item in items)
+        {
+            if (item.IsSeparator)
+            {
+                menu.Items.Add(new MenuFlyoutSeparator());
+                continue;
+            }
+
+            var menuItem = new MenuFlyoutItem
+            {
+                Text = item.Text,
+                IsEnabled = item.IsEnabled,
+                Icon = string.IsNullOrEmpty(item.Glyph) ? null : new FontIcon { Glyph = item.Glyph }
+            };
+            if (!string.IsNullOrEmpty(item.ShortcutText))
+                menuItem.KeyboardAcceleratorTextOverride = item.ShortcutText;
+            if (item.DisabledReason is not null)
+                ToolTipService.SetToolTip(menuItem, item.DisabledReason);
+            if (item.Command is { } command)
+                menuItem.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+                {
+                    await ExecuteMultiMenuCommandAsync(command, rows, revision);
+                }, "SidebarFilesPage.MultiContextMenuCommand", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
+            menu.Items.Add(menuItem);
+        }
+
+        if (hasPosition)
+            menu.ShowAt(anchor, new FlyoutShowOptions { Position = position, ShowMode = FlyoutShowMode.Standard });
+        else
+            menu.ShowAt(anchor);
+    }
+
+    private async Task ExecuteMultiMenuCommandAsync(
+        ProjectFileMenuCommand command,
+        IReadOnlyList<ProjectFileNode> rows,
+        int revision)
+    {
+        if (revision != _treeRevision) return;
+        var currentEntries = rows.Where(_rows.Contains).Select(r => r.Entry).ToArray();
+        if (currentEntries.Length == 0) return;
+
+        switch (command)
+        {
+            case ProjectFileMenuCommand.Cut:
+                SetInternalClipboard(currentEntries, isCut: true);
+                break;
+            case ProjectFileMenuCommand.Copy:
+                SetInternalClipboard(currentEntries, isCut: false);
+                break;
+            case ProjectFileMenuCommand.Duplicate:
+                await DuplicateEntriesAsync(currentEntries);
+                break;
+            case ProjectFileMenuCommand.Delete:
+                await DeleteEntriesInteractiveAsync(currentEntries, defaultPermanent: false);
+                break;
+            case ProjectFileMenuCommand.CopyFullPath:
+                CopyFullPaths(currentEntries);
+                break;
+            case ProjectFileMenuCommand.CopyRelativePath:
+                CopyRelativePaths(currentEntries);
+                break;
+        }
     }
 
     private async Task ExecuteMenuCommandAsync(
@@ -887,10 +1009,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                 await RenameEntryInteractiveAsync(entry);
                 break;
             case ProjectFileMenuCommand.Cut:
-                SetInternalClipboard(entry, isCut: true);
+                SetInternalClipboard([entry], isCut: true);
                 break;
             case ProjectFileMenuCommand.Copy:
-                SetInternalClipboard(entry, isCut: false);
+                SetInternalClipboard([entry], isCut: false);
                 break;
             case ProjectFileMenuCommand.Paste:
                 await PasteIntoDirectoryAsync(
@@ -899,10 +1021,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                         : ProjectFileOperations.GetParentRelativePath(entry.RelativePath));
                 break;
             case ProjectFileMenuCommand.Duplicate:
-                await DuplicateEntryAsync(entry);
+                await DuplicateEntriesAsync([entry]);
                 break;
             case ProjectFileMenuCommand.Delete:
-                await DeleteEntryInteractiveAsync(entry);
+                await DeleteEntriesInteractiveAsync([entry], defaultPermanent: false);
                 break;
             case ProjectFileMenuCommand.Preview:
                 await ShowPreviewAsync(entry);
@@ -920,10 +1042,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                 await OpenEntryExternallyAsync(entry, openContainingFolder: true);
                 break;
             case ProjectFileMenuCommand.CopyFullPath:
-                CopyFullPath(entry);
+                CopyFullPaths([entry]);
                 break;
             case ProjectFileMenuCommand.CopyRelativePath:
-                CopyRelativePath(entry);
+                CopyRelativePaths([entry]);
                 break;
             case ProjectFileMenuCommand.RefreshDirectory:
                 if (row.IsExpanded) await SetExpandedAsync(row, true, refresh: true);
@@ -939,12 +1061,86 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
     }
 
-    private void FileTree_ItemInvoked(object sender, ItemClickEventArgs args) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private static bool IsKeyDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & CoreVirtualKeyStates.Down) != 0;
+
+    private void FileTree_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateSelectionBar();
+
+    private void SelectionCutButton_Click(object sender, RoutedEventArgs e)
     {
-        if (args.ClickedItem is not ProjectFileNode row) return;
-        await Task.Yield();
-        if (_rows.Contains(row)) await InvokeRowAsync(row);
-    }, nameof(FileTree_ItemInvoked), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
+        var entries = GetSelectedNodesInTreeOrder(null).Select(n => n.Entry).ToArray();
+        if (entries.Length > 0) SetInternalClipboard(entries, isCut: true);
+    }
+
+    private void SelectionCopyButton_Click(object sender, RoutedEventArgs e)
+    {
+        var entries = GetSelectedNodesInTreeOrder(null).Select(n => n.Entry).ToArray();
+        if (entries.Length > 0) SetInternalClipboard(entries, isCut: false);
+    }
+
+    private void SelectionDeleteButton_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        var entries = GetSelectedNodesInTreeOrder(null).Select(n => n.Entry).ToArray();
+        if (entries.Length > 0)
+            await DeleteEntriesInteractiveAsync(entries, defaultPermanent: IsKeyDown(VirtualKey.Shift));
+    }, nameof(SelectionDeleteButton_Click), _ => ShowStatus("删除失败，请重试。", InfoBarSeverity.Warning));
+
+    private void SelectionClearButton_Click(object sender, RoutedEventArgs e)
+    {
+        var lead = FileTree.SelectedItem as ProjectFileNode;
+        if (lead is not null && _rows.Contains(lead))
+            FocusRow(lead);
+        else
+        {
+            FileTree.SelectedItems.Clear();
+            UpdateSelectionBar();
+            FileTree.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private void UpdateSelectionBar()
+    {
+        if (SelectionActionBar is null) return;
+        var count = FileTree.SelectedItems.Count;
+        if (_closed || _previewVisible || count <= 1)
+        {
+            SelectionActionBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        SelectionCountText.Text = $"已选 {count} 项";
+        var hasMutable = FileTree.SelectedItems
+            .OfType<ProjectFileNode>()
+            .Any(n => n.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory);
+        var enabled = hasMutable && !_mutating;
+        SelectionCutButton.IsEnabled = enabled;
+        SelectionCopyButton.IsEnabled = enabled;
+        SelectionDeleteButton.IsEnabled = enabled;
+
+        var widthDip = FilesRootGrid.ActualWidth > 0 ? FilesRootGrid.ActualWidth : ActualWidth;
+        var compact = double.IsFinite(widthDip) && widthDip > 0 && widthDip < SidebarFilesHeaderState.CompactSelectionBarMaxWidthDip;
+        SelectionCutButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        SelectionCopyButton.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+
+        SelectionActionBar.Visibility = Visibility.Visible;
+        if (_hasAppearanceState)
+            MaterialSurface.Apply(SelectionActionBar, _appearanceState, floating: false);
+    }
+
+    private void FileTree_ItemInvoked(object sender, ItemClickEventArgs args)
+    {
+        if (IsKeyDown(VirtualKey.Control) || IsKeyDown(VirtualKey.Shift))
+            return;
+
+        _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+        {
+            if (args.ClickedItem is not ProjectFileNode row) return;
+            await Task.Yield();
+            if (FileTree.SelectedItems.Count <= 1 && _rows.Contains(row))
+                await InvokeRowAsync(row);
+        }, nameof(FileTree_ItemInvoked), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
+    }
 
     private Task InvokeRowAsync(ProjectFileNode row)
     {
@@ -966,105 +1162,420 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         await RunExecutableEntryAsync(row.Entry);
     }, nameof(FileTree_DoubleTapped), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
 
-    private void FileTree_KeyDown(object sender, KeyRoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    private void FileTree_KeyDown(object sender, KeyRoutedEventArgs e) =>
+        HandleShortcutKeyDown(e, fromTree: true);
+
+    private void HandleShortcutKeyDown(KeyRoutedEventArgs e, bool fromTree)
     {
-        var ctrlDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0;
-        var shiftDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0;
-        var container = FindAncestor<ListViewItem>(e.OriginalSource as DependencyObject);
-        var row = (container is null ? FileTree.SelectedItem : FileTree.ItemFromContainer(container)) as ProjectFileNode;
+        if (e.Handled || _closed || _elementSelectionActive || GatewayDialog.HasActiveDialog(XamlRoot))
+            return;
 
-        if (ctrlDown && e.Key == VirtualKey.N)
-        {
-            e.Handled = true;
-            await CreateEntryInteractiveAsync(ResolveSelectedTargetDirectory(row), isDirectory: shiftDown);
-            return;
-        }
-        if (ctrlDown && e.Key == VirtualKey.V)
-        {
-            e.Handled = true;
-            await PasteIntoDirectoryAsync(ResolveSelectedTargetDirectory(row));
-            return;
-        }
-        if (e.Key == VirtualKey.F5)
-        {
-            e.Handled = true;
-            await RefreshRootPreservingExpansionAsync();
-            return;
-        }
+        var altDown = IsKeyDown(VirtualKey.Menu);
+        var ctrlDown = IsKeyDown(VirtualKey.Control);
+        var shiftDown = IsKeyDown(VirtualKey.Shift);
+        var isFocusInToolbar = IsToolbarLogicallyOpen &&
+                               XamlRoot is not null &&
+                               FocusManager.GetFocusedElement(XamlRoot) is DependencyObject focused &&
+                               IsDescendantOf(focused, FilesToolbarContainer);
+        var hasActiveRoot = _project is not null && ActiveRootPath is { Length: > 0 };
+        var originalSource = fromTree ? e.OriginalSource as DependencyObject : null;
+        var selectedNodes = GetSelectedNodesInTreeOrder(originalSource);
+        var container = originalSource is null ? null : FindAncestor<ListViewItem>(originalSource);
+        var focusedRow = container is null ? null : FileTree.ItemFromContainer(container) as ProjectFileNode;
+        var leadRow = focusedRow is not null && selectedNodes.Contains(focusedRow)
+            ? focusedRow
+            : FileTree.SelectedItem as ProjectFileNode ?? selectedNodes.FirstOrDefault();
 
-        if (row is null) return;
-        if (ctrlDown && e.Key == VirtualKey.X)
-        {
-            if (row.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
-            {
-                e.Handled = true;
-                SetInternalClipboard(row.Entry, isCut: true);
-            }
-            return;
-        }
-        if (ctrlDown && e.Key == VirtualKey.C)
-        {
-            if (row.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
-            {
-                e.Handled = true;
-                SetInternalClipboard(row.Entry, isCut: false);
-            }
-            return;
-        }
-        if (e.Key == VirtualKey.F2)
-        {
-            if (row.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
-            {
-                e.Handled = true;
-                await RenameEntryInteractiveAsync(row.Entry);
-            }
-            return;
-        }
-        if (e.Key == VirtualKey.Delete)
-        {
-            if (row.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
-            {
-                e.Handled = true;
-                await DeleteEntryInteractiveAsync(row.Entry);
-            }
-            return;
-        }
+        var action = SidebarFilesShortcuts.Resolve(
+            (int)e.Key,
+            ctrlDown,
+            shiftDown,
+            altDown,
+            hasActiveRoot,
+            _previewVisible,
+            IsToolbarLogicallyOpen,
+            isFocusInToolbar,
+            fromTree,
+            selectedNodes.Count,
+            _rows.Count > 0);
 
-        if (e.Key == VirtualKey.Enter)
+        switch (action)
         {
-            e.Handled = true;
-            if (row.Entry.Kind == ProjectFileEntryKind.File && ProjectFileAccessPolicy.IsExecutableFile(row.Entry.Name))
-                await RunExecutableEntryAsync(row.Entry);
-            else
-                await InvokeRowAsync(row);
-        }
-        else if (e.Key is VirtualKey.Left or VirtualKey.Right)
-        {
-            var index = _rows.IndexOf(row);
-            if (e.Key == VirtualKey.Right && row.Entry.Kind == ProjectFileEntryKind.Directory)
-            {
+            case SidebarFilesShortcutAction.RevealToolbar:
                 e.Handled = true;
-                if (!row.IsExpanded) await SetExpandedAsync(row, true);
-                else if (index + 1 < _rows.Count && _rows[index + 1].Depth > row.Depth) FocusRow(_rows[index + 1]);
-            }
-            else if (e.Key == VirtualKey.Left && (row.IsExpanded || row.Depth > 0))
-            {
+                RevealToolbarForInput();
+                return;
+
+            case SidebarFilesShortcutAction.Escape:
+                if (IsToolbarLogicallyOpen)
+                {
+                    e.Handled = true;
+                    DismissToolbarFromEscape();
+                }
+                else if (_previewVisible)
+                {
+                    e.Handled = true;
+                    _ = NavigateToPrimaryPageAsync();
+                }
+                else if (FileTree.SelectedItems.Count > 1)
+                {
+                    e.Handled = true;
+                    if (leadRow is not null && _rows.Contains(leadRow))
+                        FocusRow(leadRow);
+                    else
+                    {
+                        FileTree.SelectedItems.Clear();
+                        UpdateSelectionBar();
+                    }
+                }
+                else if (_clipboard is { IsCut: true })
+                {
+                    e.Handled = true;
+                    _clipboard = null;
+                    SyncCutIndicators();
+                    ShowStatus("已取消剪切。", InfoBarSeverity.Informational);
+                }
+                return;
+
+            case SidebarFilesShortcutAction.NavigateBack:
                 e.Handled = true;
-                if (row.IsExpanded) await SetExpandedAsync(row, false);
+                DismissToolbarImmediate();
+                _ = NavigateToPrimaryPageAsync();
+                return;
+
+            case SidebarFilesShortcutAction.Refresh:
+                e.Handled = true;
+                _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshRootPreservingExpansionAsync(),
+                    "SidebarFilesPage.F5Refresh", _ => ShowStatus("刷新失败，请重试。", InfoBarSeverity.Warning));
+                return;
+
+            case SidebarFilesShortcutAction.NewFile:
+            case SidebarFilesShortcutAction.NewFolder:
+                e.Handled = true;
+                var createParent = ResolveSelectedTargetDirectory(selectedNodes);
+                var isFolder = action == SidebarFilesShortcutAction.NewFolder;
+                _ = UiAsyncEventGuard.RunSafeAsync(
+                    () => CreateEntryInteractiveAsync(createParent, isDirectory: isFolder),
+                    "SidebarFilesPage.CtrlNCreate", _ => ShowStatus("创建失败，请重试。", InfoBarSeverity.Warning));
+                return;
+
+            case SidebarFilesShortcutAction.SelectAll:
+                e.Handled = true;
+                SelectAllRows();
+                return;
+
+            case SidebarFilesShortcutAction.Paste:
+                e.Handled = true;
+                var pasteTarget = ResolveSelectedTargetDirectory(selectedNodes);
+                _ = UiAsyncEventGuard.RunSafeAsync(
+                    () => PasteIntoDirectoryAsync(pasteTarget),
+                    "SidebarFilesPage.Paste", _ => ShowStatus("粘贴失败，请重试。", InfoBarSeverity.Warning));
+                return;
+
+            case SidebarFilesShortcutAction.Cut:
+                if (selectedNodes.Any(n => n.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory))
+                {
+                    e.Handled = true;
+                    SetInternalClipboard(selectedNodes.Select(n => n.Entry).ToArray(), isCut: true);
+                }
+                return;
+
+            case SidebarFilesShortcutAction.Copy:
+                if (selectedNodes.Any(n => n.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory))
+                {
+                    e.Handled = true;
+                    SetInternalClipboard(selectedNodes.Select(n => n.Entry).ToArray(), isCut: false);
+                }
+                return;
+
+            case SidebarFilesShortcutAction.Duplicate:
+                var dupEntries = selectedNodes.Select(n => n.Entry)
+                    .Where(entry => entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
+                    .ToArray();
+                if (dupEntries.Length > 0)
+                {
+                    e.Handled = true;
+                    _ = UiAsyncEventGuard.RunSafeAsync(
+                        () => DuplicateEntriesAsync(dupEntries),
+                        "SidebarFilesPage.Duplicate", _ => ShowStatus("创建副本失败，请重试。", InfoBarSeverity.Warning));
+                }
+                return;
+
+            case SidebarFilesShortcutAction.CopyFullPath:
+                if (selectedNodes.Count > 0)
+                {
+                    e.Handled = true;
+                    CopyFullPaths(selectedNodes.Select(n => n.Entry).ToArray());
+                }
+                return;
+
+            case SidebarFilesShortcutAction.CopyRelativePath:
+                if (selectedNodes.Count > 0)
+                {
+                    e.Handled = true;
+                    CopyRelativePaths(selectedNodes.Select(n => n.Entry).ToArray());
+                }
+                return;
+
+            case SidebarFilesShortcutAction.Rename:
+                if (selectedNodes.Count > 1)
+                {
+                    e.Handled = true;
+                    ShowStatus("多选状态下不支持重命名，请仅选择一项。", InfoBarSeverity.Informational);
+                }
+                else if (leadRow is { Entry.Kind: ProjectFileEntryKind.File or ProjectFileEntryKind.Directory })
+                {
+                    e.Handled = true;
+                    var entry = leadRow.Entry;
+                    _ = UiAsyncEventGuard.RunSafeAsync(
+                        () => RenameEntryInteractiveAsync(entry),
+                        "SidebarFilesPage.Rename", _ => ShowStatus("重命名失败，请重试。", InfoBarSeverity.Warning));
+                }
+                return;
+
+            case SidebarFilesShortcutAction.Delete:
+            case SidebarFilesShortcutAction.PermanentDelete:
+                var deleteEntries = selectedNodes.Select(n => n.Entry)
+                    .Where(entry => entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
+                    .ToArray();
+                if (deleteEntries.Length > 0)
+                {
+                    e.Handled = true;
+                    var permanent = action == SidebarFilesShortcutAction.PermanentDelete;
+                    _ = UiAsyncEventGuard.RunSafeAsync(
+                        () => DeleteEntriesInteractiveAsync(deleteEntries, defaultPermanent: permanent),
+                        "SidebarFilesPage.Delete", _ => ShowStatus("删除失败，请重试。", InfoBarSeverity.Warning));
+                }
+                return;
+
+            case SidebarFilesShortcutAction.FileInfo:
+                if (leadRow is { Entry.Kind: ProjectFileEntryKind.File })
+                {
+                    e.Handled = true;
+                    var infoEntry = leadRow.Entry;
+                    _ = UiAsyncEventGuard.RunSafeAsync(
+                        () => ShowFileInfoAsync(infoEntry),
+                        "SidebarFilesPage.FileInfo", _ => ShowStatus("无法显示文件信息。", InfoBarSeverity.Warning));
+                }
+                return;
+
+            case SidebarFilesShortcutAction.OpenOrInvoke:
+                if (leadRow is null) return;
+                e.Handled = true;
+                var invokeTarget = leadRow;
+                _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+                {
+                    if (invokeTarget.Entry.Kind == ProjectFileEntryKind.File &&
+                        ProjectFileAccessPolicy.IsExecutableFile(invokeTarget.Entry.Name))
+                        await RunExecutableEntryAsync(invokeTarget.Entry);
+                    else
+                        await InvokeRowAsync(invokeTarget);
+                }, "SidebarFilesPage.OpenOrInvoke", _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
+                return;
+
+            case SidebarFilesShortcutAction.ExpandOrFocusFirstChild:
+                if (leadRow is not { Entry.Kind: ProjectFileEntryKind.Directory }) return;
+                e.Handled = true;
+                var expandRow = leadRow;
+                var expandIndex = _rows.IndexOf(expandRow);
+                if (!expandRow.IsExpanded)
+                {
+                    _ = UiAsyncEventGuard.RunSafeAsync(
+                        () => SetExpandedAsync(expandRow, true),
+                        "SidebarFilesPage.ExpandDirectory", _ => ShowStatus("展开目录失败，请重试。", InfoBarSeverity.Warning));
+                }
+                else if (expandIndex >= 0 && expandIndex + 1 < _rows.Count && _rows[expandIndex + 1].Depth > expandRow.Depth)
+                {
+                    FocusRow(_rows[expandIndex + 1]);
+                }
+                return;
+
+            case SidebarFilesShortcutAction.CollapseOrFocusParent:
+                if (leadRow is null || (!leadRow.IsExpanded && leadRow.Depth <= 0)) return;
+                e.Handled = true;
+                var collapseRow = leadRow;
+                if (collapseRow.IsExpanded)
+                {
+                    _ = UiAsyncEventGuard.RunSafeAsync(
+                        () => SetExpandedAsync(collapseRow, false),
+                        "SidebarFilesPage.CollapseDirectory", _ => ShowStatus("折叠目录失败，请重试。", InfoBarSeverity.Warning));
+                }
                 else
-                    for (var i = index - 1; i >= 0; i--)
-                        if (_rows[i].Depth < row.Depth) { FocusRow(_rows[i]); break; }
+                {
+                    FocusParentRow(collapseRow);
+                }
+                return;
+
+            case SidebarFilesShortcutAction.FocusParentDirectory:
+                if (leadRow is null || leadRow.Depth <= 0) return;
+                e.Handled = true;
+                FocusParentRow(leadRow);
+                return;
+
+            case SidebarFilesShortcutAction.FocusTree:
+                if (_rows.Count == 0) return;
+                e.Handled = true;
+                var target = FileTree.SelectedItem as ProjectFileNode;
+                if (target is null || !_rows.Contains(target))
+                    target = _rows[0];
+                FocusRow(target);
+                return;
+        }
+    }
+
+    private void FocusParentRow(ProjectFileNode row)
+    {
+        var index = _rows.IndexOf(row);
+        for (var i = index - 1; i >= 0; i--)
+        {
+            if (_rows[i].Depth < row.Depth)
+            {
+                FocusRow(_rows[i]);
+                return;
             }
         }
-    }, nameof(FileTree_KeyDown), _ => ShowStatus("操作未能完成，请重试。", InfoBarSeverity.Warning));
+    }
+
+    private IReadOnlyList<ProjectFileNode> GetSelectedNodesInTreeOrder(DependencyObject? originalSource)
+    {
+        if (FileTree.SelectedItems.Count > 0)
+        {
+            var selectedSet = new HashSet<ProjectFileNode>(FileTree.SelectedItems.OfType<ProjectFileNode>());
+            var ordered = new List<ProjectFileNode>(selectedSet.Count);
+            foreach (var node in _rows)
+            {
+                if (selectedSet.Contains(node))
+                    ordered.Add(node);
+            }
+            if (ordered.Count > 0)
+                return ordered;
+        }
+
+        if (originalSource is not null &&
+            FindAncestor<ListViewItem>(originalSource) is { } container &&
+            FileTree.ItemFromContainer(container) is ProjectFileNode focusedRow)
+        {
+            return [focusedRow];
+        }
+
+        return [];
+    }
+
+    private void SelectAllRows()
+    {
+        if (_rows.Count == 0) return;
+        FileTree.SelectAll();
+        UpdateSelectionBar();
+        if (FileTree.SelectedItems.Count == 0)
+        {
+            foreach (var row in _rows)
+                FileTree.SelectedItems.Add(row);
+            UpdateSelectionBar();
+        }
+    }
+
+    private void SelectSingleRow(ProjectFileNode row)
+    {
+        FileTree.SelectedItems.Clear();
+        FileTree.SelectedItems.Add(row);
+        UpdateSelectionBar();
+    }
+
+    private void SelectRelativePaths(IReadOnlyList<string> relativePaths, bool focusFirst)
+    {
+        if (relativePaths.Count == 0) return;
+        var wanted = new HashSet<string>(
+            relativePaths.Select(ProjectFileAccessPolicy.NormalizeRelativePath),
+            StringComparer.OrdinalIgnoreCase);
+        var matched = _rows.Where(r => wanted.Contains(ProjectFileAccessPolicy.NormalizeRelativePath(r.Entry.RelativePath))).ToArray();
+        if (matched.Length == 0) return;
+
+        FileTree.SelectedItems.Clear();
+        foreach (var node in matched)
+            FileTree.SelectedItems.Add(node);
+        UpdateSelectionBar();
+        FileTree.ScrollIntoView(matched[0]);
+        if (focusFirst)
+        {
+            var first = matched[0];
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_closed || !FileTree.SelectedItems.Contains(first)) return;
+                if (FileTree.ContainerFromItem(first) is Control item)
+                    item.Focus(FocusState.Keyboard);
+                else
+                    FileTree.Focus(FocusState.Keyboard);
+            });
+        }
+    }
+
+    private IReadOnlyList<string> CaptureSelectedPaths() =>
+        FileTree.SelectedItems
+            .OfType<ProjectFileNode>()
+            .Select(n => n.Entry.RelativePath)
+            .ToArray();
+
+    private void RestoreSelectedPaths(IReadOnlyList<string> selectedPaths, string? leadPath = null)
+    {
+        if (selectedPaths.Count == 0)
+        {
+            FileTree.SelectedItems.Clear();
+            UpdateSelectionBar();
+            return;
+        }
+
+        var wanted = new HashSet<string>(
+            selectedPaths.Select(ProjectFileAccessPolicy.NormalizeRelativePath),
+            StringComparer.OrdinalIgnoreCase);
+        FileTree.SelectedItems.Clear();
+        ProjectFileNode? lead = null;
+        foreach (var row in _rows)
+        {
+            var normalized = ProjectFileAccessPolicy.NormalizeRelativePath(row.Entry.RelativePath);
+            if (!wanted.Contains(normalized)) continue;
+            FileTree.SelectedItems.Add(row);
+            if (leadPath is not null && string.Equals(normalized, ProjectFileAccessPolicy.NormalizeRelativePath(leadPath), StringComparison.OrdinalIgnoreCase))
+                lead = row;
+        }
+        if (lead is not null && FileTree.SelectedItems.Count == 1)
+            FileTree.SelectedItem = lead;
+        UpdateSelectionBar();
+    }
+
+    private void EnqueueTreeFocusIfAppropriate()
+    {
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closed || !_active || Visibility != Visibility.Visible ||
+                _previewVisible || IsToolbarLogicallyOpen || _elementSelectionActive ||
+                GatewayDialog.HasActiveDialog(XamlRoot))
+            {
+                return;
+            }
+
+            if (XamlRoot is not null &&
+                FocusManager.GetFocusedElement(XamlRoot) is DependencyObject current &&
+                IsDescendantOf(current, this))
+            {
+                return;
+            }
+
+            if (FileTree.Visibility != Visibility.Visible) return;
+            var target = FileTree.SelectedItem as ProjectFileNode;
+            if (target is not null && _rows.Contains(target) && FileTree.ContainerFromItem(target) is Control container)
+                container.Focus(FocusState.Programmatic);
+            else
+                FileTree.Focus(FocusState.Programmatic);
+        });
+    }
 
     private void FocusRow(ProjectFileNode row)
     {
-        FileTree.SelectedItem = row;
+        SelectSingleRow(row);
         FileTree.ScrollIntoView(row);
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (ReferenceEquals(FileTree.SelectedItem, row) && FileTree.ContainerFromItem(row) is Control item)
+            if (!_closed && FileTree.SelectedItems.Contains(row) && FileTree.ContainerFromItem(row) is Control item)
                 item.Focus(FocusState.Keyboard);
         });
     }
@@ -1373,13 +1884,23 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     }
 
     private void FilesRootGrid_SizeChanged(object sender, SizeChangedEventArgs e)
-        => UpdateHeaderPresentation();
+    {
+        UpdateHeaderPresentation();
+        UpdateSelectionBar();
+    }
 
     private void FilesRootGrid_PointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (_closed) return;
+        TryDismissToolbarOnOutsidePress(e);
+        TryClearSelectionOnBlankClick(e);
+    }
+
+    private void TryDismissToolbarOnOutsidePress(PointerRoutedEventArgs e)
+    {
         if (_closed || !IsToolbarLogicallyOpen || _elementSelectionActive || _flyoutOpen)
             return;
-        if (e.OriginalSource is DependencyObject source && IsDescendantOf(source, FilesToolbarContainer))
+        if (e.OriginalSource is DependencyObject toolbarSource && IsDescendantOf(toolbarSource, FilesToolbarContainer))
             return;
 
         _toolbarState.ResetManualVisibility();
@@ -1388,58 +1909,33 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         UpdateToolbarState(collapseImmediately: true);
     }
 
-    private void FilesRootGrid_KeyDown(object sender, KeyRoutedEventArgs e)
+    private void TryClearSelectionOnBlankClick(PointerRoutedEventArgs e)
     {
-        var altDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Menu) & CoreVirtualKeyStates.Down) != 0;
-        var ctrlDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & CoreVirtualKeyStates.Down) != 0;
-        var shiftDown = (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift) & CoreVirtualKeyStates.Down) != 0;
-        if (e.Key == VirtualKey.F6 || (altDown && e.Key == VirtualKey.M))
+        if (_previewVisible ||
+            !e.GetCurrentPoint(FilesRootGrid).Properties.IsLeftButtonPressed ||
+            IsKeyDown(VirtualKey.Control) ||
+            IsKeyDown(VirtualKey.Shift) ||
+            e.OriginalSource is not DependencyObject source ||
+            !IsDescendantOf(source, TreeHost) ||
+            FindAncestor<ListViewItem>(source) is not null ||
+            FindAncestor<ScrollBar>(source) is not null ||
+            FindAncestor<Button>(source) is not null ||
+            IsDescendantOf(source, SelectionActionBar) ||
+            IsDescendantOf(source, FilesToolbarContainer))
         {
-            e.Handled = true;
-            RevealToolbarForInput();
             return;
         }
 
-        if (altDown && e.Key == VirtualKey.Left && _previewVisible)
+        if (FileTree.SelectedItems.Count > 0)
         {
-            e.Handled = true;
-            DismissToolbarImmediate();
-            _ = NavigateToPrimaryPageAsync();
-            return;
+            FileTree.SelectedItems.Clear();
+            UpdateSelectionBar();
         }
-
-        if (!_previewVisible && _project is not null && ActiveRootPath is { Length: > 0 })
-        {
-            if (e.Key == VirtualKey.F5)
-            {
-                e.Handled = true;
-                _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshRootPreservingExpansionAsync(), "SidebarFilesPage.F5Refresh");
-                return;
-            }
-            if (ctrlDown && e.Key == VirtualKey.N)
-            {
-                e.Handled = true;
-                _ = UiAsyncEventGuard.RunSafeAsync(
-                    () => CreateEntryInteractiveAsync(ResolveSelectedTargetDirectory(FileTree.SelectedItem as ProjectFileNode), isDirectory: shiftDown),
-                    "SidebarFilesPage.CtrlNCreate");
-                return;
-            }
-        }
-
-        if (e.Key == VirtualKey.Escape)
-        {
-            if (IsToolbarLogicallyOpen)
-            {
-                e.Handled = true;
-                DismissToolbarFromEscape();
-            }
-            else if (_previewVisible)
-            {
-                e.Handled = true;
-                _ = NavigateToPrimaryPageAsync();
-            }
-        }
+        FileTree.Focus(FocusState.Pointer);
     }
+
+    private void FilesRootGrid_KeyDown(object sender, KeyRoutedEventArgs e) =>
+        HandleShortcutKeyDown(e, fromTree: false);
 
     private void UpdateHeaderPresentation()
     {
@@ -2042,7 +2538,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     {
         var entry = CurrentPreviewEntry;
         if (entry is null || _project is null) return;
-        CopyFullPath(entry);
+        CopyFullPaths([entry]);
     }
 
     /// <summary>
@@ -2108,19 +2604,36 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         return null;
     }
 
-    private void CopyFullPath(ProjectFileEntry entry)
+    private void CopyFullPaths(IReadOnlyList<ProjectFileEntry> entries)
     {
-        // Resolve through the access policy so the copied string is the same path the
-        // open/reveal commands would use, instead of an independently combined one.
-        var fullPath = TryResolveFullPath(entry);
-        if (fullPath is null) return;
-        CopyTextToClipboard(fullPath, "已复制完整路径。", "复制路径失败：");
+        var resolvedPaths = new List<string>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (entry.Kind is not (ProjectFileEntryKind.File or ProjectFileEntryKind.Directory))
+                continue;
+            var fullPath = TryResolveFullPath(entry);
+            if (fullPath is not null)
+                resolvedPaths.Add(fullPath);
+        }
+
+        if (resolvedPaths.Count == 0) return;
+        var message = resolvedPaths.Count == 1
+            ? "已复制完整路径。"
+            : $"已复制 {resolvedPaths.Count} 项的完整路径。";
+        CopyTextToClipboard(string.Join(Environment.NewLine, resolvedPaths), message, "复制路径失败：");
     }
 
-    private void CopyRelativePath(ProjectFileEntry entry)
+    private void CopyRelativePaths(IReadOnlyList<ProjectFileEntry> entries)
     {
-        var relative = entry.RelativePath.Replace('/', Path.DirectorySeparatorChar);
-        CopyTextToClipboard(relative, "已复制相对路径。", "复制相对路径失败：");
+        var relatives = entries
+            .Where(e => e.Kind != ProjectFileEntryKind.LoadMore)
+            .Select(e => e.RelativePath.Replace('/', Path.DirectorySeparatorChar))
+            .ToArray();
+        if (relatives.Length == 0) return;
+        var message = relatives.Length == 1
+            ? "已复制相对路径。"
+            : $"已复制 {relatives.Length} 项的相对路径。";
+        CopyTextToClipboard(string.Join(Environment.NewLine, relatives), message, "复制相对路径失败：");
     }
 
     private void CopyTextToClipboard(string text, string successMessage, string failurePrefix)
@@ -2255,35 +2768,85 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     private string ResolveSelectedTargetDirectory(ProjectFileNode? row) =>
         row is null
             ? string.Empty
-            : row.Entry.Kind == ProjectFileEntryKind.Directory
-                ? row.Entry.RelativePath
-                : ProjectFileOperations.GetParentRelativePath(row.Entry.RelativePath);
+            : ProjectFileOperations.ResolveTargetDirectoryForSelection([(row.Entry.RelativePath, row.Entry.Kind)]);
+
+    private string ResolveSelectedTargetDirectory(IReadOnlyList<ProjectFileNode> rows) =>
+        ProjectFileOperations.ResolveTargetDirectoryForSelection(
+            rows.Select(r => (r.Entry.RelativePath, r.Entry.Kind)).ToArray());
 
     private bool CanPasteIntoCurrentRoot() =>
-        _clipboard is { } clip &&
+        _clipboard is { Items.Count: > 0 } clip &&
         ActiveRootPath is { Length: > 0 } rootPath &&
         string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase);
 
-    private void SetInternalClipboard(ProjectFileEntry entry, bool isCut)
+    private void SetInternalClipboard(IReadOnlyList<ProjectFileEntry> entries, bool isCut)
     {
         if (ActiveRootPath is not { Length: > 0 } rootPath) return;
-        _clipboard = new InternalClipboardItem(rootPath, entry.RelativePath, entry.Kind, isCut);
+        var mutable = entries
+            .Where(e => e.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
+            .ToArray();
+        if (mutable.Length == 0) return;
+
+        var normalizedPaths = ProjectFileOperations.NormalizeBatchSelectionPaths(mutable.Select(e => e.RelativePath));
+        var byPath = new Dictionary<string, ProjectFileEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in mutable)
+            byPath.TryAdd(ProjectFileAccessPolicy.NormalizeRelativePath(entry.RelativePath), entry);
+
+        var items = normalizedPaths
+            .Select(p => byPath.TryGetValue(p, out var match) ? new InternalClipboardEntry(p, match.Kind) : null)
+            .Where(i => i is not null)
+            .Cast<InternalClipboardEntry>()
+            .ToArray();
+        if (items.Length == 0) return;
+
+        _clipboard = new InternalClipboardBatch(rootPath, items, isCut);
         SyncCutIndicators();
-        ShowStatus(isCut ? $"已剪切 “{entry.Name}”，在目标文件夹按 Ctrl+V 移动。" : $"已复制 “{entry.Name}”，在目标文件夹按 Ctrl+V 粘贴。",
-            InfoBarSeverity.Informational);
+
+        if (items.Length == 1)
+        {
+            var name = Path.GetFileName(items[0].RelativePath);
+            ShowStatus(
+                isCut ? $"已剪切 “{name}”，在目标文件夹按 Ctrl+V 移动。" : $"已复制 “{name}”，在目标文件夹按 Ctrl+V 粘贴。",
+                InfoBarSeverity.Informational);
+        }
+        else
+        {
+            ShowStatus(
+                isCut ? $"已剪切 {items.Length} 项，在目标文件夹按 Ctrl+V 移动。" : $"已复制 {items.Length} 项，在目标文件夹按 Ctrl+V 粘贴。",
+                InfoBarSeverity.Informational);
+        }
+    }
+
+    private void PruneClipboardEntries(string rootPath, IEnumerable<string> affectedRelativePaths)
+    {
+        if (_clipboard is not { } clip ||
+            !string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var affected = ProjectFileOperations.NormalizeBatchSelectionPaths(affectedRelativePaths);
+        if (affected.Count == 0) return;
+
+        var remaining = clip.Items
+            .Where(item => !affected.Any(a => ProjectFileOperations.IsSameOrDescendant(a, item.RelativePath)))
+            .ToArray();
+        _clipboard = remaining.Length == 0 ? null : clip with { Items = remaining };
     }
 
     private void SyncCutIndicators()
     {
-        var cutPath = _clipboard is { IsCut: true } clip &&
-                      ActiveRootPath is { Length: > 0 } rootPath &&
-                      string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase)
-            ? ProjectFileAccessPolicy.NormalizeRelativePath(clip.RelativePath)
+        IReadOnlyList<string>? cutPaths = _clipboard is { IsCut: true, Items.Count: > 0 } clip &&
+                                          ActiveRootPath is { Length: > 0 } rootPath &&
+                                          string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase)
+            ? clip.Items.Select(i => ProjectFileAccessPolicy.NormalizeRelativePath(i.RelativePath)).ToArray()
             : null;
         foreach (var row in _rows)
-            row.SetCut(cutPath is not null &&
-                       string.Equals(ProjectFileAccessPolicy.NormalizeRelativePath(row.Entry.RelativePath), cutPath,
-                           StringComparison.OrdinalIgnoreCase));
+        {
+            var normalized = ProjectFileAccessPolicy.NormalizeRelativePath(row.Entry.RelativePath);
+            row.SetCut(cutPaths is not null &&
+                       cutPaths.Any(cut => ProjectFileOperations.IsSameOrDescendant(cut, normalized)));
+        }
     }
 
     private async Task CreateEntryInteractiveAsync(string parentRelativeDirectory, bool isDirectory)
@@ -2333,12 +2896,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             () => Task.Run(() => ProjectFileOperations.Rename(rootPath, oldRelative, newName)),
             onSuccess: async result =>
             {
-                if (_clipboard is { } clip &&
-                    string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase) &&
-                    ProjectFileOperations.IsSameOrDescendant(oldRelative, clip.RelativePath))
-                {
-                    _clipboard = null;
-                }
+                PruneClipboardEntries(rootPath, [oldRelative]);
                 if (_previewVisible && _previewEntry is { } previewEntry &&
                     ProjectFileOperations.IsSameOrDescendant(oldRelative, previewEntry.RelativePath))
                 {
@@ -2350,20 +2908,23 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             });
     }
 
-    private async Task DuplicateEntryAsync(ProjectFileEntry entry)
+    private async Task DuplicateEntriesAsync(IReadOnlyList<ProjectFileEntry> entries)
     {
         if (_mutating || _project is null || ActiveRootPath is not { Length: > 0 } rootPath) return;
-        if (entry.Kind is not (ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)) return;
+        var mutable = entries
+            .Where(e => e.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
+            .ToArray();
+        if (mutable.Length == 0) return;
 
-        var parentDir = ProjectFileOperations.GetParentRelativePath(entry.RelativePath);
-        await RunMutationAsync(
-            () => Task.Run(() => ProjectFileOperations.Copy(
-                rootPath, entry.RelativePath, parentDir,
-                allowAutoRename: true, forceDuplicateSuffix: true, LifetimeToken)),
-            onSuccess: async result =>
+        var normalized = ProjectFileOperations.NormalizeBatchSelectionPaths(mutable.Select(e => e.RelativePath));
+        var affectedDirs = normalized.Select(ProjectFileOperations.GetParentRelativePath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        await RunBatchMutationAsync(
+            () => Task.Run(() => ProjectFileOperations.DuplicateBatch(rootPath, normalized, LifetimeToken)),
+            onComplete: async batch =>
             {
-                await RefreshAfterMutationAsync([parentDir], result.TargetRelativePath);
-                if (result.Message is not null) ShowStatus(result.Message, InfoBarSeverity.Success);
+                if (batch.SucceededCount > 0)
+                    await RefreshAfterMutationAsync(affectedDirs, batch.CreatedRelativePaths);
+                ShowBatchSummary(batch, "已创建", "创建副本失败");
             });
     }
 
@@ -2376,65 +2937,154 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             return;
         }
 
-        var sourceRelative = clip.RelativePath;
-        var sourceParent = ProjectFileOperations.GetParentRelativePath(sourceRelative);
+        var sourcePaths = clip.Items.Select(i => i.RelativePath).ToArray();
         if (clip.IsCut)
         {
-            await RunMutationAsync(
-                () => Task.Run(() => ProjectFileOperations.Move(rootPath, sourceRelative, targetDirectory)),
-                onSuccess: async result =>
+            if (sourcePaths.Any(p => ProjectFileOperations.IsSameOrDescendant(p, targetDirectory)))
+            {
+                ShowStatus("不能将文件夹移动到自身或其子文件夹内。", InfoBarSeverity.Warning);
+                return;
+            }
+
+            var affectedDirs = sourcePaths.Select(ProjectFileOperations.GetParentRelativePath)
+                .Append(targetDirectory)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            await RunBatchMutationAsync(
+                () => Task.Run(() => ProjectFileOperations.MoveBatch(rootPath, sourcePaths, targetDirectory, LifetimeToken)),
+                onComplete: async batch =>
                 {
-                    _clipboard = null;
+                    if (batch.SucceededCount > 0 || (batch.SkippedCount > 0 && batch.Errors.Count == 0))
+                        _clipboard = null;
                     if (_previewVisible && _previewEntry is { } previewEntry &&
-                        ProjectFileOperations.IsSameOrDescendant(sourceRelative, previewEntry.RelativePath))
+                        sourcePaths.Any(p => ProjectFileOperations.IsSameOrDescendant(p, previewEntry.RelativePath)))
                     {
                         await NavigateToPrimaryPageAsync();
                     }
-                    await RefreshAfterMutationAsync([sourceParent, targetDirectory], result.TargetRelativePath);
-                    if (result.Message is not null) ShowStatus(result.Message, InfoBarSeverity.Success);
+                    if (batch.SucceededCount > 0)
+                        await RefreshAfterMutationAsync(affectedDirs, batch.CreatedRelativePaths);
+                    ShowBatchSummary(batch, "已移动", "移动失败");
                 });
         }
         else
         {
-            await RunMutationAsync(
-                () => Task.Run(() => ProjectFileOperations.Copy(
-                    rootPath, sourceRelative, targetDirectory,
+            if (sourcePaths.Any(p => ProjectFileOperations.IsSameOrDescendant(p, targetDirectory)))
+            {
+                ShowStatus("不能将文件夹复制到自身或其子文件夹内。", InfoBarSeverity.Warning);
+                return;
+            }
+
+            await RunBatchMutationAsync(
+                () => Task.Run(() => ProjectFileOperations.CopyBatch(
+                    rootPath, sourcePaths, targetDirectory,
                     allowAutoRename: true, forceDuplicateSuffix: false, LifetimeToken)),
-                onSuccess: async result =>
+                onComplete: async batch =>
                 {
-                    await RefreshAfterMutationAsync([targetDirectory], result.TargetRelativePath);
-                    if (result.Message is not null) ShowStatus(result.Message, InfoBarSeverity.Success);
+                    if (batch.SucceededCount > 0)
+                        await RefreshAfterMutationAsync([targetDirectory], batch.CreatedRelativePaths);
+                    ShowBatchSummary(batch, "已复制", "复制失败");
                 });
         }
     }
 
-    private async Task DeleteEntryInteractiveAsync(ProjectFileEntry entry)
+    private async Task DeleteEntriesInteractiveAsync(IReadOnlyList<ProjectFileEntry> entries, bool defaultPermanent)
     {
         if (_mutating || _project is null || ActiveRootPath is not { Length: > 0 } rootPath || _shell is null) return;
-        if (entry.Kind is not (ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)) return;
+        var mutable = entries
+            .Where(e => e.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
+            .ToArray();
+        if (mutable.Length == 0) return;
 
-        var choice = await PromptDeleteConfirmationAsync(entry);
+        var normalizedPaths = ProjectFileOperations.NormalizeBatchSelectionPaths(mutable.Select(e => e.RelativePath));
+        var byPath = new Dictionary<string, ProjectFileEntry>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in mutable)
+            byPath.TryAdd(ProjectFileAccessPolicy.NormalizeRelativePath(entry.RelativePath), entry);
+        var effectiveEntries = normalizedPaths
+            .Select(p => byPath.TryGetValue(p, out var match) ? match : null)
+            .Where(e => e is not null)
+            .Cast<ProjectFileEntry>()
+            .ToArray();
+        if (effectiveEntries.Length == 0) return;
+
+        var choice = effectiveEntries.Length == 1
+            ? await PromptDeleteConfirmationAsync(effectiveEntries[0], defaultPermanent)
+            : await PromptMultiDeleteConfirmationAsync(effectiveEntries, defaultPermanent);
         if (!choice.Confirmed) return;
 
-        var parentDir = ProjectFileOperations.GetParentRelativePath(entry.RelativePath);
-        await RunMutationAsync(
-            () => Task.Run(() => ProjectFileOperations.Delete(rootPath, entry.RelativePath, choice.Permanent, _shell)),
-            onSuccess: async result =>
+        var orderedRowPaths = _rows.Select(r => r.Entry.RelativePath).ToArray();
+        var postFocusPath = ProjectFileOperations.ResolvePostDeleteFocusPath(orderedRowPaths, normalizedPaths);
+        var affectedDirs = normalizedPaths.Select(ProjectFileOperations.GetParentRelativePath)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        await RunBatchMutationAsync(
+            () => Task.Run(() => ProjectFileOperations.DeleteBatch(rootPath, normalizedPaths, choice.Permanent, _shell, LifetimeToken)),
+            onComplete: async batch =>
             {
-                if (_clipboard is { } clip &&
-                    string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase) &&
-                    ProjectFileOperations.IsSameOrDescendant(entry.RelativePath, clip.RelativePath))
+                if (batch.CreatedRelativePaths.Count > 0)
                 {
-                    _clipboard = null;
+                    PruneClipboardEntries(rootPath, batch.CreatedRelativePaths);
+                    if (_previewVisible && _previewEntry is { } previewEntry &&
+                        batch.CreatedRelativePaths.Any(p => ProjectFileOperations.IsSameOrDescendant(p, previewEntry.RelativePath)))
+                    {
+                        await NavigateToPrimaryPageAsync();
+                    }
+                    await RefreshAfterMutationAsync(affectedDirs, postFocusPath is null ? [] : [postFocusPath]);
                 }
-                if (_previewVisible && _previewEntry is { } previewEntry &&
-                    ProjectFileOperations.IsSameOrDescendant(entry.RelativePath, previewEntry.RelativePath))
-                {
-                    await NavigateToPrimaryPageAsync();
-                }
-                await RefreshAfterMutationAsync([parentDir], selectRelativePath: null);
-                if (result.Message is not null) ShowStatus(result.Message, InfoBarSeverity.Success);
+
+                var verb = choice.Permanent ? "已彻底删除" : "已移至回收站";
+                ShowBatchSummary(batch, verb, "删除失败");
             });
+    }
+
+    private async Task RunBatchMutationAsync(
+        Func<Task<ProjectFileBatchResult>> operation,
+        Func<ProjectFileBatchResult, Task> onComplete)
+    {
+        if (_mutating) return;
+        _mutating = true;
+        UpdateSelectionBar();
+        try
+        {
+            var result = await operation();
+            await onComplete(result);
+        }
+        finally
+        {
+            _mutating = false;
+            SyncCutIndicators();
+            UpdateSelectionBar();
+        }
+    }
+
+    private void ShowBatchSummary(ProjectFileBatchResult batch, string successVerb, string errorPrefix)
+    {
+        if (batch.Errors.Count > 0)
+        {
+            ShowStatus(
+                batch.SucceededCount > 0
+                    ? $"{successVerb} {batch.SucceededCount} 项，失败 {batch.Errors.Count} 项：{batch.Errors[0]}"
+                    : $"{errorPrefix}：{batch.Errors[0]}",
+                InfoBarSeverity.Warning);
+            return;
+        }
+
+        if (batch.SucceededCount > 0 && batch.SkippedCount > 0)
+        {
+            ShowStatus($"{successVerb} {batch.SucceededCount} 项，跳过 {batch.SkippedCount} 项。", InfoBarSeverity.Informational);
+            return;
+        }
+
+        if (batch.SucceededCount > 0)
+        {
+            ShowStatus($"{successVerb} {batch.SucceededCount} 项。", InfoBarSeverity.Success);
+            return;
+        }
+
+        if (batch.SkippedCount > 0)
+        {
+            ShowStatus($"已跳过 {batch.SkippedCount} 项（目标位置相同）。", InfoBarSeverity.Informational);
+        }
     }
 
     private async Task RunMutationAsync(
@@ -2443,6 +3093,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
     {
         if (_mutating) return;
         _mutating = true;
+        UpdateSelectionBar();
         try
         {
             var result = await operation();
@@ -2457,27 +3108,35 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             _mutating = false;
             SyncCutIndicators();
+            UpdateSelectionBar();
         }
     }
 
-    private async Task RefreshRootPreservingExpansionAsync(string? selectRelativePath = null, bool expandTargetParents = false, bool quiet = false)
+    private async Task RefreshRootPreservingExpansionAsync(
+        IReadOnlyList<string>? selectRelativePaths = null,
+        bool expandTargetParents = false,
+        bool quiet = false)
     {
         if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath || _source is null) return;
         var expandedPaths = new HashSet<string>(
             _rows.Where(r => r.Entry.Kind == ProjectFileEntryKind.Directory && r.IsExpanded)
                 .Select(r => ProjectFileAccessPolicy.NormalizeRelativePath(r.Entry.RelativePath)),
             StringComparer.OrdinalIgnoreCase);
-        if (expandTargetParents && !string.IsNullOrEmpty(selectRelativePath))
+        if (expandTargetParents && selectRelativePaths is { Count: > 0 })
         {
-            var ancestor = ProjectFileOperations.GetParentRelativePath(selectRelativePath);
-            while (ancestor.Length > 0)
+            foreach (var selectRelativePath in selectRelativePaths)
             {
-                expandedPaths.Add(ancestor);
-                ancestor = ProjectFileOperations.GetParentRelativePath(ancestor);
+                var ancestor = ProjectFileOperations.GetParentRelativePath(selectRelativePath);
+                while (ancestor.Length > 0)
+                {
+                    expandedPaths.Add(ancestor);
+                    ancestor = ProjectFileOperations.GetParentRelativePath(ancestor);
+                }
             }
         }
 
-        var selectedPath = selectRelativePath ?? (FileTree.SelectedItem as ProjectFileNode)?.Entry.RelativePath;
+        var hadExplicitSelection = selectRelativePaths is not null;
+        var targetPaths = selectRelativePaths ?? CaptureSelectedPaths();
         var savedOffset = CaptureScrollOffset();
         var revision = ++_treeRevision;
         _loadingRoot = true;
@@ -2503,27 +3162,23 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             UpdateEmptyState(rootSnapshot);
             SyncCutIndicators();
 
-            if (!string.IsNullOrEmpty(selectedPath))
+            if (targetPaths.Count > 0)
             {
-                var target = _rows.FirstOrDefault(r =>
-                    string.Equals(r.Entry.RelativePath, selectedPath, StringComparison.OrdinalIgnoreCase));
-                if (target is not null)
-                {
-                    if (!ReferenceEquals(FileTree.SelectedItem, target))
-                        FileTree.SelectedItem = target;
-                    if (!string.IsNullOrEmpty(selectRelativePath))
-                        FileTree.ScrollIntoView(target);
-                    else if (didReset)
-                        RestoreScrollOffset(savedOffset);
-                }
-                else if (didReset)
-                {
+                if (hadExplicitSelection)
+                    SelectRelativePaths(targetPaths, focusFirst: true);
+                else
+                    RestoreSelectedPaths(targetPaths, (FileTree.SelectedItem as ProjectFileNode)?.Entry.RelativePath);
+
+                if (didReset && !hadExplicitSelection)
                     RestoreScrollOffset(savedOffset);
-                }
             }
             else if (didReset)
             {
                 RestoreScrollOffset(savedOffset);
+            }
+            else
+            {
+                UpdateSelectionBar();
             }
 
             if (warnings.Count > 0 && !quiet)
@@ -2578,7 +3233,14 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
     }
 
-    private async Task RefreshAfterMutationAsync(IEnumerable<string> affectedDirectories, string? selectRelativePath)
+    private Task RefreshAfterMutationAsync(IEnumerable<string> affectedDirectories, string? selectRelativePath) =>
+        RefreshAfterMutationAsync(
+            affectedDirectories,
+            string.IsNullOrEmpty(selectRelativePath) ? [] : [selectRelativePath]);
+
+    private async Task RefreshAfterMutationAsync(
+        IEnumerable<string> affectedDirectories,
+        IReadOnlyList<string> selectRelativePaths)
     {
         if (_project is null || ActiveRootPath is not { Length: > 0 }) return;
         var normalized = affectedDirectories
@@ -2588,7 +3250,9 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
         if (normalized.Contains(string.Empty, StringComparer.Ordinal))
         {
-            await RefreshRootPreservingExpansionAsync(selectRelativePath, expandTargetParents: !string.IsNullOrEmpty(selectRelativePath));
+            await RefreshRootPreservingExpansionAsync(
+                selectRelativePaths,
+                expandTargetParents: selectRelativePaths.Count > 0);
             return;
         }
 
@@ -2605,10 +3269,12 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             await RefreshDirectorySubtreeInPlaceAsync(dirNode, nestedExpanded);
         }
 
-        if (!string.IsNullOrEmpty(selectRelativePath))
+        if (selectRelativePaths.Count > 0)
         {
-            var parentDir = ProjectFileOperations.GetParentRelativePath(selectRelativePath);
-            if (parentDir.Length > 0)
+            foreach (var parentDir in selectRelativePaths
+                .Select(ProjectFileOperations.GetParentRelativePath)
+                .Where(p => p.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 var parentNode = _rows.FirstOrDefault(r =>
                     r.Entry.Kind == ProjectFileEntryKind.Directory &&
@@ -2617,10 +3283,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
                     await SetExpandedAsync(parentNode, true);
             }
 
-            var targetNode = _rows.FirstOrDefault(r =>
-                string.Equals(r.Entry.RelativePath, selectRelativePath, StringComparison.OrdinalIgnoreCase));
-            if (targetNode is not null)
-                FocusRow(targetNode);
+            SelectRelativePaths(selectRelativePaths, focusFirst: true);
         }
         else if (savedOffset > 0 && _rows.Count == 0)
         {
@@ -2628,6 +3291,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
 
         SyncCutIndicators();
+        UpdateSelectionBar();
     }
 
     private async Task RefreshDirectorySubtreeInPlaceAsync(ProjectFileNode dirNode, string[] nestedExpanded)
@@ -2766,13 +3430,13 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         return ProjectFileOperations.ValidateEntryName(input.Text).IsValid ? input.Text : null;
     }
 
-    private async Task<(bool Confirmed, bool Permanent)> PromptDeleteConfirmationAsync(ProjectFileEntry entry)
+    private async Task<(bool Confirmed, bool Permanent)> PromptDeleteConfirmationAsync(ProjectFileEntry entry, bool defaultPermanent = false)
     {
         var isDirectory = entry.Kind == ProjectFileEntryKind.Directory;
         var permanentCheck = new CheckBox
         {
             Content = "彻底删除（不经过回收站，无法恢复）",
-            IsChecked = false
+            IsChecked = defaultPermanent
         };
         var body = new StackPanel
         {
@@ -2794,7 +3458,52 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         {
             Title = isDirectory ? "删除文件夹" : "删除文件",
             Content = body,
-            PrimaryButtonText = "移至回收站",
+            PrimaryButtonText = defaultPermanent ? "彻底删除" : "移至回收站",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = XamlRoot
+        };
+        permanentCheck.Checked += (_, _) => dialog.PrimaryButtonText = "彻底删除";
+        permanentCheck.Unchecked += (_, _) => dialog.PrimaryButtonText = "移至回收站";
+
+        var result = await GatewayDialog.ShowAsync(dialog);
+        return (result == ContentDialogResult.Primary, permanentCheck.IsChecked == true);
+    }
+
+    private async Task<(bool Confirmed, bool Permanent)> PromptMultiDeleteConfirmationAsync(
+        IReadOnlyList<ProjectFileEntry> entries,
+        bool defaultPermanent)
+    {
+        var dirCount = entries.Count(e => e.Kind == ProjectFileEntryKind.Directory);
+        var headerText = dirCount > 0
+            ? $"确定要删除所选的 {entries.Count} 项（包含 {dirCount} 个文件夹及其中的所有内容）吗？"
+            : $"确定要删除所选的 {entries.Count} 项吗？";
+        var previewNames = entries.Take(5).Select(e => e.Name).ToList();
+        var listText = string.Join(Environment.NewLine, previewNames.Select(n => "• " + n));
+        if (entries.Count > previewNames.Count)
+            listText += Environment.NewLine + $"……等共 {entries.Count} 项";
+
+        var permanentCheck = new CheckBox
+        {
+            Content = "彻底删除（不经过回收站，无法恢复）",
+            IsChecked = defaultPermanent
+        };
+        var body = new StackPanel
+        {
+            Spacing = 10,
+            Children =
+            {
+                new TextBlock { Text = headerText, TextWrapping = TextWrapping.Wrap },
+                new TextBlock { Text = listText, TextWrapping = TextWrapping.Wrap, Opacity = 0.85, FontSize = 12 },
+                permanentCheck
+            }
+        };
+
+        var dialog = new ContentDialog
+        {
+            Title = $"删除 {entries.Count} 项",
+            Content = body,
+            PrimaryButtonText = defaultPermanent ? "彻底删除" : "移至回收站",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
             XamlRoot = XamlRoot
@@ -2833,40 +3542,71 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
 
     private void FileTree_DragItemsStarting(object sender, DragItemsStartingEventArgs e)
     {
-        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath ||
-            e.Items.FirstOrDefault() is not ProjectFileNode node ||
-            node.Entry.Kind is not (ProjectFileEntryKind.File or ProjectFileEntryKind.Directory))
+        if (_project is null || ActiveRootPath is not { Length: > 0 } rootPath)
         {
             e.Cancel = true;
             return;
         }
 
-        var resolved = ProjectFileAccessPolicy.ResolveForRead(rootPath, node.Entry.RelativePath);
-        if (!resolved.Allowed || resolved.FullPath is not { Length: > 0 } fullPath)
+        var draggedNodes = e.Items
+            .OfType<ProjectFileNode>()
+            .Where(n => n.Entry.Kind is ProjectFileEntryKind.File or ProjectFileEntryKind.Directory)
+            .ToArray();
+        if (draggedNodes.Length == 0)
         {
             e.Cancel = true;
-            ShowStatus(resolved.Message ?? "无法拖动此项。", InfoBarSeverity.Warning);
             return;
         }
 
-        _activeInternalDrag = new InternalFileDrag(rootPath, node.Entry.RelativePath, node.Entry.Kind);
+        var normalizedPaths = ProjectFileOperations.NormalizeBatchSelectionPaths(draggedNodes.Select(n => n.Entry.RelativePath));
+        var byPath = new Dictionary<string, ProjectFileNode>(StringComparer.OrdinalIgnoreCase);
+        foreach (var node in draggedNodes)
+            byPath.TryAdd(ProjectFileAccessPolicy.NormalizeRelativePath(node.Entry.RelativePath), node);
+
+        var items = new List<InternalClipboardEntry>(normalizedPaths.Count);
+        var resolvedItems = new List<(string FullPath, ProjectFileEntryKind Kind)>(normalizedPaths.Count);
+        foreach (var path in normalizedPaths)
+        {
+            if (!byPath.TryGetValue(path, out var node)) continue;
+            var resolved = ProjectFileAccessPolicy.ResolveForRead(rootPath, node.Entry.RelativePath);
+            if (!resolved.Allowed || resolved.FullPath is not { Length: > 0 } fullPath)
+            {
+                e.Cancel = true;
+                ShowStatus(resolved.Message ?? "无法拖动所选项。", InfoBarSeverity.Warning);
+                return;
+            }
+            items.Add(new InternalClipboardEntry(path, node.Entry.Kind));
+            resolvedItems.Add((fullPath, node.Entry.Kind));
+        }
+
+        if (items.Count == 0)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        _activeInternalDrag = new InternalFileDrag(rootPath, items);
         e.Data.RequestedOperation = DataPackageOperation.Move | DataPackageOperation.Copy;
         e.Data.SetDataProvider(StandardDataFormats.StorageItems, request =>
-            ProvideDraggedStorageItems(request, fullPath, node.Entry.Kind));
+            ProvideDraggedStorageItems(request, resolvedItems));
     }
 
     private static async void ProvideDraggedStorageItems(
         DataProviderRequest request,
-        string fullPath,
-        ProjectFileEntryKind kind)
+        IReadOnlyList<(string FullPath, ProjectFileEntryKind Kind)> entries)
     {
         var deferral = request.GetDeferral();
         try
         {
-            Windows.Storage.IStorageItem item = kind == ProjectFileEntryKind.Directory
-                ? await Windows.Storage.StorageFolder.GetFolderFromPathAsync(fullPath)
-                : await Windows.Storage.StorageFile.GetFileFromPathAsync(fullPath);
-            request.SetData(new[] { item });
+            var items = new List<Windows.Storage.IStorageItem>(entries.Count);
+            foreach (var (fullPath, kind) in entries)
+            {
+                Windows.Storage.IStorageItem item = kind == ProjectFileEntryKind.Directory
+                    ? await Windows.Storage.StorageFolder.GetFolderFromPathAsync(fullPath)
+                    : await Windows.Storage.StorageFile.GetFileFromPathAsync(fullPath);
+                items.Add(item);
+            }
+            request.SetData(items);
         }
         catch
         {
@@ -2906,9 +3646,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             string.Equals(drag.RootPath, rootPath, StringComparison.OrdinalIgnoreCase))
         {
             var copyMode = (e.Modifiers & DragDropModifiers.Control) != 0;
+            var sourcePaths = drag.Items.Select(i => i.RelativePath).ToArray();
             var allowed = copyMode
-                ? ProjectFileOperations.CanCopy(drag.RelativePath, targetDir)
-                : ProjectFileOperations.CanMove(drag.RelativePath, targetDir);
+                ? ProjectFileOperations.CanCopyBatch(sourcePaths, targetDir)
+                : ProjectFileOperations.CanMoveBatch(sourcePaths, targetDir);
             if (!allowed)
             {
                 e.AcceptedOperation = DataPackageOperation.None;
@@ -2918,7 +3659,10 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             }
 
             e.AcceptedOperation = copyMode ? DataPackageOperation.Copy : DataPackageOperation.Move;
-            e.DragUIOverride.Caption = copyMode ? $"复制到 {targetLabel}" : $"移动到 {targetLabel}";
+            var countPrefix = sourcePaths.Length > 1 ? $" {sourcePaths.Length} 项" : string.Empty;
+            e.DragUIOverride.Caption = copyMode
+                ? $"复制{countPrefix}到 {targetLabel}"
+                : $"移动{countPrefix}到 {targetLabel}";
             e.DragUIOverride.IsCaptionVisible = true;
             e.DragUIOverride.IsContentVisible = true;
             ShowDropHighlight(hovered, targetDir);
@@ -2969,40 +3713,41 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
             e.Handled = true;
             _activeInternalDrag = null;
             var copyMode = (e.Modifiers & DragDropModifiers.Control) != 0;
-            var sourceParent = ProjectFileOperations.GetParentRelativePath(drag.RelativePath);
+            var sourcePaths = drag.Items.Select(i => i.RelativePath).ToArray();
+            var affectedDirs = sourcePaths.Select(ProjectFileOperations.GetParentRelativePath)
+                .Append(targetDir)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
             if (copyMode)
             {
-                if (!ProjectFileOperations.CanCopy(drag.RelativePath, targetDir)) return;
-                await RunMutationAsync(
-                    () => Task.Run(() => ProjectFileOperations.Copy(
-                        rootPath, drag.RelativePath, targetDir,
+                if (!ProjectFileOperations.CanCopyBatch(sourcePaths, targetDir)) return;
+                await RunBatchMutationAsync(
+                    () => Task.Run(() => ProjectFileOperations.CopyBatch(
+                        rootPath, sourcePaths, targetDir,
                         allowAutoRename: true, forceDuplicateSuffix: false, LifetimeToken)),
-                    onSuccess: async result =>
+                    onComplete: async batch =>
                     {
-                        await RefreshAfterMutationAsync([targetDir], result.TargetRelativePath);
-                        if (result.Message is not null) ShowStatus(result.Message, InfoBarSeverity.Success);
+                        if (batch.SucceededCount > 0)
+                            await RefreshAfterMutationAsync([targetDir], batch.CreatedRelativePaths);
+                        ShowBatchSummary(batch, "已复制", "复制失败");
                     });
             }
             else
             {
-                if (!ProjectFileOperations.CanMove(drag.RelativePath, targetDir)) return;
-                await RunMutationAsync(
-                    () => Task.Run(() => ProjectFileOperations.Move(rootPath, drag.RelativePath, targetDir)),
-                    onSuccess: async result =>
+                if (!ProjectFileOperations.CanMoveBatch(sourcePaths, targetDir)) return;
+                await RunBatchMutationAsync(
+                    () => Task.Run(() => ProjectFileOperations.MoveBatch(rootPath, sourcePaths, targetDir, LifetimeToken)),
+                    onComplete: async batch =>
                     {
-                        if (_clipboard is { } clip &&
-                            string.Equals(clip.RootPath, rootPath, StringComparison.OrdinalIgnoreCase) &&
-                            ProjectFileOperations.IsSameOrDescendant(drag.RelativePath, clip.RelativePath))
-                        {
-                            _clipboard = null;
-                        }
+                        PruneClipboardEntries(rootPath, sourcePaths);
                         if (_previewVisible && _previewEntry is { } previewEntry &&
-                            ProjectFileOperations.IsSameOrDescendant(drag.RelativePath, previewEntry.RelativePath))
+                            sourcePaths.Any(p => ProjectFileOperations.IsSameOrDescendant(p, previewEntry.RelativePath)))
                         {
                             await NavigateToPrimaryPageAsync();
                         }
-                        await RefreshAfterMutationAsync([sourceParent, targetDir], result.TargetRelativePath);
-                        if (result.Message is not null) ShowStatus(result.Message, InfoBarSeverity.Success);
+                        if (batch.SucceededCount > 0)
+                            await RefreshAfterMutationAsync(affectedDirs, batch.CreatedRelativePaths);
+                        ShowBatchSummary(batch, "已移动", "移动失败");
                     });
             }
             return;
@@ -3024,11 +3769,12 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         }
 
         _mutating = true;
+        UpdateSelectionBar();
         try
         {
             var batch = await Task.Run(() =>
                 ProjectFileOperations.ImportExternalItems(rootPath, paths, targetDir, conflictPolicy, LifetimeToken));
-            await RefreshAfterMutationAsync([targetDir], batch.CreatedRelativePaths.FirstOrDefault());
+            await RefreshAfterMutationAsync([targetDir], batch.CreatedRelativePaths);
 
             if (batch.Errors.Count > 0)
             {
@@ -3053,6 +3799,7 @@ public sealed partial class SidebarFilesPage : Page, ISidebarPageNavigation
         finally
         {
             _mutating = false;
+            UpdateSelectionBar();
         }
     }
 
