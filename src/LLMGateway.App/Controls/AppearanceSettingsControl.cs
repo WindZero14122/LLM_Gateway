@@ -1,7 +1,9 @@
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 using WinRT.Interop;
@@ -102,6 +104,43 @@ public sealed class AppearanceSettingsControl : UserControl
         Content = MainWindowBackgroundPolicy.LiquidGlassStyleLabel,
         Tag = WindowMaterialStyle.LiquidGlass
     };
+
+    private readonly StackPanel _blurStrengthPanel = new() { Spacing = 4 };
+    private readonly TextBlock _blurLabelText = new()
+    {
+        Text = MainWindowBackgroundPolicy.BlurStrengthLabel,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly TextBlock _blurValueText = new()
+    {
+        Text = $"{MainWindowBackgroundPolicy.DefaultBlurStrength}%",
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly Button _blurResetButton = new()
+    {
+        Content = MainWindowBackgroundPolicy.BlurStrengthResetLabel,
+        Padding = new Thickness(8, 2, 8, 2),
+        MinHeight = 0,
+        FontSize = 12,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+    private readonly Slider _blurSlider = new()
+    {
+        Minimum = MainWindowBackgroundPolicy.MinBlurStrength,
+        Maximum = MainWindowBackgroundPolicy.MaxBlurStrength,
+        StepFrequency = 1,
+        SmallChange = 5,
+        LargeChange = 10,
+        SnapsTo = SliderSnapsTo.StepValues,
+        IsThumbToolTipEnabled = true,
+        HorizontalAlignment = HorizontalAlignment.Stretch
+    };
+    private readonly TextBlock _blurHintText = new()
+    {
+        TextWrapping = TextWrapping.Wrap,
+        Opacity = 0.72
+    };
+    private DispatcherQueueTimer? _blurSaveTimer;
 
     private readonly StackPanel _localImagePanel = new()
     {
@@ -214,6 +253,7 @@ public sealed class AppearanceSettingsControl : UserControl
         options.Children.Add(_themeSelector);
         options.Children.Add(_modeSelector);
         options.Children.Add(_materialSelector);
+        options.Children.Add(BuildBlurStrengthSection());
 
         // Move the live preview between cells without detaching its animation host.
         var editor = new Grid();
@@ -239,6 +279,27 @@ public sealed class AppearanceSettingsControl : UserControl
         _usageExpander.Content = BuildUsageNotes();
         root.Children.Add(_usageExpander);
         Content = root;
+    }
+
+    private StackPanel BuildBlurStrengthSection()
+    {
+        var header = new Grid { ColumnSpacing = 8 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.Children.Add(_blurLabelText);
+        Grid.SetColumn(_blurValueText, 1);
+        header.Children.Add(_blurValueText);
+        Grid.SetColumn(_blurResetButton, 2);
+        header.Children.Add(_blurResetButton);
+
+        if (TryGetResource<Style>("CaptionTextBlockStyle", out var captionStyle))
+            _blurHintText.Style = captionStyle;
+
+        _blurStrengthPanel.Children.Add(header);
+        _blurStrengthPanel.Children.Add(_blurSlider);
+        _blurStrengthPanel.Children.Add(_blurHintText);
+        return _blurStrengthPanel;
     }
 
     private static StackPanel BuildUsageNotes()
@@ -315,6 +376,8 @@ public sealed class AppearanceSettingsControl : UserControl
         _themeSelector.SelectionChanged += ThemeSelector_SelectionChanged;
         _modeSelector.SelectionChanged += ModeSelector_SelectionChanged;
         _materialSelector.SelectionChanged += MaterialSelector_SelectionChanged;
+        _blurSlider.ValueChanged += BlurSlider_ValueChanged;
+        _blurResetButton.Click += BlurResetButton_Click;
         _chooseImageButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(ChooseImageAsync, "AppearanceSettings.ChooseImage");
         _clearImageButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(ClearImageAsync, "AppearanceSettings.ClearImage");
         _retryButton.Click += (_, _) =>
@@ -339,6 +402,7 @@ public sealed class AppearanceSettingsControl : UserControl
         Unloaded += (_, _) =>
         {
             _isLoaded = false;
+            FlushPendingBlurSave();
             _previewSurface.SetHostState(isHostVisible: false, isWindowMinimized: false, isWindowOffscreen: false);
             Disconnect();
         };
@@ -385,6 +449,10 @@ public sealed class AppearanceSettingsControl : UserControl
         AutomationProperties.SetAutomationId(_micaOption, "MaterialStyleMicaOption");
         AutomationProperties.SetAutomationId(_frostedGlassOption, "MaterialStyleFrostedGlassOption");
         AutomationProperties.SetAutomationId(_liquidGlassOption, "MaterialStyleLiquidGlassOption");
+        AutomationProperties.SetAutomationId(_blurSlider, "BackgroundBlurStrengthSlider");
+        AutomationProperties.SetName(_blurSlider, MainWindowBackgroundPolicy.BlurStrengthLabel);
+        AutomationProperties.SetAutomationId(_blurValueText, "BackgroundBlurStrengthValue");
+        AutomationProperties.SetAutomationId(_blurResetButton, "BackgroundBlurStrengthResetButton");
         AutomationProperties.SetAutomationId(_chooseImageButton, "ChooseBackgroundImageButton");
         AutomationProperties.SetAutomationId(_clearImageButton, "ClearBackgroundImageButton");
         AutomationProperties.SetAutomationId(_retryButton, "RetryAppearanceLoadButton");
@@ -493,6 +561,66 @@ public sealed class AppearanceSettingsControl : UserControl
         _ = UiAsyncEventGuard.RunSafeAsync(() => settings.SetMaterialStyleAsync(selectedStyle), "AppearanceSettings.ChangeMaterialStyle");
     }
 
+    private void BlurSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_rendering || _pickingImage || _settings is not { IsLoaded: true } settings)
+            return;
+
+        var value = MainWindowBackgroundPolicy.ClampBlurStrength((int)Math.Round(e.NewValue));
+        _blurValueText.Text = $"{value}%";
+        settings.PreviewBlurStrength(value);
+        ScheduleBlurSave();
+    }
+
+    private void BlurResetButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_rendering || _pickingImage || _settings is not { IsLoaded: true } settings)
+            return;
+
+        StopBlurSaveTimer();
+        _ = UiAsyncEventGuard.RunSafeAsync(
+            () => settings.SetBlurStrengthAsync(MainWindowBackgroundPolicy.DefaultBlurStrength),
+            "AppearanceSettings.ResetBlurStrength");
+    }
+
+    private void ScheduleBlurSave()
+    {
+        if (_blurSaveTimer is null)
+        {
+            _blurSaveTimer = DispatcherQueue.CreateTimer();
+            _blurSaveTimer.Interval = TimeSpan.FromMilliseconds(220);
+            _blurSaveTimer.IsRepeating = false;
+            _blurSaveTimer.Tick += (_, _) =>
+            {
+                StopBlurSaveTimer();
+                _ = UiAsyncEventGuard.RunSafeAsync(CommitBlurStrengthAsync, "AppearanceSettings.SaveBlurStrength");
+            };
+        }
+
+        _blurSaveTimer.Stop();
+        _blurSaveTimer.Start();
+    }
+
+    private void StopBlurSaveTimer() => _blurSaveTimer?.Stop();
+
+    private void FlushPendingBlurSave()
+    {
+        if (_blurSaveTimer is not { IsRunning: true })
+            return;
+
+        _blurSaveTimer.Stop();
+        _ = UiAsyncEventGuard.RunSafeAsync(CommitBlurStrengthAsync, "AppearanceSettings.FlushBlurStrength");
+    }
+
+    private Task<bool> CommitBlurStrengthAsync()
+    {
+        if (_settings is not { IsLoaded: true } settings)
+            return Task.FromResult(false);
+
+        var value = MainWindowBackgroundPolicy.ClampBlurStrength((int)Math.Round(_blurSlider.Value));
+        return settings.SetBlurStrengthAsync(value);
+    }
+
     private async Task ChooseImageAsync()
     {
         if (_pickingImage || _settings is not { IsLoaded: true, IsSaving: false } settings)
@@ -586,6 +714,20 @@ public sealed class AppearanceSettingsControl : UserControl
             _materialSelector.IsEnabled = controlsEnabled;
             _chooseImageButton.IsEnabled = controlsEnabled;
             _clearImageButton.IsEnabled = controlsEnabled;
+
+            if (Math.Abs(_blurSlider.Value - settings.BlurStrength) > 0.01)
+                _blurSlider.Value = settings.BlurStrength;
+            _blurValueText.Text = $"{settings.BlurStrength}%";
+            var isGlassMaterial = settings.MaterialStyle != WindowMaterialStyle.Mica;
+            var blurSavePending = _blurSaveTimer?.IsRunning == true;
+            _blurSlider.IsEnabled = (controlsEnabled || blurSavePending) && !_pickingImage && settings.IsLoaded && isGlassMaterial;
+            _blurResetButton.IsEnabled = controlsEnabled && isGlassMaterial &&
+                settings.BlurStrength != MainWindowBackgroundPolicy.DefaultBlurStrength;
+            _blurHintText.Text = !isGlassMaterial
+                ? MainWindowBackgroundPolicy.BlurStrengthMicaHint
+                : uiMode == MainWindowBackgroundMode.Default
+                    ? MainWindowBackgroundPolicy.BlurStrengthDefaultModeHint
+                    : MainWindowBackgroundPolicy.BlurStrengthCustomModeHint;
 
             var showImagePanel = uiMode == MainWindowBackgroundMode.LocalImage;
             _localImagePanel.Visibility = showImagePanel ? Visibility.Visible : Visibility.Collapsed;

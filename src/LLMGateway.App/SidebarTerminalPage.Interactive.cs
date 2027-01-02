@@ -118,7 +118,6 @@ public sealed partial class SidebarTerminalPage
                     _activity.Complete(succeeded);
                     AttentionChanged?.Invoke();
                     UpdateTerminalEditability();
-                    RefreshInteractiveToggle();
                 }
             }
         }
@@ -197,7 +196,6 @@ public sealed partial class SidebarTerminalPage
                     TrimTranscript();
                     RenderTerminal(string.Empty);
                     UpdateTerminalEditability();
-                    RefreshInteractiveToggle();
                     _activity.Complete(succeeded);
                     AttentionChanged?.Invoke();
                 }
@@ -290,26 +288,12 @@ public sealed partial class SidebarTerminalPage
         InteractiveStatus.Visibility = status is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void InteractiveToggle_Click(object sender, RoutedEventArgs e)
-    {
-        if (_interactiveView is not null && _interactiveRun is null && _session is not null)
-            ShowInteractiveView(!IsShowingInteractive);
-    }
-
     private void ShowInteractiveView(bool visible, bool focus = true)
     {
         InteractiveHost.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         TerminalBox.Visibility = TerminalHighlightLayer.Visibility = visible ? Visibility.Collapsed : Visibility.Visible;
-        RefreshInteractiveToggle();
         if (!visible) QueueHighlights();
         if (focus) FocusCurrentView();
-    }
-
-    private void RefreshInteractiveToggle()
-    {
-        InteractiveToggle.Visibility = _interactiveView is not null && _interactiveRun is null && _session is not null
-            ? Visibility.Visible : Visibility.Collapsed;
-        InteractiveToggle.Content = IsShowingInteractive ? "返回 PowerShell" : "查看 agy";
     }
 
     private void FocusCurrentView()

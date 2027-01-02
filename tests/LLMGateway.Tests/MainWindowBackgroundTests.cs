@@ -1053,6 +1053,109 @@ public sealed class MainWindowBackgroundTests : IDisposable
         Assert.Contains("spec.LuminosityOpacity <= 0.0 ? 0.0", dropdownGlassCs, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData(null, 100)]
+    [InlineData("", 100)]
+    [InlineData("   ", 100)]
+    [InlineData("invalid", 100)]
+    [InlineData("-15", 0)]
+    [InlineData("0", 0)]
+    [InlineData("42", 42)]
+    [InlineData("100", 100)]
+    [InlineData("180", 100)]
+    public void Blur_strength_parse_clamp_and_serialize_round_trip(string? stored, int expected)
+    {
+        var parsed = MainWindowBackgroundPolicy.ParseBlurStrength(stored);
+        Assert.Equal(expected, parsed);
+        Assert.Equal(expected, MainWindowBackgroundPolicy.ClampBlurStrength(expected));
+        Assert.Equal(expected.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            MainWindowBackgroundPolicy.SerializeBlurStrength(expected));
+    }
+
+    [Theory]
+    [InlineData("FrostedGlass", false, 0, 0.0)]
+    [InlineData("FrostedGlass", false, 40, 0.4)]
+    [InlineData("FrostedGlass", false, 100, 1.0)]
+    [InlineData("LiquidGlass", false, 40, 0.4)]
+    [InlineData("Mica", false, 40, 0.0)]
+    [InlineData("FrostedGlass", true, 100, 0.0)]
+    public void Resolve_sets_blur_overlay_opacity_for_glass_styles_only(
+        string styleName,
+        bool isHighContrast,
+        int blurStrength,
+        double expectedOpacity)
+    {
+        var style = Enum.Parse<WindowMaterialStyle>(styleName);
+        var state = MainWindowBackgroundPolicy.Resolve(new MainWindowBackgroundRenderInput(
+            MainWindowBackgroundMode.LiquidRainbow,
+            HasUsableLocalImage: false,
+            ImageLoadFailed: false,
+            IsHighContrast: isHighContrast,
+            IsLightTheme: false,
+            SystemAnimationsEnabled: true,
+            IsHostVisible: true,
+            IsWindowMinimized: false,
+            IsWindowOffscreen: false,
+            IsSurfaceLoaded: true,
+            HasNonZeroBounds: true,
+            RequestedMaterialStyle: style,
+            RequestedBlurStrength: blurStrength));
+
+        Assert.Equal(expectedOpacity, state.BlurOverlayOpacity, 3);
+    }
+
+    [Fact]
+    public async Task Blur_strength_previews_persists_excludes_sync_and_rolls_back_on_write_failure()
+    {
+        Assert.False(SyncScopePolicy.IsAllowedSetting(MainWindowBackgroundPolicy.BlurStrengthSettingKey));
+
+        Directory.CreateDirectory(_tempRoot);
+        var store = new MainWindowBackgroundImageStore(Path.Combine(_tempRoot, "appearance-blur"));
+        var db = new Dictionary<string, string>(StringComparer.Ordinal);
+        var failWrites = false;
+        var errors = new List<Exception>();
+
+        var settings = new MainWindowBackgroundSettings(
+            keys => Task.FromResult<IReadOnlyDictionary<string, string?>>(
+                keys.ToDictionary(k => k, k => db.TryGetValue(k, out var v) ? v : null, StringComparer.Ordinal)),
+            values =>
+            {
+                if (failWrites)
+                    return Task.FromException(new IOException("blur write failed"));
+                foreach (var (k, v) in values)
+                    db[k] = v;
+                return Task.CompletedTask;
+            },
+            store,
+            errors.Add);
+
+        await settings.LoadAsync();
+        Assert.Equal(100, settings.BlurStrength);
+
+        var notifications = 0;
+        settings.Changed += () => notifications++;
+
+        settings.PreviewBlurStrength(130);
+        Assert.Equal(100, settings.BlurStrength);
+        Assert.Equal(0, notifications);
+
+        settings.PreviewBlurStrength(45);
+        Assert.Equal(45, settings.BlurStrength);
+        Assert.Equal(1, notifications);
+        Assert.False(db.ContainsKey(MainWindowBackgroundPolicy.BlurStrengthSettingKey));
+
+        Assert.True(await settings.SetBlurStrengthAsync(45));
+        Assert.Equal("45", db[MainWindowBackgroundPolicy.BlurStrengthSettingKey]);
+
+        failWrites = true;
+        settings.PreviewBlurStrength(15);
+        Assert.Equal(15, settings.BlurStrength);
+        Assert.False(await settings.SetBlurStrengthAsync(15));
+        Assert.Equal(45, settings.BlurStrength);
+        Assert.True(settings.SaveFailed);
+        Assert.Single(errors);
+    }
+
     private static byte[] BuildMinimalPngHeader(int width, int height)
     {
         var bytes = new byte[24];

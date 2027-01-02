@@ -173,18 +173,82 @@
                                           AutomationProperties.AutomationId="SidebarLayoutLockButton"
                                           AutomationProperties.Name="锁定布局" />
                         </Grid>
-                        <StackPanel x:Name="TerminalMenuActions" Spacing="4" Visibility="Collapsed">
+                        <StackPanel x:Name="TerminalMenuActions" Spacing="6" Visibility="Collapsed">
                             <TextBlock Text="终端" FontWeight="SemiBold" />
-                            <CommandBar x:Name="TerminalMenuCommands" DefaultLabelPosition="Collapsed"
-                                        IsOpen="False" Background="Transparent">
-                                <AppBarButton x:Name="TerminalCopyDirectoryButton" Icon="Copy" Label="复制当前目录"
-                                              Click="TerminalCopyDirectory_Click" />
-                                <AppBarButton x:Name="TerminalClearScreenButton" Icon="Clear" Label="清屏" Click="TerminalClearScreen_Click" />
-                                <AppBarButton Icon="Refresh" Label="重启当前会话" Click="TerminalRestart_Click" />
-                                <AppBarButton x:Name="TerminalOpenExternalButton" Icon="OpenWith" Label="在 Windows 终端打开当前目录"
-                                              Click="TerminalOpenExternal_Click" />
-                            </CommandBar>
-                            <TextBlock Text="切换项目" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <Button x:Name="TerminalCopyDirectoryButton"
+                                    Click="TerminalCopyDirectory_Click"
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left"
+                                    Padding="10,6"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE8C8;" FontSize="14" />
+                                    <TextBlock Text="复制当前目录" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="TerminalClearScreenButton"
+                                    Click="TerminalClearScreen_Click"
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left"
+                                    Padding="10,6"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE894;" FontSize="14" />
+                                    <TextBlock Text="清屏" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="TerminalRestartButton"
+                                    Click="TerminalRestart_Click"
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left"
+                                    Padding="10,6"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE72C;" FontSize="14" />
+                                    <TextBlock Text="重启当前会话" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="TerminalOpenExternalButton"
+                                    Click="TerminalOpenExternal_Click"
+                                    HorizontalAlignment="Stretch"
+                                    HorizontalContentAlignment="Left"
+                                    Padding="10,6"
+                                    CornerRadius="6"
+                                    Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <FontIcon Glyph="&#xE8A7;" FontSize="14" />
+                                    <TextBlock Text="在外部终端打开" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <DropDownButton x:Name="TerminalShellMenuButton"
+                                            HorizontalAlignment="Stretch"
+                                            HorizontalContentAlignment="Stretch"
+                                            Padding="10,6"
+                                            CornerRadius="6"
+                                            Background="{ThemeResource CardBackgroundFillColorSecondaryBrush}"
+                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                            AutomationProperties.Name="选择终端程序"
+                                            AutomationProperties.AutomationId="SidebarTerminalShellMenuButton">
+                                <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="8">
+                                    <FontIcon Glyph="&#xE756;" FontSize="14" />
+                                    <TextBlock Grid.Column="1" Text="终端程序" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="TerminalShellMenuValueText" Grid.Column="2"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               FontSize="12"
+                                               VerticalAlignment="Center" />
+                                </Grid>
+                                <DropDownButton.Flyout>
+                                    <MenuFlyout x:Name="TerminalMenuShellFlyout" Opening="TerminalMenuShellFlyout_Opening" />
+                                </DropDownButton.Flyout>
+                            </DropDownButton>
+                            <TextBlock Text="切换项目" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="0,4,0,0" />
                         </StackPanel>
                         <Button x:Name="UnboundProjectButton" Grid.Row="1"
                                 Click="SelectUnboundProjectButton_Click"

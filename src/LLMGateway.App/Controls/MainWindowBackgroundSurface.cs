@@ -442,7 +442,8 @@ public sealed class MainWindowBackgroundSurface : UserControl
             IsWindowOffscreen: _isWindowOffscreen,
             IsSurfaceLoaded: _isLoaded,
             HasNonZeroBounds: ActualWidth > 0 && ActualHeight > 0,
-            RequestedMaterialStyle: requestedStyle));
+            RequestedMaterialStyle: requestedStyle,
+            RequestedBlurStrength: _settings.BlurStrength));
 
         ApplyVisualState(state);
     }
@@ -461,15 +462,22 @@ public sealed class MainWindowBackgroundSurface : UserControl
         _scrimBaseRect.Opacity = state.ContrastScrimOpacity;
 
         var hasCustomBackdrop = state.ShowLiquidRainbow || state.ShowLocalImage;
-        _frostedGlassLayer.Visibility = state.ShowFrostedGlassOverlay && hasCustomBackdrop
+        var showBlur = hasCustomBackdrop && state.BlurOverlayOpacity > 0.0;
+        _frostedGlassLayer.Visibility = state.ShowFrostedGlassOverlay && showBlur
             ? Visibility.Visible
             : Visibility.Collapsed;
+        _frostedGlassLayer.Opacity = state.ShowFrostedGlassOverlay && showBlur
+            ? state.BlurOverlayOpacity
+            : 0.0;
         _liquidGlassLayer.Visibility = state.ShowLiquidGlassOverlay
             ? Visibility.Visible
             : Visibility.Collapsed;
-        _liquidGlassBlurRect.Visibility = state.ShowLiquidGlassOverlay && hasCustomBackdrop
+        _liquidGlassBlurRect.Visibility = state.ShowLiquidGlassOverlay && showBlur
             ? Visibility.Visible
             : Visibility.Collapsed;
+        _liquidGlassBlurRect.Opacity = state.ShowLiquidGlassOverlay && showBlur
+            ? state.BlurOverlayOpacity
+            : 0.0;
 
         if (state.ShowLiquidRainbow)
         {

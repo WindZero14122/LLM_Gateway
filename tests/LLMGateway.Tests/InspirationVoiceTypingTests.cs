@@ -422,8 +422,11 @@ public sealed class InspirationVoiceTypingTests
         Assert.True(createGridStart >= 0 && createErrorStart > createGridStart);
         var createInputBlock = xaml[createGridStart..createErrorStart];
         Assert.DoesNotContain("InspirationSaveStateSavedBrush", createInputBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditContentStatusBar", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("EditContentStatusBar", cs, StringComparison.Ordinal);
 
         Assert.Contains("TextControlBorderBrushFocused", cs, StringComparison.Ordinal);
+        Assert.Contains("EditContentBox.Resources[\"TextControlBorderBrushFocused\"]", cs, StringComparison.Ordinal);
         Assert.Contains("InspirationSaveStatePolicy.HasUnsavedCreateDraft", cs, StringComparison.Ordinal);
     }
 

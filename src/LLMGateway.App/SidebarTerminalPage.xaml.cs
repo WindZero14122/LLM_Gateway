@@ -44,8 +44,6 @@ public sealed partial class SidebarTerminalPage : UserControl
     private readonly SidebarTerminalActivity _activity = new();
 
     internal event Action? AttentionChanged;
-    internal event Action<SidebarTerminalSettings>? TerminalSettingsSelected;
-    internal event Action? OpenTerminalSettingsRequested;
     internal event Action? ElementMarkerRequested;
     internal SidebarTerminalAttention Attention => _activity.Attention;
     internal bool HasContent => _activity.HasExecuted || _conPtyHasUserInput || _startupFailed || ErrorBar.IsOpen ||
@@ -69,13 +67,11 @@ public sealed partial class SidebarTerminalPage : UserControl
         TerminalBox.RegisterPropertyChangedCallback(Control.FontSizeProperty, (_, _) => QueueHighlights());
         ActualThemeChanged += SidebarTerminalPage_ActualThemeChanged;
         _uiSettings.AdvancedEffectsEnabledChanged += OnSystemTransparencyChanged;
-        UpdateShellButtonLabel();
     }
 
     internal void ApplyTerminalSettings(SidebarTerminalSettings settings, bool restartIfIdle = false)
     {
         _terminalSettings = SidebarTerminalSettings.Normalize(settings);
-        UpdateShellButtonLabel();
         if (_session is null && _interactiveRun is null)
         {
             _startupFailed = false;
@@ -92,85 +88,11 @@ public sealed partial class SidebarTerminalPage : UserControl
 
     private bool _attentionIdle() => Attention != SidebarTerminalAttention.Running;
 
-    private void UpdateShellButtonLabel()
-    {
-        if (TerminalShellButton is null) return;
-        var label = SidebarTerminalShellCatalog.GetShortLabel(_terminalSettings);
-        TerminalShellButton.Content = label;
-        ToolTipService.SetToolTip(TerminalShellButton, $"切换终端程序（当前：{label}）");
-    }
-
-    private void TerminalShellMenu_Opening(object sender, object e)
-    {
-        TerminalShellMenu.Items.Clear();
-        var options = SidebarTerminalShellCatalog.DetectOptions();
-        foreach (var option in options)
-        {
-            if (option.Kind == SidebarTerminalProfileKind.Custom)
-                continue;
-
-            var isSelected = _terminalSettings.ProfileKind == option.Kind;
-            var text = option.IsAvailable
-                ? (isSelected ? $"\u2713 {option.Label}" : option.Label)
-                : $"{option.Label}（未检测到）";
-            var item = new MenuFlyoutItem
-            {
-                Text = text,
-                IsEnabled = option.IsAvailable,
-                Tag = option.Kind
-            };
-            item.Click += TerminalShellOption_Click;
-            TerminalShellMenu.Items.Add(item);
-        }
-
-        TerminalShellMenu.Items.Add(new MenuFlyoutSeparator());
-        var customItem = new MenuFlyoutItem
-        {
-            Text = _terminalSettings.ProfileKind == SidebarTerminalProfileKind.Custom
-                ? $"\u2713 自定义终端程序（{SidebarTerminalShellCatalog.GetShortLabel(_terminalSettings)}）…"
-                : "自定义终端程序…"
-        };
-        customItem.Click += (_, _) => OpenTerminalSettingsRequested?.Invoke();
-        TerminalShellMenu.Items.Add(customItem);
-    }
-
-    private void TerminalShellOption_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
-    {
-        if (_closed || sender is not MenuFlyoutItem { Tag: SidebarTerminalProfileKind kind })
-            return;
-
-        if (Attention == SidebarTerminalAttention.Running)
-        {
-            var dialog = new ContentDialog
-            {
-                XamlRoot = XamlRoot,
-                Title = "切换并重启终端？",
-                Content = $"会结束「{ProjectName}」正在运行的命令，并使用新的终端程序重新启动。",
-                PrimaryButtonText = "切换并重启",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Close
-            };
-            if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary)
-                return;
-        }
-
-        if (_closed) return;
-        var updated = _terminalSettings.Clone();
-        updated.ProfileKind = kind;
-        _terminalSettings = SidebarTerminalSettings.Normalize(updated);
-        UpdateShellButtonLabel();
-        TerminalSettingsSelected?.Invoke(_terminalSettings.Clone());
-        Restart();
-        OnActivated();
-    }, nameof(TerminalShellOption_Click));
-
     internal void SetProject(InspirationProject? project)
     {
         // Only updates the primary folder for a future lazy start; a running shell is never stopped or restarted.
         _projectPrimaryFolder = ProjectCatalogEditorState.GetPrimaryFolderPath(project);
         ProjectName = project?.Name ?? "未绑定事项";
-        TerminalProjectTitle.Text = ProjectName;
-        ToolTipService.SetToolTip(TerminalProjectTitle, ProjectName);
         if (_session is null)
             _startupFailed = false;
     }
@@ -399,7 +321,6 @@ public sealed partial class SidebarTerminalPage : UserControl
             return;
         }
 
-        UpdateShellButtonLabel();
         _sessionDirectory = resolution.DirectoryPath;
         _startupFailed = false;
         ClearError();

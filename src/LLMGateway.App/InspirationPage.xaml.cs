@@ -100,6 +100,9 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     private readonly LinearGradientBrush _createFocusBorderBrush;
     private readonly GradientStop _createFocusUnderlineStop;
     private readonly GradientStop _createFocusStrokeStop;
+    private readonly LinearGradientBrush _editFocusBorderBrush;
+    private readonly GradientStop _editFocusUnderlineStop;
+    private readonly GradientStop _editFocusStrokeStop;
 
     public event Action<bool>? AlwaysOnTopChanged;
     public event Action<SidebarPageLevel>? PageLevelChanged;
@@ -220,18 +223,10 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
     public InspirationPage()
     {
         InitializeComponent();
-        _createFocusUnderlineStop = new GradientStop { Offset = 1.0, Color = ((SolidColorBrush)Resources["InspirationSaveStateSavedBrush"]).Color };
-        _createFocusStrokeStop = new GradientStop { Offset = 1.0, Color = ResolveCreateFocusStrokeColor() };
-        _createFocusBorderBrush = new LinearGradientBrush
-        {
-            MappingMode = BrushMappingMode.Absolute,
-            StartPoint = new Windows.Foundation.Point(0, 0),
-            EndPoint = new Windows.Foundation.Point(0, 2),
-            RelativeTransform = new ScaleTransform { ScaleY = -1, CenterY = 0.5 }
-        };
-        _createFocusBorderBrush.GradientStops.Add(_createFocusUnderlineStop);
-        _createFocusBorderBrush.GradientStops.Add(_createFocusStrokeStop);
+        _createFocusBorderBrush = CreateFocusBorderBrush(out _createFocusUnderlineStop, out _createFocusStrokeStop);
+        _editFocusBorderBrush = CreateFocusBorderBrush(out _editFocusUnderlineStop, out _editFocusStrokeStop);
         UpdateCreateSaveStateIndicator();
+        UpdateEditSaveStateIndicator();
         ContentBox.TextChanged += (_, _) =>
         {
             CreateVoiceError.Visibility = Visibility.Collapsed;
@@ -253,7 +248,11 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) > 0.5)
                 UpdateEditContentBoxHeight();
         };
-        ActualThemeChanged += (_, _) => UpdateCreateSaveStateIndicator();
+        ActualThemeChanged += (_, _) =>
+        {
+            UpdateCreateSaveStateIndicator();
+            UpdateEditSaveStateIndicator();
+        };
         ItemsListView.ItemsSource = _cards;
         ArchivedItemsListView.ItemsSource = _archivedCards;
         MergeSelectedItemsList.ItemsSource = _mergeCards;
@@ -1581,6 +1580,30 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
             ? Windows.UI.Color.FromArgb(0x0F, 0x00, 0x00, 0x00)
             : Windows.UI.Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF);
 
+    private LinearGradientBrush CreateFocusBorderBrush(out GradientStop underlineStop, out GradientStop strokeStop)
+    {
+        underlineStop = new GradientStop
+        {
+            Offset = 1.0,
+            Color = ((SolidColorBrush)Resources["InspirationSaveStateSavedBrush"]).Color
+        };
+        strokeStop = new GradientStop
+        {
+            Offset = 1.0,
+            Color = ResolveCreateFocusStrokeColor()
+        };
+        var brush = new LinearGradientBrush
+        {
+            MappingMode = BrushMappingMode.Absolute,
+            StartPoint = new Windows.Foundation.Point(0, 0),
+            EndPoint = new Windows.Foundation.Point(0, 2),
+            RelativeTransform = new ScaleTransform { ScaleY = -1, CenterY = 0.5 }
+        };
+        brush.GradientStops.Add(underlineStop);
+        brush.GradientStops.Add(strokeStop);
+        return brush;
+    }
+
     private void UpdateCreateSaveStateIndicator()
     {
         if (ContentBox is null)
@@ -1603,13 +1626,24 @@ public sealed partial class InspirationPage : Page, ISidebarPageNavigation, IPro
 
     private void UpdateEditSaveStateIndicator()
     {
+        if (EditContentBox is null)
+            return;
+
+        if (_accessibilitySettings.HighContrast)
+        {
+            EditContentBox.Resources.Remove("TextControlBorderBrushFocused");
+            return;
+        }
+
         var hasUnsavedChanges = _editingId is not null &&
             _editingOriginalContent is not null &&
             !InspirationContent.IsEquivalent(EditContentBox.Text, _editingOriginalContent);
         var resourceKey = hasUnsavedChanges
             ? "InspirationSaveStateUnsavedBrush"
             : "InspirationSaveStateSavedBrush";
-        EditContentStatusBar.Background = (Brush)Resources[resourceKey];
+        _editFocusUnderlineStop.Color = ((SolidColorBrush)Resources[resourceKey]).Color;
+        _editFocusStrokeStop.Color = ResolveCreateFocusStrokeColor();
+        EditContentBox.Resources["TextControlBorderBrushFocused"] = _editFocusBorderBrush;
     }
 
     private static void UpdateAutoGrowingTextBoxHeight(TextBox textBox, TextBlock measureBlock, double fallbackMaximumHeight)

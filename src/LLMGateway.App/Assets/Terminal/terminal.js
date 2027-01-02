@@ -55,8 +55,11 @@
     allowTransparency: true,
     convertEol: false,
     cursorBlink: true,
+    cursorStyle: 'bar',
+    cursorWidth: 2,
     fontFamily: 'Cascadia Mono, Consolas, Courier New, monospace',
     fontSize: defaultFontSize,
+    lineHeight: 1.32,
     scrollback: 10000,
     theme: {
       background: 'rgba(0, 0, 0, 0)',
@@ -125,10 +128,27 @@
       ? message.selectionBackground
       : (message.isLight ? 'rgba(38, 79, 120, 0.28)' : 'rgba(38, 79, 120, 0.65)');
 
+    document.documentElement.style.colorScheme = message.isLight ? 'light' : 'dark';
+    document.documentElement.style.setProperty(
+      '--term-scroll-thumb',
+      message.isLight ? 'rgba(0, 0, 0, 0.22)' : 'rgba(255, 255, 255, 0.22)'
+    );
+    document.documentElement.style.setProperty(
+      '--term-scroll-thumb-hover',
+      message.isLight ? 'rgba(0, 0, 0, 0.38)' : 'rgba(255, 255, 255, 0.40)'
+    );
+
+    const isTransparent = background === 'transparent';
+    document.documentElement.style.backgroundColor = isTransparent ? 'transparent' : background;
     document.body.style.background = background;
+    document.body.style.backgroundColor = isTransparent ? 'transparent' : background;
     document.body.style.color = foreground;
+    const viewport = root.querySelector('.xterm-viewport');
+    if (viewport) {
+      viewport.style.backgroundColor = isTransparent ? 'transparent' : background;
+    }
     terminal.options.theme = {
-      background: background === 'transparent' ? 'rgba(0, 0, 0, 0)' : background,
+      background: isTransparent ? 'rgba(0, 0, 0, 0)' : background,
       foreground,
       cursor,
       selectionBackground,

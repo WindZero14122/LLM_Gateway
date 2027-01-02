@@ -34,6 +34,7 @@ internal sealed class SidebarConPtyView : Grid
     private string? _userDataFolder;
     private Exception? _rendererFailure;
     private object? _pendingThemeMessage;
+    private Color _defaultBackgroundColor = Color.FromArgb(0, 0, 0, 0);
     private bool _inputEnabled = true;
     private bool _closed;
 
@@ -44,7 +45,7 @@ internal sealed class SidebarConPtyView : Grid
         {
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
-            DefaultBackgroundColor = Colors.Transparent
+            DefaultBackgroundColor = _defaultBackgroundColor
         };
         AutomationProperties.SetName(_webView, "交互式终端");
         AutomationProperties.SetAutomationId(_webView, "SidebarConPtyWebView");
@@ -150,18 +151,10 @@ internal sealed class SidebarConPtyView : Grid
             return;
 
         var useTransparent = !spec.UseHighContrastSystemColors && spec.ScrimA == 0;
-        if (spec.UseHighContrastSystemColors)
-        {
-            _webView.DefaultBackgroundColor = Colors.Transparent;
-        }
-        else if (useTransparent)
-        {
-            _webView.DefaultBackgroundColor = Colors.Transparent;
-        }
-        else
-        {
-            _webView.DefaultBackgroundColor = Color.FromArgb(255, spec.ScrimR, spec.ScrimG, spec.ScrimB);
-        }
+        _defaultBackgroundColor = spec.UseHighContrastSystemColors || useTransparent
+            ? Color.FromArgb(0, 0, 0, 0)
+            : Color.FromArgb(255, spec.ScrimR, spec.ScrimG, spec.ScrimB);
+        _webView.DefaultBackgroundColor = _defaultBackgroundColor;
 
         var effectiveLight = isLightTheme && !spec.UseHighContrastSystemColors && (useTransparent || spec.ScrimA == 0);
         var bgCss = useTransparent
@@ -272,6 +265,7 @@ internal sealed class SidebarConPtyView : Grid
 
             await _webView.EnsureCoreWebView2Async(_environment).AsTask().WaitAsync(PreparationTimeout);
             ObjectDisposedException.ThrowIf(_closed, this);
+            _webView.DefaultBackgroundColor = _defaultBackgroundColor;
             _core = _webView.CoreWebView2 ?? throw new InvalidOperationException("WebView2 did not create a core instance.");
 
             ConfigureCore(_core, assetFolder);

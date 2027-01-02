@@ -55,7 +55,8 @@ internal readonly record struct MainWindowBackgroundRenderInput(
     bool IsWindowOffscreen,
     bool IsSurfaceLoaded,
     bool HasNonZeroBounds,
-    WindowMaterialStyle RequestedMaterialStyle = WindowMaterialStyle.Mica);
+    WindowMaterialStyle RequestedMaterialStyle = WindowMaterialStyle.Mica,
+    int RequestedBlurStrength = MainWindowBackgroundPolicy.DefaultBlurStrength);
 
 internal readonly record struct FrostedGlassBackdropSpec(
     byte TintR,
@@ -87,20 +88,27 @@ internal readonly record struct MainWindowBackgroundRenderState(
     WindowEffectiveBackdropKind EffectiveBackdrop = WindowEffectiveBackdropKind.SystemMica,
     bool ShowFrostedGlassOverlay = false,
     bool ShowLiquidGlassOverlay = false,
-    bool UseTransparentContentBackdrop = false);
+    bool UseTransparentContentBackdrop = false,
+    double BlurOverlayOpacity = 1.0);
 
 internal static class MainWindowBackgroundPolicy
 {
     internal const string ThemeSettingKey = "Appearance.Theme";
     internal const string ModeSettingKey = "MainWindow.BackgroundMode";
     internal const string MaterialStyleSettingKey = "MainWindow.MaterialStyle";
+    internal const string BlurStrengthSettingKey = "MainWindow.BackgroundBlurStrength";
     internal const string ImageFileSettingKey = "MainWindow.BackgroundImageFile";
     internal const string ImageDisplayNameSettingKey = "MainWindow.BackgroundImageDisplayName";
+
+    internal const int MinBlurStrength = 0;
+    internal const int MaxBlurStrength = 100;
+    internal const int DefaultBlurStrength = 100;
 
     internal static readonly IReadOnlyList<string> AllSettingKeys =
     [
         ModeSettingKey,
         MaterialStyleSettingKey,
+        BlurStrengthSettingKey,
         ImageFileSettingKey,
         ImageDisplayNameSettingKey,
         ThemeSettingKey
@@ -129,6 +137,12 @@ internal static class MainWindowBackgroundPolicy
     internal const string MicaStyleLabel = "系统云母";
     internal const string FrostedGlassStyleLabel = "毛玻璃";
     internal const string LiquidGlassStyleLabel = "液态玻璃";
+
+    internal const string BlurStrengthLabel = "背景模糊程度";
+    internal const string BlurStrengthResetLabel = "恢复默认";
+    internal const string BlurStrengthMicaHint = "仅在毛玻璃或液态玻璃材质下生效。";
+    internal const string BlurStrengthDefaultModeHint = "作用于液态彩虹与本地图片背景；默认背景的桌面模糊由 Windows 系统控制。";
+    internal const string BlurStrengthCustomModeHint = "拖动滑块可实时调节背景模糊程度（0% 清晰，100% 完整模糊）。";
 
     internal const string DefaultModeDescription = "使用当前所选材质风格的默认窗口底色，随所选主题调整。";
     internal const string LiquidRainbowDescription = "受 Neural Expressive 启发的多层大面积柔和渐变流光，自动叠加可读性遮罩，并在减少动画或窗口隐藏/最小化时暂停。";
@@ -223,6 +237,26 @@ internal static class MainWindowBackgroundPolicy
         _ => MicaStyleToken
     };
 
+    internal static int ClampBlurStrength(int value)
+        => Math.Clamp(value, MinBlurStrength, MaxBlurStrength);
+
+    internal static int ParseBlurStrength(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+            return DefaultBlurStrength;
+
+        return int.TryParse(
+            stored.Trim(),
+            System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var parsed)
+            ? ClampBlurStrength(parsed)
+            : DefaultBlurStrength;
+    }
+
+    internal static string SerializeBlurStrength(int value)
+        => ClampBlurStrength(value).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
     internal static MainWindowBackgroundRenderState Resolve(MainWindowBackgroundRenderInput input)
     {
         if (input.IsHighContrast)
@@ -243,7 +277,8 @@ internal static class MainWindowBackgroundPolicy
                 EffectiveBackdrop: WindowEffectiveBackdropKind.HighContrastNone,
                 ShowFrostedGlassOverlay: false,
                 ShowLiquidGlassOverlay: false,
-                UseTransparentContentBackdrop: false);
+                UseTransparentContentBackdrop: false,
+                BlurOverlayOpacity: 0.0);
         }
 
         var style = input.RequestedMaterialStyle;
@@ -252,6 +287,9 @@ internal static class MainWindowBackgroundPolicy
             : WindowEffectiveBackdropKind.DesktopAcrylic;
         var showFrosted = style == WindowMaterialStyle.FrostedGlass;
         var showLiquidGlass = style == WindowMaterialStyle.LiquidGlass;
+        var blurOpacity = style == WindowMaterialStyle.Mica
+            ? 0.0
+            : ClampBlurStrength(input.RequestedBlurStrength) / 100.0;
 
         switch (input.RequestedMode)
         {
@@ -288,7 +326,8 @@ internal static class MainWindowBackgroundPolicy
                     EffectiveBackdrop: backdrop,
                     ShowFrostedGlassOverlay: showFrosted,
                     ShowLiquidGlassOverlay: showLiquidGlass,
-                    UseTransparentContentBackdrop: true);
+                    UseTransparentContentBackdrop: true,
+                    BlurOverlayOpacity: blurOpacity);
             }
 
             case MainWindowBackgroundMode.LocalImage:
@@ -310,7 +349,8 @@ internal static class MainWindowBackgroundPolicy
                         EffectiveBackdrop: backdrop,
                         ShowFrostedGlassOverlay: showFrosted,
                         ShowLiquidGlassOverlay: showLiquidGlass,
-                        UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica);
+                        UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica,
+                        BlurOverlayOpacity: blurOpacity);
                 }
 
                 var imageScrimOpacity = (input.IsLightTheme, style) switch
@@ -336,7 +376,8 @@ internal static class MainWindowBackgroundPolicy
                     EffectiveBackdrop: backdrop,
                     ShowFrostedGlassOverlay: showFrosted,
                     ShowLiquidGlassOverlay: showLiquidGlass,
-                    UseTransparentContentBackdrop: true);
+                    UseTransparentContentBackdrop: true,
+                    BlurOverlayOpacity: blurOpacity);
             }
 
             default:
@@ -353,7 +394,8 @@ internal static class MainWindowBackgroundPolicy
                     EffectiveBackdrop: backdrop,
                     ShowFrostedGlassOverlay: showFrosted,
                     ShowLiquidGlassOverlay: showLiquidGlass,
-                    UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica);
+                    UseTransparentContentBackdrop: style != WindowMaterialStyle.Mica,
+                    BlurOverlayOpacity: blurOpacity);
         }
     }
 

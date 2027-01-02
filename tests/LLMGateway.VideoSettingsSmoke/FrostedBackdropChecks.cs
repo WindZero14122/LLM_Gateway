@@ -267,6 +267,23 @@ public partial class App
                     MainWindowBackgroundPolicy.ResolveFrostedGlassCustomOverlay(isLight),
                     $"{themeLabel} LocalImage+FrostedGlass overlay brush");
 
+                // Background blur strength slider adjusts custom overlay opacity live.
+                settings.PreviewBlurStrength(40);
+                await UntilAsync(
+                    () => Math.Abs(surface.FrostedGlassLayerForTest.Opacity - 0.4) < 0.001 &&
+                          surface.FrostedGlassLayerForTest.Visibility == Visibility.Visible,
+                    $"{themeLabel} LocalImage+FrostedGlass blur 40% sets overlay opacity 0.4");
+                settings.PreviewBlurStrength(0);
+                await UntilAsync(
+                    () => surface.FrostedGlassLayerForTest.Opacity == 0.0 &&
+                          surface.FrostedGlassLayerForTest.Visibility == Visibility.Collapsed,
+                    $"{themeLabel} LocalImage+FrostedGlass blur 0% hides overlay");
+                settings.PreviewBlurStrength(100);
+                await UntilAsync(
+                    () => Math.Abs(surface.FrostedGlassLayerForTest.Opacity - 1.0) < 0.001 &&
+                          surface.FrostedGlassLayerForTest.Visibility == Visibility.Visible,
+                    $"{themeLabel} LocalImage+FrostedGlass blur 100% restores overlay opacity 1.0");
+
                 // Exact Frosted floating and in-flow recipe used by the production card family.
                 MaterialSurface.Apply(floatingCard, surface.CurrentRenderState);
                 var cardBrush = floatingCard.Background as AcrylicBrush;

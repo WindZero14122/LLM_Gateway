@@ -15,10 +15,12 @@ internal sealed class MainWindowBackgroundSettings(
         imageStore ?? throw new ArgumentNullException(nameof(imageStore));
 
     private bool _loading;
+    private int _persistedBlurStrength = MainWindowBackgroundPolicy.DefaultBlurStrength;
 
     internal WindowThemeMode Theme { get; private set; } = WindowThemeMode.System;
     internal MainWindowBackgroundMode Mode { get; private set; } = MainWindowBackgroundMode.Default;
     internal WindowMaterialStyle MaterialStyle { get; private set; } = WindowMaterialStyle.Mica;
+    internal int BlurStrength { get; private set; } = MainWindowBackgroundPolicy.DefaultBlurStrength;
     internal string? ImageFileName { get; private set; }
     internal string? ImageDisplayName { get; private set; }
     internal bool HasStoredImage { get; private set; }
@@ -65,12 +67,15 @@ internal sealed class MainWindowBackgroundSettings(
             values.TryGetValue(MainWindowBackgroundPolicy.ThemeSettingKey, out var rawTheme);
             values.TryGetValue(MainWindowBackgroundPolicy.ModeSettingKey, out var rawMode);
             values.TryGetValue(MainWindowBackgroundPolicy.MaterialStyleSettingKey, out var rawMaterialStyle);
+            values.TryGetValue(MainWindowBackgroundPolicy.BlurStrengthSettingKey, out var rawBlurStrength);
             values.TryGetValue(MainWindowBackgroundPolicy.ImageFileSettingKey, out var rawFile);
             values.TryGetValue(MainWindowBackgroundPolicy.ImageDisplayNameSettingKey, out var rawDisplayName);
 
             Theme = MainWindowBackgroundPolicy.ParseTheme(rawTheme);
             Mode = MainWindowBackgroundPolicy.ParseMode(rawMode);
             MaterialStyle = MainWindowBackgroundPolicy.ParseMaterialStyle(rawMaterialStyle);
+            BlurStrength = MainWindowBackgroundPolicy.ParseBlurStrength(rawBlurStrength);
+            _persistedBlurStrength = BlurStrength;
 
             var trimmedFile = string.IsNullOrWhiteSpace(rawFile) ? null : rawFile.Trim();
             var resolvedPath = _imageStore.TryResolveStoredImagePath(trimmedFile);
@@ -98,6 +103,8 @@ internal sealed class MainWindowBackgroundSettings(
             Theme = WindowThemeMode.System;
             Mode = MainWindowBackgroundMode.Default;
             MaterialStyle = WindowMaterialStyle.Mica;
+            BlurStrength = MainWindowBackgroundPolicy.DefaultBlurStrength;
+            _persistedBlurStrength = MainWindowBackgroundPolicy.DefaultBlurStrength;
             ImageFileName = null;
             ImageDisplayName = null;
             HasStoredImage = false;
@@ -226,6 +233,61 @@ internal sealed class MainWindowBackgroundSettings(
         catch (Exception exception)
         {
             MaterialStyle = previousStyle;
+            SaveFailed = true;
+            StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
+            IsStatusError = true;
+            reportError?.Invoke(exception);
+            return false;
+        }
+        finally
+        {
+            IsSaving = false;
+            Changed?.Invoke();
+        }
+    }
+
+    internal void PreviewBlurStrength(int blurStrength)
+    {
+        if (!IsLoaded)
+            return;
+
+        var clamped = MainWindowBackgroundPolicy.ClampBlurStrength(blurStrength);
+        if (BlurStrength == clamped)
+            return;
+
+        BlurStrength = clamped;
+        Changed?.Invoke();
+    }
+
+    internal async Task<bool> SetBlurStrengthAsync(int blurStrength)
+    {
+        if (!IsLoaded || IsSaving)
+            return false;
+
+        var clamped = MainWindowBackgroundPolicy.ClampBlurStrength(blurStrength);
+        if (clamped == _persistedBlurStrength && BlurStrength == clamped && !SaveFailed && !IsStatusError)
+            return true;
+
+        var previousPersisted = _persistedBlurStrength;
+        IsSaving = true;
+        SaveFailed = false;
+        StatusMessage = null;
+        IsStatusError = false;
+        BlurStrength = clamped;
+        Changed?.Invoke();
+
+        try
+        {
+            await _writeSettings(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [MainWindowBackgroundPolicy.BlurStrengthSettingKey] = MainWindowBackgroundPolicy.SerializeBlurStrength(clamped)
+            });
+            _persistedBlurStrength = clamped;
+            return true;
+        }
+        catch (Exception exception)
+        {
+            BlurStrength = previousPersisted;
             SaveFailed = true;
             StatusMessage = MainWindowBackgroundPolicy.SaveFailedNotice;
             IsStatusError = true;

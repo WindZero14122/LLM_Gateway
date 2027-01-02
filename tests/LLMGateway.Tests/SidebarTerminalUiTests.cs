@@ -169,10 +169,34 @@ public sealed class SidebarTerminalUiTests
         Assert.DoesNotContain("StopButton", names);
         Assert.DoesNotContain("DirectoryText", names);
         Assert.DoesNotContain("StatusText", names);
+        Assert.DoesNotContain("TerminalProjectTitle", names);
+        Assert.DoesNotContain("InteractiveToggle", names);
+        Assert.DoesNotContain("TerminalShellButton", names);
         Assert.Contains("TerminalBox", names);
-        Assert.Contains("TerminalShellButton", names);
         Assert.Contains("InteractiveHost", names);
         Assert.Contains("ErrorBar", names);
+
+        var inspirationDoc = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "InspirationWindow.xaml"));
+        var inspirationNames = inspirationDoc.Descendants()
+            .Select(el => (string?)el.Attribute(x + "Name"))
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.DoesNotContain("TerminalMenuCommands", inspirationNames);
+        Assert.Contains("TerminalCopyDirectoryButton", inspirationNames);
+        Assert.Contains("TerminalClearScreenButton", inspirationNames);
+        Assert.Contains("TerminalRestartButton", inspirationNames);
+        Assert.Contains("TerminalOpenExternalButton", inspirationNames);
+        Assert.Contains("TerminalShellMenuButton", inspirationNames);
+
+        var terminalIndexHtml = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "Assets", "Terminal", "index.html"));
+        Assert.Contains(".xterm .xterm-viewport", terminalIndexHtml, StringComparison.Ordinal);
+        Assert.Contains("background: transparent !important;", terminalIndexHtml, StringComparison.Ordinal);
+        Assert.Contains("overflow-y: auto !important;", terminalIndexHtml, StringComparison.Ordinal);
+        Assert.Contains("::-webkit-scrollbar", terminalIndexHtml, StringComparison.Ordinal);
+
+        var terminalJs = File.ReadAllText(Path.Combine(repoRoot, "src", "LLMGateway.App", "Assets", "Terminal", "terminal.js"));
+        Assert.Contains("cursorStyle: 'bar'", terminalJs, StringComparison.Ordinal);
+        Assert.Contains("colorScheme", terminalJs, StringComparison.Ordinal);
 
         var mainXaml = XDocument.Load(Path.Combine(repoRoot, "src", "LLMGateway.App", "MainPage.xaml"));
         var mainNames = mainXaml.Descendants()

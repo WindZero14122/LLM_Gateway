@@ -26,22 +26,8 @@
             </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </UserControl.Resources>
-    <Grid x:Name="TerminalRootGrid" RowDefinitions="Auto,Auto,*" Background="{ThemeResource TerminalBackgroundBrush}">
-        <Grid ColumnDefinitions="*,Auto,Auto" Margin="10,4,8,2" ColumnSpacing="4">
-            <TextBlock x:Name="TerminalProjectTitle" VerticalAlignment="Center" FontWeight="SemiBold"
-                       TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SidebarTerminalProjectTitle" />
-            <Button x:Name="InteractiveToggle" Grid.Column="1" Padding="6,2" Visibility="Collapsed"
-                    Click="InteractiveToggle_Click" AutomationProperties.AutomationId="SidebarTerminalInteractiveToggle" />
-            <DropDownButton x:Name="TerminalShellButton" Grid.Column="2" Padding="8,2" MinHeight="24" FontSize="12"
-                            Content="PowerShell" ToolTipService.ToolTip="切换终端程序"
-                            AutomationProperties.Name="选择终端程序"
-                            AutomationProperties.AutomationId="SidebarTerminalShellButton">
-                <DropDownButton.Flyout>
-                    <MenuFlyout x:Name="TerminalShellMenu" Opening="TerminalShellMenu_Opening" />
-                </DropDownButton.Flyout>
-            </DropDownButton>
-        </Grid>
-        <InfoBar x:Name="ErrorBar" Grid.Row="1" IsOpen="False" IsClosable="True" Severity="Error"
+    <Grid x:Name="TerminalRootGrid" RowDefinitions="Auto,*" Background="{ThemeResource TerminalBackgroundBrush}">
+        <InfoBar x:Name="ErrorBar" Grid.Row="0" IsOpen="False" IsClosable="True" Severity="Error"
                  Visibility="Collapsed" Margin="8,8,8,0"
                  AutomationProperties.AutomationId="SidebarTerminalErrorBar">
             <InfoBar.ActionButton>
@@ -50,7 +36,7 @@
             </InfoBar.ActionButton>
         </InfoBar>
 
-        <TextBox x:Name="TerminalBox" Grid.Row="2" IsReadOnly="True" AcceptsReturn="True"
+        <TextBox x:Name="TerminalBox" Grid.Row="1" IsReadOnly="True" AcceptsReturn="True"
                  MaxLength="1048576"
                  FontFamily="Cascadia Mono, Consolas, Courier New"
                  FontSize="14"
@@ -110,14 +96,15 @@
                 </ResourceDictionary>
             </TextBox.Resources>
         </TextBox>
-        <Canvas x:Name="TerminalHighlightLayer" Grid.Row="2" IsHitTestVisible="False">
+        <Canvas x:Name="TerminalHighlightLayer" Grid.Row="1" IsHitTestVisible="False">
             <Path x:Name="TerminalWarningHighlight" Fill="{ThemeResource SystemFillColorCautionBrush}" Opacity="0.17" />
             <Path x:Name="TerminalErrorHighlight" Fill="{ThemeResource SystemFillColorCriticalBrush}" Opacity="0.19" />
             <Path x:Name="TerminalWarningStripe" Fill="{ThemeResource SystemFillColorCautionBrush}" />
             <Path x:Name="TerminalErrorStripe" Fill="{ThemeResource SystemFillColorCriticalBrush}" />
         </Canvas>
-        <Grid x:Name="InteractiveHost" Grid.Row="2" RowDefinitions="Auto,*" Visibility="Collapsed">
-            <TextBlock x:Name="InteractiveStatus" Margin="10,4" TextWrapping="Wrap"
+        <Grid x:Name="InteractiveHost" Grid.Row="1" RowDefinitions="Auto,*" Visibility="Collapsed">
+            <TextBlock x:Name="InteractiveStatus" Margin="12,8,12,4" FontSize="12" TextWrapping="Wrap"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                        AutomationProperties.AutomationId="SidebarTerminalInteractiveStatus" />
             <Grid x:Name="InteractiveViewport" Grid.Row="1" />
         </Grid>

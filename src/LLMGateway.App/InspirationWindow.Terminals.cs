@@ -26,8 +26,6 @@ public sealed partial class InspirationWindow
         terminal.IsForegroundTerminal = () => IsForegroundTerminal(terminal);
         if (_terminalAppearance is { } appearance) terminal.ApplyAppearanceState(appearance);
         terminal.AttentionChanged += () => UpdateTerminalAttention(scope, terminal);
-        terminal.TerminalSettingsSelected += OnTerminalSettingsSelected;
-        terminal.OpenTerminalSettingsRequested += OnOpenTerminalSettingsRequested;
         terminal.ElementMarkerRequested += () => _elementMarker?.InvokeMarkShortcut(WindowRoot);
         _projectTerminals.Add(scope, terminal);
         TerminalPageHost.Children.Add(terminal);
@@ -37,8 +35,15 @@ public sealed partial class InspirationWindow
     internal void ApplySidebarTerminalSettings(SidebarTerminalSettings settings)
     {
         _terminalSettings = SidebarTerminalSettings.Normalize(settings);
+        UpdateTerminalShellMenuLabel();
         foreach (var terminal in _projectTerminals.Values)
             terminal.ApplyTerminalSettings(_terminalSettings, restartIfIdle: true);
+    }
+
+    private void UpdateTerminalShellMenuLabel()
+    {
+        if (TerminalShellMenuValueText is not null)
+            TerminalShellMenuValueText.Text = SidebarTerminalShellCatalog.GetShortLabel(_terminalSettings);
     }
 
     private void OnTerminalSettingsSelected(SidebarTerminalSettings settings)
@@ -155,7 +160,79 @@ public sealed partial class InspirationWindow
         TerminalCopyDirectoryButton.IsEnabled = isTerminal && TerminalPageContent.CurrentDirectory is not null;
         TerminalOpenExternalButton.IsEnabled = TerminalCopyDirectoryButton.IsEnabled;
         TerminalClearScreenButton.IsEnabled = isTerminal && TerminalPageContent.CanClearScreen;
+        UpdateTerminalShellMenuLabel();
     }
+
+    private void TerminalMenuShellFlyout_Opening(object sender, object e)
+    {
+        TerminalMenuShellFlyout.Items.Clear();
+        var options = SidebarTerminalShellCatalog.DetectOptions();
+        foreach (var option in options)
+        {
+            if (option.Kind == SidebarTerminalProfileKind.Custom)
+                continue;
+
+            var isSelected = _terminalSettings.ProfileKind == option.Kind;
+            var text = option.IsAvailable
+                ? (isSelected ? $"\u2713 {option.Label}" : option.Label)
+                : $"{option.Label}（未检测到）";
+            var item = new MenuFlyoutItem
+            {
+                Text = text,
+                IsEnabled = option.IsAvailable,
+                Tag = option.Kind
+            };
+            item.Click += TerminalMenuShellOption_Click;
+            TerminalMenuShellFlyout.Items.Add(item);
+        }
+
+        TerminalMenuShellFlyout.Items.Add(new MenuFlyoutSeparator());
+        var customItem = new MenuFlyoutItem
+        {
+            Text = _terminalSettings.ProfileKind == SidebarTerminalProfileKind.Custom
+                ? $"\u2713 自定义终端程序（{SidebarTerminalShellCatalog.GetShortLabel(_terminalSettings)}）…"
+                : "自定义终端程序…"
+        };
+        customItem.Click += (_, _) =>
+        {
+            HideProjectPickerImmediate();
+            OnOpenTerminalSettingsRequested();
+        };
+        TerminalMenuShellFlyout.Items.Add(customItem);
+    }
+
+    private void TerminalMenuShellOption_Click(object sender, RoutedEventArgs e) => _ = UiAsyncEventGuard.RunSafeAsync(async () =>
+    {
+        if (_windowClosed || sender is not MenuFlyoutItem { Tag: SidebarTerminalProfileKind kind })
+            return;
+
+        var terminal = TerminalPageContent;
+        HideProjectPickerImmediate();
+        if (terminal.Attention == SidebarTerminalAttention.Running)
+        {
+            var dialog = new ContentDialog
+            {
+                XamlRoot = TerminalPageHost.XamlRoot,
+                Title = "切换并重启终端？",
+                Content = $"会结束「{terminal.ProjectName}」正在运行的命令，并使用新的终端程序重新启动。",
+                PrimaryButtonText = "切换并重启",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close
+            };
+            if (await GatewayDialog.ShowAsync(dialog) != ContentDialogResult.Primary)
+                return;
+        }
+
+        if (_windowClosed || !ReferenceEquals(terminal, TerminalPageContent))
+            return;
+
+        var updated = _terminalSettings.Clone();
+        updated.ProfileKind = kind;
+        OnTerminalSettingsSelected(updated);
+        UpdateTerminalShellMenuLabel();
+        terminal.Restart();
+        terminal.OnActivated();
+    }, nameof(TerminalMenuShellOption_Click));
 
     private void TerminalCopyDirectory_Click(object sender, RoutedEventArgs e) =>
         UiAsyncEventGuard.RunSafe(() =>

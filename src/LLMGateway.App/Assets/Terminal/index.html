@@ -6,10 +6,47 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="xterm.css">
   <style>
-    html, body, #terminal { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
-    body { background: transparent; color: #e8eef3; }
-    #terminal { box-sizing: border-box; padding: 8px; }
+    :root {
+      color-scheme: dark;
+      --term-scroll-thumb: rgba(255, 255, 255, 0.22);
+      --term-scroll-thumb-hover: rgba(255, 255, 255, 0.40);
+    }
+    html, body, #terminal {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: transparent !important;
+      background-color: transparent !important;
+    }
+    body {
+      color: #e8ebf1;
+      -webkit-font-smoothing: antialiased;
+    }
+    #terminal {
+      box-sizing: border-box;
+      padding: 10px 6px 10px 12px;
+    }
+    .xterm, .xterm .xterm-viewport, .xterm .xterm-screen {
+      background: transparent !important;
+      background-color: transparent !important;
+    }
     .xterm { height: 100%; }
+    .xterm .xterm-viewport {
+      overflow-y: auto !important;
+      scrollbar-gutter: stable;
+    }
+    .xterm .xterm-viewport::-webkit-scrollbar { width: 6px; height: 6px; }
+    .xterm .xterm-viewport::-webkit-scrollbar-track { background: transparent; }
+    .xterm .xterm-viewport::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+    .xterm .xterm-viewport::-webkit-scrollbar-corner { background: transparent; }
+    .xterm .xterm-viewport::-webkit-scrollbar-thumb {
+      background: var(--term-scroll-thumb);
+      border-radius: 999px;
+    }
+    .xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
+      background: var(--term-scroll-thumb-hover);
+    }
   </style>
   <script src="xterm.js" defer></script>
   <script src="addon-fit.js" defer></script>
