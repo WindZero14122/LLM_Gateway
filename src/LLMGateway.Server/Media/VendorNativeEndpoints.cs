@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using LLMGateway.Core;
 using LLMGateway.Server.BailianSpecial;
 using LLMGateway.Server.Media.Compatible;
@@ -51,8 +52,10 @@ internal static class VendorNativeEndpoints
             var result = await dispatch.RunAsync<Reply>(id!, protocol.Type, GatewayAuthenticationPartitionAccessor.Get(context),
                 token, static (status, code) => new(status, code), async session =>
                 {
+                    if (!TryBuildUpstreamBody(protocol.Protocol, root, session.Model.ModelId, session.Model.DefaultParameters, out var body))
+                        return new(400, "vendor_request_invalid");
                     using var send = new HttpRequestMessage(HttpMethod.Post, session.Endpoint)
-                    { Content = new ByteArrayContent(RewriteModel(root, session.Model.ModelId)) };
+                    { Content = new ByteArrayContent(body) };
                     send.Content.Headers.ContentType = new("application/json");
                     using var response = await session.SendAsync(send).ConfigureAwait(false);
                     if ((int)response.StatusCode == 429) return new(429, "vendor_upstream_rate_limited");
@@ -98,13 +101,26 @@ internal static class VendorNativeEndpoints
         {
             UpstreamProtocol.BailianImages => ImageRequest(input, parameters),
             UpstreamProtocol.BailianSpeech => Only(input, "text", "voice", "language_type") &&
-                Text(Read(input, "text"), 600) && Text(Read(input, "voice"), 128) &&
+                Text(Read(input, "text"), 600) &&
+                Optional(input, "voice", value => Text(StringValue(value), 128)) &&
                 Optional(input, "language_type", value => Text(StringValue(value), 40)) && parameters.ValueKind == JsonValueKind.Undefined,
             UpstreamProtocol.BailianAudio3Speech => parameters.ValueKind == JsonValueKind.Undefined &&
                 Only(input, "text", "voice", "format", "sample_rate") &&
-                Text(Read(input, "text"), 2000) && Text(Read(input, "voice"), 128) &&
+                Text(Read(input, "text"), 2000) &&
+                Optional(input, "voice", value => Text(StringValue(value), 128)) &&
                 Optional(input, "format", value => StringValue(value) is "mp3" or "wav") &&
                 Optional(input, "sample_rate", value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var rate) && rate == 22050),
+            UpstreamProtocol.BailianAudio4Speech => parameters.ValueKind == JsonValueKind.Undefined &&
+                Only(input, "text", "voice", "format", "sample_rate", "speech_mode", "duration", "enable_ssml", "speaker_timbre", "speaker_prosody") &&
+                Text(Read(input, "text"), 2000) &&
+                Optional(input, "voice", value => Text(StringValue(value), 128)) &&
+                Optional(input, "format", value => StringValue(value) is "wav" or "mp3" or "pcm") &&
+                Optional(input, "sample_rate", value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var rate) && rate is 8000 or 16000 or 22050 or 24000 or 48000) &&
+                Optional(input, "speech_mode", value => StringValue(value) is "prosody" or "similarity") &&
+                Optional(input, "duration", value => value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var sec) && double.IsFinite(sec) && sec is > 0 and <= 60) &&
+                Optional(input, "enable_ssml", value => value.ValueKind is JsonValueKind.True or JsonValueKind.False) &&
+                Optional(input, "speaker_timbre", value => Text(StringValue(value), 128)) &&
+                Optional(input, "speaker_prosody", value => Text(StringValue(value), 128)),
             UpstreamProtocol.BailianTranscriptions => Only(input, "messages") &&
                 OneUserPart(Get(input, "messages")) is { } part && Only(part, "audio") && InlineWave(Read(part, "audio")) &&
                 Params(parameters, "asr_options") && AsrOptions(Get(parameters, "asr_options")),
@@ -118,6 +134,19 @@ internal static class VendorNativeEndpoints
                 Optional(parameters, "sample_rate", value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var rate) && rate == 16000) &&
                 Optional(parameters, "language_hints", value => ArrayOf(value, 4, hint =>
                     Text(StringValue(hint), 12) && StringValue(hint)!.All(static c => char.IsAsciiLetter(c) || c == '-'))),
+            UpstreamProtocol.BailianAudio4Transcriptions => Only(input, "messages") &&
+                OneUserPart(Get(input, "messages")) is { } audio4Part && Only(audio4Part, "type", "input_audio") &&
+                Read(audio4Part, "type") == "input_audio" &&
+                Get(audio4Part, "input_audio") is var audio4Input && Only(audio4Input, "data") &&
+                InlineWave(Read(audio4Input, "data")) &&
+                Params(parameters, "format", "sample_rate", "language", "language_hints", "enable_itn", "enable_diarization") &&
+                Optional(parameters, "format", value => StringValue(value) == "wav") &&
+                Optional(parameters, "sample_rate", value => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var rate) && rate == 16000) &&
+                Optional(parameters, "language", value => Text(StringValue(value), 24)) &&
+                Optional(parameters, "language_hints", value => ArrayOf(value, 4, hint =>
+                    Text(StringValue(hint), 12) && StringValue(hint)!.All(static c => char.IsAsciiLetter(c) || c == '-'))) &&
+                Optional(parameters, "enable_itn", value => value.ValueKind is JsonValueKind.True or JsonValueKind.False) &&
+                Optional(parameters, "enable_diarization", value => value.ValueKind is JsonValueKind.True or JsonValueKind.False),
             UpstreamProtocol.BailianTextEmbedding => Only(input, "texts") && TextArray(Get(input, "texts"), 25, 32768) &&
                 ScalarParams(parameters, "text_type", "dimension", "output_type", "instruct"),
             UpstreamProtocol.BailianMultimodalEmbedding => Only(input, "contents") &&
@@ -169,10 +198,12 @@ internal static class VendorNativeEndpoints
         {
             UpstreamProtocol.MiMoSpeech => IsAudioBase64(Get(Get(message, "audio"), "data"), key),
             UpstreamProtocol.MiMoTranscriptions => Read(message, "content") is not null,
-            UpstreamProtocol.BailianSpeech or UpstreamProtocol.BailianAudio3Speech => BailianAssetUrl.Read(Read(Get(output, "audio"), "url")) is not null &&
+            UpstreamProtocol.BailianSpeech or UpstreamProtocol.BailianAudio3Speech or UpstreamProtocol.BailianAudio4Speech =>
+                BailianAssetUrl.Read(Read(Get(output, "audio"), "url")) is not null &&
                 Optional(Get(output, "audio"), "data", value => StringValue(value) == "" || IsAudioBase64(value, key)),
             UpstreamProtocol.BailianTranscriptions => ArrayOf(Get(message, "content"), 16, part => Read(part, "text") is not null),
-            UpstreamProtocol.BailianAudio3Transcriptions => Read(output, "text") is not null ||
+            UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.BailianAudio4Transcriptions =>
+                Read(output, "text") is not null ||
                 ArrayOf(Get(message, "content"), 16, part => Read(part, "text") is not null),
             UpstreamProtocol.BailianImages => ArrayOf(Get(message, "content"), 16, part => BailianAssetUrl.Read(Read(part, "image")) is not null),
             UpstreamProtocol.BailianTextEmbedding or UpstreamProtocol.BailianMultimodalEmbedding =>
@@ -249,19 +280,177 @@ internal static class VendorNativeEndpoints
     private static string? Read(JsonElement root, string name) => StringValue(Get(root, name));
     private static string? StringValue(JsonElement field) => field.ValueKind == JsonValueKind.String ? field.GetString() : null;
 
-    private static byte[] RewriteModel(JsonElement root, string model)
+    internal static bool TryBuildUpstreamBody(
+        UpstreamProtocol protocol,
+        JsonElement root,
+        string model,
+        VendorProtocolDefaultParameters? defaults,
+        out byte[] body)
     {
-        using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer))
+        body = [];
+        if (JsonNode.Parse(root.GetRawText()) is not JsonObject obj)
+            return false;
+
+        obj["model"] = model;
+        if (defaults is not null && !VendorProtocolDefaultParameters.TryValidateForProtocol(protocol, defaults, out defaults, out _))
+            defaults = null;
+
+        switch (protocol)
         {
-            writer.WriteStartObject();
-            foreach (var field in root.EnumerateObject())
-                if (field.NameEquals("model")) writer.WriteString("model", model);
-                else field.WriteTo(writer);
-            writer.WriteEndObject();
+            case UpstreamProtocol.BailianTranscriptions:
+                if (defaults is not null && (defaults.Language is not null || defaults.EnableItn is not null))
+                {
+                    if (!TryEnsureObject(obj, "parameters", out var parameters) ||
+                        !TryEnsureObject(parameters, "asr_options", out var asrOptions))
+                        return false;
+                    SetStringIfMissing(asrOptions, "language", defaults.Language);
+                    SetBoolIfMissing(asrOptions, "enable_itn", defaults.EnableItn);
+                }
+                break;
+
+            case UpstreamProtocol.BailianAudio3Transcriptions:
+                if (defaults is not null && (defaults.Format is not null || defaults.SampleRate is not null || defaults.LanguageHints is { Count: > 0 }))
+                {
+                    if (!TryEnsureObject(obj, "parameters", out var parameters))
+                        return false;
+                    SetStringIfMissing(parameters, "format", defaults.Format);
+                    SetIntIfMissing(parameters, "sample_rate", defaults.SampleRate);
+                    SetStringArrayIfMissing(parameters, "language_hints", defaults.LanguageHints);
+                }
+                break;
+
+            case UpstreamProtocol.BailianAudio4Transcriptions:
+                if (defaults is not null &&
+                    (defaults.Format is not null || defaults.SampleRate is not null || defaults.Language is not null ||
+                     defaults.LanguageHints is { Count: > 0 } || defaults.EnableItn is not null || defaults.EnableDiarization is not null))
+                {
+                    if (!TryEnsureObject(obj, "parameters", out var parameters))
+                        return false;
+                    SetStringIfMissing(parameters, "format", defaults.Format);
+                    SetIntIfMissing(parameters, "sample_rate", defaults.SampleRate);
+                    SetStringIfMissing(parameters, "language", defaults.Language);
+                    SetStringArrayIfMissing(parameters, "language_hints", defaults.LanguageHints);
+                    SetBoolIfMissing(parameters, "enable_itn", defaults.EnableItn);
+                    SetBoolIfMissing(parameters, "enable_diarization", defaults.EnableDiarization);
+                }
+                break;
+
+            case UpstreamProtocol.MiMoTranscriptions:
+                if (defaults?.Language is not null)
+                {
+                    if (!TryEnsureObject(obj, "asr_options", out var asrOptions))
+                        return false;
+                    SetStringIfMissing(asrOptions, "language", defaults.Language);
+                }
+                break;
+
+            case UpstreamProtocol.BailianSpeech:
+                if (obj["input"] is not JsonObject bailianSpeechInput)
+                    return false;
+                if (defaults is not null)
+                {
+                    SetStringIfMissing(bailianSpeechInput, "voice", defaults.Voice);
+                    SetStringIfMissing(bailianSpeechInput, "language_type", defaults.LanguageType);
+                }
+                if (!HasNonEmptyString(bailianSpeechInput, "voice"))
+                    return false;
+                break;
+
+            case UpstreamProtocol.BailianAudio3Speech:
+                if (obj["input"] is not JsonObject audio3SpeechInput)
+                    return false;
+                if (defaults is not null)
+                {
+                    SetStringIfMissing(audio3SpeechInput, "voice", defaults.Voice);
+                    SetStringIfMissing(audio3SpeechInput, "format", defaults.Format);
+                    SetIntIfMissing(audio3SpeechInput, "sample_rate", defaults.SampleRate);
+                }
+                if (!HasNonEmptyString(audio3SpeechInput, "voice"))
+                    return false;
+                break;
+
+            case UpstreamProtocol.BailianAudio4Speech:
+                if (obj["input"] is not JsonObject audio4SpeechInput)
+                    return false;
+                if (defaults is not null)
+                {
+                    SetStringIfMissing(audio4SpeechInput, "voice", defaults.Voice);
+                    SetStringIfMissing(audio4SpeechInput, "format", defaults.Format);
+                    SetIntIfMissing(audio4SpeechInput, "sample_rate", defaults.SampleRate);
+                    SetStringIfMissing(audio4SpeechInput, "speech_mode", defaults.SpeechMode);
+                    SetBoolIfMissing(audio4SpeechInput, "enable_ssml", defaults.EnableSsml);
+                }
+                if (!HasNonEmptyString(audio4SpeechInput, "voice") && !HasNonEmptyString(audio4SpeechInput, "speaker_timbre"))
+                    return false;
+                break;
+
+            case UpstreamProtocol.MiMoSpeech:
+                if (defaults is not null && (defaults.Voice is not null || defaults.Format is not null))
+                {
+                    if (!TryEnsureObject(obj, "audio", out var audio))
+                        return false;
+                    SetStringIfMissing(audio, "voice", defaults.Voice);
+                    SetStringIfMissing(audio, "format", defaults.Format);
+                }
+                break;
         }
-        return buffer.ToArray();
+
+        body = JsonSerializer.SerializeToUtf8Bytes(obj);
+        return true;
     }
+
+    private static bool TryEnsureObject(JsonObject parent, string key, out JsonObject child)
+    {
+        if (!parent.TryGetPropertyValue(key, out var existing) || existing is null)
+        {
+            child = new JsonObject();
+            parent[key] = child;
+            return true;
+        }
+
+        if (existing is JsonObject existingObject)
+        {
+            child = existingObject;
+            return true;
+        }
+
+        child = null!;
+        return false;
+    }
+
+    private static void SetStringIfMissing(JsonObject target, string key, string? value)
+    {
+        if (value is not null && !target.ContainsKey(key))
+            target[key] = value;
+    }
+
+    private static void SetIntIfMissing(JsonObject target, string key, int? value)
+    {
+        if (value is { } number && !target.ContainsKey(key))
+            target[key] = number;
+    }
+
+    private static void SetBoolIfMissing(JsonObject target, string key, bool? value)
+    {
+        if (value is { } flag && !target.ContainsKey(key))
+            target[key] = flag;
+    }
+
+    private static void SetStringArrayIfMissing(JsonObject target, string key, IReadOnlyList<string>? values)
+    {
+        if (values is not { Count: > 0 } || target.ContainsKey(key))
+            return;
+        var array = new JsonArray();
+        foreach (var value in values)
+            array.Add(value);
+        target[key] = array;
+    }
+
+    private static bool HasNonEmptyString(JsonObject target, string key)
+        => target.TryGetPropertyValue(key, out var node) &&
+           node is JsonValue val &&
+           val.TryGetValue<string>(out var text) &&
+           !string.IsNullOrWhiteSpace(text);
 
     private static IResult Error(int status, string error)
         => Results.Json(OpenAiApiErrorResponse.Create("The vendor-native model request could not be completed.", error), statusCode: status);

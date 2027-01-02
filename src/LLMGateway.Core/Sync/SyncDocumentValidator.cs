@@ -26,6 +26,8 @@ public static class SyncDocumentValidator
                 throw new ArgumentException($"ProviderModel {m.Id} has an unknown upstream protocol.");
             if (m.PrimaryModelType is { } primary && !Enum.IsDefined(primary))
                 throw new ArgumentException($"ProviderModel {m.Id} has an unknown primary model type.");
+            if (m.DefaultParametersJson is not null && !VendorProtocolDefaultParameters.TryReadRaw(m.DefaultParametersJson, out _))
+                throw new ArgumentException($"ProviderModel {m.Id} has invalid default parameters.");
             if (!string.IsNullOrWhiteSpace(m.ModelTypesJson))
             {
                 try

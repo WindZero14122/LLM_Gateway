@@ -175,6 +175,7 @@ public sealed class GatewayDbContext(DbContextOptions<GatewayDbContext> options)
             entity.Property(row => row.ModelTypesJson).HasMaxLength(1024);
             entity.Property(row => row.PrimaryModelType).HasConversion<string>().HasMaxLength(64);
             entity.Property(row => row.CustomConnectionJson).HasMaxLength(32768);
+            entity.Property(row => row.DefaultParametersJson).HasMaxLength(4096);
             entity.HasIndex(row => new { row.ProviderId, row.SortOrder });
             entity.HasOne<ProviderRow>().WithMany().HasForeignKey(row => row.ProviderId).OnDelete(DeleteBehavior.Cascade);
         });
@@ -658,6 +659,7 @@ public sealed class ProviderModelRow
     public string? ModelTypesJson { get; set; }
     public ModelType? PrimaryModelType { get; set; }
     public string? CustomConnectionJson { get; set; }
+    public string? DefaultParametersJson { get; set; }
     public bool Enabled { get; set; } = true;
     public int SortOrder { get; set; }
     public DateTime CreatedAtUtc { get; set; }

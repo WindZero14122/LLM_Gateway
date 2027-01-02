@@ -20,12 +20,15 @@ public sealed partial class MainPage
         private ModelType? _type;
 
         public StackPanel Root { get; } = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+        public UpstreamProtocol? SelectedProtocol => (_protocol.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
+        public event Action? ProtocolChanged;
 
         public CustomModelProtocolEditor(StoredProviderModel model)
         {
             _saved = StoredCustomModelConnection.Read(model.CustomConnectionJson);
             _address.Text = _saved?.BaseUrl ?? string.Empty;
             _key.PlaceholderText = _saved is null ? "" : "留空保留已保存的 Key";
+            _protocol.SelectionChanged += (_, _) => ProtocolChanged?.Invoke();
             Root.Children.Add(_protocol);
             Root.Children.Add(_address);
             Root.Children.Add(_key);

@@ -32,10 +32,11 @@
 | 百炼原生视频 | `POST /v1/bailian/videos`，用同一网关 Key `GET /v1/bailian/videos/{id}` 查询 |
 | 百炼原生 TTS / ASR（Qwen3 系列） | `POST /v1/bailian/audio/speech` / `POST /v1/bailian/audio/transcriptions` |
 | 百炼原生 TTS / ASR（Qwen-Audio-3.0 系列） | `POST /v1/bailian/audio3/speech` / `POST /v1/bailian/audio3/transcriptions` |
+| 百炼原生 TTS / ASR（Qwen-Audio-4 系列） | `POST /v1/bailian/audio4/speech` / `POST /v1/bailian/audio4/transcriptions` |
 | 小米 MiMo TTS / ASR | `POST /v1/mimo/audio/speech` / `POST /v1/mimo/audio/transcriptions` |
 | 百炼 System One | `POST /v1/systemone` |
 
-在有可用 API Key 的供应商模型上选择协议。原生请求使用供应商 JSON，`model` 填网关调用 ID。原生媒体和多模态向量请求需要 `X-LLMGateway-Allow-Cloud-Processing: true`，百炼视频提交另加 `X-DashScope-Async: enable`。当前支持非流式合成、单段内联 WAV 转写、文本与内联 PNG/JPEG 多模态向量、文生图和文生视频；不支持实时语音、远程输入素材、MiMo 复刻音色或视频回调。视频返回上游结果链接，网关不代下载。
+在有可用 API Key 的供应商模型上选择协议。原生请求使用供应商 JSON，`model` 填网关调用 ID。选择百炼原生或小米 MiMo 语音协议后，可在模型编辑卡片中配置默认上游参数（仅在下游未传入同名参数时补充，不覆盖下游传入值）。原生媒体和多模态向量请求需要 `X-LLMGateway-Allow-Cloud-Processing: true`，百炼视频提交另加 `X-DashScope-Async: enable`。当前支持非流式合成、单段内联 WAV 转写、文本与内联 PNG/JPEG 多模态向量、文生图和文生视频；不支持实时语音、远程输入素材、MiMo 复刻音色或视频回调。视频返回上游结果链接，网关不代下载。
 
 ---
 

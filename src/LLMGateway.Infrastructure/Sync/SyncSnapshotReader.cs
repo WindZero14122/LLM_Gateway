@@ -68,7 +68,7 @@ public static class SyncSnapshotReader
             var pModels = models.Select(m => new PortableProviderModel(
                 m.Id, m.ProviderId, m.UpstreamModelId, m.DisplayName, m.CapabilitiesJson, m.Enabled, m.SortOrder,
                 m.PricingJson, m.PublicModelId, m.ReasoningEffortsJson, m.ReasoningHandlingJson, m.Protocol,
-                m.UseFastMode, m.ContextWindowTokens, m.ModelTypesJson, m.PrimaryModelType)).ToArray();
+                m.UseFastMode, m.ContextWindowTokens, m.ModelTypesJson, m.PrimaryModelType, m.DefaultParametersJson)).ToArray();
 
             var pExposed = exposed.Select(e => new PortableExposedModel(
                 e.Id, e.PublicModelId, e.DisplayName, e.Kind, e.DirectProviderModelId, e.RaceConfigJson, e.Enabled, e.SortOrder, e.RacePoolId)).ToArray();

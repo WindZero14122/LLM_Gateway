@@ -126,6 +126,7 @@ public sealed class InspirationVoiceTypingTests
 
     [Theory]
     [InlineData(UpstreamProtocol.BailianAudio3Transcriptions, "qwen-audio-3.0-asr-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", """{"output":{"text":"百炼3.0识别"}}""", "百炼3.0识别")]
+    [InlineData(UpstreamProtocol.BailianAudio4Transcriptions, "qwen-audio-4-asr", "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", """{"output":{"text":"百炼4识别"}}""", "百炼4识别")]
     [InlineData(UpstreamProtocol.BailianTranscriptions, "qwen3-asr-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1", "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation", """{"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"text":"百炼3识别"}]}}]}}""", "百炼3识别")]
     [InlineData(UpstreamProtocol.MiMoTranscriptions, "mimo-v2.5-asr", "https://api.xiaomimimo.com/v1", "https://api.xiaomimimo.com/v1/chat/completions", """{"choices":[{"finish_reason":"stop","message":{"content":"小米识别"}}]}""", "小米识别")]
     public async Task TranscribeAsyncSendsFixedLengthProtocolMatchedJsonPayload(
@@ -159,7 +160,7 @@ public sealed class InspirationVoiceTypingTests
         using var json = JsonDocument.Parse(upstream.LastBody);
         var root = json.RootElement;
         Assert.Equal(upstreamModelId, root.GetProperty("model").GetString());
-        if (protocol == UpstreamProtocol.BailianAudio3Transcriptions)
+        if (protocol is UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.BailianAudio4Transcriptions)
         {
             var part = root.GetProperty("input").GetProperty("messages")[0].GetProperty("content")[0];
             Assert.Equal("input_audio", part.GetProperty("type").GetString());
@@ -263,12 +264,72 @@ public sealed class InspirationVoiceTypingTests
         Assert.Equal("asr_invalid_response", Assert.Single(record.Attempts).FailureReason);
     }
 
+    [Fact]
+    public async Task TranscribeAsyncAppliesConfiguredDefaultParametersForAudio4AndMiMo()
+    {
+        var wave = WindowsAudioRecorder.BuildWaveBytes(new byte[320]);
+        var audio4Defaults = VendorProtocolDefaultParameters.SerializeForProtocol(
+            UpstreamProtocol.BailianAudio4Transcriptions,
+            new VendorProtocolDefaultParameters(
+                Language: "zh",
+                LanguageHints: ["zh", "en"],
+                EnableItn: true,
+                EnableDiarization: true));
+        using var audio4Upstream = new StubUpstream(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"output":{"text":"百炼4默认参数识别"}}""", Encoding.UTF8, "application/json")
+        });
+        await using (var host = await CreateHostAsync(
+            UpstreamProtocol.BailianAudio4Transcriptions,
+            "qwen-audio-4-asr",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            audio4Upstream,
+            new InMemoryUsageLedger(),
+            audio4Defaults))
+        {
+            var result = await host.Services.GetRequiredService<InternalVoiceTranscriptionService>()
+                .TranscribeAsync("Fixture/Asr", wave, CancellationToken.None);
+            Assert.True(result.Succeeded);
+            using var json = JsonDocument.Parse(audio4Upstream.LastBody!);
+            var parameters = json.RootElement.GetProperty("parameters");
+            Assert.Equal("wav", parameters.GetProperty("format").GetString());
+            Assert.Equal(16000, parameters.GetProperty("sample_rate").GetInt32());
+            Assert.Equal("zh", parameters.GetProperty("language").GetString());
+            Assert.Equal(["zh", "en"], parameters.GetProperty("language_hints").EnumerateArray().Select(e => e.GetString()!).ToArray());
+            Assert.True(parameters.GetProperty("enable_itn").GetBoolean());
+            Assert.True(parameters.GetProperty("enable_diarization").GetBoolean());
+        }
+
+        var mimoDefaults = VendorProtocolDefaultParameters.SerializeForProtocol(
+            UpstreamProtocol.MiMoTranscriptions,
+            new VendorProtocolDefaultParameters(Language: "auto"));
+        using var mimoUpstream = new StubUpstream(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("""{"choices":[{"finish_reason":"stop","message":{"content":"小米默认参数识别"}}]}""", Encoding.UTF8, "application/json")
+        });
+        await using (var host = await CreateHostAsync(
+            UpstreamProtocol.MiMoTranscriptions,
+            "mimo-v2.5-asr",
+            "https://api.xiaomimimo.com/v1",
+            mimoUpstream,
+            new InMemoryUsageLedger(),
+            mimoDefaults))
+        {
+            var result = await host.Services.GetRequiredService<InternalVoiceTranscriptionService>()
+                .TranscribeAsync("Fixture/Asr", wave, CancellationToken.None);
+            Assert.True(result.Succeeded);
+            using var json = JsonDocument.Parse(mimoUpstream.LastBody!);
+            Assert.Equal("auto", json.RootElement.GetProperty("asr_options").GetProperty("language").GetString());
+        }
+    }
+
     private static async Task<Microsoft.AspNetCore.Builder.WebApplication> CreateHostAsync(
         UpstreamProtocol protocol,
         string upstreamModelId,
         string baseUrl,
         IProviderHttpClientResolver resolver,
-        IUsageLedger ledger)
+        IUsageLedger ledger,
+        string? defaultParametersJson = null)
     {
         var directories = new LocalAppDataDirectoryProvider(
             "LLMGateway",
@@ -287,7 +348,8 @@ public sealed class InspirationVoiceTypingTests
         await store.UpsertProviderModelAsync(new StoredProviderModel(
             "model", "fixture", upstreamModelId, "Asr", "{}", true, 0, Protocol: protocol,
             ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.SpeechRecognition]),
-            PrimaryModelType: ModelType.SpeechRecognition));
+            PrimaryModelType: ModelType.SpeechRecognition,
+            DefaultParametersJson: defaultParametersJson));
         await app.Services.GetRequiredService<GatewayRuntimeConfiguration>().InitializeAsync();
         return app;
     }

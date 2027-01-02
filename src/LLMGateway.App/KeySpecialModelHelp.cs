@@ -135,8 +135,10 @@ internal static class KeySpecialModelHelp
         百炼原生图片：POST /bailian/images
         百炼原生 TTS（Qwen3-TTS 系列）：POST /bailian/audio/speech
         百炼原生 TTS（Qwen-Audio-3.0-TTS 系列）：POST /bailian/audio3/speech
+        百炼原生 TTS（Qwen-Audio-4-TTS 系列）：POST /bailian/audio4/speech
         百炼原生 ASR（Qwen3-ASR 系列）：POST /bailian/audio/transcriptions
         百炼原生 ASR（Qwen-Audio-3.0-ASR 系列）：POST /bailian/audio3/transcriptions
+        百炼原生 ASR（Qwen-Audio-4-ASR 系列）：POST /bailian/audio4/transcriptions
         百炼原生视频：POST /bailian/videos；查询 GET /bailian/videos/<ID>。
         百炼原生媒体 POST 加 X-LLMGateway-Allow-Cloud-Processing: true；提交视频还须加 X-DashScope-Async: enable。
         小米 MiMo TTS：POST /mimo/audio/speech

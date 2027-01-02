@@ -30,5 +30,7 @@ public enum UpstreamProtocol
     MiMoTranscriptions = 21,
     BailianCompatibleImages = 22,
     BailianAudio3Transcriptions = 23,
-    BailianAudio3Speech = 24
+    BailianAudio3Speech = 24,
+    BailianAudio4Transcriptions = 25,
+    BailianAudio4Speech = 26
 }

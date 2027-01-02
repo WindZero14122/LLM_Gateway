@@ -549,6 +549,10 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("decisionProtocolCombo.Visibility = isDecision && decisionProtocolCombo.Items.Count > 0", editor, StringComparison.Ordinal);
         Assert.Contains("protocolCombo.Visibility = isText", editor, StringComparison.Ordinal);
         Assert.Contains("CustomModelProtocolEditor.AddOption(protocolCombo", editor, StringComparison.Ordinal);
+        Assert.Contains("new ProtocolDefaultParametersEditor(model)", editor, StringComparison.Ordinal);
+        Assert.Contains("defaultParamsEditor.Refresh(ResolveEffectiveSpecialProtocol(type))", editor, StringComparison.Ordinal);
+        Assert.Contains("DefaultParametersJson = defaultParametersJson", editor, StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.ProtocolDefaultParameters.cs")));
         Assert.Contains("Protocol = primaryModelType switch", editor, StringComparison.Ordinal);
         Assert.Contains("ModelType.Decision when decisionProtocolCombo.SelectedItem", editor, StringComparison.Ordinal);
         Assert.Contains("ModelType.Embedding or ModelType.Rerank when specialTextProtocolCombo.SelectedIndex >= 0", editor, StringComparison.Ordinal);
@@ -636,7 +640,13 @@ public sealed class ProviderDetailUiContractTests
         Assert.Contains("GridUnitType.Star", import, StringComparison.Ordinal);
         Assert.Contains("Grid.SetRow(modelList, 1);", import, StringComparison.Ordinal);
         Assert.Contains("Grid.SetRow(footer, 2);", import, StringComparison.Ordinal);
-        Assert.Contains("Children = { searchBox, entryHint, filterStatus, entryFeedback }", import, StringComparison.Ordinal);
+        Assert.Contains("Children = { searchBox, entryFeedback }", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("Header = \"筛选或添加模型\"", import, StringComparison.Ordinal);
+        Assert.Contains("AutomationProperties.SetName(searchBox, \"筛选或添加模型\")", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("entryHint", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("filterStatus", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("ProviderModelImportFilterStatus", import, StringComparison.Ordinal);
+        Assert.DoesNotContain("RefreshSelectionStatus", import, StringComparison.Ordinal);
         Assert.Contains("searchBox.TextChanged += (_, _) => RenderCatalog();", import, StringComparison.Ordinal);
         Assert.Contains("DefaultButton = ContentDialogButton.None", import, StringComparison.Ordinal);
         Assert.DoesNotContain("ProviderModelImportManualInput", import, StringComparison.Ordinal);
@@ -664,6 +674,19 @@ public sealed class ProviderDetailUiContractTests
     }
 
     [Fact]
+    public void Model_import_preselects_existing_provider_models_from_repository_on_open()
+    {
+        var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
+        var entry = ExtractMethod(source, "private Task AddProviderModelsFromProviderAsync(", "private bool ProviderHasOpenAiDecisionModel(");
+        Assert.Contains("OpenProviderModelImportAsync(provider)", entry, StringComparison.Ordinal);
+
+        var open = ExtractMethod(source, "private async Task<ModelImportOutcome> OpenProviderModelImportAsync(", "private async Task<ModelImportOutcome> RunProviderModelImportAsync(");
+        Assert.Contains("_repository.LoadAsync()", open, StringComparison.Ordinal);
+        Assert.Contains("ModelImportCatalog.CollectExistingUpstreamIds(snapshot.ProviderModels, provider.Id)", open, StringComparison.Ordinal);
+        Assert.Contains("RunProviderModelImportAsync(provider, ModelImportSession.WithSelected(existingIds))", open, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Import_defaults_fast_mode_off_without_overwriting_existing_models_or_removing_manual_toggle()
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
@@ -688,7 +711,7 @@ public sealed class ProviderDetailUiContractTests
     {
         var source = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "LLMGateway.App", "MainPage.xaml.cs"));
         var editor = ExtractMethod(source, "private async Task EditProviderModelAsync(", "private void ProviderModelToggleContainer_Tapped(");
-        Assert.Matches(@"modelTypeEditor\.Root,\s+protocolCombo, decisionProtocolCombo, specialTextProtocolCombo, customEditor\.Root, specialProtocolInfo,\s+capabilitySection,\s+otherCapabilities,", editor);
+        Assert.Matches(@"modelTypeEditor\.Root,\s+protocolCombo, decisionProtocolCombo, specialTextProtocolCombo, customEditor\.Root, specialProtocolInfo,\s+defaultParamsEditor\.Root,\s+capabilitySection,\s+otherCapabilities,", editor);
         Assert.Contains("Header = \"其他能力\"", editor);
         Assert.Contains("IsExpanded = false", editor);
         Assert.Contains("Children = { BuildToggleRow(\"音频输入\", audioInputSwitch), BuildToggleRow(\"视频输入\", videoInputSwitch) }", editor);

@@ -199,6 +199,7 @@ public static class SyncImportWriter
                         ContextWindowTokens = m.ContextWindowTokens,
                         ModelTypesJson = m.ModelTypesJson,
                         PrimaryModelType = m.PrimaryModelType,
+                        DefaultParametersJson = m.DefaultParametersJson,
                         CreatedAtUtc = DateTime.UtcNow,
                         UpdatedAtUtc = DateTime.UtcNow
                     };
@@ -219,6 +220,7 @@ public static class SyncImportWriter
                     row.ContextWindowTokens = m.ContextWindowTokens;
                     row.ModelTypesJson = m.ModelTypesJson;
                     row.PrimaryModelType = m.PrimaryModelType;
+                    row.DefaultParametersJson = m.DefaultParametersJson;
                     row.UpdatedAtUtc = DateTime.UtcNow;
                 }
             }

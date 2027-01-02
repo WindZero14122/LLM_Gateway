@@ -347,7 +347,7 @@ public sealed class InternalVoiceTranscriptionService
 
         var protocol = model.ProtocolOverride ?? UpstreamProtocol.OpenAiTranscriptions;
         Uri? endpoint;
-        if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.MiMoTranscriptions)
+        if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.BailianAudio4Transcriptions or UpstreamProtocol.MiMoTranscriptions)
         {
             if (VendorModelProtocols.Find(protocol) is not { } vendor ||
                 !VendorModelProtocols.TryResolve(vendor, provider.BaseUrl, out endpoint))
@@ -383,8 +383,26 @@ public sealed class InternalVoiceTranscriptionService
     private static HttpRequestMessage CreateRequest(DirectAsrRoute route, byte[] waveBytes)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, route.Endpoint);
-        if (route.Protocol == UpstreamProtocol.BailianAudio3Transcriptions)
+        var defaults = route.Model.DefaultParameters;
+        if (route.Protocol is UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.BailianAudio4Transcriptions)
         {
+            var parameters = new Dictionary<string, object>
+            {
+                ["format"] = defaults?.Format ?? "wav",
+                ["sample_rate"] = defaults?.SampleRate ?? 16000
+            };
+            if (defaults?.LanguageHints is { Count: > 0 } hints)
+                parameters["language_hints"] = hints;
+            if (route.Protocol == UpstreamProtocol.BailianAudio4Transcriptions)
+            {
+                if (!string.IsNullOrWhiteSpace(defaults?.Language))
+                    parameters["language"] = defaults.Language;
+                if (defaults?.EnableItn is { } enableItn)
+                    parameters["enable_itn"] = enableItn;
+                if (defaults?.EnableDiarization is { } enableDiarization)
+                    parameters["enable_diarization"] = enableDiarization;
+            }
+
             request.Content = CreateJsonContent(new
             {
                 model = route.UpstreamModelId,
@@ -409,17 +427,20 @@ public sealed class InternalVoiceTranscriptionService
                         }
                     }
                 },
-                parameters = new
-                {
-                    format = "wav",
-                    sample_rate = 16000
-                }
+                parameters
             });
             return request;
         }
 
         if (route.Protocol == UpstreamProtocol.BailianTranscriptions)
         {
+            var asrOptions = new Dictionary<string, object>
+            {
+                ["enable_itn"] = defaults?.EnableItn ?? true
+            };
+            if (!string.IsNullOrWhiteSpace(defaults?.Language))
+                asrOptions["language"] = defaults.Language;
+
             request.Content = CreateJsonContent(new
             {
                 model = route.UpstreamModelId,
@@ -439,7 +460,7 @@ public sealed class InternalVoiceTranscriptionService
                 },
                 parameters = new
                 {
-                    asr_options = new { enable_itn = true }
+                    asr_options = asrOptions
                 }
             });
             return request;
@@ -447,11 +468,11 @@ public sealed class InternalVoiceTranscriptionService
 
         if (route.Protocol == UpstreamProtocol.MiMoTranscriptions)
         {
-            request.Content = CreateJsonContent(new
+            var body = new Dictionary<string, object>
             {
-                model = route.UpstreamModelId,
-                stream = false,
-                messages = new[]
+                ["model"] = route.UpstreamModelId,
+                ["stream"] = false,
+                ["messages"] = new[]
                 {
                     new
                     {
@@ -469,7 +490,11 @@ public sealed class InternalVoiceTranscriptionService
                         }
                     }
                 }
-            });
+            };
+            if (!string.IsNullOrWhiteSpace(defaults?.Language))
+                body["asr_options"] = new { language = defaults.Language };
+
+            request.Content = CreateJsonContent(body);
             return request;
         }
 
@@ -518,7 +543,7 @@ public sealed class InternalVoiceTranscriptionService
                 return false;
             }
 
-            if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.BailianAudio3Transcriptions)
+            if (protocol is UpstreamProtocol.BailianTranscriptions or UpstreamProtocol.BailianAudio3Transcriptions or UpstreamProtocol.BailianAudio4Transcriptions)
             {
                 if (root.TryGetProperty("output", out var output) && output.ValueKind == JsonValueKind.Object)
                 {

@@ -236,6 +236,9 @@ public sealed partial class MainPage : Page
         OAuthModelCatalogRecoveryAction RecoveryAction)
     {
         public static readonly ModelImportSession Empty = new(Array.Empty<string>(), Array.Empty<OAuthModelOption>(), string.Empty, OAuthModelCatalogRecoveryAction.None);
+
+        public static ModelImportSession WithSelected(IReadOnlyCollection<string> selectedUpstreamIds)
+            => new(selectedUpstreamIds, Array.Empty<OAuthModelOption>(), string.Empty, OAuthModelCatalogRecoveryAction.None);
     }
 
     private sealed record ModelImportOutcome(ModelImportCloseReason Reason, ModelImportSession? Session);
@@ -10407,7 +10410,7 @@ private void UpdateGatewayStatus()
             ? ShowMessageAsync("百炼原生模型", "套餐转写模型随供应商添加；此处不导入聊天模型。", null)
             : provider.Protocol == UpstreamProtocol.SystemOne || ProviderHasOpenAiDecisionModel(provider)
             ? AddSystemOneModelAsync(provider)
-            : RunProviderModelImportAsync(provider, ModelImportSession.Empty);
+            : OpenProviderModelImportAsync(provider);
 
     private bool ProviderHasOpenAiDecisionModel(StoredProvider provider)
         => _snapshot?.ProviderModels.Any(model => model.ProviderId == provider.Id &&
@@ -10546,6 +10549,13 @@ private void UpdateGatewayStatus()
     /// Import loop for one provider. The dialog is rebuilt after an OAuth recovery round trip so
     /// checked upstream IDs, explicit entries, and the current filter survive the recovery round trip.
     /// </summary>
+    private async Task<ModelImportOutcome> OpenProviderModelImportAsync(StoredProvider provider)
+    {
+        var snapshot = await _repository.LoadAsync();
+        var existingIds = ModelImportCatalog.CollectExistingUpstreamIds(snapshot.ProviderModels, provider.Id);
+        return await RunProviderModelImportAsync(provider, ModelImportSession.WithSelected(existingIds));
+    }
+
     private async Task<ModelImportOutcome> RunProviderModelImportAsync(StoredProvider provider, ModelImportSession session)
     {
         while (true)
@@ -10577,13 +10587,10 @@ private void UpdateGatewayStatus()
     private async Task<ModelImportOutcome> ShowProviderModelImportDialogAsync(StoredProvider provider, ModelImportSession session)
     {
         const string inputHelp = "输入时筛选；填入模型 ID 后按回车加入待导入列表。多个 ID 用逗号分隔。";
-        var searchBox = new TextBox { Header = "筛选或添加模型", PlaceholderText = "输入模型名称或 ID", Text = session.SearchText };
+        var searchBox = new TextBox { PlaceholderText = "输入模型名称或 ID", Text = session.SearchText };
+        AutomationProperties.SetName(searchBox, "筛选或添加模型");
         AutomationProperties.SetAutomationId(searchBox, "ProviderModelImportSearchInput");
         AutomationProperties.SetHelpText(searchBox, inputHelp);
-        var filterStatus = new TextBlock { Opacity = 0.72, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
-        AutomationProperties.SetAutomationId(filterStatus, "ProviderModelImportFilterStatus");
-        AutomationProperties.SetLiveSetting(filterStatus, AutomationLiveSetting.Polite);
-        var entryHint = new TextBlock { Text = inputHelp, Opacity = 0.82, TextWrapping = TextWrapping.Wrap };
         var entryFeedback = new TextBlock { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         AutomationProperties.SetAutomationId(entryFeedback, "ProviderModelImportEntryFeedback");
         AutomationProperties.SetLiveSetting(entryFeedback, AutomationLiveSetting.Polite);
@@ -10648,16 +10655,6 @@ private void UpdateGatewayStatus()
         var updatingVisibleRows = false;
         var dialogClosed = false;
 
-        void RefreshSelectionStatus(int visibleCount)
-        {
-            filterStatus.Visibility = catalog.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-            if (catalog.Count == 0) return;
-            filterStatus.Text = visibleCount == 0
-                ? $"没有匹配的模型 · 已勾选 {catalog.AvailableSelectionCount} 个"
-                : $"显示 {visibleCount}/{catalog.Count} 个 · 已勾选 {catalog.AvailableSelectionCount} 个";
-            RaiseLiveRegionChanged(filterStatus);
-        }
-
         void RenderCatalog()
         {
             var visible = catalog.Filter(searchBox.Text);
@@ -10673,7 +10670,6 @@ private void UpdateGatewayStatus()
             {
                 updatingVisibleRows = false;
             }
-            RefreshSelectionStatus(visible.Count);
         }
 
         searchBox.TextChanged += (_, _) => RenderCatalog();
@@ -10722,7 +10718,6 @@ private void UpdateGatewayStatus()
                 catalog.SetSelected(item.Id, false);
             foreach (var item in args.AddedItems.OfType<OAuthModelOption>())
                 catalog.SetSelected(item.Id, true);
-            RefreshSelectionStatus(modelList.Items.Count);
         };
 
         async Task FetchIntoListAsync()
@@ -10852,7 +10847,7 @@ private void UpdateGatewayStatus()
         heading.Children.Add(recoverHint);
 
         // Keep the shared input fixed; only the model list scrolls.
-        var footer = new StackPanel { Spacing = 6, Children = { searchBox, entryHint, filterStatus, entryFeedback } };
+        var footer = new StackPanel { Spacing = 6, Children = { searchBox, entryFeedback } };
         var contentGrid = new Grid { RowSpacing = 8 };
         contentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         contentGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -11173,6 +11168,7 @@ private void UpdateGatewayStatus()
             protocolCombo.SelectedIndex = 0;
         }
         var customEditor = new CustomModelProtocolEditor(model);
+        var defaultParamsEditor = new ProtocolDefaultParametersEditor(model);
         CustomModelProtocolEditor.AddOption(protocolCombo, model.CustomConnectionJson is not null);
         var inheritedProtocol = provider?.Protocol ?? UpstreamProtocol.ChatCompletions;
         var protocolLabelContext = new ModelEditorProtocolContext(provider?.Kind,
@@ -11214,10 +11210,17 @@ private void UpdateGatewayStatus()
             _ => specialTextProtocolCombo
         };
         AutomationProperties.SetAutomationId(specialProtocolInfo, "ModelSpecialRequestProtocol");
+        UpstreamProtocol? ResolveEffectiveSpecialProtocol(ModelType type)
+            => CustomModelProtocolEditor.IsSelected(ActiveProtocolCombo(type))
+                ? customEditor.SelectedProtocol
+                : type is ModelType.TextGeneration or ModelType.Decision
+                    ? null
+                    : (specialTextProtocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
         void RefreshProtocolAndModelTypeLabels()
         {
             var type = ReadModelType(modelTypeEditor);
             customEditor.Refresh(ActiveProtocolCombo(type), type);
+            defaultParamsEditor.Refresh(ResolveEffectiveSpecialProtocol(type));
             specialProtocolInfo.Visibility = type == ModelType.TextGeneration || CustomModelProtocolEditor.IsSelected(ActiveProtocolCombo(type))
                 ? Visibility.Collapsed : Visibility.Visible;
             var textProtocol = (protocolCombo.SelectedItem as ComboBoxItem)?.Tag as UpstreamProtocol?;
@@ -11347,6 +11350,7 @@ private void UpdateGatewayStatus()
         protocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
         decisionProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
         specialTextProtocolCombo.SelectionChanged += (_, _) => RefreshProtocolAndModelTypeLabels();
+        customEditor.ProtocolChanged += () => defaultParamsEditor.Refresh(ResolveEffectiveSpecialProtocol(ReadModelType(modelTypeEditor)));
         UpdateModelEditorVisibility();
         RefreshProtocolAndModelTypeLabels();
         var pricingPanel = BuildPricingEditor(model, provider?.Kind);
@@ -11371,6 +11375,7 @@ private void UpdateGatewayStatus()
             {
                 displayNameBox, modelTypeEditor.Root,
                 protocolCombo, decisionProtocolCombo, specialTextProtocolCombo, customEditor.Root, specialProtocolInfo,
+                defaultParamsEditor.Root,
                 capabilitySection,
                 otherCapabilities,
                 new TextBlock { Text = pricingHint, Opacity = 0.68, TextWrapping = TextWrapping.Wrap },
@@ -11396,6 +11401,9 @@ private void UpdateGatewayStatus()
             DefaultButton = ContentDialogButton.Primary,
             Content = dialogContent
         };
+
+        string? customConnection = null;
+        string? defaultParametersJson = model.DefaultParametersJson;
 
         StoredProviderModel BuildUpdatedModel(string displayName, string? savedAlias, int? savedContextTokens)
         {
@@ -11432,6 +11440,7 @@ private void UpdateGatewayStatus()
                     : ReadContextWindow(capabilityEditor),
                 ModelTypesJson = GatewayConfigurationJson.SerializeModelTypes(modelTypes),
                 PrimaryModelType = primaryModelType,
+                DefaultParametersJson = defaultParametersJson,
                 Protocol = primaryModelType switch
                 {
                     _ when CustomModelProtocolEditor.IsSelected(ActiveProtocolCombo(primaryModelType)) => model.Protocol,
@@ -11458,11 +11467,12 @@ private void UpdateGatewayStatus()
             };
         }
 
-        string? customConnection = null;
         dialog.PrimaryButtonClick += (_, args) =>
         {
             var type = ReadModelType(modelTypeEditor);
-            args.Cancel = !customEditor.TryBuild(ActiveProtocolCombo(type), type, model, _secretProtector, out customConnection);
+            var customOk = customEditor.TryBuild(ActiveProtocolCombo(type), type, model, _secretProtector, out customConnection);
+            var defaultsOk = defaultParamsEditor.TryBuild(ResolveEffectiveSpecialProtocol(type), out defaultParametersJson);
+            args.Cancel = !customOk || !defaultsOk;
         };
         Task PersistEditedModelAsync(StoredProviderModel updated)
             => customConnection is null && model.CustomConnectionJson is null
@@ -14609,7 +14619,8 @@ private void UpdateGatewayStatus()
             contextWindowTokens ?? ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, providerKind),
             GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson),
             model.PrimaryModelType,
-            preserveContextWindow: providerKind == ProviderKind.Basalt);
+            preserveContextWindow: providerKind == ProviderKind.Basalt,
+            defaultParameters: VendorProtocolDefaultParameters.Read(model.DefaultParametersJson));
     }
 
     private static string StatusText(TestStatus status)

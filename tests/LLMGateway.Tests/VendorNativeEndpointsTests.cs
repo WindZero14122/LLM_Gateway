@@ -23,8 +23,10 @@ public sealed class VendorNativeEndpointsTests
     [InlineData(UpstreamProtocol.BailianImages)]
     [InlineData(UpstreamProtocol.BailianSpeech)]
     [InlineData(UpstreamProtocol.BailianAudio3Speech)]
+    [InlineData(UpstreamProtocol.BailianAudio4Speech)]
     [InlineData(UpstreamProtocol.BailianTranscriptions)]
     [InlineData(UpstreamProtocol.BailianAudio3Transcriptions)]
+    [InlineData(UpstreamProtocol.BailianAudio4Transcriptions)]
     [InlineData(UpstreamProtocol.BailianVideos)]
     [InlineData(UpstreamProtocol.BailianTextEmbedding)]
     [InlineData(UpstreamProtocol.BailianMultimodalEmbedding)]
@@ -122,6 +124,89 @@ public sealed class VendorNativeEndpointsTests
         Assert.False(VendorNativeEndpoints.TryValidateRequest(UpstreamProtocol.BailianAudio3Transcriptions, qwen3Json.RootElement, out _));
     }
 
+    [Fact]
+    public void Default_parameters_fill_missing_fields_without_overwriting_downstream_and_fail_closed_when_required_voice_missing()
+    {
+        using var ttsMinimal = JsonDocument.Parse("""{"model":"Fixture/Model","input":{"text":"hello"}}""");
+        Assert.True(VendorNativeEndpoints.TryValidateRequest(UpstreamProtocol.BailianAudio4Speech, ttsMinimal.RootElement, out _));
+
+        // Missing voice and speaker_timbre without defaults must fail closed before upstream send.
+        Assert.False(VendorNativeEndpoints.TryBuildUpstreamBody(
+            UpstreamProtocol.BailianAudio4Speech, ttsMinimal.RootElement, "qwen-audio-4-tts", null, out _));
+
+        var ttsDefaults = new VendorProtocolDefaultParameters(
+            Voice: "longanhuan_v4", Format: "wav", SampleRate: 24000, SpeechMode: "prosody", EnableSsml: true);
+        Assert.True(VendorNativeEndpoints.TryBuildUpstreamBody(
+            UpstreamProtocol.BailianAudio4Speech, ttsMinimal.RootElement, "qwen-audio-4-tts", ttsDefaults, out var ttsBytes));
+        using (var merged = JsonDocument.Parse(ttsBytes))
+        {
+            var input = merged.RootElement.GetProperty("input");
+            Assert.Equal("qwen-audio-4-tts", merged.RootElement.GetProperty("model").GetString());
+            Assert.Equal("longanhuan_v4", input.GetProperty("voice").GetString());
+            Assert.Equal("wav", input.GetProperty("format").GetString());
+            Assert.Equal(24000, input.GetProperty("sample_rate").GetInt32());
+            Assert.Equal("prosody", input.GetProperty("speech_mode").GetString());
+            Assert.True(input.GetProperty("enable_ssml").GetBoolean());
+        }
+
+        // Downstream-supplied values must never be overwritten by model defaults.
+        using var ttsOverride = JsonDocument.Parse("""{"model":"Fixture/Model","input":{"text":"hello","voice":"custom_voice","sample_rate":16000}}""");
+        Assert.True(VendorNativeEndpoints.TryBuildUpstreamBody(
+            UpstreamProtocol.BailianAudio4Speech, ttsOverride.RootElement, "qwen-audio-4-tts", ttsDefaults, out var overrideBytes));
+        using (var merged = JsonDocument.Parse(overrideBytes))
+        {
+            var input = merged.RootElement.GetProperty("input");
+            Assert.Equal("custom_voice", input.GetProperty("voice").GetString());
+            Assert.Equal(16000, input.GetProperty("sample_rate").GetInt32());
+            Assert.Equal("wav", input.GetProperty("format").GetString());
+        }
+
+        // ASR Audio4 fills missing parameters without overwriting caller values.
+        using var asrJson = JsonDocument.Parse("""{"model":"Fixture/Model","input":{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"DATA"}}]}]},"parameters":{"language":"en"}}""".Replace("DATA", Wave()));
+        var asrDefaults = new VendorProtocolDefaultParameters(
+            Format: "wav", SampleRate: 16000, Language: "zh", EnableItn: true, EnableDiarization: true);
+        Assert.True(VendorNativeEndpoints.TryBuildUpstreamBody(
+            UpstreamProtocol.BailianAudio4Transcriptions, asrJson.RootElement, "qwen-audio-4-asr", asrDefaults, out var asrBytes));
+        using (var merged = JsonDocument.Parse(asrBytes))
+        {
+            var parameters = merged.RootElement.GetProperty("parameters");
+            Assert.Equal("en", parameters.GetProperty("language").GetString());
+            Assert.Equal("wav", parameters.GetProperty("format").GetString());
+            Assert.Equal(16000, parameters.GetProperty("sample_rate").GetInt32());
+            Assert.True(parameters.GetProperty("enable_itn").GetBoolean());
+            Assert.True(parameters.GetProperty("enable_diarization").GetBoolean());
+        }
+    }
+
+    [Fact]
+    public async Task Provider_model_default_parameters_persist_and_bump_configuration_revision()
+    {
+        var data = new LocalAppDataDirectoryProvider("LLMGateway",
+            Path.Combine(Path.GetTempPath(), "default-params-migration", Guid.NewGuid().ToString("N")));
+        await using var app = GatewayHost.CreateHost("http://127.0.0.1:0", data);
+        var store = app.Services.GetRequiredService<IStoredGatewayConfigurationRepository>();
+        var protector = app.Services.GetRequiredService<IReversibleSecretProtector>();
+        await store.InitializeAsync();
+        await store.UpsertProviderAsync(new("fixture", "Fixture", "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            protector.Protect(UpstreamKey), true, 0, Kind: ProviderKind.OpenAiCompatibleApiKey, Protocol: UpstreamProtocol.ChatCompletions));
+        var initialModel = new StoredProviderModel("model", "fixture", "qwen-audio-4-tts", "TTS", "{}", true, 0,
+            Protocol: UpstreamProtocol.BailianAudio4Speech,
+            ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.SpeechSynthesis]),
+            PrimaryModelType: ModelType.SpeechSynthesis);
+        await store.UpsertProviderModelAsync(initialModel);
+        var revisionBefore = await store.GetConfigurationRevisionAsync();
+
+        var defaultsJson = VendorProtocolDefaultParameters.SerializeForProtocol(
+            UpstreamProtocol.BailianAudio4Speech,
+            new VendorProtocolDefaultParameters(Voice: "longanhuan_v4", Format: "wav", SampleRate: 24000));
+        await store.UpsertProviderModelAsync(initialModel with { DefaultParametersJson = defaultsJson });
+        var revisionAfter = await store.GetConfigurationRevisionAsync();
+        Assert.True(revisionAfter > revisionBefore);
+
+        var reloaded = Assert.Single((await store.LoadAsync()).ProviderModels);
+        Assert.Equal(defaultsJson, reloaded.DefaultParametersJson);
+    }
+
     [Theory]
     [InlineData(ProviderKind.CodexOAuth)]
     [InlineData(ProviderKind.AcpAgent)]
@@ -193,9 +278,13 @@ public sealed class VendorNativeEndpointsTests
             """{"output":{"audio":{"url":"https://asset.example/speech.wav"}}}"""),
         UpstreamProtocol.BailianAudio3Speech => ("""{"model":"Fixture/Model","input":{"text":"hello","voice":"Cherry","format":"wav","sample_rate":22050}}""",
             """{"output":{"audio":{"url":"https://asset.example/speech.wav"}}}"""),
+        UpstreamProtocol.BailianAudio4Speech => ("""{"model":"Fixture/Model","input":{"text":"hello","voice":"longanhuan_v4","format":"wav","sample_rate":24000,"speech_mode":"prosody"}}""",
+            """{"output":{"audio":{"url":"https://asset.example/speech.wav"}}}"""),
         UpstreamProtocol.BailianTranscriptions => ("""{"model":"Fixture/Model","input":{"messages":[{"role":"user","content":[{"audio":"DATA"}]}]}}""".Replace("DATA", Wave()),
             """{"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"text":"hello"}]}}]}}"""),
         UpstreamProtocol.BailianAudio3Transcriptions => ("""{"model":"Fixture/Model","input":{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"DATA"}}]}]},"parameters":{"format":"wav","sample_rate":16000}}""".Replace("DATA", Wave()),
+            """{"output":{"text":"hello"}}"""),
+        UpstreamProtocol.BailianAudio4Transcriptions => ("""{"model":"Fixture/Model","input":{"messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"DATA"}}]}]},"parameters":{"format":"wav","sample_rate":16000,"enable_diarization":true}}""".Replace("DATA", Wave()),
             """{"output":{"text":"hello"}}"""),
         UpstreamProtocol.BailianVideos => ("""{"model":"Fixture/Model","input":{"prompt":"cloud"}}""", """{"output":{"task_id":"vendor_task","task_status":"PENDING"}}"""),
         UpstreamProtocol.BailianTextEmbedding => ("""{"model":"Fixture/Model","input":{"texts":["hello"]}}""", """{"output":{"embeddings":[{"text_index":0,"embedding":[0.4]}]}}"""),

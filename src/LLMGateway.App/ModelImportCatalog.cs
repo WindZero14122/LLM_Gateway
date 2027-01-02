@@ -1,4 +1,5 @@
 using LLMGateway.Core;
+using LLMGateway.Infrastructure.Persistence;
 using LLMGateway.Providers;
 
 namespace LLMGateway.App;
@@ -12,6 +13,20 @@ internal sealed record OAuthModelOption(
     // Import metadata follows the exact row, including while a new discovery is in flight.
     internal static OAuthModelOption FromCommandCode(CommandCodeModelCatalogEntry entry)
         => new(entry.Id, string.IsNullOrWhiteSpace(entry.Name) ? entry.Id : $"{entry.Name} ({entry.Id})", CommandCodeEntry: entry);
+}
+
+/// <summary>Helpers for pre-seeding provider model import selections.</summary>
+internal static class ModelImportCatalog
+{
+    internal static IReadOnlyCollection<string> CollectExistingUpstreamIds(
+        IEnumerable<StoredProviderModel> providerModels,
+        string providerId)
+        => providerModels
+            .Where(model => string.Equals(model.ProviderId, providerId, StringComparison.OrdinalIgnoreCase)
+                && !string.IsNullOrWhiteSpace(model.UpstreamModelId))
+            .Select(static model => model.UpstreamModelId)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 }
 
 /// <summary>Tracks picked IDs separately from the visible, filtered catalog.</summary>

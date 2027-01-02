@@ -30,7 +30,8 @@ public sealed record PortableProviderModel(
     bool UseFastMode,
     int? ContextWindowTokens,
     string? ModelTypesJson = null,
-    ModelType? PrimaryModelType = null);
+    ModelType? PrimaryModelType = null,
+    string? DefaultParametersJson = null);
 
 public sealed record PortableExposedModel(
     string Id,

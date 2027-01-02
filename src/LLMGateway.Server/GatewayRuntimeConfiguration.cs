@@ -240,7 +240,8 @@ public sealed class GatewayRuntimeConfiguration(
                 defaultEffort, modelProtocol, model.UseFastMode,
                 ModelContextWindowTiers.ResolveStored(model.ContextWindowTokens, provider.Kind),
                 GatewayConfigurationJson.DeserializeModelTypes(model.ModelTypesJson), model.PrimaryModelType,
-                preserveContextWindow: provider.Kind == ProviderKind.Basalt)
+                preserveContextWindow: provider.Kind == ProviderKind.Basalt,
+                defaultParameters: VendorProtocolDefaultParameters.Read(model.DefaultParametersJson))
             {
                 CatalogOwnerId = providerId == model.ProviderId ? null : model.ProviderId
             });

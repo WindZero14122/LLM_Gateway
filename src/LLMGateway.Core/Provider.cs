@@ -144,6 +144,9 @@ public sealed record ProviderModel
     /// <summary>Primary model type used for display, UI grouping, and default routing classification.</summary>
     public ModelType PrimaryModelType { get; }
 
+    /// <summary>Optional model-level default upstream parameters applied only when omitted downstream.</summary>
+    public VendorProtocolDefaultParameters? DefaultParameters { get; }
+
     public ProviderModel(
         string id,
         string providerId,
@@ -161,7 +164,8 @@ public sealed record ProviderModel
         int? contextWindowTokens = null,
         IEnumerable<ModelType>? modelTypes = null,
         ModelType? primaryModelType = null,
-        bool preserveContextWindow = false)
+        bool preserveContextWindow = false,
+        VendorProtocolDefaultParameters? defaultParameters = null)
     {
         Id = DomainGuard.Required(id, nameof(id));
         ProviderId = DomainGuard.Required(providerId, nameof(providerId));
@@ -185,6 +189,7 @@ public sealed record ProviderModel
         }
         ModelTypes = typesList.AsReadOnly();
         PrimaryModelType = primaryModelType ?? ModelTypes[0];
+        DefaultParameters = defaultParameters;
     }
 
     public ProviderModel(
