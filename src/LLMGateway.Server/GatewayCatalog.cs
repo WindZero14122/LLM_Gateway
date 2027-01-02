@@ -334,9 +334,9 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
 
             var catalogOwnerId = model.CatalogOwnerId ?? provider.Id;
             var legacyPublicModelId = ImplicitModelPublicId.Allocate(
-                legacyUsedIds, catalogOwnerId, provider.Name, model.Id, model.DisplayName, applySmartFormatting: false);
+                legacyUsedIds, catalogOwnerId, provider.Name, model.Id, model.DisplayName, applySmartFormatting: true);
             var publicModelId = ImplicitModelPublicId.Allocate(
-                usedIds, catalogOwnerId, provider.Name, model.Id, model.DisplayName);
+                usedIds, catalogOwnerId, provider.Name, model.Id, model.DisplayName, applySmartFormatting: false);
             yield return (model, publicModelId, legacyPublicModelId);
         }
     }
@@ -346,7 +346,7 @@ internal sealed class GatewayCatalogSnapshot : IExposedModelRegistry, IProviderM
     {
         return ExposedModel.Direct(
             publicModelId,
-            ModelNameFormatter.Format(model.DisplayName) ?? model.DisplayName,
+            model.DisplayName,
             new DirectModelMapping(model.Id, isEnabled: true, upstreamModelId: model.ModelId));
     }
 

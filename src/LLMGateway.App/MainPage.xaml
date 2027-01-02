@@ -515,6 +515,30 @@
                                 <TextBlock x:Name="InspirationPrioritySettingsHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
                             </StackPanel>
                         </Border>
+
+                        <!-- 卡片 4：Agent 长期记忆 -->
+                        <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
+                            <StackPanel Spacing="10">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
+                                    <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
+                                </Grid>
+                                <TextBlock Text="检索项目记忆，在不同工具和工作区之间共享规范与上下文。"
+                                           Opacity="0.68" TextWrapping="Wrap" />
+                                <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
+                                          Header="Embedding 模型"
+                                          AutomationProperties.AutomationId="ProjectMemoryEmbeddingModelCombo"
+                                          SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
+                                          Tapped="InteractiveControl_Tapped"
+                                          HorizontalAlignment="Stretch"
+                                          MinWidth="0" />
+                                <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
 
 
@@ -1231,6 +1255,24 @@
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="TypographySettingsCard">
                                 <controls:TypographySettingsControl x:Name="TypographySettingsPanel" Loaded="TypographySettingsControl_Loaded" />
                             </Border>
+                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="ModelNameBeautificationCard">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="模型名称美化" Style="{ThemeResource BodyStrongTextBlockStyle}" />
+                                    <ToggleSwitch x:Name="ModelNameBeautificationSwitch"
+                                                  Header="自动美化模型显示名称"
+                                                  AutomationProperties.AutomationId="ModelNameBeautificationSwitch"
+                                                  IsEnabled="False"
+                                                  Loaded="ModelNameBeautificationSwitch_Loaded"
+                                                  Toggled="ModelNameBeautificationSwitch_Toggled" />
+                                    <TextBlock Text="开启后直接修改模型的“显示名称”字段（并同步影响自动生成的下游调用 ID），适用于已有模型以及后续新增/同步的模型。保留原上游模型 ID 和手动指定的公开 ID；关闭时会恢复未手动改名过的自动美化名称。"
+                                               Opacity="0.68" TextWrapping="Wrap" />
+                                    <TextBlock x:Name="ModelNameBeautificationStatus"
+                                               Visibility="Collapsed"
+                                               Opacity="0.68"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                         <StackPanel x:Name="SettingsWindowPanel" Spacing="12" Visibility="Collapsed">
                             <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded">
@@ -1313,28 +1355,6 @@
                             </Border>
                         </StackPanel>
                         <StackPanel x:Name="SettingsMemorySyncPanel" Spacing="12" Visibility="Collapsed">
-                            <Border Padding="16" CornerRadius="10" Background="{ThemeResource CardBackgroundFillColorDefaultBrush}" Loaded="MaterialCard_Loaded" Unloaded="MaterialCard_Unloaded" AutomationProperties.AutomationId="ProjectMemorySettingsCard">
-                                <StackPanel Spacing="10">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="Auto" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="Agent 长期记忆" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" />
-                                        <Button x:Name="ProjectMemoryManageButton" Grid.Column="1" Content="管理记忆" Click="ProjectMemoryManageButton_Click" AutomationProperties.AutomationId="ProjectMemoryManageButton" Padding="12,6" />
-                                    </Grid>
-                                    <TextBlock Text="检索项目记忆，在不同工具和工作区之间共享规范与上下文。"
-                                               Opacity="0.68" TextWrapping="Wrap" />
-                                    <ComboBox x:Name="ProjectMemoryEmbeddingModelCombo"
-                                              Header="Embedding 模型"
-                                              AutomationProperties.AutomationId="ProjectMemoryEmbeddingModelCombo"
-                                              SelectionChanged="ProjectMemoryEmbeddingModelCombo_SelectionChanged"
-                                              Tapped="InteractiveControl_Tapped"
-                                              HorizontalAlignment="Stretch"
-                                              MinWidth="0" />
-                                    <TextBlock x:Name="ProjectMemoryEmbeddingModelHint" Opacity="{x:Bind FrostedHintOpacity, Mode=OneWay}" TextWrapping="Wrap" />
-                                </StackPanel>
-                            </Border>
                             <controls:WebDavSyncPanel x:Name="WebDavSyncSettingsPanel" />
                         </StackPanel>
                         <StackPanel x:Name="SettingsSidebarPanel" Spacing="12" Visibility="Collapsed" Loaded="SettingsSidebarPanel_Loaded">
@@ -2202,6 +2222,27 @@
                              AutomationProperties.AutomationId="McpManagementInfoBar"
                              AutomationProperties.LiveSetting="Polite"
                              AutomationProperties.Name="MCP 管理状态">
+                        <!-- WinUI's severity states paint their own opaque ContentRoot. -->
+                        <InfoBar.Resources>
+                            <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="InfoBarSuccessSeverityBackgroundBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="InfoBarWarningSeverityBackgroundBrush" Color="Transparent" />
+                            <SolidColorBrush x:Key="InfoBarErrorSeverityBackgroundBrush" Color="Transparent" />
+                        </InfoBar.Resources>
+                    </InfoBar>
+                </Border>
+                <Border x:Name="WebDavSyncStatusToastSurface"
+                        Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                        Margin="16,12,24,20" MaxWidth="400" CornerRadius="12"
+                        Background="{ThemeResource SolidBackgroundFillColorSecondaryBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" BorderThickness="1"
+                        Canvas.ZIndex="91">
+                    <InfoBar x:Name="WebDavSyncStatusInfoBar" Background="Transparent" BorderThickness="0"
+                             CornerRadius="12"
+                             IsOpen="False" IsClosable="True" Closed="WebDavSyncStatusInfoBar_Closed"
+                             AutomationProperties.AutomationId="WebDavSyncStatusInfoBar"
+                             AutomationProperties.LiveSetting="Polite"
+                             AutomationProperties.Name="WebDAV 同步状态">
                         <!-- WinUI's severity states paint their own opaque ContentRoot. -->
                         <InfoBar.Resources>
                             <SolidColorBrush x:Key="InfoBarInformationalSeverityBackgroundBrush" Color="Transparent" />

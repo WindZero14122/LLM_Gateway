@@ -143,12 +143,12 @@ public sealed class GatewayCatalogTests
     }
 
     [Fact]
-    public void Implicit_smart_name_preserves_raw_model_metadata_and_exact_upstream_mapping()
+    public void Implicit_model_uses_display_name_verbatim_and_resolves_legacy_formatted_alias()
     {
         const string upstreamModelId = "deepseek-flash-v3:UpstreamCase";
         const string rawDisplayName = "deepseek-flash";
         const string rawAlias = "legacy/ProviderModel-Alias";
-        const string legacyPublicId = "\u4f9b\u5e94\u5546/deepseek-flash";
+        const string legacyFormattedPublicId = "\u4f9b\u5e94\u5546/DeepSeek-Flash";
         var provider = new Provider("provider", "\u4f9b\u5e94\u5546", "https://provider.example/v1");
         var providerModel = new ProviderModel(
             "provider-model", provider.Id, upstreamModelId, displayName: rawDisplayName, publicModelId: rawAlias);
@@ -157,8 +157,8 @@ public sealed class GatewayCatalogTests
 
         var exposed = Assert.Single(catalog.GetEnabledModels());
 
-        Assert.Equal("\u4f9b\u5e94\u5546/DeepSeek-Flash", exposed.PublicModelId);
-        Assert.Equal("DeepSeek-Flash", exposed.DisplayName);
+        Assert.Equal("\u4f9b\u5e94\u5546/deepseek-flash", exposed.PublicModelId);
+        Assert.Equal(rawDisplayName, exposed.DisplayName);
         Assert.Equal(rawDisplayName, providerModel.DisplayName);
         Assert.Equal(upstreamModelId, providerModel.ModelId);
         Assert.Equal(rawAlias, providerModel.PublicModelId);
@@ -168,9 +168,9 @@ public sealed class GatewayCatalogTests
         Assert.True(currentRoute.IsResolved);
         Assert.Equal(upstreamModelId, currentRoute.UpstreamModelId);
 
-        var legacyEncodedAlias = CodexModelIdAlias.ToSlug(legacyPublicId);
+        var legacyEncodedAlias = CodexModelIdAlias.ToSlug(legacyFormattedPublicId);
         Assert.True(CodexModelIdAlias.TryDecode(legacyEncodedAlias, out var decodedLegacyId));
-        Assert.Equal(legacyPublicId, decodedLegacyId);
+        Assert.Equal(legacyFormattedPublicId, decodedLegacyId);
         var legacyRoute = DirectRouteResolver.ResolveViaRouter(catalog, router, legacyEncodedAlias);
         Assert.True(legacyRoute.IsResolved);
         Assert.Equal(upstreamModelId, legacyRoute.UpstreamModelId);
@@ -178,7 +178,7 @@ public sealed class GatewayCatalogTests
     }
 
     [Fact]
-    public void Implicit_model_lookup_keeps_pre_formatting_hashed_codex_alias()
+    public void Implicit_model_lookup_keeps_legacy_formatted_hashed_codex_alias()
     {
         var providerName = "\u4f9b\u5e94\u5546" + new string('\u540d', 260);
         const string rawDisplayName = "deepseek-flash";
@@ -188,14 +188,14 @@ public sealed class GatewayCatalogTests
         catalog.ReplaceAll([provider], [providerModel], Array.Empty<ExposedModel>());
 
         var exposed = Assert.Single(catalog.GetEnabledModels());
-        var previousPublicId = $"{providerName}/{rawDisplayName}";
-        var previousAlias = CodexModelIdAlias.ToSlug(previousPublicId);
+        var legacyFormattedPublicId = $"{providerName}/DeepSeek-Flash";
+        var legacyFormattedAlias = CodexModelIdAlias.ToSlug(legacyFormattedPublicId);
         var currentAlias = CodexModelIdAlias.ToSlug(exposed.PublicModelId);
 
-        Assert.StartsWith("llmgw_codex_sha256_", previousAlias, StringComparison.Ordinal);
+        Assert.StartsWith("llmgw_codex_sha256_", legacyFormattedAlias, StringComparison.Ordinal);
         Assert.StartsWith("llmgw_codex_sha256_", currentAlias, StringComparison.Ordinal);
-        Assert.NotEqual(previousAlias, currentAlias);
-        Assert.Equal("provider-model", catalog.FindEnabledByPublicModelId(previousAlias)!.DirectMapping!.ProviderModelId);
+        Assert.NotEqual(legacyFormattedAlias, currentAlias);
+        Assert.Equal("provider-model", catalog.FindEnabledByPublicModelId(legacyFormattedAlias)!.DirectMapping!.ProviderModelId);
     }
 
     [Fact]

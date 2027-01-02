@@ -123,7 +123,7 @@ public sealed class MainPageProgressiveSplitContractTests
             ["InspirationReviewModelHint"] = "ModelSelectorSection",
             ["InspirationPrioritySettingsHint"] = "ModelSelectorSection",
             ["LocalApiUsageHint"] = "KeysSection",
-            ["ProjectMemoryEmbeddingModelHint"] = "SettingsSection",
+            ["ProjectMemoryEmbeddingModelHint"] = "ModelSelectorSection",
             ["ProviderPerformanceSamplesText"] = "ProvidersSection",
             ["QuotaReferenceDescriptionText"] = "ProvidersSection",
             ["ProviderBalanceHintText"] = "ProvidersSection"

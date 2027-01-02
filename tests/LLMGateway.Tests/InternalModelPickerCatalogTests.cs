@@ -45,8 +45,8 @@ public sealed class InternalModelPickerCatalogTests
         var ids = catalog.GetInternalModels()
             .Where(model => InternalModelPickerCatalog.CanSelectForVision(model, catalog))
             .Select(model => model.PublicModelId).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(["API/Known", "Codex/Imported", "visible"], ids);
-        Assert.Equal("Codex/Imported", catalog.FindEnabledByPublicModelId("legacy")!.PublicModelId);
+        Assert.Equal(["API/known", "Codex/imported", "visible"], ids);
+        Assert.Equal("Codex/imported", catalog.FindEnabledByPublicModelId("legacy")!.PublicModelId);
     }
 
     [Theory]
@@ -102,7 +102,7 @@ public sealed class InternalModelPickerCatalogTests
             RacePools: []);
 
         var options = InternalModelPickerCatalog.ListSpeechRecognitionOptions(snapshot, catalog);
-        Assert.Equal(["API/Whisper-1", "asr-alias", "bailian-plan-asr"], options.Select(o => o.SettingValue).Order(StringComparer.Ordinal).ToArray());
+        Assert.Equal(["API/whisper-1", "asr-alias", "bailian-plan-asr"], options.Select(o => o.SettingValue).Order(StringComparer.Ordinal).ToArray());
         Assert.Contains(options, o => o.SettingValue == "bailian-plan-asr" && o.DisplayText == "qwen-audio-3.0-asr-flash · 百炼套餐");
     }
 }

@@ -165,17 +165,58 @@ public sealed class StatisticsSettingsHomeModelCardUiTests
         var windowGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsWindowPanel");
         var memorySyncGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsMemorySyncPanel");
         var diagnosticsGroup = Assert.Single(settings.Elements(ui + "StackPanel"), x => (string?)x.Attribute(Xaml + "Name") == "SettingsDiagnosticsPanel");
+        var routingGroup = Assert.Single(doc.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "ModelSelectorSection");
 
         Assert.Single(appearanceGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "AppearanceSettingsCard");
+        Assert.Single(appearanceGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "ModelNameBeautificationCard");
+        Assert.Single(appearanceGroup.Descendants(ui + "ToggleSwitch"), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "ModelNameBeautificationSwitch");
         Assert.Single(appearanceGroup.Descendants(ui + "ComboBox"),
             x => (string?)x.Attribute("AutomationProperties.AutomationId") == "InterfaceLanguageSelector");
         Assert.Single(windowGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "CloseToTraySwitch");
         Assert.Single(windowGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "SidebarOpenAiQuotaVisibilitySwitch");
-        Assert.Single(memorySyncGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "ProjectMemorySettingsCard");
+        Assert.DoesNotContain(memorySyncGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "ProjectMemorySettingsCard");
+        Assert.Single(routingGroup.Descendants(), x => (string?)x.Attribute("AutomationProperties.AutomationId") == "ProjectMemorySettingsCard");
         Assert.Single(memorySyncGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "WebDavSyncSettingsPanel");
         Assert.Single(diagnosticsGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "DiagnosticsSettingsPanel");
         Assert.Single(diagnosticsGroup.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "DetailedLoggingSwitch");
         Assert.Single(diagnosticsGroup.Descendants(), x => x.Name.LocalName == "ElementMarkerSettingsControl");
+    }
+
+    [Fact]
+    public void WebDav_sync_status_uses_bottom_right_material_toast_and_model_card_uses_raw_display_name()
+    {
+        var root = FindRepositoryRoot();
+        var appDir = Path.Combine(root, "src", "LLMGateway.App");
+        var webDavXaml = XDocument.Load(Path.Combine(appDir, "Controls", "WebDavSyncPanel.xaml"));
+        Assert.DoesNotContain(webDavXaml.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "SyncInfoBar");
+
+        var mainDoc = XDocument.Load(Path.Combine(appDir, "MainPage.xaml"));
+        var ui = mainDoc.Root!.Name.Namespace;
+        var rootHost = Assert.Single(mainDoc.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "RootContentHost");
+        var surface = Assert.Single(mainDoc.Descendants(), x => (string?)x.Attribute(Xaml + "Name") == "WebDavSyncStatusToastSurface");
+        Assert.Same(rootHost, surface.Parent);
+        Assert.Equal("Right", (string?)surface.Attribute("HorizontalAlignment"));
+        Assert.Equal("Bottom", (string?)surface.Attribute("VerticalAlignment"));
+        Assert.Equal("Collapsed", (string?)surface.Attribute("Visibility"));
+        var infoBar = Assert.Single(surface.Elements(ui + "InfoBar"));
+        Assert.Equal("WebDavSyncStatusInfoBar", (string?)infoBar.Attribute(Xaml + "Name"));
+        Assert.Equal("Transparent", (string?)infoBar.Attribute("Background"));
+        var resources = infoBar.Element(ui + "InfoBar.Resources")!.Elements(ui + "SolidColorBrush").ToArray();
+        Assert.Equal(
+            [
+                "InfoBarInformationalSeverityBackgroundBrush",
+                "InfoBarSuccessSeverityBackgroundBrush",
+                "InfoBarWarningSeverityBackgroundBrush",
+                "InfoBarErrorSeverityBackgroundBrush"
+            ],
+            resources.Select(static r => (string?)r.Attribute(Xaml + "Key")));
+        Assert.All(resources, static r => Assert.Equal("Transparent", (string?)r.Attribute("Color")));
+
+        var mainCode = File.ReadAllText(Path.Combine(appDir, "MainPage.xaml.cs"));
+        Assert.Contains("MaterialSurface.Apply(WebDavSyncStatusToastSurface, state, floating: true);", mainCode, StringComparison.Ordinal);
+        Assert.Contains("LiquidGlassSurface.SetLensSource(WebDavSyncStatusToastSurface, _lensSource);", mainCode, StringComparison.Ordinal);
+        Assert.Contains("public string DisplayName => _source.DisplayName;", mainCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("public string DisplayName => ModelNameFormatter.Format(_source.DisplayName)", mainCode, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -1541,8 +1541,10 @@ public sealed partial class MainPage
                 var existingModels = (await _repository.LoadAsync()).ProviderModels.Where(m => m.ProviderId == provider.Id).ToArray();
                 if (!existingModels.Any(m => string.Equals(m.UpstreamModelId, addedAlias, StringComparison.OrdinalIgnoreCase)))
                 {
+                    var beautify = await EnsureModelNameBeautificationLoadedAsync();
                     await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, addedAlias, addedAlias,
+                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, addedAlias,
+                        ModelNameBeautificationSettings.FormatForStorage(addedAlias, beautify),
                         "{}", shouldEnable, existingModels.Length * 10 + 10, ContextWindowTokens: addedContext));
                     await AfterSaveAsync();
                 }
@@ -1877,8 +1879,10 @@ public sealed partial class MainPage
                         });
                     continue;
                 }
+                var beautify = await EnsureModelNameBeautificationLoadedAsync();
                 await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                    "pm-" + Guid.NewGuid().ToString("N"), provider.Id, model.Alias, model.Alias,
+                    "pm-" + Guid.NewGuid().ToString("N"), provider.Id, model.Alias,
+                    ModelNameBeautificationSettings.FormatForStorage(model.Alias, beautify),
                     "{}", true, sort += 10, ContextWindowTokens: model.Context));
             }
             await AfterSaveAsync();
@@ -2278,8 +2282,10 @@ public sealed partial class MainPage
                     ? ctx : (int?)null;
                 if (!existing.Any(m => string.Equals(m.UpstreamModelId, entryAlias, StringComparison.OrdinalIgnoreCase)))
                 {
+                    var beautify = await EnsureModelNameBeautificationLoadedAsync();
                     await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, entryAlias, entryAlias,
+                        "pm-" + Guid.NewGuid().ToString("N"), provider.Id, entryAlias,
+                        ModelNameBeautificationSettings.FormatForStorage(entryAlias, beautify),
                         "{}", shouldEnable, sort += 10, ContextWindowTokens: contextLimit));
                     changed = true;
                 }

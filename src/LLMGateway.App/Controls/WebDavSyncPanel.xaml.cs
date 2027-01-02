@@ -19,6 +19,8 @@ public sealed partial class WebDavSyncPanel : UserControl
 
     public bool ExternalAutoSyncManaged { get; set; }
     public event EventHandler? AutoSyncSettingsChanged;
+    public event Action<string, InfoBarSeverity>? StatusToastRequested;
+    public event EventHandler? StatusToastDismissRequested;
 
     public const string ServerUrlSettingKey = "Sync.WebDav.ServerUrl";
     public const string UserNameSettingKey = "Sync.WebDav.UserName";
@@ -95,7 +97,11 @@ public sealed partial class WebDavSyncPanel : UserControl
         foreach (var box in new[] { ServerUrlBox, UserNameBox, SpaceIdBox })
             box.TextChanged += (_, _) =>
             {
-                if (!_initializing){ SyncStatusText.Text=string.Empty; SyncInfoBar.IsOpen=false; }
+                if (!_initializing)
+                {
+                    SyncStatusText.Text = string.Empty;
+                    StatusToastDismissRequested?.Invoke(this, EventArgs.Empty);
+                }
                 if (!_initializing) _ = UiAsyncEventGuard.RunSafeAsync(RefreshConflictListAsync, "WebDavSyncPanel.ScopeChanged");
             };
         TestConnectionButton.Click += (_, _) => _ = UiAsyncEventGuard.RunSafeAsync(async () => {await TestConnectionAsync();
@@ -532,8 +538,6 @@ public sealed partial class WebDavSyncPanel : UserControl
 
     private void ShowInfoBar(string message, InfoBarSeverity severity)
     {
-        SyncInfoBar.Message = message;
-        SyncInfoBar.Severity = severity;
-        SyncInfoBar.IsOpen = true;
+        StatusToastRequested?.Invoke(message, severity);
     }
 }

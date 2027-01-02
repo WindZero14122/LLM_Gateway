@@ -69,7 +69,7 @@ public static class BuiltInProviderCatalog
         [
             new("provider-builtin-opencode-zen", "OpenCode Zen", "https://opencode.ai/zen/v1", protectedPlaceholderKey, false, sortOrder, 20, 30, ProviderKind.OpenCodeZenApiKey),
             new("provider-builtin-opencode-go", "OpenCode Go", OpenCodeProviderEndpoints.GoBaseUrl, protectedPlaceholderKey, false, sortOrder + 1, 20, 30, ProviderKind.OpenCodeGoApiKey),
-            new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 20, 30, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
+            new("provider-builtin-sensenova-responses", "商汤日日新", "https://token.sensenova.cn/v1", protectedPlaceholderKey, false, sortOrder + 2, 20, 300, ProviderKind.SenseNovaResponsesApiKey, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-commandcode", "CommandCode", "https://api.commandcode.ai/provider/v1", protectedPlaceholderKey, false, sortOrder + 3, 20, 30, ProviderKind.CommandCodeApiKey),
             new("provider-builtin-codex-oauth", "OpenAI OAuth", string.Empty, string.Empty, true, sortOrder + 4, 20, 30, ProviderKind.CodexOAuth, Protocol: UpstreamProtocol.Responses),
             new("provider-builtin-antigravity-oauth", "Google OAuth", string.Empty, string.Empty, true, sortOrder + 5, 20, 30, ProviderKind.AntigravityOAuth),
@@ -108,6 +108,8 @@ public sealed record ProviderAddTemplate(
 
         return new StoredProvider(
             IsAntigravityAcp ? BuiltInProviderCatalog.AntigravityAcpProviderId : generatedProviderId,
-            DisplayName, BaseUrl, RequiresApiKey ? protectedApiKey : string.Empty, true, sortOrder, Kind: Kind, Protocol: Protocol);
+            DisplayName, BaseUrl, RequiresApiKey ? protectedApiKey : string.Empty, true, sortOrder,
+            TimeoutSeconds: Kind == ProviderKind.SenseNovaResponsesApiKey ? 300 : 30,
+            Kind: Kind, Protocol: Protocol);
     }
 }

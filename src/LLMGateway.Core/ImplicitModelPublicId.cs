@@ -5,7 +5,7 @@ public static class ImplicitModelPublicId
 {
     public static string Allocate(
         ISet<string> usedIds, string providerId, string providerName, string modelId, string modelDisplayName) =>
-        Allocate(usedIds, providerId, providerName, modelId, modelDisplayName, applySmartFormatting: true);
+        Allocate(usedIds, providerId, providerName, modelId, modelDisplayName, applySmartFormatting: false);
 
     public static string Allocate(
         ISet<string> usedIds,

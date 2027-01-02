@@ -1225,6 +1225,7 @@ private void UpdateGatewayStatus()
             {
                 _ = RefreshVoiceInputModelComboAsync();
                 _ = RefreshInspirationReviewModelComboAsync();
+                _ = RefreshProjectMemoryEmbeddingModelComboAsync();
             }
             RequestMcpRefresh();
         });
@@ -1678,6 +1679,7 @@ private void UpdateGatewayStatus()
                 _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshVisionModelComboAsync(), nameof(RefreshVisionModelComboAsync), ShowAsyncEventFailure);
                 _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshVoiceInputModelComboAsync(), nameof(RefreshVoiceInputModelComboAsync), ShowAsyncEventFailure);
                 _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshInspirationReviewModelComboAsync(), nameof(RefreshInspirationReviewModelComboAsync), ShowAsyncEventFailure);
+                _ = UiAsyncEventGuard.RunSafeAsync(() => RefreshProjectMemoryEmbeddingModelComboAsync(), nameof(RefreshProjectMemoryEmbeddingModelComboAsync), ShowAsyncEventFailure);
                 _ = LoadInspirationPrioritySettingsAsync();
                 break;
             case "connections":
@@ -1706,7 +1708,6 @@ private void UpdateGatewayStatus()
                     _settingsSectionInitialized = true;
                 }
                 await LoadSidebarQuotaVisibilityAsync();
-                _ = RefreshProjectMemoryEmbeddingModelComboAsync();
                 break;
             case "about":
                 if (!_aboutSectionInitialized)
@@ -2233,6 +2234,9 @@ private void UpdateGatewayStatus()
             }
 
             ApplyProviderCardOrder(await _repository.GetAppSettingAsync(SqliteGatewayConfigurationRepository.ProviderCardOrderSettingKey));
+            _modelNameBeautificationEnabled = ModelNameBeautificationSettings.Parse(
+                await _repository.GetAppSettingAsync(ModelNameBeautificationSettings.SettingKey));
+            _modelNameBeautificationLoaded = true;
 
             // 若当前停留在供应商详情页，同步刷新编辑表单与模型列表。
             if (_currentProvider is not null)
@@ -2671,7 +2675,7 @@ private void UpdateGatewayStatus()
     private async Task RefreshProjectMemoryEmbeddingModelComboAsync()
     {
         var snapshot = _snapshot;
-        if (snapshot is null)
+        if (snapshot is null || ProjectMemoryEmbeddingModelCombo is null || ProjectMemoryEmbeddingModelHint is null)
             return;
 
         _updatingProjectMemoryEmbeddingModel = true;
@@ -10469,8 +10473,10 @@ private void UpdateGatewayStatus()
                 await ShowMessageAsync("模型已存在", "请在供应商模型列表中选择它。", null);
                 return;
             }
+            var beautify = await EnsureModelNameBeautificationLoadedAsync();
             await _repository.UpsertProviderModelAsync(new StoredProviderModel(
-                "model-" + Guid.NewGuid().ToString("N"), provider.Id, id, id,
+                "model-" + Guid.NewGuid().ToString("N"), provider.Id, id,
+                ModelNameBeautificationSettings.FormatForStorage(id, beautify),
                 GatewayConfigurationJson.SerializeCapabilities(CapabilityProfile.Empty.With(Capability.Audio, CapabilityState.Unsupported)), true,
                 snapshot.ProviderModels.Count * 10, Protocol: protocol,
                 ModelTypesJson: GatewayConfigurationJson.SerializeModelTypes([ModelType.Decision]),
@@ -10911,6 +10917,7 @@ private void UpdateGatewayStatus()
                         .Select(static model => model.UpstreamModelId)
                         .ToHashSet(StringComparer.OrdinalIgnoreCase);
                     var sortOrder = snapshot.ProviderModels.Count(model => model.ProviderId == provider.Id) * 10;
+                    var beautify = await EnsureModelNameBeautificationLoadedAsync();
                     var imported = 0;
                     foreach (var model in selectedModels)
                     {
@@ -10945,6 +10952,8 @@ private void UpdateGatewayStatus()
                             contextTokens = catalogEntry.ContextLength;
                             modelProtocol = ResolveCommandCodeProtocol(catalogEntry, provider.Protocol);
                         }
+
+                        displayName = ModelNameBeautificationSettings.FormatForStorage(displayName, beautify);
 
                         var initialCapabilities = reasoningEfforts is { Count: > 0 }
                             ? CapabilityProfile.FromSupported(Capability.TextGeneration, Capability.Reasoning)
@@ -13087,6 +13096,8 @@ private void UpdateGatewayStatus()
         ApplyFrostedHintContrast(state);
         MaterialSurface.Apply(McpStatusToastSurface, state);
         LiquidGlassSurface.SetLensSource(McpStatusToastSurface, _lensSource);
+        MaterialSurface.Apply(WebDavSyncStatusToastSurface, state, floating: true);
+        LiquidGlassSurface.SetLensSource(WebDavSyncStatusToastSurface, _lensSource);
         MaterialSurface.Apply(GatewayStatusToastSurface, state);
         LiquidGlassSurface.SetLensSource(GatewayStatusToastSurface, _lensSource);
         MaterialSurface.Apply(HomeFloatingActionBar, state);
@@ -15062,7 +15073,7 @@ public sealed class ProviderModelCard : System.ComponentModel.INotifyPropertyCha
         ? Microsoft.UI.Xaml.Visibility.Visible
         : Microsoft.UI.Xaml.Visibility.Collapsed;
     public bool UseFastMode => _source.UseFastMode;
-    public string DisplayName => ModelNameFormatter.Format(_source.DisplayName) ?? _source.DisplayName;
+    public string DisplayName => _source.DisplayName;
     public string PublicModelId => "〔" + (string.IsNullOrWhiteSpace(_source.PublicModelId) ? _source.UpstreamModelId : _source.PublicModelId) + "〕";
     public string DetailText => _providerName + " · " + _source.UpstreamModelId + " · [" + (_source.PrimaryModelType?.ToString() ?? "TextGeneration") + "]";
     public string ProtocolText => DecisionModelProtocolPolicy.IsDecisionModel(

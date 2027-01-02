@@ -70,3 +70,31 @@ public static class ModelNameFormatter
         return true;
     }
 }
+
+/// <summary>Persists and applies optional model display-name beautification.</summary>
+public static class ModelNameBeautificationSettings
+{
+    public const string SettingKey = "ModelNameBeautification.Enabled";
+
+    public static bool Parse(string? value)
+        => string.Equals(value?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+    public static string FormatForStorage(string rawDisplayName, bool enabled)
+        => enabled ? (ModelNameFormatter.Format(rawDisplayName) ?? rawDisplayName) : rawDisplayName;
+
+    public static string ApplyToggleToExisting(string currentDisplayName, string upstreamModelId, bool enabled)
+    {
+        if (enabled)
+        {
+            return ModelNameFormatter.Format(currentDisplayName) ?? currentDisplayName;
+        }
+
+        if (!string.Equals(currentDisplayName, upstreamModelId, StringComparison.Ordinal) &&
+            string.Equals(currentDisplayName, ModelNameFormatter.Format(upstreamModelId), StringComparison.Ordinal))
+        {
+            return upstreamModelId;
+        }
+
+        return currentDisplayName;
+    }
+}

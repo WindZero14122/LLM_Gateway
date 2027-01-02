@@ -25,6 +25,7 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
     private string? _rateLimitBodyOverride;
     private bool _truncateVisionResponse;
     private bool _rejectCodexPrivateInputMetadata;
+    private TimeSpan _upstreamDelay = TimeSpan.Zero;
     private WebApplication _upstream = null!;
     private WebApplication _gateway = null!;
     private HttpClient _client = null!;
@@ -447,6 +448,25 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
         Assert.True(upstream.RootElement.GetProperty("stream").GetBoolean());
     }
 
+    [Fact]
+    public async Task Internal_non_streaming_review_request_honors_sensenova_minimum_timeout_floor()
+    {
+        var repository = _gateway.Services.GetRequiredService<SqliteGatewayConfigurationRepository>();
+        var stored = Assert.Single((await repository.LoadAsync()).Providers);
+        await repository.UpsertProviderAsync(stored with { TimeoutSeconds = 1 });
+        await _gateway.Services.GetRequiredService<GatewayRuntimeConfiguration>().ReloadAsync();
+        _upstreamDelay = TimeSpan.FromMilliseconds(1200);
+
+        var internalService = _gateway.Services.GetRequiredService<InternalModelExecutionService>();
+        var result = await internalService.ExecuteAsync(
+            """{"model":"商汤日日新/GLM 5.2","stream":false,"messages":[{"role":"system","content":"review"},{"role":"user","content":"idea"}]}""",
+            "inspiration-review-timeout-floor");
+
+        Assert.True(result.IsSuccessStatusCode, result.Body);
+        Assert.Contains("hello", result.Body, StringComparison.Ordinal);
+        Assert.Equal("/v1/responses", Assert.Single(_upstreamPaths));
+    }
+
     private sealed class FixedCredentialResolver(string key = "provider-secret") : IProviderCredentialResolver
     {
         public string GetProviderApiKey(string providerId) => key;
@@ -455,6 +475,10 @@ public sealed class SenseNovaResponsesRoutingTests : IAsyncLifetime
     private async Task<IResult> HandleUpstreamRequestAsync(HttpContext context, bool responsesProtocol)
     {
         Assert.Equal("Bearer provider-secret", context.Request.Headers.Authorization.ToString());
+        if (_upstreamDelay > TimeSpan.Zero)
+        {
+            await Task.Delay(_upstreamDelay, context.RequestAborted);
+        }
         using var reader = new StreamReader(context.Request.Body);
         var body = await reader.ReadToEndAsync();
         _upstreamBodies.Add(body);

@@ -11,6 +11,7 @@ internal static class UpstreamRequestTimeoutPolicy
     internal const int AntigravityMinimumSeconds = 300;
     internal const int CodexMinimumSeconds = 300;
     internal const int CommandCodeMinimumSeconds = 300;
+    internal const int SenseNovaMinimumSeconds = 300;
     // Compaction summarizes the full conversation and can outlast a normal turn.
     internal const int CompactionMinimumSeconds = 300;
 
@@ -24,6 +25,7 @@ internal static class UpstreamRequestTimeoutPolicy
             (ProviderKind.CodexOAuth, int seconds) => Math.Max(seconds, CodexMinimumSeconds),
             (ProviderKind.CommandCodeApiKey, int seconds) => Math.Max(seconds, CommandCodeMinimumSeconds),
             (_, int seconds) when CommandCodeProviderIdentity.IsCommandCode(provider) => Math.Max(seconds, CommandCodeMinimumSeconds),
+            (_, int seconds) when SenseNovaProviderIdentity.IsSenseNova(provider) => Math.Max(seconds, SenseNovaMinimumSeconds),
             _ => configured
         };
         return isCompactionTurn && resolved is int resolvedSeconds

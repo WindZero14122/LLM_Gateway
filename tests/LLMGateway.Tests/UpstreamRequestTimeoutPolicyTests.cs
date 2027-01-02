@@ -59,6 +59,30 @@ public sealed class UpstreamRequestTimeoutPolicyTests
         Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
     }
 
+    [Theory]
+    [InlineData(ProviderKind.SenseNovaResponsesApiKey, "https://token.sensenova.cn/v1", 10, 300)]
+    [InlineData(ProviderKind.SenseNovaResponsesApiKey, "https://token.sensenova.cn/v1", 30, 300)]
+    [InlineData(ProviderKind.SenseNovaLegacyApiKey, "https://api.sensenova.cn/v1", 120, 300)]
+    [InlineData(ProviderKind.OpenAiCompatibleApiKey, "https://token.sensenova.cn/v1", 30, 300)]
+    [InlineData(ProviderKind.OpenAiCompatibleApiKey, "https://api.sensenova.cn/v1", 10, 300)]
+    [InlineData(ProviderKind.SenseNovaResponsesApiKey, "https://token.sensenova.cn/v1", 600, 600)]
+    public void SenseNova_short_configured_timeout_does_not_cut_off_inference(
+        ProviderKind kind, string baseUrl, int configured, int expected)
+    {
+        var provider = new Provider("sensenova", "商汤日日新", baseUrl, kind, timeoutSeconds: configured);
+
+        Assert.Equal(expected, UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
+    [Fact]
+    public void SenseNova_unlimited_timeout_remains_unlimited()
+    {
+        var provider = new Provider("sensenova", "商汤日日新", "https://token.sensenova.cn/v1",
+            ProviderKind.SenseNovaResponsesApiKey, timeoutSeconds: null);
+
+        Assert.Null(UpstreamRequestTimeoutPolicy.ResolveSeconds(provider));
+    }
+
     [Fact]
     public void Other_providers_keep_their_configured_timeout()
     {

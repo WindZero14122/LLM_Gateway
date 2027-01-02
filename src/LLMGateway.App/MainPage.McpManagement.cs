@@ -437,7 +437,7 @@ public sealed partial class MainPage
                 NavigateAndFocus(NavItemSearch, SearchProxySwitch);
                 break;
             case McpSettingsDestination.ProjectMemory:
-                NavigateAndFocus(NavItemSettings, ProjectMemoryEmbeddingModelCombo);
+                NavigateAndFocus(NavItemRacePools, () => ProjectMemoryEmbeddingModelCombo);
                 break;
             case McpSettingsDestination.McpGeneral:
                 SelectConnectionsSubview(ConnectionsNavigationState.McpTab);
@@ -450,12 +450,18 @@ public sealed partial class MainPage
     }
 
     private void NavigateAndFocus(NavigationViewItem navigationItem, FrameworkElement target)
+        => NavigateAndFocus(navigationItem, () => target);
+
+    private void NavigateAndFocus(NavigationViewItem navigationItem, Func<FrameworkElement?> resolveTarget)
     {
         RootNavView.SelectedItem = navigationItem;
         DispatcherQueue.TryEnqueue(() => DispatcherQueue.TryEnqueue(() =>
         {
-            target.StartBringIntoView();
-            target.Focus(FocusState.Programmatic);
+            if (resolveTarget() is { } target)
+            {
+                target.StartBringIntoView();
+                target.Focus(FocusState.Programmatic);
+            }
         }));
     }
 

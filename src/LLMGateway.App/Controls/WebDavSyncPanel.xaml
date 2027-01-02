@@ -56,7 +56,6 @@
                 <Button x:Name="SyncNowButton" Content="立即同步" Style="{StaticResource AccentButtonStyle}" />
             </StackPanel>
 
-            <InfoBar x:Name="SyncInfoBar" IsOpen="False" IsClosable="True" />
             <StackPanel x:Name="ConflictListPanel" Spacing="8" Visibility="Collapsed">
                 <TextBlock Text="存在数据冲突。请为每项选择保留哪一侧（灵感卡片可两份都保留），然后点击“立即同步”生效。"
                            TextWrapping="Wrap" Opacity="0.82" />

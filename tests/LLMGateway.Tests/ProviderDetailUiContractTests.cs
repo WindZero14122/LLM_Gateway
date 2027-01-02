@@ -618,6 +618,7 @@ public sealed class ProviderDetailUiContractTests
         racePools = racePools[racePoolsStart..racePoolsEnd];
         Assert.Contains("RefreshVisionModelComboAsync()", racePools, StringComparison.Ordinal);
         Assert.Contains("RefreshInspirationReviewModelComboAsync()", racePools, StringComparison.Ordinal);
+        Assert.Contains("RefreshProjectMemoryEmbeddingModelComboAsync()", racePools, StringComparison.Ordinal);
         Assert.Contains("LoadInspirationPrioritySettingsAsync()", racePools, StringComparison.Ordinal);
 
         var settingsSection = ExtractMethod(
@@ -629,7 +630,7 @@ public sealed class ProviderDetailUiContractTests
         Assert.True(settingsStart >= 0 && settingsEnd > settingsStart);
         var settings = settingsSection[settingsStart..settingsEnd];
         Assert.Contains("LoadSidebarQuotaVisibilityAsync()", settings, StringComparison.Ordinal);
-        Assert.Contains("RefreshProjectMemoryEmbeddingModelComboAsync()", settings, StringComparison.Ordinal);
+        Assert.DoesNotContain("RefreshProjectMemoryEmbeddingModelComboAsync()", settings, StringComparison.Ordinal);
     }
 
     [Fact]

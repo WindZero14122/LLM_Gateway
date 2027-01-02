@@ -22,7 +22,8 @@ public static class SyncScopePolicy
         "Video.MaxInlineBytes",
         "Video.MaxConcurrentRequests",
         "Video.TimeoutSeconds",
-        "Video.ModelProfiles"
+        "Video.ModelProfiles",
+        ModelNameBeautificationSettings.SettingKey
     };
 
     public static bool IsAllowedSetting(string key)

@@ -70,7 +70,7 @@ LLM Gateway 是 Windows 原生本地 LLM 供应商聚合与 OpenAI 兼容网关�
 - 本地请求体或序列化体超限统一返回 HTTP 413 `request_too_large`，details 应包含有界元数据如 `limit_bytes`、`observed_bytes_lower_bound`、`failure_phase`、`retry_after_compaction=false`。不得把本地字节限制伪报为模型 `context_length_exceeded`；真实上游上下文超限保留原协议语义。
 - 上游响应超出既有网关限制时返回明确的 `upstream_response_too_large`，不能截断后伪装为完整成功。
 - 重试必须限定在安全阶段和单请求预算内。Codex 传输重试仅覆盖响应头到达前可识别的 `ResponseEnded` 等情形，当前最多 3 次发送并有界退避；401 刷新与传输重试共用预算；流式已向下游交付后不得重放。竞争池候选不能因一个候选重试扰动池竞争。
-- Antigravity OAuth、Codex OAuth、CommandCode 的有限超时最低 300 秒；普通请求仍遵循供应商自己的请求限制。不要用缩小上下文窗口或伪造 token 限制规避超时问题。
+- Antigravity OAuth、Codex OAuth、CommandCode 与商汤日日新（SenseNova）的有限超时最低 300 秒；普通请求仍遵循供应商自己的请求限制。不要用缩小上下文窗口或伪造 token 限制规避超时问题。
 - 成功响应正文、错误语义、模型改写、usage 捕获和诊断记录是不同关注点。修改协议链路时检查持久化 replay、usage/attempt、详细日志、压缩、标题等旁路不会改变主响应。
 
 ## 数据、凭据与隐私
